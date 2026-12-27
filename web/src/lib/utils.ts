@@ -101,7 +101,9 @@ export function formatDateRange(startDate: string, endDate: string): string {
   const startDay = start.getDate();
   const endDay = end.getDate();
   const year = end.getFullYear();
-  
+
+  // A one-day bonus or tips run reads as its date.
+  if (startDate === endDate) return `${endMonth} ${endDay}, ${year}`;
   if (startMonth === endMonth) {
     return `${startMonth} ${startDay} - ${endDay}, ${year}`;
   }

@@ -34,6 +34,9 @@ class PayPeriod < ApplicationRecord
   # correction chain.
   CYCLES = %w[regular supplemental].freeze
   RUN_PURPOSES = %w[regular off_cycle_tips bonus commission correction final adjustment].freeze
+  # Runs that pay a one-time amount rather than hours worked, so their pay
+  # period may be a single day (the day the bonus or tips are paid).
+  SINGLE_DAY_RUN_PURPOSES = %w[bonus commission off_cycle_tips].freeze
   RUN_PURPOSE_SOURCES = %w[operator_selected system_correction production_migration legacy_system_default].freeze
   TEST_WORKSPACE_ROLES = %w[baseline practice].freeze
   PROMOTION_PAYMENT_DISPOSITIONS = %w[record_only process_in_cornerstone].freeze
@@ -645,6 +648,22 @@ class PayPeriod < ApplicationRecord
     run_purpose == "off_cycle_tips"
   end
 
+  # Only bonus, commission and off-cycle tips runs; regular, final and
+  # adjustment runs carry hours and keep a real span. A correction run or a
+  # corrective paycheck copies the dates of the run it corrects, so it follows
+  # that run (through any earlier corrections).
+  def single_day_allowed?(seen = Set.new)
+    if supplemental?
+      return false unless corrects_pay_period_id && seen.add?(corrects_pay_period_id)
+
+      return corrects_pay_period&.single_day_allowed?(seen) || false
+    end
+    return true if run_purpose.in?(SINGLE_DAY_RUN_PURPOSES)
+    return false unless run_purpose == "correction" && source_pay_period_id && seen.add?(source_pay_period_id)
+
+    source_pay_period&.single_day_allowed?(seen) || false
+  end
+
   def recurring_items_enabled?
     includes_recurring_items?
   end
@@ -912,9 +931,12 @@ class PayPeriod < ApplicationRecord
 
   def end_date_after_start_date
     return unless start_date && end_date
+    return if end_date == start_date && single_day_allowed?
 
-    if end_date <= start_date
-      errors.add(:end_date, "must be after start date")
+    if end_date < start_date
+      errors.add(:end_date, "must be on or after start date")
+    elsif end_date == start_date
+      errors.add(:end_date, "must be after start date. Only a bonus, commission or off-cycle tips run can be a single day")
     end
   end
 

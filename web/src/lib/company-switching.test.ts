@@ -32,6 +32,17 @@ describe('getCompanySwitchRedirect', (): void => {
     });
   });
 
+  it('moves a pay period files page to the selected client, never to another client\'s period', (): void => {
+    const expected = { notice: 'Switched clients. Showing pay period files for the selected client.', to: '/companies/12/payroll-submissions' };
+    expect(getCompanySwitchRedirect('/companies/7/payroll-submissions/88', 12)).toEqual(expected);
+    expect(getCompanySwitchRedirect('/companies/7/payroll-submissions', 12)).toEqual(expected);
+    expect(getCompanySwitchRedirect('/settings/payroll-submissions/2026-12-14_2026-12-27', 12)).toEqual(expected);
+  });
+
+  it('moves the Form 500 page of a pay run to the selected company queue', (): void => {
+    expect(getCompanySwitchRedirect('/pay-periods/88/form-500', 12)).toMatchObject({ to: '/companies/12/pay-runs' });
+  });
+
   it('moves an employee record back to the selected company list', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/employees/55/pay-history', 12)).toEqual({
       notice: 'Switched clients. Showing employees for the selected client.',

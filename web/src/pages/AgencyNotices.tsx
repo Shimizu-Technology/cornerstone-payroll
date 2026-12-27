@@ -35,6 +35,8 @@ import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { companyModulesPath } from '@/lib/routes';
 import {
   AGENCY_NOTICE_ROUTING_WARNING,
   AGENCY_NOTICE_SCOPE_CUE,
@@ -203,6 +205,33 @@ function todayChstIso(): string {
   return `${byType.year}-${byType.month}-${byType.day}`;
 }
 
+const NOTICES_MODULE = 'Corrected filings, notices & commit receipts';
+
+/** Who turns logging on and where, for the person reading. */
+function LoggingOffNotice() {
+  const auth = useAuth();
+  const { activeCompany } = useCompany();
+  const canTurnOn = auth.isAdmin && auth.hasCapability('manage_organization');
+  return (
+    <Alert tone="warning" role="status">
+      <div className="space-y-2 text-sm">
+        <p className="font-semibold text-neutral-950">Logging letters is turned off for your clients</p>
+        <p className="text-neutral-800">
+          {canTurnOn
+            ? <>You can turn it on for each client: open the client’s <strong>How this client runs</strong> page, go to <strong>Modules</strong> and turn on “{NOTICES_MODULE}”.</>
+            : <>An organization admin turns it on for each client, under <strong>Modules</strong> on the client’s <strong>How this client runs</strong> page (“{NOTICES_MODULE}”). Ask them to turn it on for the client the letter is for.</>}
+          {' '}Letters already logged stay here to read.
+        </p>
+        {activeCompany && (
+          <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={companyModulesPath(activeCompany.id)}>
+            {canTurnOn ? `Turn it on for ${activeCompany.name}` : `See Modules for ${activeCompany.name}`}
+          </Link>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
 export function AgencyNotices() {
   const { activeOrganizationId } = useCompany();
   return <AgencyNoticesView key={activeOrganizationId ?? 'default'} />;
@@ -338,6 +367,9 @@ function AgencyNoticesView() {
   }, []);
 
   const eligibleCompanies = queue?.meta.eligible_companies ?? [];
+  // Logging needs the module on for a client. When it's on for none, say who
+  // turns it on and where, instead of a Log button that can't work (round 1, P2).
+  const loggingOff = queue !== null && eligibleCompanies.length === 0;
   const filterCompanies = queue?.meta.filter_companies ?? [];
   const filterAssignees = queue?.meta.filter_assignees ?? [];
   const summary = queue?.summary ?? { overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0 };
@@ -363,24 +395,19 @@ function AgencyNoticesView() {
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Refresh
             </Button>
-            <Button
-              onClick={() => setCreateOpen(true)}
-              disabled={eligibleCompanies.length === 0}
-              title={
-                eligibleCompanies.length === 0
-                  ? 'Turn on Corrected filings, notices & commit receipts for a client to log notices'
-                  : undefined
-              }
-            >
-              <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              Log Agency Notice
-            </Button>
+            {!loggingOff && (
+              <Button onClick={() => setCreateOpen(true)} disabled={eligibleCompanies.length === 0}>
+                <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                Log Agency Notice
+              </Button>
+            )}
           </>
         }
       />
 
       <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
         <InboxReturnLink />
+        {loggingOff && <LoggingOffNotice />}
         {/* Payroll-vs.-Tax Scope Cue */}
         <Alert tone="info" className="border-primary-200 bg-primary-50/70">
           <div className="flex items-start gap-3">

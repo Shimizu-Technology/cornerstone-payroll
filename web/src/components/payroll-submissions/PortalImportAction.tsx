@@ -2,9 +2,12 @@ import { useState } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { ImportModal } from '@/components/import/ImportModal';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
 import { payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
 import type { PeriodDetail } from '@/services/payrollSubmissions';
+
+const UNSAVED_IMPORT_NOTE_MESSAGE = 'What you typed or chose here is not saved yet. Leave without saving?';
 
 type ReplacementPackage = { package_id: string; package_revision?: number };
 
@@ -65,7 +68,10 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
     catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not record why this submission is not being used' }); }
     finally { setBusy(false); }
   };
+  // Typed reasons and a chosen workbook live only here; switching clients or leaving asks first.
+  const unsaved = Boolean(staffWorkbook || supersededReason.trim() || replaceReason.trim() || dispositionReason.trim());
   return <section aria-label="Portal import" className="space-y-3">
+    <UnsavedPayrollChangesGuard dirty={unsaved} message={UNSAVED_IMPORT_NOTE_MESSAGE} />
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
     {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>

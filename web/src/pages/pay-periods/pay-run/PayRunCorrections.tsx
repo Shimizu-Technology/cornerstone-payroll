@@ -1,8 +1,9 @@
-
+import { Link } from 'react-router';
 
 import { Card } from '@/components/ui/card';
 
 import { CorrectionPanel } from '@/components/payroll/CorrectionPanel';
+import { payRunPath } from '@/lib/routes';
 
 import type { PayRunSectionProps } from './usePayRunController';
 
@@ -20,13 +21,30 @@ export function PayRunCorrections({
   setPayPeriod,
   setPayrollItems
 }: PayRunSectionProps<'corrections'>) {
+  // One person's pay is fixed from their row in Results; this section only
+  // voids and redoes the whole payroll.
+  const fixesOnePerson = isCommitted && !isVoided && payPeriod.cycle !== 'supplemental' && !!payPeriod.can_issue_corrective_paycheck;
+  const resultsPath = `${payRunPath(payPeriod.company_id, payRunId, 'work', { returnTo })}#payroll-results`;
   return (<>
 {(isCommitted || isVoided || isCorrection) && (
           <Card>
-            <div className="p-4 border-b">
-              <h3 className="font-semibold text-neutral-900">Payroll Corrections</h3>
-              <p className="text-sm text-neutral-600 mt-0.5">
-                Void this period, create a correction re-run, or review correction history.
+            <div className="space-y-3 border-b p-4">
+              <h3 className="font-semibold text-neutral-900">Payroll corrections</h3>
+              {fixesOnePerson && (
+                <div className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
+                  <p className="font-semibold">Fix one person’s pay</p>
+                  <p className="mt-1">
+                    If someone was paid wrong, for example 10 hours short, go to Results, open the <span aria-hidden="true">⋯</span> menu on their row
+                    (it’s labeled “More actions”) and choose <strong>Correct</strong>. That pays the difference on a separate check and leaves this
+                    payroll as it is. If their check hasn’t been cashed yet, choose <strong>Replace check</strong> instead.
+                  </p>
+                  <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>
+                </div>
+              )}
+              <p className="text-sm text-neutral-600">
+                {isCommitted && !isVoided
+                  ? 'To redo the whole payroll, void it below and start a correction run. Earlier corrections are listed here too.'
+                  : 'Earlier corrections, and the correction run for this payroll, are listed here.'}
               </p>
             </div>
             <div className="p-4">

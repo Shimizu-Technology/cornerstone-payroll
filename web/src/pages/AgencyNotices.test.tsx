@@ -33,8 +33,20 @@ vi.mock('@/services/agency-notices', () => ({
   agencyNoticesApi: apiMocks,
 }));
 
+const accessState = vi.hoisted(() => ({
+  canManageOrganization: false,
+  activeCompany: undefined as { id: number; name: string } | undefined,
+}));
+
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeOrganizationId: 1 }),
+  useCompany: () => ({ activeOrganizationId: 1, activeCompany: accessState.activeCompany }),
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    isAdmin: accessState.canManageOrganization,
+    hasCapability: (capability: string) => capability === 'manage_organization' && accessState.canManageOrganization,
+  }),
 }));
 
 vi.mock('@/components/layout/Header', () => ({
@@ -1579,5 +1591,41 @@ describe('AgencyNotices page', () => {
       ),
     );
     expect(screen.getByTestId('location-search').textContent).toBe('?status=overdue&inbox=%2Fapp%2Fclient-inbox%3Fview%3Druns');
+  });
+});
+
+describe('AgencyNotices when logging is turned off', () => {
+  const offQueue = (): AgencyNoticeQueueResponse => ({ ...sampleQueue, meta: { ...sampleQueue.meta, eligible_companies: [] } });
+
+  beforeEach(() => {
+    Object.values(apiMocks).forEach(mock => mock.mockReset());
+    apiMocks.list.mockResolvedValue(offQueue());
+    apiMocks.assignees.mockResolvedValue({ data: [] });
+    accessState.activeCompany = { id: 10, name: 'Coral Reef Demo Co' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    accessState.canManageOrganization = false;
+    accessState.activeCompany = undefined;
+  });
+
+  it('says who turns it on and where, and offers no Log button that cannot work', async () => {
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(await screen.findByText('Logging letters is turned off for your clients')).toBeTruthy();
+    expect(screen.getByText(/An organization admin turns it on for each client/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
+    expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' }).getAttribute('href'))
+      .toBe('/companies/10/operating-profile#company-modules');
+  });
+
+  it('tells an organization admin they can turn it on, with a link to the switch', async () => {
+    accessState.canManageOrganization = true;
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(await screen.findByText(/You can turn it on for each client/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Turn it on for Coral Reef Demo Co' }).getAttribute('href'))
+      .toBe('/companies/10/operating-profile#company-modules');
   });
 });

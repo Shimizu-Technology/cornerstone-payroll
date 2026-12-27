@@ -73,6 +73,8 @@ describe('CompanyModules plan and readiness states', () => {
     expect(screen.getByRole('link', { name: /^Company package/ }).getAttribute('href')).toBe('/companies/7/package');
     expect(view.container.querySelector('#company-modules')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Turn on/ })).toBeNull();
+    // Without the switch, the reader learns who has it (round 1, P2).
+    expect(within(row('Staff checklists')).getByText('An organization admin can turn this on here. Ask one of them.')).toBeTruthy();
   });
 
   it('keeps the advisory note on a module that is already on outside the plan, with its turn-off action', async () => {
