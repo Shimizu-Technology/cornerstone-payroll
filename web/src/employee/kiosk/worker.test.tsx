@@ -264,6 +264,29 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
   });
 
+  it('ends the server session when Undo closes, even while taps keep the success screen up (review 1, 4)', async () => {
+    await boot();
+    await signIn(session({ allowed_work_categories: [] }));
+    await tap('Clock in');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    // A tap on the screen restarts its window, so it outlasts the Undo offer.
+    await flush(11_000);
+    fireEvent.pointerDown(screen.getByText("You're clocked in"));
+    await flush(999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked in")).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    // Done (or the auto-return) has nothing left to end.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
   it('tapping Undo reverses the just-saved punch via undoAction and restores the worker screen', async () => {
     await boot();
     const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
@@ -472,6 +495,66 @@ describe('Undo counted from the saved punch (round 1, N2)', () => {
     await flush(1);
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(heading("You're clocked out")).toBeTruthy();
+  });
+
+  // Review 1, point 3: on a slow network the tablet's idea of the server's time is anchored where each
+  // request left, so it is never behind the server and Undo never outlasts the server's 15 s.
+  const at = (msAfterNow: number) => new Date(Date.parse(NOW) + msAfterNow).toISOString();
+  const slow = <T,>(value: T, ms: number) => () => new Promise<T>((resolve) => { setTimeout(() => resolve(value), ms); });
+
+  it('closes Undo inside the server limit after a slow sign-in and a slow punch', async () => {
+    await boot();
+    // The server read server_now (09:00:00) when the sign-in arrived; the answer took 5 s to come back.
+    api.start.mockImplementationOnce(slow(session(working()), 5_000));
+    typeSpaced('246813');
+    await tap('Continue');
+    await flush(5_000);
+    expect(greeting()).toBeTruthy();
+    // Clock out reaches the server at once and is recorded then; its answer takes 4 s.
+    const recorded = 5_000 + INPUT_LOCK_MS;
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(recorded)), 4_000));
+    await tap('Clock out');
+    await flush(4_000);
+    expect(heading("You're clocked out")).toBeTruthy();
+    // The server takes Undo until 15 s after it recorded the punch: 11 s from this answer.
+    // The tablet stops at 12 s from the record, 8 s from now, not 13 s as a reply-time anchor would give.
+    await flush(7_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it.each([
+    ['two hours behind', -2 * 3_600_000],
+    ['a day ahead', 24 * 3_600_000],
+  ])('ignores a tablet clock %s', async (_label, skew) => {
+    // Only the wall clock is wrong; the server's time and the monotonic clock are what count.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew);
+    await boot();
+    const undoSpy = undone();
+    api.clockOut.mockResolvedValue(recordedAt(at(INPUT_LOCK_MS)));
+    await signIn(session(working()));
+    await tap('Clock out');
+    await flush(11_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(undoSpy).not.toHaveBeenCalled();
+  });
+
+  it('counts from the recorded time when the punch was dated at the tap but answered late', async () => {
+    await boot();
+    await signIn(session(working()));
+    // The server dates the punch at the tap, and the answer comes 6 s later: 6 s of Undo are left.
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(INPUT_LOCK_MS)), 6_000));
+    await tap('Clock out');
+    await flush(6_000);
+    expect(heading("You're clocked out")).toBeTruthy();
+    await flush(5_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 });
 

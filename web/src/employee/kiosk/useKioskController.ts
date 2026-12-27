@@ -264,7 +264,9 @@ export function buildSession(res: KioskSessionResponse, requestStartedAt: number
     deadline,
     maxDeadline,
     grant: res.commit_grant && grantDeadline !== null ? { token: res.commit_grant.token, expiresAt: grantDeadline } : null,
-    serverAt: serverMs !== null ? { serverMs, atMono: now } : null,
+    // Anchored where the request left, as deadlineFromServer counts: the server read server_now at some
+    // point after that, so the tablet never thinks the server's clock is behind where it is (review 1, 3).
+    serverAt: serverMs !== null ? { serverMs, atMono: requestStartedAt } : null,
   };
 }
 
@@ -1595,8 +1597,14 @@ export function useKioskController({
   const undoUntil = model.state.kind === 'success' && model.state.canUndo && !model.state.undoing ? model.state.undoUntil : null;
   useEffect(() => {
     if (undoUntil === null) return undefined;
-    return scheduleAt(undoUntil, () => send({ type: 'UNDO_CLOSE', now: monotonicNow() }));
-  }, [undoUntil, send]);
+    return scheduleAt(undoUntil, () => {
+      send({ type: 'UNDO_CLOSE', now: monotonicNow() });
+      // Nothing else needs the session once Undo is gone: end it on the server now, even if taps keep
+      // the success screen up for a while (review 1, 4). Done and the auto-return then have nothing to end.
+      const s = modelRef.current.state;
+      if (s.kind === 'success' && !s.canUndo && !s.keepSession && s.session) endServerSession(s.session);
+    });
+  }, [undoUntil, send, endServerSession]);
 
   const undo = useCallback(() => {
     const s = modelRef.current.state;
@@ -1611,11 +1619,12 @@ export function useKioskController({
     // No answer may still mean it was undone. The server checks for a replay before its 15 s window,
     // so the same request is safe to send again while the session lives.
     const attempt = (resendsLeft: number) => {
+      const sentAt = monotonicNow();
       kioskApi.undoAction(token, sessionToken, { actionKey })
         .then((res) => {
           if (!onUndoScreen()) return;
           lastActivityRef.current = monotonicNow();
-          send({ type: 'UNDO_OK', undoneAction: res.undone_action, worker: res.worker, serverNow: res.server_now, now: monotonicNow() });
+          send({ type: 'UNDO_OK', undoneAction: res.undone_action, worker: res.worker, serverNow: res.server_now, sentAt, now: monotonicNow() });
         })
         .catch((err: unknown) => {
           if (!onUndoScreen()) return;

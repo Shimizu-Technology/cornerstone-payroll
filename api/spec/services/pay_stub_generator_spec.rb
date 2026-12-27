@@ -332,6 +332,52 @@ RSpec.describe PayStubGenerator do
       expect(earnings_header(fee_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
     end
 
+    # Review 1, point 2: the words follow the paycheck's saved type, not the
+    # worker's type today, and the tax number line never leaks partial digits.
+    it "keeps Employee words on a W-2 paycheck of someone who is now a contractor" do
+      employee.update_columns(employment_type: "contractor", contractor_type: "business", contractor_pay_type: "flat_fee",
+        business_name: "Stub Flight LLC", contractor_ein: "98-7650011")
+      text = statement_text(payroll_item)
+      expect(text).to include("Employee:", "Employee ID:", "SSN:", "Gross Earnings")
+      expect(text).not_to include("Contractor", "Paid this year", "EIN:", "XX-XXX0011")
+      expect(earnings_header(payroll_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
+
+    it "keeps Contractor words on a contractor paycheck of someone who is now on W-2" do
+      contractor.update_columns(employment_type: "hourly", contractor_type: nil, contractor_pay_type: nil)
+      text = statement_text(fee_item)
+      expect(text).to include("Contractor:", "Contractor ID:", "SSN:", "XXX-XX-4321", "Paid this year")
+      expect(text).not_to match(/Employee|Gross Earnings/)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Rate", "Current", "YTD" ])
+    end
+
+    it "prints no digits for a contractor with no tax number on file" do
+      contractor.update_columns(ssn_encrypted: nil, contractor_ein: nil)
+      text = statement_text(fee_item)
+      expect(text).to include("SSN:", "XXX-XX-****")
+      expect(text).not_to include("EIN:")
+    end
+
+    it "prints no partial digits from a malformed SSN or EIN" do
+      contractor.update_columns(ssn_encrypted: "900-70-43", contractor_ein: "98-76543")
+      expect(contractor.reload.form_1099_tin).to be_nil
+      text = statement_text(fee_item)
+      expect(text).to include("SSN:", "XXX-XX-****")
+      expect(text).not_to include("EIN:", "7043", "6543", "0704")
+    end
+
+    it "with both numbers on file prints the SSN for an individual and the EIN for a business" do
+      contractor.update_columns(contractor_ein: "98-7650022")
+      individual = statement_text(fee_item)
+      expect(individual).to include("SSN:", "XXX-XX-4321")
+      expect(individual).not_to include("EIN:", "0022")
+
+      contractor.update_columns(contractor_type: "business", business_name: "Vale Flight LLC")
+      business = statement_text(fee_item)
+      expect(business).to include("EIN:", "XX-XXX0022")
+      expect(business).not_to include("SSN:", "4321")
+    end
+
     it "leaves an employee's statement as it was" do
       text = statement_text(payroll_item)
       expect(text).to include("Employee:", "Employee ID:", "SSN:", "Gross Earnings")

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { Link, NavLink, useLocation } from 'react-router';
 import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, House, LogOut, ShieldCheck, Timer, UserRound, WifiOff, type LucideIcon } from 'lucide-react';
 import { keepFormNames } from './formNames';
-import { useBrand, useEmployeeSession } from './contexts';
+import { useBrand, useEmployeeSession, useIsContractor } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
 import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
@@ -204,6 +204,8 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const destinations = useWorkspaceDestinations();
   const hasSwitch = destinations.timeOnlyGrants.length > 0 || Boolean(destinations.staffConsoleUrl);
   const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
+  // The header names a 1099 contractor's app as theirs, never "Employee pay" (review 1, point 5).
+  const contractor = useIsContractor();
   const top = useRef<HTMLDivElement>(null);
 
   // The banner and status bars change the sticky top's height; anchor jumps land below it.
@@ -234,7 +236,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
                   <span className="emp-brand-name">{brand.appName ?? brand.name}</span>
                   {brand.demo && <DemoPill />}
                 </span>
-                <span className="emp-brand-sub">{brand.appName ? brand.name : 'Employee pay'}</span>
+                <span className="emp-brand-sub">{brand.appName ? brand.name : contractor ? 'Contractor pay' : 'Employee pay'}</span>
               </span>
             </span>
             {showNav && <MainNav />}

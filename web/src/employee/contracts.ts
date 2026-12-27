@@ -370,6 +370,8 @@ export interface EarningLine {
   ytd: Money | null;
   /** "regular", "overtime", "tips"… from PayStubGenerator#statement_earning_kind. */
   kind: string | null;
+  /** Set where the rate is the paycheck's own salary (a year) or contract fee: PayStubGenerator#statement_earnings. */
+  payBasis?: 'salary' | 'contractor' | null;
 }
 
 export interface AmountLine {
@@ -489,7 +491,8 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
   const earnings = (Array.isArray(body.earnings) ? body.earnings : []).flatMap((item) => {
     const line = record(item);
     const label = text(line?.label);
-    return line && label ? [{ label, hours: money(line.hours), rate: money(line.rate), amount: money(line.amount), ytd: money(line.ytd), kind: text(line.kind) }] : [];
+    const payBasis: EarningLine['payBasis'] = line?.pay_basis === 'salary' ? 'salary' : line?.pay_basis === 'contractor' ? 'contractor' : null;
+    return line && label ? [{ label, hours: money(line.hours), rate: money(line.rate), amount: money(line.amount), ytd: money(line.ytd), kind: text(line.kind), payBasis }] : [];
   });
   return {
     ...summary,

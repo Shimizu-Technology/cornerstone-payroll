@@ -379,7 +379,7 @@ export type KioskEvent =
   }
   | { type: 'UNDO_START' }
   | { type: 'UNDO_CLOSE'; now: number }
-  | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; now: number }
+  | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; sentAt?: number; now: number }
   | { type: 'UNDO_FAILED'; errorKey: StringKey; now: number }
   | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
   | { type: 'RETRY_NOW'; now: number }
@@ -983,15 +983,18 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
     // The offer ends inside the server's limit; a request already on the wire settles on its own answer.
     case 'UNDO_CLOSE':
       if (state.kind !== 'success' || !state.canUndo || state.undoing || state.undoUntil === null || event.now < state.undoUntil) return model;
-      return { ...model, state: { ...state, canUndo: false } };
+      // With Undo gone, only a lunch report still needs the session: the controller ends it now (review 1, 4).
+      return { ...model, state: { ...state, canUndo: false, keepSession: state.nextSession !== null || (state.lunchReport ?? null) !== null } };
 
     case 'UNDO_OK': {
       if (state.kind !== 'success' || !state.session) return model;
       const serverMs = event.serverNow ? Date.parse(event.serverNow) : Number.NaN;
-      const serverClock = Number.isFinite(serverMs) ? { serverMs, atMono: event.now } : model.config.serverClock;
+      // server_now was read after the undo request left: anchor it there, never at the reply (review 1, 3).
+      const atMono = event.sentAt ?? event.now;
+      const serverClock = Number.isFinite(serverMs) ? { serverMs, atMono } : model.config.serverClock;
       const patchedSession = patchWorker(state.session, event.worker);
       const nextSession: Session = Number.isFinite(serverMs)
-        ? { ...patchedSession, serverAt: { serverMs, atMono: event.now } }
+        ? { ...patchedSession, serverAt: { serverMs, atMono } }
         : patchedSession;
       return {
         ...model,

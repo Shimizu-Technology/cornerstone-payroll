@@ -197,21 +197,25 @@ class PayStubGenerator
   end
 
   # A 1099 contractor's statement says "Contractor", never "Employee" or "Hours"
-  # where no hours were paid (round 1, I2 and I4).
+  # where no hours were paid (round 1, I2 and I4). Read from the paycheck's own
+  # saved type, so a statement keeps the words it was paid under after the
+  # worker changes type.
   def contractor_statement?
-    employee.contractor?
+    payroll_item.contractor?
   end
 
   # Masked as before: last four only. A contractor's line names the number
   # their 1099-NEC is filed under (Employee#form_1099_tin), so one filed
-  # under an EIN never reads "SSN:". Employees, and a contractor with no
-  # filing number yet, keep the SSN line unchanged.
+  # under an EIN never reads "SSN:"; with no valid filing number it prints
+  # no digits at all. An employee's SSN line is unchanged.
   def printed_tax_number
-    tin = employee.form_1099_tin if contractor_statement?
+    return [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ] unless contractor_statement?
+
+    tin = employee.form_1099_tin
     return [ "EIN:", "XX-XXX#{tin[:digits].last(4)}" ] if tin&.dig(:type) == "EIN"
     return [ "SSN:", "XXX-XX-#{tin[:digits].last(4)}" ] if tin
 
-    [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ]
+    [ "SSN:", "XXX-XX-****" ]
   end
 
   def render_pay_period_info(pdf)

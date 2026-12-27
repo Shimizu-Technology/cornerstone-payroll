@@ -96,17 +96,23 @@ module Api
 
         # Whether this worker uses the time clock, so Home leads with it or
         # leaves it out. Employees and hourly contractors clock in. A
-        # flat-fee contractor does only once staff put them on the clock
-        # (an active assignment) or they already have a shift on record, which
-        # keeps an open shift and its history in reach.
+        # flat-fee contractor is left out only when it is clear they don't:
+        # their company puts its clock workers on assignments, they have
+        # none, and they have no shift on record (which keeps an open shift
+        # and its history in reach). The phone clock takes a clock-in with no
+        # assignment, so in a company that gives nobody one, a missing one
+        # says nothing and the clock stays (when unsure, show it).
         def clocks_in?(employee)
           return true unless employee.contractor_flat_fee?
 
-          subject = TimekeepingClockSubject.find_by(company_id: employee.company_id, employee_id: employee.id)
+          company_id = employee.company_id
+          return true unless TimekeepingWorkerAssignment.active.exists?(company_id: company_id)
+
+          subject = TimekeepingClockSubject.find_by(company_id: company_id, employee_id: employee.id)
           return false unless subject
 
-          TimekeepingWorkerAssignment.active.exists?(company_id: employee.company_id, clock_subject_id: subject.id) ||
-            TimekeepingShift.exists?(company_id: employee.company_id, clock_subject_id: subject.id)
+          TimekeepingWorkerAssignment.active.exists?(company_id: company_id, clock_subject_id: subject.id) ||
+            TimekeepingShift.exists?(company_id: company_id, clock_subject_id: subject.id)
         end
 
         # Time off (#878) is demo-only, even where the phone clock is open for a

@@ -362,7 +362,12 @@ interface Holder {
   statuses: Map<number, number>;
   /** The page's performance.now() at the last sign-in, when its server time was NOW. */
   signedInAt?: number | null;
+  /** The page's performance.now() when each punch was recorded, by action key: /undo counts its 15 s from it. */
+  recorded?: Map<string, number>;
 }
+
+/** The server's undo limit (Kiosk::UNDO_WINDOW_SECONDS): the fake server refuses an undo after it, as the real one does. */
+const UNDO_WINDOW_MS = 15_000;
 
 /** The page's own (fake) clock: performance.now(), or null when the page can't be asked. */
 async function pageClock(route: Route): Promise<number | null> {
@@ -429,6 +434,11 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   }
   if (/^\/actions\/[^/]+\/undo$/.test(path)) {
     const actionKey = decodeURIComponent(path.split('/')[2] ?? 'k');
+    const recordedMs = holder.recorded?.get(actionKey);
+    const now = await pageClock(route);
+    if (recordedMs !== undefined && now !== null && now - recordedMs > UNDO_WINDOW_MS) {
+      return json(409, { code: 'undo_window_expired', error: 'raw' });
+    }
     return json(200, {
       undone: true,
       undone_action: 'clock_out',
@@ -484,6 +494,10 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       return json(422, { code: 'meal_relief_required', error: 'raw' });
     }
     const at = await recordedAt(route, holder);
+    const recordedMs = await pageClock(route);
+    if (recordedMs !== null && typeof body?.action_key === 'string') {
+      (holder.recorded ??= new Map()).set(body.action_key, recordedMs);
+    }
     if (state.holdPunches) {
       state.held.push(() => json(200, punchResult(action(body), body, at)));
       return undefined;

@@ -478,9 +478,13 @@ describe('kioskReducer', () => {
       expect(m.state).toMatchObject({ canUndo: true, clearsAt: 23_000 });
       expect(run(m, { type: 'UNDO_CLOSE', now: 14_999 })).toBe(m);
       const closed = run(m, { type: 'UNDO_CLOSE', now: 15_000 });
-      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: true, clearsAt: 23_000 });
+      // Nothing else needs the session once Undo is gone, so the controller ends it now (review 1, 4).
+      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: false, clearsAt: 23_000 });
       // Taps keep restarting the same window the bar shows.
       expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 27_000 });
+      // A lunch report on the same screen still needs the session after Undo closes.
+      const withReport = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, lunchReport: { breakId: '9', endedAt: null }, now: 4_000 });
+      expect(run(withReport, { type: 'UNDO_CLOSE', now: 15_000 }).state).toMatchObject({ canUndo: false, keepSession: true });
 
       // An Undo with only a few seconds left still gets the screen's usual 10 s.
       expect(run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 6_000, now: 4_000 }).state)

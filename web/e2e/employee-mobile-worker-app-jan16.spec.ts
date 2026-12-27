@@ -88,7 +88,7 @@ async function mockContractor(page: Page): Promise<void> {
   await mockEmployeeApi(page, {
     context: { ...context, worker_type: '1099', features: { ...context.features, phone_clock: false } },
     statements: () => [fee],
-    job: { employer_name: 'Harbor Finch Kitchen', role: 'Graphic design', department: null, worker_type: '1099', pay_frequency: 'biweekly', start_date: '2026-01-05', payment_method: 'direct_deposit', pay: null },
+    job: { employer_name: 'Harbor Finch Kitchen', role: 'Graphic design', department: null, worker_type: '1099', pay_frequency: 'biweekly', start_date: '2026-01-05', payment_method: 'direct_deposit', pay: null, employee_id: 'HF-0417' },
   });
   await page.route('**/api/v1/employee/statements/701', (route) => json(route, feeDetail));
   await page.route('**/api/v1/employee/statements/701/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: ONE_PAGE_PDF }));
@@ -179,12 +179,75 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: /Download PDF/ })).toBeVisible();
       await snap(page, 'stub-pdf-open');
       // Zoom in doubles it, to scroll across.
-      await page.getByRole('button', { name: 'Zoom in' }).click();
+      const zoomIn = page.getByRole('button', { name: 'Zoom in' });
+      // The viewer's toolbar buttons are full tap targets on a phone.
+      expect((await zoomIn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await zoomIn.click();
       expect((await pageCanvas.boundingBox())!.width).toBeGreaterThan(width * 1.8);
+      // The zoomed page really scrolls sideways inside its own box, and the screen doesn't.
+      const scroller = page.getByTestId('stub-pdf-view').locator('canvas').locator('xpath=..');
+      const sizes = await scroller.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).overflowX }));
+      expect(sizes.overflow).toBe('auto');
+      expect(sizes.scroll).toBeGreaterThan(sizes.client);
+      await scroller.evaluate((el) => { el.scrollLeft = 200; });
+      expect(await scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(100);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await scroller.evaluate((el) => { el.scrollLeft = 0; });
       await snap(page, 'stub-pdf-zoomed');
       await page.getByRole('button', { name: 'Fit page' }).click();
       await page.getByRole('link', { name: 'Back to pay stub' }).click();
       await expect(page.getByRole('article').getByText('Contract Fee')).toBeVisible();
+    });
+
+    test('a contractor\'s header and My info say Contractor and Company, never Employee or Employer (review 1, point 5)', async ({ page }) => {
+      await mockContractor(page);
+      await page.goto(`/my-info?${tenantQuery}`);
+      const job = page.getByRole('region', { name: 'My job' });
+      await expect(job.getByText('Graphic design')).toBeVisible();
+      await check(async () => {
+        await expect(job.getByText('Company', { exact: true })).toBeVisible();
+        await expect(job.getByText('Contractor ID')).toBeVisible();
+        await expect(job).not.toContainText(/Employer|Employee ID/);
+        await expect(page.locator('header')).not.toContainText(/Employee/);
+        // The line under the company name shows from 600 px.
+        if (width >= 600) await expect(page.locator('.emp-brand-sub')).toHaveText('Contractor pay');
+      });
+      await snap(page, 'contractor-my-info', true);
+    });
+
+    test('a phone stub lists this year line by line, closed under the current amounts (review 1, point 7)', async ({ page }) => {
+      await mockEmployeeApi(page);
+      await page.goto(`/pay/906?${tenantQuery}`);
+      const stub = page.getByRole('article');
+      await expect(stub.getByText('Regular', { exact: true })).toBeVisible();
+      const section = page.getByTestId('ytd-by-line');
+      if (width >= 600) {
+        // The wide table already has the This year column.
+        await check(async () => {
+          await expect(section).toBeHidden();
+          await expect(stub.getByRole('columnheader', { name: 'This year' }).first()).toBeVisible();
+        });
+        return;
+      }
+      if (before) {
+        await snap(page, 'stub-ytd', true);
+        return;
+      }
+      // Amounts are hidden by default: the PDF link warns that the PDF shows them.
+      await expect(stub.getByRole('link', { name: 'Open PDF (shows amounts)' })).toBeVisible();
+      await expect(section).toBeVisible();
+      expect(await section.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+      await section.getByText('This year, line by line').click();
+      const earnings = section.getByRole('region', { name: 'Pay before taxes this year' });
+      await expect(earnings).toBeVisible();
+      await expect(earnings).toContainText('$•••');
+      await expect(section).not.toContainText('24,300');
+      await page.getByRole('button', { name: 'Show amounts' }).first().click();
+      await expect(earnings).toContainText('Regular$24,300.00');
+      await expect(section.getByRole('region', { name: 'Taxes this year', exact: true })).toContainText('Social Security$1,580.00');
+      await expect(section.getByRole('region', { name: 'Deductions this year' })).toContainText('Uniform$120.00');
+      await section.scrollIntoViewIfNeeded();
+      await snap(page, 'stub-ytd-by-line');
     });
 
     test('the time-off confirmation is never under the tab bar', async ({ page }) => {

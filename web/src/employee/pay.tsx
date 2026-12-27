@@ -29,6 +29,8 @@ import { useMediaQuery } from './useMediaQuery';
 
 const WIDE_QUERY = '(min-width: 1024px)';
 const NARROW_QUERY = '(max-width: 1023.98px)';
+/** Below 600px the stub tables hide their This year column (employee.css). */
+const PHONE_QUERY = '(max-width: 599.98px)';
 
 /** A 1099 contractor (context worker_type). Safe outside a session, where it is false. */
 function useContractor(): boolean {
@@ -285,10 +287,11 @@ function YearSoFar({ latest }: { latest: StatementSummary }): ReactElement {
  */
 function YearTotals({ ytdNet, ytdGross, showMissing = false }: { ytdNet: string | null; ytdGross: string | null; showMissing?: boolean }): ReactElement {
   const contractor = useContractor();
-  if (contractor && ytdGross) {
+  // Always one row for a contractor, even when the stub has no year totals (a QuickBooks import): review 1, point 6.
+  if (contractor) {
     return (
       <dl className="emp-totals" data-testid="paid-this-year">
-        <div><dt>Paid this year</dt><dd><Money value={ytdGross} /></dd></div>
+        {(ytdGross || showMissing) && <div><dt>Paid this year</dt><dd><Money value={ytdGross} /></dd></div>}
       </dl>
     );
   }
@@ -711,9 +714,16 @@ function StubScreen({ id }: { id: string }): ReactElement {
   const back = `/pay${suffix}`;
   const list = useStatements(year);
   const statement = useStatement(id);
-  if (new URLSearchParams(location.search).get('pdf') === '1') {
+  const pdfParam = new URLSearchParams(location.search).get('pdf');
+  if (pdfParam) {
+    // "1" is this stub's own PDF; anything else is one of its earlier versions, opened from here so
+    // Back returns to this stub and Download keeps that version's own file name (review 1, point 8).
     const detail = statement.state.status === 'ready' ? statement.state.data : null;
-    return <StubPdfScreen id={id} back={`/pay/${id}${suffix}`} filename={detail ? stubPdfFilename(detail) : `pay-stub-${id}.pdf`} />;
+    const pdfId = pdfParam === '1' ? id : pdfParam;
+    const filename = pdfParam === '1'
+      ? (detail ? stubPdfFilename(detail) : `pay-stub-${id}.pdf`)
+      : (detail ? earlierPdfFilename(detail.earlierVersions, pdfId, detail.payDate) : null) ?? `pay-stub-${pdfId}.pdf`;
+    return <StubPdfScreen key={pdfId} id={pdfId} back={`/pay/${id}${suffix}`} filename={filename} />;
   }
   const siblings = list.state.status === 'ready' ? inListOrder(list.state.data.statements) : [];
   const hasAmounts = statement.state.status === 'ready' && statement.state.data !== null && !statement.state.data.withdrawn;
@@ -745,6 +755,13 @@ function PdfProblem({ kind }: { kind: DownloadProblem }): ReactElement {
 
 function stubPdfFilename(stub: StatementDetail): string {
   return `${stub.source === 'quickbooks' ? 'original-pay-stub' : 'pay-stub'}-${stub.payDate}.pdf`;
+}
+
+/** An earlier version's own file name, the same on a phone and a wide screen; null when it isn't one of them. */
+function earlierPdfFilename(versions: EarlierVersion[], versionId: string, payDate: string): string | null {
+  const index = versions.findIndex((version) => version.id === versionId);
+  if (index < 0) return null;
+  return index === versions.length - 1 ? `original-pay-stub-${payDate}.pdf` : `earlier-pay-stub-${payDate}-${versionId}.pdf`;
 }
 
 /**
@@ -800,7 +817,7 @@ function StubPdfScreen({ id, back, filename }: { id: string; back: string; filen
 
 // ---------- The stub ----------
 
-function StubPdfButton({ id, filename, label }: { id: string; filename: string; label: string }): ReactElement {
+function StubPdfButton({ id, filename, label, stubId }: { id: string; filename: string; label: string; stubId?: string }): ReactElement {
   const { api, state: session } = useReadySession();
   const { hidden } = useHideAmounts();
   const location = useLocation();
@@ -811,12 +828,13 @@ function StubPdfButton({ id, filename, label }: { id: string; filename: string; 
   const { state, start } = useDownload(fetchPdf, filename);
   if (narrow) {
     // A phone opens it in the app, readable, with a way back to the stub.
+    // An earlier version opens from the stub it belongs to (stubId), so Back returns there.
     const search = new URLSearchParams(location.search);
-    search.set('pdf', '1');
+    search.set('pdf', stubId ? id : '1');
     return (
-      <EmpButtonLink to={`/pay/${id}?${search.toString()}`} variant="secondary" block className="emp-narrow-button" onClick={focusHeadingOnNextScreen}>
+      <EmpButtonLink to={`/pay/${stubId ?? id}?${search.toString()}`} variant="secondary" block className="emp-narrow-button" onClick={focusHeadingOnNextScreen}>
         <FileText aria-hidden="true" className="size-6" />
-        {pdfDownloadLabel(label.replace(/^Download PDF$/, 'Open PDF'), hidden)}
+        {pdfDownloadLabel(label.replace(/^Download /, 'Open '), hidden)}
       </EmpButtonLink>
     );
   }
@@ -835,7 +853,7 @@ function StubPdfButton({ id, filename, label }: { id: string; filename: string; 
   );
 }
 
-function EarlierStubs({ versions, payDate, corrected, ytdChanged }: { versions: EarlierVersion[]; payDate: string; corrected: boolean; ytdChanged: boolean }): ReactElement {
+function EarlierStubs({ stubId, versions, payDate, corrected, ytdChanged }: { stubId: string; versions: EarlierVersion[]; payDate: string; corrected: boolean; ytdChanged: boolean }): ReactElement {
   return (
     <details className="rounded-xl border border-neutral-200 px-3">
       <summary className="min-h-11 cursor-pointer py-2.5 font-semibold">{corrected ? 'Corrected — see the original' : 'See earlier versions'}</summary>
@@ -851,8 +869,8 @@ function EarlierStubs({ versions, payDate, corrected, ytdChanged }: { versions: 
               {version.postedAt && <p className="text-sm text-neutral-700">Posted {formatGuamDateTime(version.postedAt, { second: undefined })}</p>}
               {version.ytdChanged && <p className="text-sm text-neutral-700">Year-to-date figures updated</p>}
               {version.paymentLine && <p className="text-sm text-neutral-700">{version.paymentLine}</p>}
-              <StubPdfButton id={version.id}
-                filename={original ? `original-pay-stub-${payDate}.pdf` : `earlier-pay-stub-${payDate}-${version.id}.pdf`}
+              <StubPdfButton id={version.id} stubId={stubId}
+                filename={earlierPdfFilename(versions, version.id, payDate) ?? `pay-stub-${version.id}.pdf`}
                 label={original ? 'Download original PDF' : 'Download earlier PDF'} />
             </li>
           );
@@ -880,6 +898,12 @@ function EarningRow({ line }: { line: EarningLine }): ReactElement {
             {hours} hrs{rate && <> × <Amount>{rate}</Amount></>}
           </span>
         )}
+        {/* A salary or flat fee has no hours: its rate is what the PDF prints in the Rate column (review 1, point 7). */}
+        {!hasHours && rate && line.payBasis && (
+          <span className="emp-term block" data-testid="stub-line-rate">
+            {line.payBasis === 'salary' ? <><Amount>{rate}</Amount> a year</> : <>Rate <Amount>{rate}</Amount></>}
+          </span>
+        )}
       </th>
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
@@ -901,6 +925,36 @@ function AmountRow({ line, tax, notes }: { line: TaxLine; tax: true; notes?: str
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
     </tr>
+  );
+}
+
+/**
+ * Phones hide the "This year" column, so its numbers sit in one closed section under the current
+ * amounts: the same figures the wide table shows, line by line (review 1, point 7). Amounts follow
+ * the hide-amounts setting like every other Money. Hidden from 600px, where the column shows.
+ */
+function YearByLine({ groups }: { groups: { caption: string; lines: { label: string; ytd: string | null }[] }[] }): ReactElement | null {
+  const phone = useMediaQuery(PHONE_QUERY);
+  // Its lines are drawn only while it's open, so a closed section never repeats a label on the page.
+  const [open, setOpen] = useState(false);
+  const shown = groups.filter((group) => group.lines.length > 0);
+  if (!phone || !shown.some((group) => group.lines.some((line) => line.ytd !== null))) return null;
+  return (
+    <details className="emp-details emp-ytd-lines" data-testid="ytd-by-line" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>This year, line by line</summary>
+      {open && <div className="space-y-3 pb-3">
+        {shown.map((group) => (
+          <section key={group.caption} aria-label={`${group.caption} this year`}>
+            <h4 className="emp-label-quiet">{group.caption}</h4>
+            <dl className="emp-totals">
+              {group.lines.map((line, index) => (
+                <div key={`${line.label}-${index}`}><dt><MaskedText text={line.label} /></dt><dd><Money value={line.ytd} /></dd></div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>}
+    </details>
   );
 }
 
@@ -1039,7 +1093,7 @@ export function StubDetailView({
       </header>
 
       {!stub.withdrawn && <>
-        {stub.earlierVersions.length > 0 && <EarlierStubs key={stub.id} versions={stub.earlierVersions} payDate={stub.payDate} corrected={stub.corrected} ytdChanged={stub.ytdChanged} />}
+        {stub.earlierVersions.length > 0 && <EarlierStubs key={stub.id} stubId={stub.id} versions={stub.earlierVersions} payDate={stub.payDate} corrected={stub.corrected} ytdChanged={stub.ytdChanged} />}
 
         <div className="emp-net">
           <p className="emp-label-quiet">Take-home pay <span className="emp-term">(net pay)</span></p>
@@ -1093,7 +1147,15 @@ export function StubDetailView({
           </>
         )}
 
-        {(stub.ytdNet || stub.ytdGross) && (
+        <YearByLine groups={[
+          { caption: contractor ? 'Total pay' : 'Pay before taxes', lines: stub.earnings },
+          { caption: 'Taxes', lines: stub.taxes.map((line) => ({ label: line.displayLabel ?? line.label, ytd: line.ytd })) },
+          { caption: 'Deductions', lines: stub.deductions },
+          { caption: 'Added after taxes', lines: stub.otherPay },
+          { caption: 'Paid by your employer', lines: stub.employerContributions },
+        ]} />
+
+        {(contractor ? stub.ytdGross : stub.ytdNet || stub.ytdGross) && (
           <section aria-label="This year so far" className="space-y-2">
             <h3 className="emp-h3">This year so far</h3>
             <YearTotals ytdNet={stub.ytdNet} ytdGross={stub.ytdGross} />
