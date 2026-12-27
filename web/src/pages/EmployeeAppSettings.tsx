@@ -565,7 +565,7 @@ export function EmployeeAppSettings(): ReactElement {
                           </div>
                           <p className="text-xs text-neutral-600">PNG or WebP, up to 1 MB. At least 512×512 works best; non-square logos are centered and padded automatically for phone icons.</p>
                         </div>
-                        <input ref={fileRef} type="file" accept={LOGO_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Logo file"
+                        <input ref={fileRef} type="file" accept={LOGO_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Logo file" disabled={!canEdit}
                           onChange={(event) => void chooseLogo(event)} />
                       </div>
                       {logoWarning && <p className="text-sm text-warning-800" role="status">{logoWarning}</p>}

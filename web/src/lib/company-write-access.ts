@@ -34,8 +34,8 @@ export function canWriteCompany(company: CompanyListItem | null | undefined, cap
   return company?.workspace_write_permissions?.[capability] === true;
 }
 
-/** The API's answer to every write from a Client viewer (ClientPortalAccess::VIEW_ONLY). */
-export const CLIENT_VIEW_ONLY_MESSAGE = 'Your access is view-only. Ask your account manager for changes.';
+/** What a Client viewer reads where a form would be; the API refuses every write they send (ClientPortalAccess::VIEW_ONLY). */
+export const CLIENT_VIEW_ONLY_MESSAGE = 'Your login can look but not change anything. A manager at your company can.';
 
 export function companyReadOnlyMessage(company: CompanyListItem | null | undefined): string {
   if (company?.client_view_only) return CLIENT_VIEW_ONLY_MESSAGE;

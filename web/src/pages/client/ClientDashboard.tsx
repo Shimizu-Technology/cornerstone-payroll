@@ -334,7 +334,7 @@ export function ClientDashboard(): ReactElement {
         <div className="grid gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
           <QuickLink
             title="Employees"
-            description="Add and update employee records"
+            description={viewOnly ? 'See employee records' : 'Add and update employee records'}
             icon={<Users className="h-5 w-5" />}
             onClick={() => navigate(employeeListHref)}
           />
@@ -346,7 +346,7 @@ export function ClientDashboard(): ReactElement {
           />
           <QuickLink
             title="Documents"
-            description="Store company and employee files"
+            description={viewOnly ? 'See company and employee files' : 'Store company and employee files'}
             icon={<FolderOpen className="h-5 w-5" />}
             onClick={() => navigate('/documents')}
           />

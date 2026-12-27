@@ -12,6 +12,8 @@ import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { ViewOnlyNotice } from './ViewOnlyNotice';
+import { WhoToCall } from './WhoToCall';
 
 const REVIEW_STATUS: Record<string, string> = {
   pending: 'Waiting for approval',
@@ -150,6 +152,10 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
           <Button variant="outline" disabled={busy || !note.trim()} onClick={() => void decide(false)}>Request changes</Button>
           <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
         </div>
+      </div>}
+      {viewOnly && canReview && review?.status === 'pending' && <div className="max-w-3xl space-y-3">
+        <ViewOnlyNotice does="approves this payroll or asks for a change" />
+        <WhoToCall question="Questions about this draft?" />
       </div>}
       {error && <ActionFeedback tone="error" message={error} />}
       {!!payPeriod.payroll_review_history?.length && <details>

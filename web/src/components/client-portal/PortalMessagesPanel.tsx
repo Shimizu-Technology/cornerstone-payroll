@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { appScroller } from '@/lib/app-scroll';
 import { supportToken } from '@/support/grant';
+import { WhoToCall } from './WhoToCall';
 import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalFileRequest, PortalReadDisplay } from '@/services/api';
 
 type PortalThreadsApi = ResourceActivityApi & {
@@ -682,6 +683,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
           <div>
             <CardTitle>Portal Messages <span className="text-sm font-normal text-neutral-500">{unreadCount === null ? null : `${unreadCount} unread`}</span></CardTitle>
             <CardDescription>{description}</CardDescription>
+            {audience === 'client' && !viewOnly && <WhoToCall quiet className="mt-1" />}
           </div>
           <div className="flex items-center gap-2 rounded-full bg-neutral-100 px-3 py-1 text-xs text-neutral-600">
             <Wifi className="h-3.5 w-3.5" aria-hidden />
@@ -741,6 +743,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               />
             </div>
             </>}
+            {viewOnly && <WhoToCall question="Questions about anything here?" />}
 
             <label className="block text-xs font-medium text-neutral-600">Show
               <Select value={filter} onChange={event => changeFilter(event.target.value)}>
@@ -800,7 +803,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                     <div className="min-w-0 break-words">
                     <p ref={conversationHeading} tabIndex={-1} className="font-semibold text-neutral-900 focus:outline-none [overflow-wrap:anywhere]">{selectedThread.subject}</p>
                     <p className="text-xs text-neutral-500">
-                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}. A new message reopens it.` : 'Open conversation'}
+                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}.${viewOnly ? '' : ' A new message reopens it.'}` : 'Open conversation'}
                       {openRequests ? ` · ${openRequests === 1 ? '1 file requested' : `${openRequests} files requested`}` : ''}
                     </p>
                     </div>
@@ -858,7 +861,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               </>
             ) : (
               <div className="p-10 text-center text-sm text-neutral-500">
-                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />Select or start a conversation.
+                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />{viewOnly ? 'Select a conversation.' : 'Select or start a conversation.'}
               </div>
             )}
           </div>

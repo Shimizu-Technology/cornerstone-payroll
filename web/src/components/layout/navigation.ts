@@ -10,6 +10,7 @@
 import {
   Activity,
   AppWindow,
+  PhoneCall,
   Globe,
   ArchiveRestore,
   BadgeCheck,
@@ -100,6 +101,7 @@ import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
+  FIRM_CLIENT_CONTACT_TAB,
   FIRM_DEFAULTS_TAB,
   FIRM_WEBSITE_PATH,
   ORGANIZATION_PACKAGE_PATH,
@@ -1389,6 +1391,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: ListTodo,
     keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'every client', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
     matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB,
+  },
+  {
+    id: 'firm-client-contact',
+    label: 'Who clients call',
+    description: 'The phone number and email your clients see when they have a question.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => organizationPackagePath(FIRM_CLIENT_CONTACT_TAB),
+    // The firm's owner or organization admin (manage_organization); the API checks it's their own firm.
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization'),
+    icon: PhoneCall,
+    keywords: ['phone', 'phone number', 'email', 'contact', 'support', 'who to call', 'client contact', 'firm contact'],
+    matchesTab: (tab) => tab === FIRM_CLIENT_CONTACT_TAB,
+    searchOnly: true,
   },
   {
     // Dark until org.website is in the firm's plan (it comes with Firm Operations or Tax Practice).

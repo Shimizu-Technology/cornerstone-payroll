@@ -40,6 +40,6 @@ it('shows a client viewer a failed load, with the view-only note instead of the 
   render(<MemoryRouter><PeriodConversation api={api} periodRef="7" threadId={5} onThreadCreated={vi.fn()} /></MemoryRouter>);
 
   expect((await screen.findByRole('alert')).textContent).toBe('Could not load the conversation');
-  expect(screen.getByText('Your access is view-only. Ask your account manager for changes.')).toBeTruthy();
+  expect(screen.getByText('A manager at your company can do this.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Send message' })).toBeNull();
 });
