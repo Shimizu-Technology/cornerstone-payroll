@@ -56,19 +56,28 @@ module PayrollImport
         end
       end
 
-      # The dates the report itself prints, so a renamed file still shows its
-      # real period; the file name only when the text has none. nil when
-      # neither says.
-      def report_period(file)
-        source_name = file.respond_to?(:original_filename) ? file.original_filename.to_s : nil
-        return new(file.path).report_period(source_name: source_name) if file.respond_to?(:path)
-
-        tempfile = save_to_temp(file)
-        begin
-          new(tempfile.path).report_period(source_name: source_name)
-        ensure
-          tempfile.unlink if tempfile
+      # The first "start to end" date range in a piece of text (a file name or
+      # the report's own words), or nil. Raises Date::Error on an impossible date.
+      def period_in(candidate)
+        # Revel names files like payroll_2026-10-19_00-00_to_2026-11-01_23-59.pdf.
+        iso_match = candidate.match(/(?<start>20\d{2}[-_]\d{2}[-_]\d{2}).{0,40}?(?:to|through|thru|[-–—])[\s_]*(?<finish>20\d{2}[-_]\d{2}[-_]\d{2})/i)
+        if iso_match
+          return {
+            start_date: Date.parse(iso_match[:start].tr("_", "-")).iso8601,
+            end_date: Date.parse(iso_match[:finish].tr("_", "-")).iso8601
+          }
         end
+
+        us_match = candidate.match(/(?<start>\d{1,2}\/\d{1,2}\/\d{2,4}).{0,40}?(?:to|through|thru|[-–—])\s*(?<finish>\d{1,2}\/\d{1,2}\/\d{2,4})/i)
+        return unless us_match
+
+        { start_date: us_date(us_match[:start]).iso8601, end_date: us_date(us_match[:finish]).iso8601 }
+      end
+
+      # Revel prints US month/day/year. Date.parse reads 10/19/2026 as day/month
+      # and fails, and would silently turn 11/01/2026 into January 11.
+      def us_date(value)
+        Date.strptime(value, value.split("/").last.length == 2 ? "%m/%d/%y" : "%m/%d/%Y")
       end
 
       private
@@ -111,10 +120,6 @@ module PayrollImport
       }
     end
 
-    def report_period(source_name: nil)
-      detect_period(extract_text, nil) || detect_period(nil, source_name)
-    end
-
     private
 
     attr_reader :file_path
@@ -130,35 +135,14 @@ module PayrollImport
     end
 
     def detect_period(text, source_name)
-      candidates = [ source_name.to_s, text.to_s ]
-      candidates.each do |candidate|
-        # Revel names files like payroll_2026-10-19_00-00_to_2026-11-01_23-59.pdf.
-        iso_match = candidate.match(/(?<start>20\d{2}[-_]\d{2}[-_]\d{2}).{0,40}?(?:to|through|thru|[-–—])[\s_]*(?<finish>20\d{2}[-_]\d{2}[-_]\d{2})/i)
-        if iso_match
-          return {
-            start_date: Date.parse(iso_match[:start].tr("_", "-")).iso8601,
-            end_date: Date.parse(iso_match[:finish].tr("_", "-")).iso8601
-          }
-        end
-
-        us_match = candidate.match(/(?<start>\d{1,2}\/\d{1,2}\/\d{2,4}).{0,40}?(?:to|through|thru|[-–—])\s*(?<finish>\d{1,2}\/\d{1,2}\/\d{2,4})/i)
-        if us_match
-          return {
-            start_date: us_date(us_match[:start]).iso8601,
-            end_date: us_date(us_match[:finish]).iso8601
-          }
-        end
+      [ source_name.to_s, text.to_s ].each do |candidate|
+        period = self.class.period_in(candidate)
+        return period if period
       end
 
       nil
     rescue Date::Error
       nil
-    end
-
-    # Revel prints US month/day/year. Date.parse reads 10/19/2026 as day/month
-    # and fails, and would silently turn 11/01/2026 into January 11.
-    def us_date(value)
-      Date.strptime(value, value.split("/").last.length == 2 ? "%m/%d/%y" : "%m/%d/%Y")
     end
 
     # Find the line containing column headers

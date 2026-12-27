@@ -74,18 +74,14 @@ module Api
         def check_hours_report
           skip_default_audit_log!
           file = params[:revel_payroll]
-          unless file.respond_to?(:read) && payroll_catalog_company.portal_submittable_intake_descriptor&.key == "mosa_revel"
+          unless file.respond_to?(:path) && payroll_catalog_company.portal_submittable_intake_descriptor&.key == "mosa_revel"
             return render json: { error: "Choose the hours report to check." }, status: :unprocessable_entity
           end
           if file.size > PayrollSubmissions::FileSet::SOURCE_FILE_LIMIT
             return render json: { error: "#{file.original_filename} is larger than 8 MB. Choose a smaller file." }, status: :unprocessable_entity
           end
 
-          period = begin
-            PayrollImport::RevelPdfParser.report_period(file)
-          rescue ArgumentError, PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError
-            nil
-          end
+          period = PayrollSubmissions::HoursReportDates.call(file)
           render json: { data: {
             start_date: period&.dig(:start_date), end_date: period&.dig(:end_date),
             matches: period ? period[:start_date] == @entry.start_date.iso8601 && period[:end_date] == @entry.end_date.iso8601 : nil

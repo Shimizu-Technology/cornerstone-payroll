@@ -267,6 +267,14 @@ class Rack::Attack
     session_or_ip(request) if request.post? && FORMS_TRACKER_SEND_PATH.match?(throttle_path(request))
   end
 
+  # The hours report check reads an uploaded PDF each time a client picks a
+  # file; a person picks a few, never dozens, a minute.
+  HOURS_REPORT_CHECK_PATH = %r{\A/api/v1/client/payroll_submission_periods/[^/]+/check_hours_report(?:\.[^/]+)?/?\z}i
+
+  throttle("hours_report_check/session", limit: ENV.fetch("HOURS_REPORT_CHECK_THROTTLE_LIMIT", 20).to_i, period: 1.minute) do |request|
+    session_or_ip(request) if request.post? && HOURS_REPORT_CHECK_PATH.match?(throttle_path(request))
+  end
+
   throttle("assisted_w4/ip", limit: 60, period: 1.minute) do |request|
     throttle_ip(request) if ASSISTED_W4_PATH.match?(throttle_path(request)) && !request.options?
   end

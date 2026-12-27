@@ -63,6 +63,62 @@ RSpec.describe "Client hours report check", type: :request do
     expect(response.parsed_body.fetch("data")).to eq("start_date" => nil, "end_date" => nil, "matches" => nil)
   end
 
+  it "trusts only the dates on a Revel payroll report's first pages" do
+    act_as(client)
+    other = Tempfile.new([ "invoice", ".pdf" ]).tap(&:close)
+    Prawn::Document.generate(other.path) { |pdf| pdf.text("Invoice for services 2026-10-19 to 2026-11-01") }
+    check(Rack::Test::UploadedFile.new(other.path, "application/pdf", true, original_filename: "payroll_2026-10-19_to_2026-11-01.pdf"))
+
+    expect(response.parsed_body.fetch("data")).to eq("start_date" => nil, "end_date" => nil, "matches" => nil)
+  end
+
+  it "ignores a file named .pdf that isn't one" do
+    act_as(client)
+    fake = Tempfile.new([ "fake", ".pdf" ]).tap { |tmp| tmp.write("From 10/19/2026 To 11/01/2026 #{RevelPdfFixtureHelper::REVEL_HEADER}"); tmp.close }
+    check(Rack::Test::UploadedFile.new(fake.path, "application/pdf", true, original_filename: "hours.pdf"))
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data")).to eq("start_date" => nil, "end_date" => nil, "matches" => nil)
+  end
+
+  it "refuses a file over the 8 MB send limit without reading it" do
+    act_as(client)
+    big = Tempfile.new([ "big", ".pdf" ]).tap { |tmp| tmp.write("%PDF-1.4\n" + ("0" * PayrollSubmissions::FileSet::SOURCE_FILE_LIMIT)); tmp.close }
+    expect(PayrollSubmissions::HoursReportDates).not_to receive(:call)
+    check(Rack::Test::UploadedFile.new(big.path, "application/pdf", true, original_filename: "big.pdf"))
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to eq("big.pdf is larger than 8 MB. Choose a smaller file.")
+  end
+
+  it "asks for a file when none came" do
+    act_as(client)
+    post path, headers: { "X-Company-Id" => company.id.to_s }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).not_to have_key("data")
+  end
+
+  it "refuses a client whose payroll files are turned off" do
+    company.update!(payroll_intake_source_types: [])
+    act_as(client)
+    check(report("hours.pdf", Date.new(2026, 11, 2), Date.new(2026, 11, 15)))
+
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).not_to have_key("data")
+  end
+
+  it "is throttled per signed-in person" do
+    throttle = Rack::Attack.throttles.fetch("hours_report_check/session")
+    key = ->(method, url) { throttle.block.call(Rack::Attack::Request.new(Rack::MockRequest.env_for(url, method: method, "REMOTE_ADDR" => "203.0.113.9"))) }
+
+    expect(throttle.limit).to eq(20)
+    expect(key.call("POST", path)).to be_present
+    expect(key.call("POST", "#{path}.json")).to be_present
+    expect(key.call("GET", path)).to be_nil
+    expect(key.call("POST", "/api/v1/client/payroll_submission_periods/#{ref}/submissions")).to be_nil
+  end
+
   it "only checks for clients who send an hours report" do
     company.update!(payroll_intake_source_types: [ "cornerstone_workbook" ])
     act_as(client)
