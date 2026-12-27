@@ -112,7 +112,9 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     if (detail.id && String(detail.id) !== ref) {
       // Still this page: anything typed in it stays, so the guard doesn't ask.
       addressMove.current = { from: `${listPath}/${ref}`, to: `${listPath}/${detail.id}` };
-      navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+      void navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+      // The guard answers during navigate, so the exception ends with this move.
+      addressMove.current = null;
     }
   }, [listPath, navigate, ref]);
   const load = useCallback(async () => {

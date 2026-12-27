@@ -139,6 +139,33 @@ RSpec.describe "Single-day bonus and off-cycle runs", type: :request do
       expect(supplemental).to be_single_day_allowed
     end
 
+    # Every purpose a draft correction can be changed to, for each kind of run it corrects.
+    PayPeriod::RUN_PURPOSES.each do |purpose|
+      one_time = purpose == "correction" || purpose.in?(PayPeriod::SINGLE_DAY_RUN_PURPOSES)
+
+      it "#{one_time ? 'lets' : 'does not let'} a correction of a one-day bonus be one day as #{purpose}" do
+        run = correction_of(bonus).tap { |draft| draft.run_purpose = purpose }
+        expect(run.single_day_allowed?).to be(one_time)
+      end
+
+      it "never lets a correction of a regular run be one day as #{purpose}" do
+        run = correction_of(regular).tap { |draft| draft.run_purpose = purpose }
+        expect(run.single_day_allowed?).to be(false)
+      end
+    end
+
+    it "refuses turning a saved one-day correction of a bonus into a regular run" do
+      act_as(admin)
+      bonus.update_columns(status: "committed", committed_at: Time.current, correction_status: "voided", voided_at: Time.current, void_reason: "Wrong amount")
+      draft = PayPeriodCorrectionService.create_correction_run!(source_pay_period: bonus.reload, actor: admin, reason: "Redo it")
+
+      patch "/api/v1/admin/pay_periods/#{draft.id}", params: { pay_period: { run_purpose: "regular" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).to include("can be a single day")
+      expect(draft.reload.run_purpose).to eq("correction")
+    end
+
     it "does not follow a correction link into another company" do
       foreign = PayPeriod.create!(company: other_company, run_purpose: "bonus", includes_base_salary: false,
         includes_recurring_items: false, start_date: Date.new(2026, 12, 24), end_date: Date.new(2026, 12, 24),

@@ -649,15 +649,15 @@ class PayPeriod < ApplicationRecord
   end
 
   # Only bonus, commission and off-cycle tips runs; regular, final and
-  # adjustment runs carry hours and keep a real span.
+  # adjustment runs carry hours and keep a real span, even as a correction.
   # A correction (a correction run or a corrective paycheck) keeps the dates of
   # the run it corrects, so it may be one day only when that run may, whatever
   # purpose a draft correction is changed to. A test, practice or promoted copy
   # has no link to the run it corrects, so it follows the run it was copied
   # from instead. `seen` stops a loop of links.
   def single_day_allowed?(seen = Set.new)
-    correction = supplemental? || correction_run? || source_pay_period_id.present? || run_purpose == "correction"
-    return run_purpose.in?(SINGLE_DAY_RUN_PURPOSES) unless correction
+    return false unless run_purpose == "correction" || run_purpose.in?(SINGLE_DAY_RUN_PURPOSES)
+    return true unless supplemental? || correction_run? || source_pay_period_id.present? || run_purpose == "correction"
 
     corrected = supplemental? ? corrects_pay_period_id : source_pay_period_id
     next_id = corrected || test_workspace_source_pay_period_id || promotion_source_pay_period_id
@@ -938,7 +938,7 @@ class PayPeriod < ApplicationRecord
     errors.add(:supplemental_withholding_method, "can only change while the pay period is a draft")
   end
 
-  SINGLE_DAY_FIELDS = %w[start_date end_date cycle run_purpose source_pay_period_id corrects_pay_period_id
+  SINGLE_DAY_FIELDS = %w[company_id start_date end_date cycle run_purpose source_pay_period_id corrects_pay_period_id
     test_workspace_source_pay_period_id promotion_source_pay_period_id].freeze
   private_constant :SINGLE_DAY_FIELDS
 

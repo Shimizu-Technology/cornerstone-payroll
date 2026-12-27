@@ -11,12 +11,12 @@ type GuardProps = { dirty: boolean; message?: string; blockSearchChanges?: boole
 function PayrollRouteBlocker({ dirty, message, blockSearchChanges, addressMove }: Required<Omit<GuardProps, 'addressMove'>> & Pick<GuardProps, 'addressMove'>) {
   const location = useLocation();
   const acceptedScopeChange = useRef<string | null>(null);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
     const scopeAccepted = acceptedScopeChange.current === currentLocation.key;
     const leavesForm = currentLocation.pathname !== nextLocation.pathname
       || (blockSearchChanges && currentLocation.search !== nextLocation.search);
     const move = addressMove?.current;
-    const samePage = !!move && move.from === currentLocation.pathname && move.to === nextLocation.pathname;
+    const samePage = historyAction === 'REPLACE' && !!move && move.from === currentLocation.pathname && move.to === nextLocation.pathname;
     return dirty && leavesForm && !scopeAccepted && !samePage && !window.confirm(message);
   });
   useEffect(() => {
