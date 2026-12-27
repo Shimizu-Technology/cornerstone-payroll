@@ -17,7 +17,10 @@ module Api
         end
 
         def counts
-          render json: { data: query.summary }
+          inbox = query
+          body = { data: inbox.summary }
+          body[:w4_forms_waiting_by_company] = inbox.w4_forms_waiting_by_company if inbox.w4_forms_waiting_by_company
+          render json: body
         rescue ArgumentError => error
           render json: { error: error.message }, status: :unprocessable_entity
         end

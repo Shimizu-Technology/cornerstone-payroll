@@ -5,6 +5,7 @@ import { DocumentPreviewModal } from '@/components/documents/DocumentPreviewModa
 import { prepareDocumentPreview, type DocumentPreviewPayload } from '@/lib/documentPreview';
 import type { ClientDocument } from '@/services/api';
 import { fileTypeLabel, formatFileSize, saveDocument, type PortalDocumentsApi } from './portalFiles';
+import { useFirmName } from '@/hooks/useFirmName';
 
 export function MessageAttachments({ documents, api }: { documents: ClientDocument[]; api: PortalDocumentsApi }): ReactElement | null {
   if (!documents.length) return null;
@@ -16,6 +17,7 @@ export function MessageAttachments({ documents, api }: { documents: ClientDocume
 }
 
 function AttachmentRow({ document, api }: { document: ClientDocument; api: PortalDocumentsApi }): ReactElement {
+  const firm = useFirmName();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [payload, setPayload] = useState<DocumentPreviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -67,7 +69,7 @@ function AttachmentRow({ document, api }: { document: ClientDocument; api: Porta
             <span className="block break-words text-xs text-primary-800 [overflow-wrap:anywhere]">
               {[!archived && document.file_name !== document.title ? document.file_name : null, fileTypeLabel(document.file_name), formatFileSize(document.file_size)].filter(Boolean).join(' · ')}
             </span>
-            {archived && <span className="block text-xs text-neutral-700">Kept with this message as a record. Ask Cornerstone if you need it.</span>}
+            {archived && <span className="block text-xs text-neutral-700">Kept with this message as a record. Ask {firm} if you need it.</span>}
             {blockedNote && <span className="block text-xs text-neutral-700">{blockedNote}</span>}
             {error && <span role="alert" className="block text-xs text-danger-700">{error}</span>}
           </span>

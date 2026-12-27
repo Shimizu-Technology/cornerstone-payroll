@@ -5,13 +5,18 @@ import { Input } from '@/components/ui/input';
 import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 import { payDateLabel } from '@/lib/clientPeriodState';
 import { formatDate } from '@/lib/display-date';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import type { FirmScheduleDates } from '@/services/api';
 
-export const FIRM_SCHEDULE_NOTE = 'Cornerstone’s working deadlines for this payroll, separate from IRS and Guam statutory tax deposit due dates.';
+/** Whose deadlines these are: the payroll firm's own, named for whoever reads them. */
+function firmScheduleNote(firm: string): string {
+  return `${sentenceStart(firm)}’s working deadlines for this payroll, separate from IRS and Guam statutory tax deposit due dates.`;
+}
 export const FIRM_SCHEDULE_TIME_ZONE_NOTE = 'Dates are Guam time (ChST).';
 
 /** C-01 Files due, Approve by and Pay date for one pay cycle (payroll.firm_ops). */
 export function FirmScheduleDatesList({ dates, compact = false, payDateExpected = false }: { dates: FirmScheduleDates; compact?: boolean; payDateExpected?: boolean }): ReactElement {
+  const firm = useFirmName();
   const rows: { label: string; value: string | null; overridden?: boolean; clamped?: boolean; savedOverride?: string | null }[] = [
     {
       label: 'Files due',
@@ -52,7 +57,7 @@ export function FirmScheduleDatesList({ dates, compact = false, payDateExpected 
       </div>)}
     </dl>
     {dates.warnings.map(warning => <p key={warning} className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-sm text-warning-950">{warning}</p>)}
-    <p className="text-xs leading-5 text-neutral-600">{FIRM_SCHEDULE_TIME_ZONE_NOTE} {FIRM_SCHEDULE_NOTE}</p>
+    <p className="text-xs leading-5 text-neutral-600">{FIRM_SCHEDULE_TIME_ZONE_NOTE} {firmScheduleNote(firm)}</p>
   </div>;
 }
 

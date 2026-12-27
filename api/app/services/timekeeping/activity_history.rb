@@ -82,7 +82,8 @@ module Timekeeping
       "phone" => "Phone",
       "kiosk" => "Kiosk",
       "manual_recovery" => "Recovery",
-      "employer_review" => "Employer review"
+      "employer_review" => "Employer review",
+      "system" => "System"
     }.freeze
 
     def initialize(access:, filters:)

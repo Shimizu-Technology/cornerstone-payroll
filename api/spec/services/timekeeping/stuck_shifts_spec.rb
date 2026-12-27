@@ -134,19 +134,25 @@ RSpec.describe Timekeeping::StuckShifts do
       end
     end
 
-    it "keeps a lunch over the limit paid until reviewed, with the shift held as closed automatically" do
+    it "keeps a lunch over the limit paid and flags it for review under the system's name" do
       shift = open_shift!(company, employee, guam.local(2026, 12, 7, 6, 0, 0), status: "on_break", break_started_at: guam.local(2026, 12, 7, 15, 0, 0))
       closure = described_class.new.close_overdue!(company: company, shift_id: shift.id)
 
       TenantScope.with_company(company.id) do
         shift.reload
-        expect(shift.breaks.sole).to have_attributes(paid: true, fully_relieved: nil, meal_relief_source: nil, duration_seconds: 3 * 3600)
+        brk = shift.breaks.sole
+        expect(brk).to have_attributes(paid: true, fully_relieved: nil, meal_relief_source: nil, duration_seconds: 3 * 3600)
         expect(shift.worked_seconds).to eq(12 * 3600)
-        # Nobody is on record for a long_break_review (the table requires a person), so the close
-        # record is what holds the shift: bulk approval refuses an uncorrected automatic close.
-        expect(shift.shift_exceptions).to be_empty
+        review = shift.shift_exceptions.sole
+        expect(review).to have_attributes(exception_type: "long_break_review", capture_channel: "system", actor_user_id: nil,
+          employee_id: employee.id, client_action_key: "auto-close/break/#{shift.id}/long_break_review", actor_label: "System")
+        expect(review.metadata).to include("break_id" => brk.id.to_s)
         expect(closure).to be_persisted
       end
+
+      # Closing again finds nothing to do and writes no second review.
+      expect(described_class.new.close_overdue!(company: company, shift_id: shift.id)).to be_nil
+      expect(TenantScope.with_company(company.id) { TimekeepingShiftException.where(company_id: company.id, shift_id: shift.id).count }).to eq(1)
     end
 
     it "keeps a short break paid" do

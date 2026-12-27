@@ -4,6 +4,9 @@ import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import type { CompanyListItem } from '@/services/api';
+import { sentenceStart } from '@/hooks/useFirmName';
+import { useAuth } from '@/contexts/AuthContext';
+import { UNNAMED_FIRM } from '@/lib/firmName';
 import {
   clientInboxApi,
   formatHrTaskDueDate,
@@ -44,6 +47,9 @@ export function FirmHrTaskQueuePanel({
   onFilterChange,
   onOpenTask,
 }: FirmHrTaskQueuePanelProps): ReactElement {
+  // This queue is the signed-in person's own firm's, whichever client is selected.
+  const { user } = useAuth();
+  const firm = sentenceStart(user?.organization_name?.trim() || UNNAMED_FIRM);
   const [groups, setGroups] = useState<HrTaskQueueGroup[]>([]);
   const [counts, setCounts] = useState<HrTaskQueueCounts | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -186,7 +192,7 @@ export function FirmHrTaskQueuePanel({
           Owner
           <Select value={ownerFilter ?? ''} onChange={e => onFilterChange({ owner: e.target.value })}>
             <option value="">All owners</option>
-            <option value="cornerstone">Cornerstone</option>
+            <option value="cornerstone">{firm}</option>
             <option value="client">Client</option>
             <option value="employee">Employee</option>
           </Select>
@@ -250,7 +256,7 @@ export function FirmHrTaskQueuePanel({
                     </span>{' '}
                     <span className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                       <Badge variant={task.due_bucket === 'overdue' ? 'danger' : 'warning'}>{task.due_label}</Badge>{' '}
-                      <Badge variant={task.owner_party === 'client' ? 'info' : 'outline'}>{task.owner_label}</Badge>{' '}
+                      <Badge variant={task.owner_party === 'client' ? 'info' : 'outline'}>{task.owner_party === 'cornerstone' ? firm : task.owner_label}</Badge>{' '}
                       <time className="text-xs font-medium tabular-nums text-neutral-600" dateTime={task.due_on}>
                         {formatHrTaskDueDate(task.due_on, task.due_date_label)}
                       </time>

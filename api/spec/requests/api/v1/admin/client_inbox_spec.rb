@@ -339,4 +339,75 @@ RSpec.describe "Staff Client Inbox", type: :request do
       [ second.id, "changes_requested" ]
     )
   end
+
+  describe "W-4 forms waiting for staff" do
+    def digital_w4_on!(target)
+      CompanyModuleSwitch.create!(company: target, key: W4PaperEntryService::KEY, turned_on_at: Time.current, turned_on_by: staff)
+    end
+
+    def pending_w4!(target)
+      create(:employee_change_request, company: target, employee: create(:employee, company: target), requested_by: staff)
+        .tap { |request| request.update_columns(request_kind: "w4") }
+    end
+
+    # The totals in data, with the by-client list that sits beside them.
+    def counts(params = {})
+      get "/api/v1/admin/client_inbox/counts", params: params
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      body.fetch("data").merge(body.slice("w4_forms_waiting_by_company"))
+    end
+
+    it "counts pending W-4s by client, only for live clients the person can open with Digital W-4 on" do
+      [ company, second ].each { |target| digital_w4_on!(target) }
+      2.times { pending_w4!(company) }
+      pending_w4!(second)
+      pending_w4!(second).update_columns(status: EmployeeChangeRequest.statuses.fetch("approved"))
+      off = create(:company, organization: org, name: "Switch Off Diner")
+      pending_w4!(off)
+      demo = create(:company, organization: org, demo: true)
+      digital_w4_on!(demo)
+      pending_w4!(demo)
+      foreign = create(:company)
+      digital_w4_on!(foreign)
+      pending_w4!(foreign)
+
+      data = counts
+      expect(data["w4_forms_waiting"]).to eq(3)
+      expect(data["w4_forms_waiting_by_company"]).to contain_exactly(
+        { "company_id" => company.id, "company_name" => company.name, "count" => 2 },
+        { "company_id" => second.id, "company_name" => second.name, "count" => 1 }
+      )
+      # W-4s stay off the inbox rows and the waiting count; they're reviewed on the W-4 page.
+      expect(data["waiting_count"]).to eq(0)
+      expect(response.parsed_body.fetch("data").values).to all(be_an(Integer))
+      expect(counts(company_id: second.id)["w4_forms_waiting"]).to eq(1)
+
+      # An accountant sees only the clients assigned to them.
+      staff.update!(role: "accountant")
+      create(:company_assignment, user: staff, company: second)
+      expect(counts["w4_forms_waiting_by_company"].map { |entry| entry["company_id"] }).to eq([ second.id ])
+    end
+
+    it "keeps the counts' shape while Digital W-4 is off for every client" do
+      pending_w4!(company)
+      get "/api/v1/admin/client_inbox/counts"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("w4_forms_waiting")
+    end
+
+    it "refuses client and employee logins" do
+      digital_w4_on!(company)
+      pending_w4!(company)
+      viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer", platform_owner: false)
+      employee = create(:user, company: company, organization: org, role: "employee", platform_owner: false)
+      worker = create(:user, company: company, organization: org, role: "portal_employee", platform_owner: false)
+      [ client, viewer, employee, worker ].each do |login|
+        allow_any_instance_of(Api::V1::Admin::ClientInboxController).to receive(:current_user) { User.find(login.id) }
+        get "/api/v1/admin/client_inbox/counts"
+        expect(response).to have_http_status(:forbidden), login.role
+        expect(response.body).not_to include("w4_forms_waiting")
+      end
+    end
+  end
 end

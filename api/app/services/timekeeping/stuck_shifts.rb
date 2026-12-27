@@ -119,8 +119,10 @@ module Timekeeping
         return nil
       end
 
+      # A lunch left open past the company's limit gets a long-break review with nobody on record,
+      # so the reviewer settles it (the Long break badge and the real break time form).
       closed = Timekeeping::ShiftClosure.close!(shift: shift, clocked_out_at: closed_at, break_end_key: "auto-close/break/#{shift.id}",
-        policy: Timekeeping::PolicySettings.for(company))
+        policy: Timekeeping::PolicySettings.for(company), review_channel: { capture_channel: TimekeepingShiftException::SYSTEM_CHANNEL })
       missing = missing_details(company, shift)
       lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: shift.clock_in_work_date, to: shift.clock_out_work_date)
 

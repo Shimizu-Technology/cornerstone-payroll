@@ -98,7 +98,7 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: 'Add Employee' })).toHaveCount(0);
       await checkBanner(page, client);
       if (width < 1024) await page.getByRole('button', { name: 'Open navigation' }).click();
-      await page.getByRole('link', { name: 'Support access', exact: true }).click();
+      await page.getByRole('link', { name: 'Visits from your payroll firm', exact: true }).click();
       await expect(page.getByText(`Support Example viewed as ${client}`)).toBeVisible();
       expect(readLog).toBe(true);
       const end = await checkBanner(page, client);

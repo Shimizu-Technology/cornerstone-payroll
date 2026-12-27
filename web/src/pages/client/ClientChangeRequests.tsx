@@ -23,8 +23,10 @@ import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
+import { useFirmName } from '@/hooks/useFirmName';
 
 export function ClientChangeRequests() {
+  const firm = useFirmName();
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
@@ -208,7 +210,7 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, Cornerstone reviews the change before payroll uses it. Each request appears here with its status.
+                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
                     <p>
@@ -323,7 +325,7 @@ export function ClientChangeRequests() {
                   )}
                   {viewOnly && selected.status === 'pending' && <ViewOnlyNotice />}
                   {!viewOnly && profileRequestsEnabled && selected.profile_address && selected.status === 'pending' && selected.can_review === false && (
-                    <p className="text-sm text-neutral-600">Another administrator or Cornerstone must review this request.</p>
+                    <p className="text-sm text-neutral-600">Another manager or {firm} must review this request.</p>
                   )}
                 </div>
               ) : (

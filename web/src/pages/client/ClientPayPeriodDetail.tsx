@@ -34,6 +34,7 @@ import {
 import type { PayrollItem } from '@/types';
 import { payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
+import { useFirmName } from '@/hooks/useFirmName';
 
 type PeriodFiles = { ref: string; threadId: number | null };
 
@@ -67,6 +68,7 @@ function questionHref(files: PeriodFiles | null): string {
 }
 
 export function ClientPayPeriodDetail(): ReactElement {
+  const firm = useFirmName();
   const navigate = useNavigate();
   const { companyId: companyIdParam, id } = useParams<{ companyId: string; id: string }>();
   const [searchParams] = useSearchParams();
@@ -284,7 +286,7 @@ export function ClientPayPeriodDetail(): ReactElement {
               <div className="space-y-1.5">
                 <h2 className="text-lg font-semibold text-neutral-950">This pay period isn&apos;t available yet</h2>
                 <p role="alert" className="text-sm text-neutral-600">
-                  {resolvedError || 'It may still be in draft with Cornerstone, or the link may be out of date.'}
+                  {resolvedError || `It may still be in draft with ${firm}, or the link may be out of date.`}
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-3">
