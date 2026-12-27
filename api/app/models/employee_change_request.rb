@@ -14,11 +14,16 @@ class EmployeeChangeRequest < ApplicationRecord
       super("You can finish this on #{finish_on.strftime('%b %-d')}.")
     end
   end
-  # The worker's record changed after the client asked (someone else already
-  # recorded the leaving or the return).
-  class LifecycleChanged < StandardError; end
+  # The worker's record changed after the client asked, so the request can
+  # no longer be done as asked: staff refuse it with a note.
+  class NoLongerApplies < StandardError; end
+  # Someone else already recorded the leaving or the return, or the person
+  # hasn't started (a W-9 intake or a new hire still waiting or turned down).
+  class LifecycleChanged < NoLongerApplies; end
 
   KINDS = %w[create update w4 termination rehire].freeze
+  # How a raise's person was paid when the client asked (original_values["pay_basis"]).
+  PAY_BASIS_KEYS = %w[employment_type salary_type contractor_pay_type].freeze
   # Piece 2b: a client in approval-first mode says someone left (termination)
   # or asks to bring someone back (rehire). Both carry requested_effective_on.
   LIFECYCLE_KINDS = %w[termination rehire].freeze
@@ -188,13 +193,11 @@ class EmployeeChangeRequest < ApplicationRecord
     # Every W-4 gets the stronger check too: a staff reviewer whose own
     # record has no app link (a personal email, no login) must still not
     # decide their own W-4, now that sending a link doesn't block them.
-    if w4? || actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
+    # A client's raise, leaving or return gets the same check as a W-4: a
+    # staff reviewer whose name alone matches the person can't decide it.
+    if w4? || lifecycle_request? || raise_request? || actor.client? ||
+        (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
-    elsif lifecycle_request? || raise_request?
-      # A staff reviewer's own raise, leaving or return: the email match too,
-      # which own_record? alone lacks.
-      EmployeeProfileIdentity.strong_own_record_for_client_managed?(employee, actor) ||
-        EmployeeProfileIdentity.own_record?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)
     end
@@ -225,6 +228,10 @@ class EmployeeChangeRequest < ApplicationRecord
     request_kind == "create" ? default : [ PayrollBusinessClock.today, default ].max
   end
 
+  # The date a raise was put on payroll from (set by apply!), which may differ
+  # from the one the client asked for when staff chose another.
+  attr_reader :applied_compensation_effective_on
+
   def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil)
     if w4?
       return with_w4_review_lock(actor, approve: true) do |reviewer|
@@ -242,6 +249,7 @@ class EmployeeChangeRequest < ApplicationRecord
       prelock_payment_method_periods! if !profile_address? && proposed_changes.is_a?(Hash) && proposed_changes.key?("payment_delivery_method")
       employee.lock!
       actor = authorized_review_actor!(actor)
+      verify_raise_still_applies! if raise_request?
       verify_original_values!
       if profile_address?
         apply_profile_address!(reviewer: actor)
@@ -353,12 +361,68 @@ class EmployeeChangeRequest < ApplicationRecord
     request_notes.present? ? "#{note} Their note: #{request_notes}".truncate(2_000) : note
   end
 
+  # A return may start from terminated or inactive, as staff Reactivate
+  # allows. Someone who hasn't started (a W-9 intake, a new hire waiting or
+  # turned down) can neither leave nor come back.
   def verify_lifecycle_unchanged!
-    expected = termination? ? %w[active inactive] : %w[terminated]
+    if (reason = not_started_reason)
+      raise LifecycleChanged, "#{employee.full_name} #{reason}, so this request can't be done. Refuse it with a note."
+    end
+    expected = termination? ? %w[active inactive] : EmployeeStatusTransitionService::REACTIVATABLE_STATUSES
     return if expected.include?(employee.status)
 
     now = employee.status == "terminated" ? "already marked as left" : "already active"
     raise LifecycleChanged, "#{employee.full_name} is #{now}, so this request no longer applies. Refuse it with a note."
+  end
+
+  def not_started_reason
+    if employee.w9_intake_pending?
+      "is a contractor still waiting on a W-9 and hasn't started"
+    elsif employee.portal_pending_approval?
+      "hasn't started: their new-hire details are still waiting for approval or were turned down"
+    end
+  end
+
+  # A raise is checked against what the person's pay was when the client
+  # asked (original_values["pay_basis"], never shown as a changed field):
+  # they must still be working, not paid a variable amount each payday, and
+  # paid the same way (hourly, salary, contractor), or the new amount means
+  # something else now.
+  def verify_raise_still_applies!
+    name = employee.full_name
+    unless employee.status == "active" && !employee.portal_pending_approval?
+      now = if employee.status == "terminated" then "is marked as left"
+      elsif employee.portal_pending_approval? then "hasn't started yet"
+      else "is marked inactive"
+      end
+      raise NoLongerApplies, "#{name} #{now} since the client asked, so there's no pay to raise. Refuse this request with a note."
+    end
+    today = PayrollBusinessClock.today
+    compensation = employee.payroll_compensation_on(today)
+    if compensation.variable_salary?
+      raise NoLongerApplies, "#{name}'s pay is now set each payday, so this raise no longer fits. " \
+        "Refuse this request with a note; the client puts the amount on the payday form."
+    end
+    asked = original_values.is_a?(Hash) ? original_values["pay_basis"] : nil
+    return unless asked.is_a?(Hash)
+
+    now = EmployeeCompensationChangeService.snapshot(employee, today).slice(*PAY_BASIS_KEYS)
+    return if PAY_BASIS_KEYS.all? { |key| asked[key].presence == now[key].presence }
+
+    raise NoLongerApplies, "#{name}'s pay changed from #{pay_basis_words(asked)} to #{pay_basis_words(now)} " \
+      "after the client asked for this raise, so the amount they asked for may not fit. " \
+      "Refuse this request with a note and ask them to send a new one."
+  end
+
+  def pay_basis_words(basis)
+    case basis["employment_type"]
+    when "hourly" then "hourly"
+    when "salary"
+      { "annual" => "a yearly salary", "variable" => "an amount set each payday" }.fetch(basis["salary_type"].to_s, "a salary")
+    when "contractor"
+      basis["contractor_pay_type"] == "hourly" ? "contractor, paid by the hour" : "contractor, paid a flat fee"
+    else basis["employment_type"].to_s.tr("_", " ").presence || "unknown"
+    end
   end
 
   def validate_lifecycle_payload
@@ -615,7 +679,14 @@ class EmployeeChangeRequest < ApplicationRecord
       reason: "Approved client employee change request ##{id}", election_received: election_received
     ).call! if w4_attrs.present?
 
-    EmployeeCompensationChangeService.new(
+    # A client's raise changes only the main rate: its other rates stay as
+    # they are on every date, including rates added after the raise starts.
+    wage_rate_edits = []
+    if raise_request? && wage_rates.present?
+      wage_rate_edits = Array(wage_rates).map { |rate| rate.to_h.symbolize_keys.slice(:id, :rate) }
+      wage_rates = nil
+    end
+    result = EmployeeCompensationChangeService.new(
       employee: employee,
       actor: actor,
       source: "client_approved",
@@ -624,8 +695,10 @@ class EmployeeChangeRequest < ApplicationRecord
       pay_rate: requested_pay_rate,
       basis: basis,
       reject_scheduled_conflict: true,
-      wage_rates: wage_rates.presence
+      wage_rates: wage_rates.presence,
+      wage_rate_edits: wage_rate_edits
     ).call!
+    @applied_compensation_effective_on = result&.effective_on if raise_request?
     refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
   end
 
@@ -683,6 +756,11 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def current_value_for(key)
+    if key.to_sym == :wage_rates && raise_request?
+      # A raise carries only the main rate; compare that one.
+      ids = Array(original_values["wage_rates"]).filter_map { |rate| rate.is_a?(Hash) ? rate["id"] : nil }
+      return current_wage_rates_payload.select { |rate| ids.include?(rate[:id]) }
+    end
     return current_wage_rates_payload if key.to_sym == :wage_rates
     return false if key.to_sym == :w4_election_received
 

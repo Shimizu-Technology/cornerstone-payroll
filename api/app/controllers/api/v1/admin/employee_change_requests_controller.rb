@@ -42,7 +42,10 @@ module Api
               action: "employee_change_requests#approve",
               record_type: "employee_change_requests",
               record_id: @change_request.id,
-              metadata: { employee_id: @change_request.employee_id },
+              # The date a client's raise was put on payroll from, which the
+              # client's history shows when staff chose another date.
+              metadata: { employee_id: @change_request.employee_id,
+                          effective_on: @change_request.applied_compensation_effective_on&.iso8601 }.compact,
               ip_address: request.remote_ip,
               user_agent: request.user_agent
             )
@@ -52,20 +55,17 @@ module Api
           result[:message] = approved_message(@change_request) if people_request?(@change_request)
           render json: { data: result }
         rescue EmployeeChangeRequest::NotYet => e
-          render json: { error: EmployeeChangeRequestApprovalCheck.error_message(e, @change_request), code: "not_yet",
-                         finish_on: e.finish_on }, status: :unprocessable_entity
-        rescue EmployeeChangeRequest::LifecycleChanged => e
-          render json: { error: EmployeeChangeRequestApprovalCheck.error_message(e, @change_request), code: "lifecycle_changed" },
-            status: :conflict
+          render json: { error: people_error(e), code: "not_yet", finish_on: e.finish_on }, status: :unprocessable_entity
+        rescue EmployeeChangeRequest::NoLongerApplies => e
+          code = e.is_a?(EmployeeChangeRequest::LifecycleChanged) ? "lifecycle_changed" : "raise_no_longer_applies"
+          render json: { error: people_error(e), code: code }, status: :conflict
         rescue EmployeeStatusTransitionService::Forbidden => e
-          render json: { error: EmployeeChangeRequestApprovalCheck.error_message(e, @change_request), code: "forbidden" },
-            status: :forbidden
+          render json: { error: people_error(e), code: "forbidden" }, status: :forbidden
         rescue EmployeeStatusTransitionService::Error => e
           code = e.is_a?(EmployeeStatusTransitionService::ApprovedRunBlocked) ? "approved_run_blocked" : "status_change_refused"
-          render json: { error: EmployeeChangeRequestApprovalCheck.error_message(e, @change_request), code: code },
-            status: :unprocessable_entity
+          render json: { error: people_error(e), code: code }, status: :unprocessable_entity
         rescue EmployeeCompensationChangeService::Error => e
-          message = people_request?(@change_request) ? EmployeeChangeRequestApprovalCheck.error_message(e, @change_request) : e.message
+          message = people_request?(@change_request) ? people_error(e) : e.message
           code = e.is_a?(EmployeeCompensationChangeService::LockedPeriodError) ? "compensation_locked_period" : "compensation_change_invalid"
           render json: { error: message, code: code, details: { effective_on: [ message ] } }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -90,7 +90,10 @@ module Api
               action: "employee_change_requests#reject",
               record_type: "employee_change_requests",
               record_id: @change_request.id,
-              metadata: { employee_id: @change_request.employee_id },
+              # The date a client's raise was put on payroll from, which the
+              # client's history shows when staff chose another date.
+              metadata: { employee_id: @change_request.employee_id,
+                          effective_on: @change_request.applied_compensation_effective_on&.iso8601 }.compact,
               ip_address: request.remote_ip,
               user_agent: request.user_agent
             )
@@ -102,6 +105,11 @@ module Api
         end
 
         private
+
+        # Plain words for a refusal, using the Raise starts date staff typed.
+        def people_error(error)
+          EmployeeChangeRequestApprovalCheck.error_message(error, @change_request, effective_on: params[:effective_on])
+        end
 
         def people_request?(change_request)
           change_request.lifecycle_request? || change_request.raise_request?

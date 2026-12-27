@@ -31,7 +31,7 @@ describe('ClientPeopleRequests', () => {
     expect(screen.getByText('This goes to Tasa Practice. Tasa Practice has it next.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('New pay (per hour)'), { target: { value: '18.50' } });
     fireEvent.change(screen.getByLabelText('New pay starts'), { target: { value: '2027-01-11' } });
-    expect(screen.getByText("That's after today. Tasa Practice finishes it on Jan 11, 2027.")).toBeTruthy();
+    expect(screen.getByText("That's after today. Tasa Practice can approve it now, and the new pay starts on Jan 11, 2027.")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Practice' }));
     await waitFor(() => expect(apiMocks.ask).toHaveBeenCalledWith({
       employee_id: 7, kind: 'raise', requested_effective_on: '2027-01-11', pay_rate: '18.50',
@@ -59,6 +59,49 @@ describe('ClientPeopleRequests', () => {
     expect(screen.getByRole('button', { name: 'Bring Mia back' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Ask for a raise' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Someone left' })).toBeNull();
+  });
+
+  it('says a later leaving is finished on its day', () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Someone left' }));
+    fireEvent.change(screen.getByLabelText('Last day on payroll'), { target: { value: '2027-01-05' } });
+    expect(screen.getByText("That's after today. Tasa Practice finishes it on Jan 5, 2027.")).toBeTruthy();
+  });
+
+  it('brings back someone marked inactive', () => {
+    show({ ...mia, status: 'inactive' } as Employee);
+    expect(screen.getByRole('button', { name: 'Bring Mia back' })).toBeTruthy();
+  });
+
+  it("offers nothing for someone who hasn't started: a W-9 intake or a turned-down new hire", () => {
+    show({ ...mia, status: 'inactive', w9_intake_pending: true } as Employee);
+    expect(screen.queryByRole('button')).toBeNull();
+    cleanup();
+    show({ ...mia, status: 'inactive', portal_pending_approval: true } as Employee);
+    expect(screen.queryByRole('button')).toBeNull();
+    cleanup();
+    show({ ...mia, status: 'inactive' } as Employee, { ...context, not_started: true });
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('hides Ask for a raise when pay is set each payday', () => {
+    show({ ...mia, employment_type: 'salary', salary_type: 'variable' } as Employee);
+    expect(screen.queryByRole('button', { name: 'Ask for a raise' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Someone left' })).toBeTruthy();
+  });
+
+  it('says a raise changes only the main rate when there are others', () => {
+    show(mia, { ...context, main_rate: { label: 'Kitchen', other_rates: 2 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a raise' }));
+    expect(screen.getByText("This changes Mia's main rate (Kitchen). Their other 2 rates stay the same.")).toBeTruthy();
+  });
+
+  it('keeps a firm with no name lowercase mid-sentence and capitalized at the start', () => {
+    render(<ClientPeopleRequests employee={mia} context={context} firmName="your payroll team" onSent={vi.fn()} />);
+    expect(screen.getByText('Ask your payroll team for a change')).toBeTruthy();
+    expect(screen.getByText("Your payroll team makes the change and you'll see it here when it's done.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a raise' }));
+    expect(screen.getByText('This goes to your payroll team. Your payroll team has it next.')).toBeTruthy();
   });
 
   it('checks the pay before sending', async () => {

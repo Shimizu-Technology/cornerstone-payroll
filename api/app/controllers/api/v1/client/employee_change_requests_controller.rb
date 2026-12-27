@@ -59,6 +59,15 @@ module Api
           employee = Employee.find_by(id: params[:employee_id], company_id: current_company_id)
           return render json: { error: "Employee not found" }, status: :not_found unless employee
 
+          # A company due to switch to client-managed switches now, before
+          # anything is written, as Client::EmployeesController does.
+          if ClientOperatingProfiles::LifecycleModeActivationService.ensure_attempted!(current_company)&.activated?
+            return render json: {
+              error: "Your company now makes these changes itself. Reload the page and use the buttons on the person's page.",
+              code: "lifecycle_mode_changed", employee_lifecycle_mode: "client_managed"
+            }, status: :conflict
+          end
+
           change_request = nil
           ActiveRecord::Base.transaction do
             locked_company = Company.lock.find(current_company_id)
@@ -205,9 +214,10 @@ module Api
             payload[:can_review] = profile_requests_enabled? && change_request.pending? && !current_user.client_viewer? &&
               !change_request.same_person_reviewer?(current_user)
           elsif include_payloads
-            payload[:proposed_changes] = hide_pay(change_request, hide_birth_dates(sanitize_payload(change_request.proposed_changes)))
-            payload[:original_values] = hide_pay(change_request, hide_birth_dates(sanitize_payload(change_request.original_values)))
-            payload[:direct_changes_applied] = hide_pay(change_request, hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
+            payload[:proposed_changes] = hide_pay(hide_birth_dates(sanitize_payload(change_request.proposed_changes)))
+            payload[:original_values] = hide_pay(hide_birth_dates(sanitize_payload(change_request.original_values)))
+            payload[:direct_changes_applied] = hide_pay(hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
+            payload[:applied_effective_on] = applied_effective_on(change_request) if change_request.raise_request?
           end
 
           payload
@@ -219,17 +229,29 @@ module Api
           "raise" if change_request.raise_request?
         end
 
-        # A manager's note on a raise may name the amount.
+        # A note on any request that changes pay may name the amount, so a
+        # view-only person doesn't see it, including on a request they made
+        # back when they were a manager.
         def hide_people_note?(change_request)
-          current_user.client_viewer? && change_request.raise_request?
+          current_user.client_viewer? && change_request.compensation_requested?
         end
 
-        # A view-only user sees a raise was asked for and when, not the amount.
-        # Other change requests keep showing pay as they always have.
-        def hide_pay(change_request, values)
-          return values unless hide_people_note?(change_request) && values.is_a?(Hash)
+        # A view-only person never sees pay on a request: they see what was
+        # asked for and when, not the amount.
+        def hide_pay(values)
+          return values unless current_user.client_viewer? && values.is_a?(Hash)
 
           values.reject { |key, _| PAY_KEYS.include?(key.to_s) }
+        end
+
+        # The date staff put the raise on payroll from, recorded with their
+        # approval (Admin::EmployeeChangeRequestsController#approve).
+        def applied_effective_on(change_request)
+          return unless change_request.approved?
+
+          AuditLog.where(company_id: current_company_id, action: "employee_change_requests#approve",
+            record_type: "employee_change_requests", record_id: change_request.id)
+            .order(:id).pick(Arel.sql("metadata ->> 'effective_on'"))
         end
 
         def sanitize_payload(value)

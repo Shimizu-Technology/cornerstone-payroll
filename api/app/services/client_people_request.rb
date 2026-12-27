@@ -175,20 +175,38 @@ class ClientPeopleRequest
 
     snapshot = EmployeeCompensationChangeService.snapshot(@employee, PayrollBusinessClock.today)
     proposed = { "pay_rate" => new_pay.to_f }
-    original = { "pay_rate" => snapshot["pay_rate"].to_d.to_f }
+    # pay_basis is how they're paid now, checked again when staff approve.
+    # It isn't a proposed change, so no screen shows it as one.
+    original = { "pay_rate" => snapshot["pay_rate"].to_d.to_f,
+                 "pay_basis" => snapshot.slice(*EmployeeChangeRequest::PAY_BASIS_KEYS) }
     primary = compensation.hourly_pay_basis? && @employee.primary_wage_rate_on(PayrollBusinessClock.today)
     if primary
-      rates = @employee.wage_rates_on(PayrollBusinessClock.today).map do |rate|
-        { "id" => rate.id, "label" => rate.label, "rate" => rate.rate.to_f, "is_primary" => rate.is_primary, "active" => rate.active }
-      end
-      original["wage_rates"] = rates
-      proposed["wage_rates"] = rates.map { |rate| rate["id"] == primary.id ? rate.merge("rate" => new_pay.to_f) : rate }
+      # Only the main rate: other rates stay as they are, and a backdated
+      # raise doesn't trip over a rate added after its start date.
+      rate = { "id" => primary.id, "label" => primary.label, "rate" => primary.rate.to_f,
+               "is_primary" => primary.is_primary, "active" => primary.active }
+      original["wage_rates"] = [ rate ]
+      proposed["wage_rates"] = [ rate.merge("rate" => new_pay.to_f) ]
     end
     [ proposed, original, "update", "Asked for a raise starting #{day(date)}." ]
   end
 
+  # A W-9 intake and a new hire still waiting (or turned down) haven't
+  # started, so they can neither leave nor come back.
+  def refuse_not_started!
+    if @employee.w9_intake_pending?
+      raise Refused.new("#{@employee.full_name} is still waiting on a W-9 and hasn't started, so there's nothing to change yet. " \
+        "Message #{firm_name} about them instead.", code: "not_started")
+    end
+    return unless @employee.portal_pending_approval?
+
+    raise Refused.new("#{@employee.full_name} hasn't started: their new-hire details are waiting for #{firm_name} or were turned down. " \
+      "Message #{firm_name} about them instead.", code: "not_started")
+  end
+
   def termination_payload(date)
-    unless %w[active inactive].include?(@employee.status) && !@employee.portal_pending_approval?
+    refuse_not_started!
+    unless %w[active inactive].include?(@employee.status)
       raise Refused.new("#{@employee.full_name} is already marked as left.", code: "not_active")
     end
     if @employee.employee_status_events.where("effective_date > ?", date).exists?
@@ -204,7 +222,8 @@ class ClientPeopleRequest
   end
 
   def rehire_payload(date)
-    unless %w[terminated inactive].include?(@employee.status)
+    refuse_not_started!
+    unless EmployeeStatusTransitionService::REACTIVATABLE_STATUSES.include?(@employee.status)
       raise Refused.new("#{@employee.full_name} is still working here.", code: "not_left")
     end
     if @employee.termination_date && date <= @employee.termination_date

@@ -46,7 +46,7 @@ const worker = {
   hire_date: '2026-01-05', termination_date: null,
 };
 
-async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknown }): Promise<void> {
+async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknown; history?: boolean }): Promise<void> {
   await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, pay_stubs: [] }));
   await page.route('**/api/v1/cable_ticket', route => json(route, { error: 'Not available in this test' }, 503));
   await page.route('**/api/v1/auth/me', route => json(route, { user: {
@@ -58,10 +58,16 @@ async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknow
   }));
   await page.route('**/api/v1/client/employees/501', route => json(route, { data: {
     ...worker,
-    people_requests: { available: true, own_record: false, today: '2026-12-28', employee_lifecycle_mode: 'approval_first', waiting_request: state.waiting },
+    people_requests: { available: true, own_record: false, today: '2026-12-28', employee_lifecycle_mode: 'approval_first', waiting_request: state.waiting,
+      main_rate: { label: 'Kitchen', other_rates: 1 }, not_started: false },
   } }));
-  await page.route('**/api/v1/client/employee_change_requests', route => {
-    if (route.request().method() !== 'POST') return json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0 } });
+  await page.route('**/api/v1/client/employee_change_requests/62', route => json(route, { data: appliedRaise }));
+  await page.route(url => url.pathname === '/api/v1/client/employee_change_requests', route => {
+    if (route.request().method() !== 'POST') {
+      return json(route, state.history
+        ? { data: [appliedRaise], meta: { current_page: 1, total_pages: 1, total_count: 1, profile_requests_enabled: false } }
+        : { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0 } });
+    }
     const body = route.request().postDataJSON();
     state.asked.push(body);
     state.waiting = { id: 60, kind: 'raise', from_employee_app: false, requested_by_name: 'Wren Example',
@@ -70,6 +76,15 @@ async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknow
       message: `${FIRM} now has Rowan's raise, starting Jan 11, 2027. They'll check it and put it on payroll. You'll see it on Rowan's page and in Change requests when it's done. There's nothing else you need to do.` }, 201);
   });
 }
+
+// A raise the client asked to start Dec 18 that staff put on payroll from Dec 29.
+const appliedRaise = {
+  id: 62, status: 'approved', request_kind: 'update', people_request_kind: 'raise', profile_address: false,
+  employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
+  reviewed_by_name: 'Ari Example', request_notes: 'Asked for a raise starting Dec 18, 2026.', review_notes: null,
+  created_at: '2026-12-28T01:00:00Z', reviewed_at: '2026-12-28T03:00:00Z', requested_effective_on: '2026-12-18',
+  applied_effective_on: '2026-12-29', proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
+};
 
 const leaving = {
   id: 61, status: 'pending', request_kind: 'termination', people_request_kind: 'termination', profile_address: false,
@@ -85,7 +100,7 @@ const raise = {
   requested_effective_on: '2026-12-18', finish_on: null, can_review: true, proposed_compensation_effective_on: '2026-12-18',
   proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
   approval_warnings: [
-    { code: 'finished_covers_part', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Start date), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
+    { code: 'finished_covers_part', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Raise starts), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
   ],
 };
 
@@ -135,12 +150,13 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Ask for a raise' }).click();
       const dialog = page.getByRole('dialog', { name: 'Ask for a raise for Rowan Fixture' });
       await expect(dialog.getByText(`This goes to ${FIRM}. ${FIRM} has it next.`)).toBeVisible();
+      await expect(dialog.getByText("This changes Rowan's main rate (Kitchen). Their other rate stays the same.")).toBeVisible();
       const pay = dialog.getByLabel('New pay (per hour)');
       await pay.fill('18.50');
       // Phones get 16px fields so iOS doesn't zoom in when someone taps one.
       if (viewport.width < 640) expect(await pay.evaluate(element => getComputedStyle(element).fontSize)).toBe('16px');
       await dialog.getByLabel('New pay starts').fill('2027-01-11');
-      await expect(dialog.getByText(`That's after today. ${FIRM} finishes it on Jan 11, 2027.`)).toBeVisible();
+      await expect(dialog.getByText(`That's after today. ${FIRM} can approve it now, and the new pay starts on Jan 11, 2027.`)).toBeVisible();
       await expect(dialog.getByText(/What happens next:/)).toBeVisible();
       if (viewport.width < 640) await expect(dialog.getByRole('button', { name: `Send to ${FIRM}` })).toHaveCSS('min-height', '44px');
       await noSidewaysScroll(page);
@@ -155,6 +171,20 @@ for (const viewport of VIEWPORTS) {
       await noSidewaysScroll(page);
       await shot(page, 'client-raise-sent', viewport.width);
       expect(errors).toEqual([]);
+    });
+
+    test("the client's history shows the date staff put a raise on payroll from", async ({ page }) => {
+      const state = { asked: [] as unknown[], waiting: null as unknown, history: true };
+      await mockClient(page, state);
+      await page.goto('/companies/97/change-requests');
+      test.skip(!after, 'main has no raise requests');
+      if (viewport.width < 640) await page.getByRole('button', { name: 'View request' }).first().click();
+      else await page.getByRole('row', { name: /Rowan Fixture/ }).first().click();
+      await expect(page.getByText('Dec 29, 2026 (you asked for Dec 18, 2026)')).toBeVisible();
+      await expect(page.getByText(/Done by Ari Example/)).toBeVisible();
+      await page.getByText('Dec 29, 2026 (you asked for').scrollIntoViewIfNeeded();
+      await noSidewaysScroll(page);
+      await shot(page, 'client-raise-history', viewport.width);
     });
 
     test('a client manager says someone left, by keyboard', async ({ page }) => {

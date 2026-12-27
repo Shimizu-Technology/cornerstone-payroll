@@ -18,6 +18,7 @@ import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { ApiError, clientEmployeeChangeRequestsApi } from '@/services/api';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useOptionalAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
@@ -27,6 +28,8 @@ import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 export function ClientChangeRequests() {
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
+  // The payroll firm's own name; the fallback stays lowercase mid-sentence.
+  const firm = useCompany().activeCompany?.organization_name || 'your payroll firm';
   const location = useLocation();
   const navigate = useNavigate();
   const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null } | null;
@@ -208,7 +211,7 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, Cornerstone reviews the change before payroll uses it. Each request appears here with its status.
+                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
                     <p>
@@ -292,11 +295,13 @@ export function ClientChangeRequests() {
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
                   {selected.people_request_kind && selected.requested_effective_on && <DetailBlock
                     title={selected.people_request_kind === 'raise' ? 'Starts' : selected.people_request_kind === 'termination' ? 'Last day on payroll' : 'Back at work on'}
-                    value={formatDate(selected.requested_effective_on)} />}
+                    value={selected.applied_effective_on && selected.applied_effective_on !== selected.requested_effective_on
+                      ? `${formatDate(selected.applied_effective_on)} (you asked for ${formatDate(selected.requested_effective_on)})`
+                      : formatDate(selected.requested_effective_on)} />}
                   {selected.people_request_kind && <DetailBlock title="Who asked, who decided" value={[
                     `Asked by ${selected.requested_by_name || 'someone at your company'} on ${formatGuamDateTime(selected.created_at)}`,
-                    selected.reviewed_at && `${selected.status === 'approved' ? 'Done' : 'Decided'} by ${selected.reviewed_by_name || 'your payroll firm'} on ${formatGuamDateTime(selected.reviewed_at)}`,
-                    selected.status === 'pending' && 'Waiting for your payroll firm',
+                    selected.reviewed_at && `${selected.status === 'approved' ? 'Done' : 'Decided'} by ${selected.reviewed_by_name || firm} on ${formatGuamDateTime(selected.reviewed_at)}`,
+                    selected.status === 'pending' && `Waiting for ${firm}`,
                   ].filter(Boolean).join('. ')} />}
                   {selected.request_kind === 'w4' && selected.due_on && (
                     <DetailBlock title="Apply by" value={selected.apply_by_pay_date ? formatDate(selected.apply_by_pay_date) : `Payroll paid on or after ${formatDate(selected.due_on)}`} />
@@ -331,7 +336,7 @@ export function ClientChangeRequests() {
                   )}
                   {viewOnly && selected.status === 'pending' && <ViewOnlyNotice />}
                   {!viewOnly && profileRequestsEnabled && selected.profile_address && selected.status === 'pending' && selected.can_review === false && (
-                    <p className="text-sm text-neutral-600">Another administrator or Cornerstone must review this request.</p>
+                    <p className="text-sm text-neutral-600">Another administrator or {firm} must review this request.</p>
                   )}
                 </div>
               ) : (

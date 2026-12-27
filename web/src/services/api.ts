@@ -6024,6 +6024,8 @@ export interface EmployeeChangeRequest {
   /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
   people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
   requested_effective_on?: string | null;
+  /** A client's approved raise: the date staff put it on payroll from. */
+  applied_effective_on?: string | null;
   /** A leaving or return asked for a later date: staff can finish it on this day. */
   finish_on?: string | null;
   approval_warnings?: { code: string; message: string }[];

@@ -561,8 +561,25 @@ module Api
             "own_record" => own_record,
             "today" => PayrollBusinessClock.today.iso8601,
             "employee_lifecycle_mode" => CompanyFeatures.for(current_company).employee_lifecycle_mode,
-            "waiting_request" => ClientPeopleRequest.waiting_summary(employee)
+            "waiting_request" => ClientPeopleRequest.waiting_summary(employee),
+            "main_rate" => people_request_main_rate(employee),
+            # A W-9 intake or a new hire still waiting (or turned down) can't
+            # leave or come back, so the page offers neither.
+            "not_started" => employee.w9_intake_pending? || employee.portal_pending_approval?
           }
+        end
+
+        # A raise changes only the main rate. When the person has other rates
+        # too, the form says so: { label, other_rates }, or nil.
+        def people_request_main_rate(employee)
+          today = PayrollBusinessClock.today
+          return unless employee.payroll_compensation_on(today).hourly_pay_basis?
+
+          rates = employee.wage_rates_on(today)
+          primary = employee.primary_wage_rate_on(today)
+          return unless primary && rates.size > 1
+
+          { "label" => primary.label, "other_rates" => rates.size - 1 }
         end
 
         def can_edit_compensation_timing?

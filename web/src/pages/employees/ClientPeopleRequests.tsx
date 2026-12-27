@@ -10,26 +10,11 @@ import { formatDate } from '@/lib/display-date';
 import { formatGuamDate } from '@/lib/utils';
 import { lifecycleErrorCode } from '@/services/clientEmployeeLifecycle';
 import { clientEmployeeChangeRequestsApi } from '@/services/api';
-import type { Employee } from '@/types';
+import type { Employee, PeopleRequestsContext as SharedPeopleRequestsContext, PeopleWaitingRequest } from '@/types';
 import { leavingReasons } from '@/lib/people-requests';
 
-/** What the person's page gets from the server (Client::EmployeesController#people_requests_context). */
-export interface PeopleRequestsContext {
-  available: boolean;
-  own_record: boolean;
-  today: string;
-  employee_lifecycle_mode?: string;
-  waiting_request?: WaitingRequest | null;
-}
-
-export interface WaitingRequest {
-  id: number;
-  kind: 'raise' | 'termination' | 'rehire' | 'address' | 'new_hire' | 'update';
-  from_employee_app: boolean;
-  requested_by_name: string;
-  created_at: string;
-  requested_effective_on?: string | null;
-}
+export type PeopleRequestsContext = SharedPeopleRequestsContext;
+export type WaitingRequest = PeopleWaitingRequest;
 
 type Kind = 'raise' | 'termination' | 'rehire';
 
@@ -49,15 +34,25 @@ function payUnit(employee: Employee): string {
   return 'per payday';
 }
 
-function waitingMessage(waiting: WaitingRequest, employee: Employee, firm: string): string {
-  if (waiting.from_employee_app) {
-    return `${employee.first_name} asked for an address change in the employee app on ${formatGuamDate(waiting.created_at)}. ${firm} is checking it. You can ask for something else once it's done.`;
-  }
-  const when = waiting.requested_effective_on ? ` (for ${formatDate(waiting.requested_effective_on)})` : '';
-  return `${waiting.requested_by_name} asked ${firm} about ${waitingWhat[waiting.kind]}${when} on ${formatGuamDate(waiting.created_at)}. ${firm} has it now. You can ask for something else once it's done.`;
+/** The firm's name at the start of a sentence ("your payroll team" → "Your payroll team"). */
+function sentenceStart(firm: string): string {
+  return firm.charAt(0).toUpperCase() + firm.slice(1);
 }
 
-/** "Ask for a raise", "Someone left" and "Bring someone back" for approval-first companies. */
+function waitingMessage(waiting: WaitingRequest, employee: Employee, firm: string): string {
+  const Firm = sentenceStart(firm);
+  if (waiting.from_employee_app) {
+    return `${employee.first_name} asked for an address change in the employee app on ${formatGuamDate(waiting.created_at)}. ${Firm} is checking it. You can ask for something else once it's done.`;
+  }
+  const when = waiting.requested_effective_on ? ` (for ${formatDate(waiting.requested_effective_on)})` : '';
+  return `${waiting.requested_by_name} asked ${firm} about ${waitingWhat[waiting.kind]}${when} on ${formatGuamDate(waiting.created_at)}. ${Firm} has it now. You can ask for something else once it's done.`;
+}
+
+/**
+ * "Ask for a raise", "Someone left" and "Bring someone back" for approval-first
+ * companies. firmName is used as given mid-sentence and capitalized at the
+ * start of one.
+ */
 export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
   employee: Employee;
   context: PeopleRequestsContext;
@@ -71,8 +66,13 @@ export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
   if (!context.available) return null;
 
   const name = `${employee.first_name} ${employee.last_name}`.trim();
-  const working = employee.status === 'active' && !employee.portal_pending_approval;
-  const left = employee.status === 'terminated' || employee.status === 'inactive';
+  // A W-9 intake or a new hire still waiting (or turned down) hasn't
+  // started, so they can't leave or come back.
+  const notStarted = Boolean(context.not_started || employee.w9_intake_pending || employee.portal_pending_approval);
+  const working = employee.status === 'active' && !notStarted;
+  const left = (employee.status === 'terminated' || employee.status === 'inactive') && !notStarted;
+  // Pay set each payday goes on the payday form, not a raise.
+  const variablePay = employee.employment_type === 'salary' && employee.salary_type === 'variable';
   const waiting = context.waiting_request;
   if (!working && !left && !waiting && !sent) return null;
 
@@ -87,9 +87,9 @@ export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
           <Alert tone="info">{waitingMessage(waiting, employee, firmName)}</Alert>
         ) : (
           <>
-            <p className="text-sm text-neutral-700">{firmName} makes the change and you'll see it here when it's done.</p>
+            <p className="text-sm text-neutral-700">{sentenceStart(firmName)} makes the change and you'll see it here when it's done.</p>
             <div className="flex flex-wrap gap-2">
-              {working && <Button type="button" variant="outline" className="min-h-11" onClick={() => setOpen('raise')}>Ask for a raise</Button>}
+              {working && !variablePay && <Button type="button" variant="outline" className="min-h-11" onClick={() => setOpen('raise')}>Ask for a raise</Button>}
               {working && <Button type="button" variant="outline" className="min-h-11" onClick={() => setOpen('termination')}>Someone left</Button>}
               {left && <Button type="button" variant="outline" className="min-h-11" onClick={() => setOpen('rehire')}>Bring {employee.first_name} back</Button>}
             </div>
@@ -131,12 +131,19 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
 
   const title = kind === 'raise' ? `Ask for a raise for ${name}` : kind === 'termination' ? `${name} left` : `Bring ${name} back`;
   const dateLabel = kind === 'raise' ? 'New pay starts' : kind === 'termination' ? 'Last day on payroll' : 'Back at work on';
+  const Firm = sentenceStart(firmName);
   const future = Boolean(date) && date > context.today;
+  // A raise can be approved now and start later; a leaving or return can
+  // only be finished on its day.
+  const futureNote = !future ? undefined : kind === 'raise'
+    ? `That's after today. ${Firm} can approve it now, and the new pay starts on ${formatDate(date)}.`
+    : `That's after today. ${Firm} finishes it on ${formatDate(date)}.`;
+  const mainRate = kind === 'raise' ? context.main_rate : null;
   const next = kind === 'raise'
-    ? `${firmName} checks the raise and puts it on payroll from that date. You'll see it on this page when it's done.`
+    ? `${Firm} checks the raise and puts it on payroll from that date. You'll see it on this page when it's done.`
     : kind === 'termination'
-      ? `${firmName} takes ${employee.first_name} off payroll after that day and handles their last paycheck.`
-      : `${firmName} puts ${employee.first_name} back on payroll from that day.`;
+      ? `${Firm} takes ${employee.first_name} off payroll after that day and handles their last paycheck.`
+      : `${Firm} puts ${employee.first_name} back on payroll from that day.`;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -170,7 +177,7 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
       <DialogContent>
         <DialogHeader className="text-left">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>This goes to {firmName}. {firmName} has it next.</DialogDescription>
+          <DialogDescription>This goes to {firmName}. {Firm} has it next.</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} noValidate className="mt-4 min-w-0 space-y-4">
           {kind === 'raise' && <Input
@@ -181,6 +188,7 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
             step="0.01"
             value={pay}
             error={payError}
+            helperText={mainRate ? `This changes ${employee.first_name}'s main rate (${mainRate.label}). Their other ${mainRate.other_rates === 1 ? 'rate stays' : `${mainRate.other_rates} rates stay`} the same.` : undefined}
             required
             onChange={(event) => setPay(event.target.value)}
           />}
@@ -189,7 +197,7 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
             type="date"
             value={date}
             error={dateError}
-            helperText={future ? `That's after today. ${firmName} finishes it on ${formatDate(date)}.` : undefined}
+            helperText={futureNote}
             required
             onChange={(event) => setDate(event.target.value)}
           />

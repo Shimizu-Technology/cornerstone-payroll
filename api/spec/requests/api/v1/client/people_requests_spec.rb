@@ -425,4 +425,284 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(inbox_row(response.parsed_body.dig("data", "id"))).to include(title: "Bring back Leo Tan on Dec 28, 2026")
     end
   end
+  # Pay and access review 1 on #1597. Each spec fails without its fix.
+  describe "review 1 fixes" do
+    def approve_error
+      response.parsed_body.fetch("error")
+    end
+
+    def change_pay_type!(pay_rate:, **basis)
+      EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+        reason: "Spec pay type change", effective_on: TODAY.iso8601, pay_rate: pay_rate, basis: basis).call!
+    end
+
+    def rates_on(date)
+      Employee.find(employee.id).wage_rates_on(date).to_h { |rate| [ rate.label, rate.rate.to_d ] }
+    end
+
+    describe "1. a waiting raise is refused when things changed since the client asked" do
+      def ask_raise!
+        ask!("raise", date: DATES[:past])
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body.dig("data", "id")
+      end
+
+      def expect_refused!(request_id, *words)
+        approve!(request_id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "raise_no_longer_applies")
+        expect(approve_error).to start_with("Nothing was changed. Mia Cruz")
+        expect(approve_error).to include(*words)
+        expect(EmployeeChangeRequest.find(request_id)).to be_pending
+        expect(EmployeeCompensationChange.where(employee_id: employee.id, source: "client_approved")).to be_empty
+        expect(EmployeeWageRateVersion.where(employee_id: employee.id, source: "client_approved")).to be_empty
+      end
+
+      it "captures how they were paid without showing it as a change" do
+        request = EmployeeChangeRequest.find(ask_raise!)
+        expect(request.original_values.fetch("pay_basis")).to include("employment_type" => "hourly")
+        expect(request.proposed_changes.keys).to contain_exactly("pay_rate")
+      end
+
+      it "when they were marked as left" do
+        id = ask_raise!
+        leave!(employee, on: TODAY)
+        expect_refused!(id, "is marked as left", "Refuse this request with a note")
+      end
+
+      it "when they were marked inactive" do
+        id = ask_raise!
+        EmployeeStatusTransitionService.deactivate!(employee: Employee.find(employee.id), actor: staff,
+          attributes: { effective_date: TODAY })
+        expect_refused!(id, "is marked inactive", "Refuse this request with a note")
+      end
+
+      it "when they went from hourly to salary" do
+        id = ask_raise!
+        change_pay_type!(pay_rate: 40_000, employment_type: "salary", salary_type: "annual")
+        expect_refused!(id, "changed from hourly to a yearly salary", "ask them to send a new one")
+      end
+
+      it "when they went from employee to contractor" do
+        id = ask_raise!
+        # The service refuses W-2 to 1099 in place, so this stands in for a
+        # record changed some other way (an import or a data fix).
+        EmployeeCompensationChange.where(employee_id: employee.id)
+          .update_all(employment_type: "contractor", contractor_pay_type: "hourly")
+        employee.update_columns(employment_type: "contractor", contractor_pay_type: "hourly")
+        expect_refused!(id, "changed from hourly to contractor, paid by the hour")
+      end
+
+      it "when a contractor went from hourly to a flat fee" do
+        contractor = create(:employee, company: company, department: department, first_name: "Kai", last_name: "Contract",
+          hire_date: Date.new(2026, 1, 5), employment_type: "contractor", contractor_pay_type: "hourly", pay_rate: 30)
+        ask!("raise", date: DATES[:past], target: contractor, pay_rate: "35")
+        expect(response).to have_http_status(:created), response.body
+        id = response.parsed_body.dig("data", "id")
+        EmployeeCompensationChangeService.new(employee: Employee.find(contractor.id), actor: staff, source: "staff",
+          reason: "Spec pay type change", effective_on: TODAY.iso8601, pay_rate: 500,
+          basis: { contractor_pay_type: "flat_fee" }).call!
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "raise_no_longer_applies")
+        expect(approve_error).to include("Kai Contract's pay changed from contractor, paid by the hour to contractor, paid a flat fee")
+      end
+
+      it "when their pay is now set each payday" do
+        id = ask_raise!
+        change_pay_type!(pay_rate: 1_000, employment_type: "salary", salary_type: "variable")
+        expect_refused!(id, "pay is now set each payday", "payday form")
+      end
+    end
+
+    describe "2. bringing back and leaving, for people who can and can't" do
+      it "brings back someone marked inactive, end to end" do
+        EmployeeStatusTransitionService.deactivate!(employee: employee, actor: staff, attributes: { effective_date: Date.new(2026, 12, 1) })
+        ask!("rehire", date: DATES[:past])
+        expect(response).to have_http_status(:created), response.body
+        approve!(response.parsed_body.dig("data", "id"))
+        expect(response).to have_http_status(:ok), response.body
+        expect(Employee.find(employee.id).status).to eq("active")
+        expect(EmployeeStatusEvent.where(employee_id: employee.id).order(:id).last).to have_attributes(
+          event_type: "reactivated", previous_status: "inactive", effective_date: DATES[:past])
+      end
+
+      it "refuses a leaving or return for a contractor still waiting on a W-9" do
+        intake = create(:employee, company: company, department: department, first_name: "Wren", last_name: "Intake",
+          hire_date: Date.new(2026, 1, 5), employment_type: "contractor", status: "inactive", pay_rate: 0, w9_intake_pending: true)
+        %w[termination rehire].each do |kind|
+          expect { ask!(kind, target: intake) }.not_to change(EmployeeChangeRequest, :count)
+          expect(response).to have_http_status(:unprocessable_entity), response.body
+          expect(response.parsed_body).to include("code" => "not_started")
+          expect(response.parsed_body.fetch("error")).to include("Wren Intake is still waiting on a W-9")
+        end
+      end
+
+      it "refuses a leaving or return for a turned-down new hire, and offers neither" do
+        hire = create(:employee, :hourly, company: company, department: department, first_name: "Noa", last_name: "Waiting",
+          hire_date: Date.new(2026, 12, 1), status: "inactive", portal_pending_approval: true)
+        %w[termination rehire].each do |kind|
+          expect { ask!(kind, target: hire) }.not_to change(EmployeeChangeRequest, :count)
+          expect(response.parsed_body).to include("code" => "not_started")
+          expect(response.parsed_body.fetch("error")).to include("Noa Waiting hasn't started")
+        end
+        get "/api/v1/client/employees/#{hire.id}"
+        expect(response.parsed_body.dig("data", "people_requests", "not_started")).to be(true)
+      end
+
+      it "says the person hasn't started, never 'already active', when that changes before approval" do
+        EmployeeStatusTransitionService.deactivate!(employee: employee, actor: staff, attributes: { effective_date: Date.new(2026, 12, 1) })
+        ask!("rehire", date: DATES[:past])
+        request_id = response.parsed_body.dig("data", "id")
+        employee.update_columns(portal_pending_approval: true)
+        approve!(request_id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "lifecycle_changed")
+        expect(approve_error).to include("Mia Cruz hasn't started")
+        expect(approve_error).not_to include("already active")
+        expect(EmployeeChangeRequest.find(request_id)).to be_pending
+      end
+    end
+
+    it "3. switches a company that is due to become client-managed before writing anything" do
+      expect(ClientOperatingProfiles::LifecycleModeActivationService).to receive(:ensure_attempted!).with(company)
+        .and_return(double(activated?: true))
+      expect { ask!("raise") }.not_to change(EmployeeChangeRequest, :count)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "lifecycle_mode_changed", "employee_lifecycle_mode" => "client_managed")
+    end
+
+    it "4. names the start date staff typed, and the client's history shows the date applied" do
+      payroll!("finished")
+      ask!("raise", date: DATES[:past])
+      request_id = response.parsed_body.dig("data", "id")
+
+      approve!(request_id, effective_on: "2026-12-20")
+      expect(approve_error).to include("this raise can't start Dec 20, 2026", "back pay for Dec 20–28, 2026", "(change Raise starts)")
+      expect(approve_error).not_to include("Dec 18")
+
+      approve!(request_id, effective_on: "2026-12-29")
+      expect(response).to have_http_status(:ok), response.body
+      get "/api/v1/client/employee_change_requests/#{request_id}"
+      expect(response.parsed_body.fetch("data")).to include("requested_effective_on" => "2026-12-18",
+        "applied_effective_on" => "2026-12-29")
+    end
+
+    it "5. approves a backdated raise when another rate was added after it starts, changing only the main rate" do
+      employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+      # A rate added while Dec 6–19 was approved starts Dec 20; then that payroll was unapproved.
+      held = create(:pay_period, company: company, start_date: Date.new(2026, 12, 6), end_date: Date.new(2026, 12, 19),
+        pay_date: Date.new(2026, 12, 24), status: "approved")
+      create(:payroll_item, company: company, pay_period: held, employee: employee, pay_rate: 15)
+      Employee.find(employee.id).employee_wage_rates.create!(label: "Weekend", rate: 20)
+      held.update_columns(status: "calculated")
+      expect(rates_on(DATES[:past])).to eq("Regular" => 15)
+
+      ask!("raise", date: DATES[:past])
+      request_id = response.parsed_body.dig("data", "id")
+      approve!(request_id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(rates_on(DATES[:past])).to eq("Regular" => 18)
+      expect(rates_on(TODAY)).to eq("Regular" => 18, "Weekend" => 20)
+      expect(EmployeeChangeRequest.find(request_id).proposed_changes.fetch("wage_rates").map { |rate| rate["label"] }).to eq([ "Regular" ])
+
+      # The form tells the client the raise is for the main rate.
+      get "/api/v1/client/employees/#{employee.id}"
+      expect(response.parsed_body.dig("data", "people_requests", "main_rate")).to eq("label" => "Regular", "other_rates" => 1)
+    end
+
+    describe "7. staff words" do
+      it "says to review or cancel a pay change that's already scheduled" do
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Scheduled raise", effective_on: "2027-01-10", pay_rate: 16).call!
+        ask!("raise", date: DATES[:past])
+        approve!(response.parsed_body.dig("data", "id"))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(approve_error).to eq("Nothing was changed. Mia Cruz already has a pay change scheduled for Jan 10, 2027. " \
+          "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help.")
+      end
+
+      it "gives the mid-period note for hourly and for salaried people" do
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 15), end_date: TODAY, pay_date: Date.new(2027, 1, 2))
+        ask!("raise", date: Date.new(2026, 12, 20))
+        get "/api/v1/admin/employee_change_requests/#{response.parsed_body.dig('data', 'id')}"
+        hourly = response.parsed_body.dig("data", "approval_warnings").find { |w| w["code"] == "mid_period" }.fetch("message")
+        expect(hourly).to include("pays every hour at the new rate", "split those hours")
+
+        salaried = create(:employee, :salary, company: company, department: department, first_name: "Ana", last_name: "Reyes",
+          hire_date: Date.new(2026, 1, 5), salary_type: "annual")
+        ask!("raise", date: Date.new(2026, 12, 20), target: salaried, pay_rate: "60000")
+        expect(response).to have_http_status(:created), response.body
+        get "/api/v1/admin/employee_change_requests/#{response.parsed_body.dig('data', 'id')}"
+        note = response.parsed_body.dig("data", "approval_warnings").find { |w| w["code"] == "mid_period" }.fetch("message")
+        expect(note).to include("pays the whole period at the new pay", "change Raise starts to Dec 29, 2026",
+          "add the raise for Dec 20–28, 2026 as a separate line")
+        expect(note).not_to include("hours")
+      end
+    end
+
+    describe "8. the same warnings as the staff dialogs" do
+      def warnings_for(request_id)
+        get "/api/v1/admin/employee_change_requests/#{request_id}"
+        response.parsed_body.dig("data", "approval_warnings").to_h { |w| [ w["code"], w["message"] ] }
+      end
+
+      it "lists draft payrolls that already hold a paycheck when someone leaves" do
+        payroll!("draft")
+        later = create(:pay_period, company: company, start_date: Date.new(2026, 12, 29), end_date: Date.new(2027, 1, 11),
+          pay_date: Date.new(2027, 1, 16))
+        create(:payroll_item, company: company, pay_period: later, employee: employee)
+        ask!("termination", date: DATES[:past])
+        warnings = warnings_for(response.parsed_body.dig("data", "id"))
+        expect(warnings.fetch("draft_covers_last_day")).to include("Dec 15–28, 2026 payroll is a draft with a paycheck for Mia Cruz")
+        expect(warnings.fetch("draft_after_last_day")).to include("Dec 29, 2026 – Jan 11, 2027 payroll is a draft", "take them off it")
+      end
+
+      it "warns about every payroll from the return date on, not just the one containing it" do
+        leave!(employee, on: Date.new(2026, 12, 1))
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 15), end_date: TODAY,
+          pay_date: Date.new(2027, 1, 2), status: "calculated")
+        ask!("rehire", date: Date.new(2026, 12, 10))
+        warnings = warnings_for(response.parsed_body.dig("data", "id"))
+        expect(warnings.fetch("calculated_needs_recalc")).to include("Dec 15–28, 2026 payroll is calculated and is after " \
+          "Mia Cruz's return on Dec 10, 2026", "add them to it")
+      end
+
+      it "says an IRS lock-in letter still applies on a return" do
+        leave!(employee, on: Date.new(2026, 12, 1))
+        allow(ModuleSwitch).to receive(:on?).and_call_original
+        allow(ModuleSwitch).to receive(:on?).with(anything, W4LockInGuard::KEY).and_return(true)
+        allow_any_instance_of(W4WithholdingLetterTimeline).to receive(:active_on)
+          .with(DATES[:past], prospective_rehire: true).and_return(double("letter"))
+        ask!("rehire", date: DATES[:past])
+        expect(warnings_for(response.parsed_body.dig("data", "id")).fetch("irs_lock_in")).to eq(
+          "The IRS set Mia Cruz's withholding with a lock-in letter. That still applies when they come back on Dec 18, 2026.")
+      end
+    end
+
+    it "9. a staff reviewer whose name alone matches the person can't approve their request" do
+      namesake = create(:employee, :hourly, company: company, department: department, first_name: "Pat", last_name: "Staff",
+        email: "another.pat@example.test", hire_date: Date.new(2026, 1, 5))
+      ask!("raise", target: namesake)
+      approve!(response.parsed_body.dig("data", "id"))
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(approve_error).to include("Someone else must review")
+      expect(Employee.find(namesake.id).default_payroll_rate_on(TODAY)).to eq(15)
+    end
+
+    it "10. a view-only person sees no pay on any request, including one they made as a manager" do
+      old = create(:employee_change_request, company: company, employee: employee, requested_by: viewer,
+        proposed_changes: { pay_rate: 21.0, department_id: department.id }, original_values: { pay_rate: 15.0 },
+        request_notes: "Bump Mia to 21", status: :approved, reviewed_by: staff, reviewed_at: 1.day.ago)
+      @acting_user = viewer
+      get "/api/v1/client/employee_change_requests/#{old.id}"
+      expect(response).to have_http_status(:ok), response.body
+      detail = response.parsed_body.fetch("data")
+      expect(detail.fetch("proposed_changes")).not_to have_key("pay_rate")
+      expect(detail.fetch("original_values")).not_to have_key("pay_rate")
+      expect(detail["request_notes"]).to be_nil
+      expect(detail.to_json).not_to include("21.0", "Bump Mia")
+      expect(detail.dig("proposed_changes", "department_id")).to eq(department.id)
+    end
+  end
 end

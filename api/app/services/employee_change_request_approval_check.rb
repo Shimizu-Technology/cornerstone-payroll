@@ -28,10 +28,12 @@ class EmployeeChangeRequestApprovalCheck
   end
 
   # The staff-facing message for any error apply! raises for a raise, a
-  # leaving or a return. Every message says nothing was changed.
-  def self.error_message(error, request)
+  # leaving or a return. Every message says nothing was changed. effective_on
+  # is the Raise starts date staff typed, when they changed it.
+  def self.error_message(error, request, effective_on: nil)
     employee = request.employee
     name = employee.full_name
+    start = raise_date(request, effective_on)
     text = case error
     when EmployeeChangeRequest::NotYet
       "#{name}'s #{request.termination? ? 'last day' : 'return date'} is #{day(error.finish_on)}. " \
@@ -44,13 +46,18 @@ class EmployeeChangeRequestApprovalCheck
     when EmployeeStatusTransitionService::Error
       "#{error.message.sub(/\.\z/, '')}. Refuse this request with a note, or ask the client for a different date."
     when EmployeeCompensationChangeService::LockedPeriodError
-      locked_raise_message(request)
+      locked_raise_message(request, date: start)
     when EmployeeCompensationChangeService::PayrollTimingConfirmationRequired
-      "Choose which open payroll should use this raise: put the date it starts in Start date and approve again."
+      "Choose which open payroll should use this raise: put the date it starts in Raise starts and approve again."
     when EmployeeCompensationChangeService::ConflictError
-      "#{name} already has another pay change on or after #{day(raise_date(request))}. " \
-        "Look at their pay history, then approve with a later start date or refuse this request."
-    when EmployeeChangeRequest::LifecycleChanged
+      conflict_message(request, start)
+    when EmployeeCompensationChangeService::Error
+      if error.message == "Unknown wage rate on this date"
+        "#{employee.first_name}'s main rate didn't exist yet on #{day(start)}. Choose a later date in Raise starts, or refuse this request."
+      else
+        error.message
+      end
+    when EmployeeChangeRequest::NoLongerApplies
       error.message
     else
       error.message
@@ -58,8 +65,35 @@ class EmployeeChangeRequestApprovalCheck
     "Nothing was changed. #{text}"
   end
 
-  def self.raise_date(request)
-    request.proposed_compensation_effective_on || PayrollBusinessClock.today
+  # The date the raise would start: what staff typed in Raise starts, or the
+  # date the client asked for.
+  def self.raise_date(request, effective_on = nil)
+    typed = begin
+      Date.iso8601(effective_on.to_s) if effective_on.present?
+    rescue Date::Error
+      nil
+    end
+    typed || request.proposed_compensation_effective_on || PayrollBusinessClock.today
+  end
+
+  # The compensation service refuses a raise while any pay change is
+  # scheduled after today, or one already starts on or after the raise.
+  def self.conflict_message(request, start)
+    employee = request.employee
+    today = PayrollBusinessClock.today
+    # The same changes EmployeeCompensationChangeService#validate_scheduled_conflict! counts.
+    scopes = [ employee.employee_compensation_changes.where.not(source: %w[backfill employee_creation client_portal]),
+               employee.employee_wage_rate_versions.where.not(source: %w[backfill wage_rate_created]) ]
+    scheduled = scopes.filter_map { |scope| scope.where("effective_on > ?", today).minimum(:effective_on) }.min
+    if scheduled
+      "#{employee.full_name} already has a pay change scheduled for #{day(scheduled)}. " \
+        "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help."
+    else
+      later = scopes.filter_map { |scope| scope.where("effective_on >= ?", start).maximum(:effective_on) }.max
+      after = later ? " on #{day(later)}" : " on or after #{day(start)}"
+      "#{employee.full_name} already has a pay change#{after}. " \
+        "Choose a Raise starts date after it, or refuse this request."
+    end
   end
 
   def self.locked_raise_message(request, date: raise_date(request))
@@ -71,7 +105,7 @@ class EmployeeChangeRequestApprovalCheck
 
     state = period.status == "committed" ? "finished" : "approved"
     "The #{payroll_name(period)} is #{state}, so this raise can't start #{day(date)}. That payroll keeps the old pay. " \
-      "Approve it from #{day(locked + 1)} instead (change Start date), and pay any back pay for " \
+      "Approve it from #{day(locked + 1)} instead (change Raise starts), and pay any back pay for " \
       "#{date_range(date, locked)} as a separate line on the next payroll."
   end
 
@@ -133,26 +167,52 @@ class EmployeeChangeRequestApprovalCheck
       warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated. " \
         "After you approve, check #{name}'s hours stop on #{self.class.day(date)} and calculate it again.")
     end
+    # Drafts that already hold a paycheck for them, as the staff Terminate
+    # dialog lists: no paycheck is taken off automatically.
+    list += groups.fetch(:remove).select { |run| run.status == "draft" }.map do |run|
+      warning("draft_after_last_day", "The #{self.class.payroll_name(run)} is a draft with a paycheck for #{name}, " \
+        "and it starts after their last day. After you approve, take them off it.")
+    end
+    list += groups.fetch(:check).select { |run| run.status == "draft" }.map do |run|
+      warning("draft_covers_last_day", "The #{self.class.payroll_name(run)} is a draft with a paycheck for #{name}, " \
+        "and it covers their last day. They stay on it for days before #{self.class.day(date)}; " \
+        "check their hours stop that day.")
+    end
     list + on_payroll(payroll_runs.where(status: FINISHED_STATUSES).where("end_date > ?", date)).order(:start_date).map do |run|
       warning("finished_after_last_day", "The #{self.class.payroll_name(run)} is finished and paid #{name} for days after " \
         "#{self.class.day(date)}. Approving doesn't change it; check whether they were overpaid.")
     end
   end
 
+  # Every payroll from the return date on, not only the one that contains
+  # it, and the IRS lock-in letter the staff Reactivate dialog shows.
   def rehire_warnings
-    covering = payroll_runs.where(status: %w[calculated approved committed]).where("start_date <= :d AND end_date >= :d", d: date)
-      .order(:start_date)
-    covering.map do |run|
+    runs = payroll_runs.where(status: %w[calculated approved committed]).where("end_date >= ?", date).order(:start_date)
+    list = runs.map do |run|
+      where = run.start_date <= date ? "covers #{name}'s return on #{self.class.day(date)}" : "is after #{name}'s return on #{self.class.day(date)}"
       if run.status == "calculated"
-        warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated and covers #{name}'s return. " \
+        warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated and #{where}. " \
           "After you approve, add them to it and calculate it again.")
       else
         state = run.status == "committed" ? "finished" : "approved"
-        warning("#{state}_covers_part", "The #{self.class.payroll_name(run)} is #{state} and covers #{name}'s return on " \
-          "#{self.class.day(date)}. Approving doesn't add them to it: pay those days on the next payroll" \
+        warning("#{state}_covers_part", "The #{self.class.payroll_name(run)} is #{state} and #{where}. " \
+          "Approving doesn't add them to it: pay those days on the next payroll" \
           "#{state == 'approved' ? ', or unapprove it and add them' : ''}.")
       end
     end
+    list << irs_lock_in_warning if irs_lock_in?
+    list
+  end
+
+  def irs_lock_in?
+    return false if @employee.contractor? || !ModuleSwitch.on?(@employee.company, W4LockInGuard::KEY)
+
+    W4WithholdingLetterTimeline.new(@employee).active_on(date, prospective_rehire: true).present?
+  end
+
+  def irs_lock_in_warning
+    warning("irs_lock_in", "The IRS set #{name}'s withholding with a lock-in letter. " \
+      "That still applies when they come back on #{self.class.day(date)}.")
   end
 
   def raise_warnings
@@ -173,11 +233,28 @@ class EmployeeChangeRequestApprovalCheck
       list << warning("client_draft_replaced", "#{@employee.company.name} is looking at the draft for the " \
         "#{self.class.payroll_name(package.pay_period)}. Approving this raise replaces that draft: calculate again and send them the new one.")
     end
-    if open_periods.any? { |period| period.start_date < start }
-      period = open_periods.find { |row| row.start_date < start }
-      list << warning("mid_period", "The raise starts partway through the #{self.class.payroll_name(period)}. " \
-        "That payroll pays every hour at the rate in effect on #{self.class.day(period.end_date)}; split the hours if part should use the old rate.")
+    if (period = open_periods.find { |row| row.start_date < start })
+      list << warning("mid_period", mid_period_message(period, start))
     end
     list
+  end
+
+  # Pay resolves on the payroll's last day, so a raise starting partway
+  # through pays the whole payroll at the new amount. What to do about it
+  # depends on how the person is paid.
+  def mid_period_message(period, start)
+    payroll = self.class.payroll_name(period)
+    last = self.class.day(period.end_date)
+    next_day = self.class.day(period.end_date + 1)
+    lead = "The raise starts partway through the #{payroll}, on #{self.class.day(start)}."
+    if @employee.payroll_compensation_on(start).hourly_pay_basis?
+      "#{lead} That payroll pays every hour at the new rate, the rate on #{last}. " \
+        "If hours before #{self.class.day(start)} should get the old rate, split those hours on that payroll, " \
+        "or change Raise starts to #{next_day}."
+    else
+      "#{lead} That payroll pays the whole period at the new pay, the pay on #{last}, not part old and part new. " \
+        "If the days before #{self.class.day(start)} should get the old pay, change Raise starts to #{next_day} " \
+        "and add the raise for #{self.class.date_range(start, period.end_date)} as a separate line on that payroll."
+    end
   end
 end

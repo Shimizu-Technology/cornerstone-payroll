@@ -167,7 +167,7 @@ export function ClientEmployeeOverview() {
               key={`${companyId}:${employeeId}:people-requests`}
               employee={employee}
               context={peopleRequests}
-              firmName={FirmName}
+              firmName={firmName}
               onSent={() => {
                 void clientEmployeesApi.get(employeeId).then(
                   ({ data }) => setEmployee((previous) => previous?.id === data.id ? { ...previous, ...data } : previous),
