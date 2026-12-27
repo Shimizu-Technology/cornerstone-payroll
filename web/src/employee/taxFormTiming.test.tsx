@@ -176,14 +176,17 @@ describe('how the paper W-2GU comes', () => {
   });
 
   it.each([
-    { w2Delivery: 'mailed' as const, text: 'Your paper copy is mailed to your home address.' },
-    { w2Delivery: 'handed_out' as const, text: 'Your paper copy is handed out at work.' },
-    { w2Delivery: null, text: 'A paper copy comes too. To find out how it reaches you, ask Ana Example.' },
-  ])('follows the company\'s setting ($w2Delivery)', ({ w2Delivery, text }) => {
-    session({ w2Delivery });
-    data();
-    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
-    expect(screen.getByTestId('w2-paper-line').textContent).toContain(text);
+    { w2Delivery: 'mailed' as const, too: 'Your paper copy is mailed to your home address.', only: 'It is mailed to your home address.' },
+    { w2Delivery: 'handed_out' as const, too: 'Your paper copy is handed out at work.', only: 'It is handed out at work.' },
+    { w2Delivery: null, too: 'A paper copy comes too. To find out how it reaches you, ask Ana Example.', only: 'To find out how it reaches you, ask Ana Example.' },
+  ])('follows the company\'s setting ($w2Delivery), and says "comes too" only beside a copy in the app', ({ w2Delivery, too, only }) => {
+    for (const taxForms of [true, false]) {
+      session({ w2Delivery, features: { stubs: true, taxForms, profileRequests: false, deliveryConsent: false } });
+      data();
+      render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+      expect(screen.getByTestId('w2-paper-line').textContent!.startsWith(taxForms ? too : only)).toBe(true);
+      cleanup();
+    }
   });
 
   it('stops promising paper only when the worker\'s paperless choice is in effect', () => {
