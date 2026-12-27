@@ -15,9 +15,29 @@ module EmployeeDocuments
 
     module_function
 
-    Digests = Data.define(:full, :current) do
+    # The earnings table heading a contractor statement prints when no line
+    # was paid by the hour: it has no Hours column.
+    NO_HOURS_HEADING = %w[Description Rate Current YTD].freeze
+
+    # older: the same figures as a stub posted before contractor statements
+    # dropped their Hours column would have read them (an Hours "—" cell on
+    # every earnings line). Only set for such a statement, and never stored:
+    # it lets a posted stub with that column still match the same money.
+    Digests = Data.define(:full, :current, :older) do
+      def initialize(full:, current:, older: nil)
+        super
+      end
+
       def attributes
         { printed_figures_sha256: full, current_figures_sha256: current }
+      end
+
+      def same_current?(previous)
+        [ current, older&.current ].include?(previous.current)
+      end
+
+      def same_full?(previous)
+        [ full, older&.full ].include?(previous.full)
       end
     end
 
@@ -34,6 +54,7 @@ module EmployeeDocuments
 
     def digest(bytes)
       section = nil
+      no_hours_column = false
       figures = Hash.new { |hash, key| hash[key] = [] }
       pdf = PDF::Reader.new(StringIO.new(bytes))
       pdf.pages.each do |page|
@@ -43,6 +64,8 @@ module EmployeeDocuments
             section = "SUMMARY"
           elsif SECTIONS.include?(line)
             section = line
+          elsif section == "EARNINGS" && line.split == NO_HOURS_HEADING
+            no_hours_column = true
           elsif section && (values = line[VALUES, 1]) && values.match?(AMOUNT)
             figures[section] << values.split.map { |value| value.delete(",") }
           end
@@ -50,6 +73,12 @@ module EmployeeDocuments
       end
       raise Unreadable unless %w[EARNINGS SUMMARY].all? { |heading| figures[heading].any? }
 
+      digests(figures, older: (digests(with_hours_column(figures)) if no_hours_column))
+    rescue PDF::Reader::Error, ArgumentError => error
+      raise Unreadable, error.class.name
+    end
+
+    def digests(figures, older: nil)
       current = figures.except("YEAR-TO-DATE SUMMARY").filter_map do |heading, entries|
         values = if heading == "SUMMARY"
           entries
@@ -63,9 +92,14 @@ module EmployeeDocuments
         [ heading, values ] if values.any?
       end
       Digests.new(full: Digest::SHA256.hexdigest(figures.sort.to_json),
-        current: Digest::SHA256.hexdigest(current.sort.to_json))
-    rescue PDF::Reader::Error, ArgumentError => error
-      raise Unreadable, error.class.name
+        current: Digest::SHA256.hexdigest(current.sort.to_json), older: older)
+    end
+
+    # Earnings as the five-column table printed them: each line (rate,
+    # current, YTD; every cell filled) gets its "—" Hours cell back. The gross
+    # total row leaves Hours and Rate blank, so it reads the same either way.
+    def with_hours_column(figures)
+      figures.merge("EARNINGS" => figures["EARNINGS"].map { |entry| entry.size == 3 ? [ "—", *entry ] : entry })
     end
 
     def rows(page)

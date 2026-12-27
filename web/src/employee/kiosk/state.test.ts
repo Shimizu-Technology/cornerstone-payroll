@@ -236,6 +236,15 @@ describe('kioskReducer', () => {
       expect(run(setup(), { type: 'SETUP_BACK', now: 0 }).state.kind).toBe('setup');
     });
 
+    it('a status anchors the server clock where its request left, not at the reply (review 2, point 4)', () => {
+      const booted = run(setup(), { type: 'DEVICE_READY', snapshot: pinOnly, sentAt: 1_000, now: 6_000 });
+      expect(booted.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 1_000 });
+      const checked = run(booted, { type: 'STATUS_OK', snapshot: pinOnly, sentAt: 20_000, now: 24_000 });
+      expect(checked.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 20_000 });
+      // Without a send time it falls back to the reply, as before.
+      expect(run(booted, { type: 'STATUS_OK', snapshot: pinOnly, now: 30_000 }).config.serverClock?.atMono).toBe(30_000);
+    });
+
     it('a pairing shows ready once, then Start opens idle on its own blocks', () => {
       const paired = run(setup(), { type: 'SETUP_SUBMIT' }, { type: 'PAIRED', snapshot: pinOnly, now: 1_000 });
       expect(paired.state).toMatchObject({ kind: 'setupReady', device, pairedAt: 1_000 });

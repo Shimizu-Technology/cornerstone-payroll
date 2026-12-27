@@ -329,8 +329,9 @@ export type SignInFailure =
 export type KioskEvent =
   | { type: 'BOOT' }
   | { type: 'NO_DEVICE' }
-  | { type: 'DEVICE_READY'; snapshot: DeviceSnapshot; now: number }
-  | { type: 'STATUS_OK'; snapshot: DeviceSnapshot; now: number }
+  /** sentAt: when the status request left. The server read server_now after it, so the clock is anchored there. */
+  | { type: 'DEVICE_READY'; snapshot: DeviceSnapshot; sentAt?: number; now: number }
+  | { type: 'STATUS_OK'; snapshot: DeviceSnapshot; sentAt?: number; now: number }
   | { type: 'OFFLINE'; now: number }
   | { type: 'OFFLINE_RETRY_START' }
   | { type: 'STOP'; reason: StopReason; until?: string | null; requiresManager?: boolean; managerLock?: boolean }
@@ -378,7 +379,8 @@ export type KioskEvent =
     now: number;
   }
   | { type: 'UNDO_START' }
-  | { type: 'UNDO_CLOSE'; now: number }
+  /** slept: the success screen was hidden, so its clock can't say whether the server's window is over. */
+  | { type: 'UNDO_CLOSE'; now: number; slept?: boolean }
   | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; sentAt?: number; now: number }
   | { type: 'UNDO_FAILED'; errorKey: StringKey; now: number }
   | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
@@ -500,7 +502,8 @@ function stopState(
   };
 }
 
-function configFrom(config: KioskConfig, snapshot: DeviceSnapshot, now: number): KioskConfig {
+/** `anchoredAt`: the monotonic instant the request left, never the reply (review 2, 4; as buildSession does). */
+function configFrom(config: KioskConfig, snapshot: DeviceSnapshot, anchoredAt: number): KioskConfig {
   const serverMs = snapshot.server_now ? Date.parse(snapshot.server_now) : Number.NaN;
   return {
     identification: snapshot.identification ?? config.identification ?? FALLBACK_IDENTIFICATION,
@@ -509,7 +512,7 @@ function configFrom(config: KioskConfig, snapshot: DeviceSnapshot, now: number):
     renewBy: snapshot.renew_by ?? snapshot.device.expires_at ?? null,
     timezone: snapshot.timezone || snapshot.device.timezone || config.timezone,
     device: snapshot.device,
-    serverClock: Number.isFinite(serverMs) ? { serverMs, atMono: now } : config.serverClock,
+    serverClock: Number.isFinite(serverMs) ? { serverMs, atMono: anchoredAt } : config.serverClock,
   };
 }
 
@@ -604,12 +607,12 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return { ...model, state: { kind: 'setup', fromStop: null, busy: false, error: null } };
 
     case 'DEVICE_READY': {
-      const nextConfig = configFrom(config, event.snapshot, event.now);
+      const nextConfig = configFrom(config, event.snapshot, event.sentAt ?? event.now);
       return { ...model, config: nextConfig, state: stateForLock(event.snapshot, nextConfig.identification, event.now) };
     }
 
     case 'STATUS_OK': {
-      const nextConfig = configFrom(config, event.snapshot, event.now);
+      const nextConfig = configFrom(config, event.snapshot, event.sentAt ?? event.now);
       const modeChanged = nextConfig.identification.mode !== config.identification.mode;
       const lock = event.snapshot.lock;
       if (state.kind === 'stop' && (state.reason === 'offline' || state.reason === 'paused' || state.reason === 'siteClosed')) {
@@ -982,7 +985,8 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
 
     // The offer ends inside the server's limit; a request already on the wire settles on its own answer.
     case 'UNDO_CLOSE':
-      if (state.kind !== 'success' || !state.canUndo || state.undoing || state.undoUntil === null || event.now < state.undoUntil) return model;
+      if (state.kind !== 'success' || !state.canUndo || state.undoing) return model;
+      if (!event.slept && (state.undoUntil === null || event.now < state.undoUntil)) return model;
       // With Undo gone, only a lunch report still needs the session: the controller ends it now (review 1, 4).
       return { ...model, state: { ...state, canUndo: false, keepSession: state.nextSession !== null || (state.lunchReport ?? null) !== null } };
 
@@ -1015,14 +1019,17 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       };
     }
 
-    case 'UNDO_FAILED':
+    case 'UNDO_FAILED': {
       if (state.kind !== 'success') return model;
+      const canUndo = event.errorKey === 'success.undoFailed' && (state.undoUntil === null || event.now < state.undoUntil);
       return {
         ...model,
         state: {
           ...state,
           undoing: false,
-          canUndo: event.errorKey === 'success.undoFailed' && (state.undoUntil === null || event.now < state.undoUntil),
+          canUndo,
+          // With nothing left to undo, only a lunch report still needs the session: the controller ends it now (review 2, 3).
+          keepSession: canUndo || state.nextSession !== null || (state.lunchReport ?? null) !== null,
           undoError: event.errorKey,
           // Never past the screen's 60 s cap, whenever the answer came back.
           clearsAt: Math.min(event.now + SUCCESS_UNDO_MS, state.shownAt + SUCCESS_MAX_MS),
@@ -1030,6 +1037,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           bumpUntil: null,
         },
       };
+    }
 
     case 'SAVE_FAILED':
       if (state.kind !== 'saving' && state.kind !== 'saveFailed') return model;

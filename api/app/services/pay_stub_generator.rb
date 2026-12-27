@@ -379,6 +379,30 @@ class PayStubGenerator
     end
   end
 
+  # Gross less the taxable additions printed on their own lines: the salary or
+  # contract fee of a paycheck saved without earning rows.
+  def unitemized_base_pay
+    ce_total = Array(payroll_item.custom_earnings).sum(0.to_d) { |ce| ce["amount"].to_d } + payroll_item.taxable_payroll_adjustments_total.to_d
+    payroll_item.gross_pay.to_d - payroll_item.bonus.to_d - payroll_item.reported_tips.to_d -
+      payroll_item.service_charge_wages.to_d - ce_total - payroll_item.taxable_payroll_field_entries_total.to_d
+  end
+
+  # Whether this contractor paycheck was paid by the hour, from the paycheck
+  # itself, not the worker's pay type today: the pay type its calculation
+  # saved or, on an older paycheck that saved none, a base pay that is its
+  # hours at its rate (ContractorPayrollCalculator pays regular and overtime
+  # hours at the one contract rate).
+  def hourly_contract_paycheck?
+    return false unless payroll_item.contractor?
+
+    saved = PayrollCalculationContext.employee_value(payroll_item.calculation_context_snapshot, :contractor_pay_type)
+    return saved == "hourly" if saved.present?
+
+    hours = payroll_item.hours_worked.to_d + payroll_item.overtime_hours.to_d
+    rate = payroll_item.pay_rate.to_d
+    hours.positive? && rate.positive? && (hours * rate).round(2) == unitemized_base_pay.round(2)
+  end
+
   def earning_line(label, hours, rate, amount, category, pay_basis: nil, ytd: nil)
     { label: label, hours: hours, rate: rate, pay_basis: pay_basis, amount: amount, category: category, ytd: ytd }
   end
@@ -413,7 +437,7 @@ class PayStubGenerator
       correction_earnings.each do |earning|
         earnings_data << earning_line(earning.label, earning.hours, earning.rate, earning.amount, nil)
       end
-    elsif payroll_item.hourly? || (payroll_item.employee.contractor_hourly? &&
+    elsif payroll_item.hourly? || (hourly_contract_paycheck? &&
         payroll_item.salary_override.to_d <= 0 && payroll_item.total_hours.to_d.positive?)
       # Regular pay
       if payroll_item.hours_worked.to_f > 0
@@ -440,13 +464,9 @@ class PayStubGenerator
           payroll_item.pto_hours.to_d * payroll_item.pay_rate.to_d, "pto")
       end
     else
-      # Subtract separately displayed taxable additions from the legacy base pay.
-      ce_total = Array(payroll_item.custom_earnings).sum(0.to_d) { |ce| ce["amount"].to_d } + payroll_item.taxable_payroll_adjustments_total.to_d
-      contractor = payroll_item.employee.contractor?
+      contractor = payroll_item.contractor?
       earnings_data << earning_line(contractor ? "Contract Fee" : "Salary", nil, payroll_item.pay_rate,
-        payroll_item.gross_pay.to_d - payroll_item.bonus.to_d - payroll_item.reported_tips.to_d -
-          payroll_item.service_charge_wages.to_d - ce_total - payroll_item.taxable_payroll_field_entries_total.to_d,
-        contractor ? "contract_fee" : "salary", pay_basis: contractor ? "contractor" : "salary")
+        unitemized_base_pay, contractor ? "contract_fee" : "salary", pay_basis: contractor ? "contractor" : "salary")
     end
 
     if correction_earnings.nil?

@@ -499,6 +499,80 @@ RSpec.describe PostEmployeePayStubsJob do
       expect { run_at(cutoff + 10.minutes) }.not_to change { documents.count }
     end
 
+    # Review 2, point 1: a flat-fee contractor's stub no longer prints an
+    # Hours column. One posted before that has an Hours "—" cell in its
+    # stored figures; the same money must still match it.
+    context "with a flat-fee contractor's stub posted with an Hours column" do
+      let(:employee) { create(:employee, :contractor, company: company, pay_rate: 1_000, updated_at: Time.utc(2026, 8, 1)) }
+      let(:item) do
+        create(:payroll_item, pay_period: period, employee: employee, employment_type: "contractor", pay_rate: 1_000,
+          hours_worked: 0, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: 1_000, net_pay: 1_000,
+          payment_delivery_method: "direct_deposit")
+      end
+      let!(:earlier) do
+        earlier_period = create(:pay_period, :committed, company: company, committed_at: Time.utc(2026, 7, 20),
+          start_date: Date.new(2026, 7, 18), end_date: Date.new(2026, 7, 31), pay_date: Date.new(2026, 8, 6))
+        create(:payroll_item, pay_period: earlier_period, employee: employee, employment_type: "contractor", pay_rate: 1_000,
+          hours_worked: 0, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: 1_000, net_pay: 1_000,
+          payment_delivery_method: "direct_deposit")
+      end
+
+      # The figures the stub's PDF had when every statement printed Hours.
+      def with_hours_column_figures
+        generator = PayStubGenerator.new(item.reload, employee_copy: true)
+        allow(generator).to receive(:contractor_statement?).and_return(false)
+        bytes = generator.generate
+        expect(PDF::Reader.new(StringIO.new(bytes)).pages.map(&:text).join).to include("Hours")
+        EmployeeDocuments::PrintedFigures.digest(bytes)
+      end
+
+      def post_with_hours_column
+        item
+        run_at(cutoff)
+        document = documents.sole
+        expect(posted_text(document)).not_to include("Hours")
+        older = with_hours_column_figures
+        figures = EmployeeDocuments::PrintedFigures.digest(PayStubGenerator.new(item.reload, employee_copy: true).generate)
+        expect(older.attributes).not_to eq(figures.attributes)
+        expect(figures.older.attributes).to eq(older.attributes)
+        EmployeeDocument.where(id: document.id).update_all(**older.attributes)
+        document
+      end
+
+      it "revises it without Corrected or a notice when only the year to date changed" do
+        original = post_with_hours_column
+        earlier.update_columns(gross_pay: 1_100, net_pay: 1_100)
+        item.update_columns(updated_at: cutoff + 1.minute)
+
+        run_at(cutoff + 5.minutes)
+        expect(original.reload).to be_replaced
+        expect(posted_text(documents.last)).to include("Paid this year $2,100.00")
+        expect(documents.last).to have_attributes(revision: 2, money_changed: false, correction_label?: false, ytd_changed: true)
+        # The earlier paycheck's own stub did change, and gets its own notice; this one gets none.
+        expect(EmployeeDocumentNotice.where(employee_document_id: documents.select(:id))).to be_empty
+      end
+
+      it "still marks it Corrected and sends a notice when the money changed" do
+        post_with_hours_column
+        item.update_columns(gross_pay: 1_200, net_pay: 1_200, updated_at: cutoff + 1.minute)
+
+        run_at(cutoff + 5.minutes)
+        expect(documents.last).to have_attributes(revision: 2, money_changed: true, correction_label?: true)
+        expect(EmployeeDocumentNotice.where(employee_document_id: documents.select(:id)).map { |notice| [ notice.kind, notice.employee_document_id ] })
+          .to eq([ [ "pay_stub_corrected", documents.last.id ] ])
+      end
+    end
+
+    it "stores an hourly employee's printed figures exactly as before" do
+      item
+      run_at(cutoff)
+      # The digests main stores for this stub; a change here re-posts every posted stub.
+      expect(documents.sole).to have_attributes(
+        printed_figures_sha256: "e1dff685080eb73b7b644ef0393b48328c18bfbbf924a4f02f97828788d6d908",
+        current_figures_sha256: "081066e07d50a3489ba4fadcfdf5394bfb442c1e713e0beedf4ec5dc9b834a2f")
+      expect(EmployeeDocuments::PrintedFigures.digest(PayStubGenerator.new(item.reload, employee_copy: true).generate).older).to be_nil
+    end
+
     def record_legacy_fingerprint
       item.update_columns(additional_withholding: 0)
       run_at(cutoff)

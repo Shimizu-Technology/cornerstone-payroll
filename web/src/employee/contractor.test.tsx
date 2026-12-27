@@ -392,6 +392,10 @@ describe('a contractor reads the company, not an employer (review 1, point 5)', 
     // The header line under the company name, shown from 600 px.
     expect(document.querySelector('.emp-brand-sub')?.textContent).toBe('Contractor pay');
     expect(document.querySelector('header')?.textContent).not.toMatch(/Employee/);
+    // Sign-in & security opens before the session: the link tells it a contractor is asking (review 2, point 7).
+    await userEvent.setup().click(within(await screen.findByRole('main')).getByRole('link', { name: 'Sign-in & security' }));
+    expect(window.location.pathname).toBe('/security');
+    expect((window.history.state as { usr?: unknown } | null)?.usr).toEqual({ contractor: true });
   });
 
   it('keeps Employer, Employee ID and Employee pay for an employee', async () => {
@@ -465,6 +469,25 @@ describe('a phone stub lists this year line by line (review 1, point 7)', () => 
     expect(within(section).getByRole('region', { name: 'Total pay this year' }).textContent).toBe('Total payContract Fee$•••Amount hidden');
     expect(section.textContent).not.toContain('6,000');
     expect(screen.getByTestId('stub-line-rate').textContent).toBe('Rate $•••Amount hidden');
+  });
+
+  it('starts closed again on the next stub (review 2, point 5)', async () => {
+    localStorage.setItem(HIDE_AMOUNTS_KEY, 'false');
+    window.history.pushState({}, '', '/pay/701');
+    const older = { ...STATEMENT, id: 702, pay_period: { ...STATEMENT.pay_period, start_date: '2026-10-18', end_date: '2026-10-31', pay_date: '2026-11-06' }, check_date: '2026-11-06' };
+    vi.stubGlobal('fetch', routes('w2', {
+      '/employee/statements': () => Response.json({ statements: [STATEMENT, older], years: [2026], next_page: null }),
+      '/employee/statements/701': () => Response.json(EMPLOYEE_DETAIL),
+      '/employee/statements/702': () => Response.json({ ...EMPLOYEE_DETAIL, ...older }),
+    }));
+    render(<EmployeeApp />);
+    const section = await openSection();
+    expect((section as HTMLDetailsElement).open).toBe(true);
+    await userEvent.setup().click((await screen.findAllByRole('link', { name: /^Older:/ }))[0]);
+    await screen.findAllByRole('link', { name: /^Newer:/ });
+    const next = await screen.findByTestId('ytd-by-line');
+    expect((next as HTMLDetailsElement).open).toBe(false);
+    expect(next.querySelectorAll('section')).toHaveLength(0);
   });
 
   it('is left out on a wider screen, where the table has the This year column', async () => {

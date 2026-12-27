@@ -17,6 +17,7 @@ import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
 import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, WEAK_PIN_HINT, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
+import { securityLinkState } from './routing';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -628,12 +629,13 @@ function PaymentCard({ profile }: { profile: EmployeeProfile }): ReactElement | 
 function AccountCard(): ReactElement {
   const signOut = useSignOut();
   const { state, chooseLink, isViewOnly } = useReadySession();
+  const contractor = state.info.workerType === '1099';
   return (
     <div className="emp-form-buttons">
       {state.links.length > 1 && <EmpButton variant="secondary" onClick={() => chooseLink(null)}>Switch employer</EmpButton>}
       {/* A support view is someone else's account: no account settings there. */}
       {!isViewOnly && (
-        <EmpButtonLink variant="secondary" to={SECURITY_PATH}>
+        <EmpButtonLink variant="secondary" to={SECURITY_PATH} state={securityLinkState(contractor)}>
           <ShieldCheck aria-hidden="true" className="size-6" />
           Sign-in &amp; security
         </EmpButtonLink>

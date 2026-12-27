@@ -558,6 +558,107 @@ describe('Undo counted from the saved punch (round 1, N2)', () => {
   });
 });
 
+// Review 2, point 3: a failed Undo that leaves nothing to undo ends the tablet's server session once,
+// unless the server already ended it. Point 4: a success screen that slept offers no Undo after.
+describe('the session after a failed Undo, and Undo after a sleep (review 2)', () => {
+  it('ends the session once when Undo is refused as too late', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    expect(api.end).toHaveBeenCalledTimes(1);
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    await tap('Done');
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the session once when Undo gets no answer', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new TypeError('Network request failed'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('alert').textContent).toBe("We don't know if the undo went through. Sign in again to check your status.");
+    expect(api.end).toHaveBeenCalledTimes(1);
+    await flush(10_000);
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call again when the server already ended the session', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('gone', 401, 'kiosk_session_expired'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    await tap('Done');
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+  });
+
+  it('keeps Undo after a failure it can still retry, and ends the session when Undo closes', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('nope', 422, 'something_else'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(12_000);
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  const setVisibility = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  it('a success screen that slept stops offering Undo and ends the session once', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction');
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+      // The tablet sleeps with its clock stopped: on waking it still reads 2 s after the punch.
+      await flush(2_000);
+      setVisibility('hidden');
+      setVisibility('visible');
+      await flush();
+      expect(heading("You're clocked out")).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      await tap('Done');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(undoSpy).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a wake on another screen leaves the next success screen\'s Undo alone', async () => {
+    await boot();
+    try {
+      await signIn(session(working()));
+      setVisibility('hidden');
+      setVisibility('visible');
+      await tap('Clock out');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+});
+
 describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
   const stale = (over: Partial<KioskWorker> = {}) => session({
     ...working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } }),
