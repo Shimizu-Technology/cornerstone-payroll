@@ -67,7 +67,7 @@ it('displays a purpose badge for non-regular pay runs and omits it for regular r
   </MemoryRouter>);
 
   expect(await screen.findByText('Expected pay date Dec 20, 2026 · Not started yet')).toBeTruthy();
-  expect(screen.getByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.')).toBeTruthy();
+  expect(screen.getByText('Your payroll firm hasn’t started this payroll yet. The pay date is set when they do.')).toBeTruthy();
   expect(screen.queryByText(/Being prepared/)).toBeNull();
 
   const bonusRow = await screen.findByRole('row', { name: /Dec 1 – 15, 2026/ });

@@ -114,7 +114,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
       "end_date" => draft_pay_period.end_date.iso8601,
       "pay_date" => draft_pay_period.pay_date.iso8601,
       "client_payroll_status" => "preparing",
-      "client_state" => "preparing", "pay_date_expected" => false, "opens_on" => draft_pay_period.end_date.iso8601
+      "client_state" => "preparing", "last_submitted_at" => nil, "pay_date_expected" => false, "opens_on" => draft_pay_period.end_date.iso8601
     )
     expect(response.parsed_body.fetch("pay_periods").pluck("id")).not_to include(draft_pay_period.id)
   end
