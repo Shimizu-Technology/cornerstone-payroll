@@ -153,7 +153,14 @@ for (const width of [390, 1280]) {
 
     await expect(page.getByRole('article')).toContainText('$•••');
     const download = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download original PDF (shows amounts)' }).click();
+    if (width < 1024) {
+      // A phone opens it in the app (the warning stays on the link), and saves it under its own name.
+      await page.getByRole('link', { name: 'Open original PDF (shows amounts)' }).click();
+      await expect(page).toHaveURL(/\/pay\/902\?(.*&)?pdf=882(&|$)/);
+      await page.getByRole('button', { name: 'Download PDF' }).click();
+    } else {
+      await page.getByRole('button', { name: 'Download original PDF (shows amounts)' }).click();
+    }
     expect((await download).suggestedFilename()).toBe('original-pay-stub-2026-09-25.pdf');
     expect(log.requests.find((request) => request.path === '/employee/statements/882/pdf')?.headers['x-employee-link-id']).toBe('42');
     expect(log.requests.some((request) => request.path === '/employee/statements/882')).toBe(false);

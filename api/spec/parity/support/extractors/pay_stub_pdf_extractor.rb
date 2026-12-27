@@ -11,6 +11,9 @@ module Parity
       TWO_AMOUNT_ROW = /\A(.+?)\s+(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\z/
       ONE_AMOUNT_ROW = /\A(.+?)\s+(-?\$[\d,]+\.\d{2})\z/
       EARNING_ROW = /\A(.+?)\s+(—|-?[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2}(?:\/yr)?)\s+(-?\$[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2})\z/
+      # A contractor's statement with no hours on any line prints no Hours column, so its header says which
+      # pattern applies: a line named "Project 20.00" must not read as 20 hours. The empty group is the hours.
+      EARNING_ROW_NO_HOURS = /\A(.+?)()\s+(—|-?\$[\d,]+\.\d{2}(?:\/yr)?)\s+(-?\$[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2})\z/
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
@@ -50,7 +53,7 @@ module Parity
           earnings: earnings[:rows],
           hours: earnings[:hours],
           ytd: {
-            gross: earnings[:gross_ytd] || ytd_summary[:values]["Gross Earnings"],
+            gross: earnings[:gross_ytd] || (ytd_summary[:values]["Gross Earnings"] || ytd_summary[:values]["Paid this year"]),
             income_tax: deductions_and_taxes[:tax_ytd][:income_tax],
             additional_withholding: deductions_and_taxes[:tax_ytd][:additional_withholding],
             total_income_tax: sum_present(
@@ -105,7 +108,7 @@ module Parity
       def parse_header_metadata(lines)
         meta = {}
         lines.each do |line|
-          if (match = line.match(/\AEmployee:\s+(.+)\z/))
+          if (match = line.match(/\A(?:Employee|Contractor):\s+(.+)\z/))
             meta[:employee_name] = match[1].strip
           elsif (match = line.match(/\APay Period:\s+(\d{2}\/\d{2}\/\d{4})\s*-\s*(\d{2}\/\d{2}\/\d{4})\z/))
             meta[:period_start] = iso_date(match[1])
@@ -161,14 +164,18 @@ module Parity
         overtime = money(0)
         pto = money(0)
         holiday = money(0)
+        row_pattern = EARNING_ROW
 
         lines.each do |line|
-          next if line.start_with?("Description ")
+          if line.start_with?("Description ")
+            row_pattern = line.include?("Hours") ? EARNING_ROW : EARNING_ROW_NO_HOURS
+            next
+          end
 
           if (match = line.match(/\AGROSS PAY\s+(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\z/))
             gross_current = money(match[1])
             gross_ytd = money(match[2])
-          elsif (match = line.match(EARNING_ROW))
+          elsif (match = line.match(row_pattern))
             label = match[1].strip
             hrs = hours(match[2])
             row = {

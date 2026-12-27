@@ -8,6 +8,7 @@
 import { useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
 import { Mail, ShieldCheck, X } from 'lucide-react';
+import { formatDate } from '@/lib/display-date';
 import { DisclosureBody } from './consent';
 import { consentErrorMessage, KIND_COPY } from './consentCopy';
 import { EmployeeApiError } from './api';
@@ -19,14 +20,8 @@ import {
   deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
-import { isSessionError, useEmployeeData } from './useEmployeeData';
-
-function useDeliveryConsents() {
-  return useEmployeeData<DeliveryConsentsState>(
-    'delivery-consents',
-    (api, linkId, signal) => api.deliveryConsents(linkId, signal),
-  );
-}
+import { useDeliveryConsents } from './deliveryConsents';
+import { isSessionError } from './useEmployeeData';
 
 function itemFor(state: DeliveryConsentsState, kind: DeliveryConsentKind): DeliveryConsentItem | undefined {
   return state.consents.find((entry) => entry.kind === kind);
@@ -346,7 +341,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           to="/taxes"
           linkLabel="Choose for W-2GU"
         >
-          Your {upcomingW2GuYear(at)} Form W-2GU comes by January 31. You can choose to get it in this app. Paper copies keep coming for now.
+          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. Paper copies keep coming for now.
         </AskCard>
       )}
     </div>

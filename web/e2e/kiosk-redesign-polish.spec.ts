@@ -1,7 +1,7 @@
 // Time clock polish (walkthrough #17, PR-G), on a phone (390 px) and a tablet (1280 px):
 // the header names a company once when its site shares the name, the manager's device
 // control sits quietly in the header, out of the PIN column, the meal break is called "Lunch" on its button (W-B2), clock-out buttons point
-// out (only Go back points left), and a success with Undo stays up 10 seconds. Every step
+// out (only Go back points left), and a success with Undo stays up 12 seconds, as long as Undo shows. Every step
 // checks no sideways scroll and 44 px or larger controls.
 //
 // Set PRG_EVIDENCE=1 to write the screenshots to docs/evidence/pr-g-kiosk-polish/.
@@ -75,7 +75,7 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
-    test('Lunch naming, clock-out icons, and a 10 second Undo', async ({ page }) => {
+    test('Lunch naming, clock-out icons, and a 12 second Undo', async ({ page }) => {
       const errors = collectErrors(page);
       await openKiosk(page, { worker: 'short' });
       await signIn(page);
@@ -92,13 +92,14 @@ for (const size of SIZES) {
 
       await step(page, '[data-kiosk-answer="anyway"]', 'success');
       await expect(page.locator('[data-kiosk-undo]')).toBeVisible();
-      await expect(page.locator('main')).toContainText('This screen closes in 10 seconds');
+      // Up as long as Undo is offered: 12 s from the recorded punch (round 1, N2).
+      await expect(page.locator('main')).toContainText('This screen closes in 12 seconds');
       await shot(page, size.name, '04-success-undo', { wait: false });
       // Still up, with Undo, after the old 5 s.
       await advance(page, 6_000);
       await screenIs(page, 'success');
       await expect(page.locator('[data-kiosk-undo]')).toBeVisible();
-      await advance(page, 4_500);
+      await advance(page, 6_500);
       await screenIs(page, 'idle');
       expect(errors).toEqual([]);
     });

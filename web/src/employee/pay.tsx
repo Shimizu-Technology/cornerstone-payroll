@@ -11,7 +11,7 @@ import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError } from './api';
 import { askManager } from './brand';
 import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
 import { EmployeeSessionContext, useBrand, useHideAmounts, useReadySession } from './contexts';
-import { useDownload } from './download';
+import { savePdf, useDownload } from './download';
 import { guamDate } from './kiosk-pin';
 import { emailOwnStatement, statementEmailProblem } from './statement-email';
 import { focusHeadingOnNextScreen } from './focus';
@@ -23,11 +23,15 @@ import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
 import { DeliveryNotice } from './deliveryNotice';
 import { DeliveryHomeCards } from './paperless';
+import { W9RequestCard } from './w9Card';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
 import { useMediaQuery } from './useMediaQuery';
 
 const WIDE_QUERY = '(min-width: 1024px)';
+const NARROW_QUERY = '(max-width: 1023.98px)';
+/** Below 600px the stub tables hide their This year column (employee.css). */
+const PHONE_QUERY = '(max-width: 599.98px)';
 
 /** A 1099 contractor (context worker_type). Safe outside a session, where it is false. */
 function useContractor(): boolean {
@@ -272,20 +276,40 @@ function YearSoFar({ latest }: { latest: StatementSummary }): ReactElement {
   if (!detail) return <p className="emp-hint">No year-to-date totals are available for this pay stub.</p>;
   return (
     <div className="space-y-2">
-      <dl className="emp-totals">
-        <div><dt>Take-home pay</dt><dd><Money value={detail.ytdNet} /></dd></div>
-        <div><dt><GrossLabel /></dt><dd><Money value={detail.ytdGross} /></dd></div>
-      </dl>
+      <YearTotals ytdNet={detail.ytdNet} ytdGross={detail.ytdGross} showMissing />
       <p className="emp-hint">{detail.taxYear} through {shortDate(detail.payDate)}</p>
     </div>
   );
 }
 
+/**
+ * The year's totals as of one stub. A contractor sees one "Paid this year", the same figure the PDF
+ * prints under that name (round 1, I1 and I2); an employee sees take-home and pay before taxes.
+ */
+function YearTotals({ ytdNet, ytdGross, showMissing = false }: { ytdNet: string | null; ytdGross: string | null; showMissing?: boolean }): ReactElement {
+  const contractor = useContractor();
+  // Always one row for a contractor, even when the stub has no year totals (a QuickBooks import): review 1, point 6.
+  if (contractor) {
+    return (
+      <dl className="emp-totals" data-testid="paid-this-year">
+        {(ytdGross || showMissing) && <div><dt>Paid this year</dt><dd><Money value={ytdGross} /></dd></div>}
+      </dl>
+    );
+  }
+  return (
+    <dl className="emp-totals">
+      {(ytdNet || showMissing) && <div><dt>Take-home pay</dt><dd><Money value={ytdNet} /></dd></div>}
+      {(ytdGross || showMissing) && <div><dt><GrossLabel /></dt><dd><Money value={ytdGross} /></dd></div>}
+    </dl>
+  );
+}
+
 function QuestionsCard(): ReactElement {
   const brand = useBrand();
+  const contractor = useContractor();
   return (
     <Card title="Questions about your pay?">
-      <p className="text-neutral-700">{askManager(brand)}</p>
+      <p className="text-neutral-700">{askManager(brand, undefined, contractor)}</p>
       <Link to="/help" className="emp-link mt-2" onClick={focusHeadingOnNextScreen}>Go to Help</Link>
     </Card>
   );
@@ -340,16 +364,24 @@ export function HomeTab(): ReactElement {
     <Page title={name ? `Hi, ${name}` : 'Welcome'}>
       {/* Go paperless sends the worker to the top of Home: its confirmation shows here, in view. */}
       <DeliveryNotice />
-      <JobLine />
       <FormerNotice />
+      {/* Someone who clocks in finds Clock in first, without scrolling on a phone (round 1, M2). The
+          placeholder holds the card's place while its code loads, so nothing below jumps. */}
+      {session.info.features.phoneClock && (
+        <Suspense fallback={<Card><SkeletonRows rows={2} label="Loading your time clock" /></Card>}>
+          <ClockHomeCard key={`clock:${session.link.id}`} />
+        </Suspense>
+      )}
+      <JobLine />
       <NextPayday />
       {session.info.features.phoneClock && (
         <Suspense fallback={null}>
-          <ClockHomeCard key={`clock:${session.link.id}`} />
           <ScheduleHomeCard key={`schedule:${session.link.id}`} />
         </Suspense>
       )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
+      {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
+      {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
@@ -368,7 +400,7 @@ export function HomeTab(): ReactElement {
           <div className="emp-column">
             <Card title="This year so far" className="emp-home-ytd">
               <Placeholder icon={CalendarDays} title="Your totals for the year will show here">
-                <p>{session.info.workerType === '1099' ? 'Take-home pay and total pay, added up.' : 'Take-home pay and pay before taxes, added up.'}</p>
+                <p>{session.info.workerType === '1099' ? 'What you were paid this year, added up.' : 'Take-home pay and pay before taxes, added up.'}</p>
               </Placeholder>
             </Card>
             <div className="emp-wide-only"><QuestionsCard /></div>
@@ -644,9 +676,9 @@ function PayPhone(): ReactElement {
   return <PayListPhone />;
 }
 
-function BackLink({ to, children }: { to: string; children: ReactNode }): ReactElement {
+function BackLink({ to, replace, children }: { to: string; replace?: boolean; children: ReactNode }): ReactElement {
   return (
-    <Link to={to} className="emp-back self-start" onClick={focusHeadingOnNextScreen}>
+    <Link to={to} replace={replace} className="emp-back self-start" onClick={focusHeadingOnNextScreen}>
       <ChevronLeft aria-hidden="true" className="size-[26px]" />
       {children}
     </Link>
@@ -678,6 +710,9 @@ function PayListPhone(): ReactElement {
   );
 }
 
+/** The `pdf` value for a stub's own PDF. */
+const OWN_PDF = 'own';
+
 function StubScreen({ id }: { id: string }): ReactElement {
   const location = useLocation();
   const year = yearParam(location.search);
@@ -685,6 +720,17 @@ function StubScreen({ id }: { id: string }): ReactElement {
   const back = `/pay${suffix}`;
   const list = useStatements(year);
   const statement = useStatement(id);
+  const pdfParam = new URLSearchParams(location.search).get('pdf');
+  if (pdfParam) {
+    // "own" is this stub's own PDF (a word, since any number can be an earlier version's id); anything else is one of its earlier versions, opened from here so
+    // Back returns to this stub and Download keeps that version's own file name (review 1, point 8).
+    const detail = statement.state.status === 'ready' ? statement.state.data : null;
+    const pdfId = pdfParam === OWN_PDF ? id : pdfParam;
+    const filename = pdfParam === OWN_PDF
+      ? (detail ? stubPdfFilename(detail) : `pay-stub-${id}.pdf`)
+      : (detail ? earlierPdfFilename(detail.earlierVersions, pdfId, detail.payDate) : null) ?? `pay-stub-${pdfId}.pdf`;
+    return <StubPdfScreen key={pdfId} id={pdfId} back={`/pay/${id}${suffix}`} filename={filename} payDate={detail?.payDate ?? null} />;
+  }
   const siblings = list.state.status === 'ready' ? inListOrder(list.state.data.statements) : [];
   const hasAmounts = statement.state.status === 'ready' && statement.state.data !== null && !statement.state.data.withdrawn;
   return (
@@ -696,14 +742,112 @@ function StubScreen({ id }: { id: string }): ReactElement {
   );
 }
 
+// "Something looks wrong?" loads with the stub, not with Home: it brings the phone-number formatter.
+const SomethingLooksWrong = lazy(() => import('./payProblem').then((m) => ({ default: m.SomethingLooksWrong })));
+
+// The PDF viewer is pdf.js: loaded only when someone opens a stub's PDF on a phone.
+const PdfDocumentView = lazy(() => import('@/components/documents/PdfPreview').then((m) => ({ default: m.PdfDocumentView })));
+
+type PdfState = { status: 'loading' } | { status: 'ready'; blob: Blob } | { status: 'error'; kind: DownloadProblem };
+type DownloadProblem = 'failed' | 'offline' | 'network' | 'employee_app_unavailable';
+
+function PdfProblem({ kind }: { kind: DownloadProblem }): ReactElement {
+  return (
+    <p className="emp-field-error" role="alert">
+      {kind === 'offline' ? "You're offline. Connect to open the PDF."
+        : kind === 'network' ? "We couldn't reach the server. Check your Wi-Fi or signal."
+          : kind === 'employee_app_unavailable' ? EMPLOYEE_APP_UNAVAILABLE_MESSAGE
+            : "Couldn't open the PDF. Try again."}
+    </p>
+  );
+}
+
+function stubPdfFilename(stub: StatementDetail): string {
+  return `${stub.source === 'quickbooks' ? 'original-pay-stub' : 'pay-stub'}-${stub.payDate}.pdf`;
+}
+
+/** An earlier version's own file name, the same on a phone and a wide screen; null when it isn't one of them. */
+function earlierPdfFilename(versions: EarlierVersion[], versionId: string, payDate: string): string | null {
+  const index = versions.findIndex((version) => version.id === versionId);
+  if (index < 0) return null;
+  return index === versions.length - 1 ? `original-pay-stub-${payDate}.pdf` : `earlier-pay-stub-${payDate}-${versionId}.pdf`;
+}
+
+/**
+ * A phone opens the stub's PDF here, the page as wide as the screen, with Zoom in and a Back
+ * link, instead of a download the phone shows too small to read (round 1, I2 and R1).
+ */
+function StubPdfScreen({ id, back, filename, payDate }: { id: string; back: string; filename: string; payDate: string | null }): ReactElement {
+  const { api, state: session, reportError } = useReadySession();
+  const linkId = session.link.id;
+  const [attempt, setAttempt] = useState(0);
+  const [pdf, setPdf] = useState<PdfState>({ status: 'loading' });
+  useEffect(() => {
+    let cancelled = false;
+    setPdf({ status: 'loading' });
+    api.statementPdf(linkId, id).then((blob) => {
+      if (!cancelled) setPdf({ status: 'ready', blob });
+    }, (error: unknown) => {
+      if (cancelled) return;
+      if (isSessionError(error)) {
+        reportError(error);
+        return;
+      }
+      const kind = (error as { kind?: string } | null)?.kind;
+      setPdf({ status: 'error', kind: kind === 'offline' || kind === 'network' || kind === 'employee_app_unavailable' ? kind : 'failed' });
+    });
+    return () => { cancelled = true; };
+  }, [api, linkId, id, reportError, attempt]);
+  return (
+    <Page title="Pay stub PDF" before={<BackLink to={back} replace>Back to pay stub</BackLink>}>
+      {pdf.status === 'loading' && <SkeletonRows rows={6} label="Loading the PDF" />}
+      {pdf.status === 'error' && (
+        <div className="space-y-3">
+          <PdfProblem kind={pdf.kind} />
+          <EmpButton variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</EmpButton>
+        </div>
+      )}
+      {pdf.status === 'ready' && (
+        <>
+          <div className="emp-pdf-bleed" data-testid="stub-pdf-view">
+            <Suspense fallback={<SkeletonRows rows={6} label="Loading the PDF" />}>
+              <PdfDocumentView blob={pdf.blob} className="min-h-[60dvh]" />
+            </Suspense>
+          </div>
+          <EmpButton variant="secondary" block className="emp-narrow-button" onClick={() => savePdf(pdf.blob, filename)}>
+            <Download aria-hidden="true" className="size-6" />
+            Download PDF
+          </EmpButton>
+        </>
+      )}
+      <Card><Suspense fallback={null}><SomethingLooksWrong payDate={payDate} /></Suspense></Card>
+    </Page>
+  );
+}
+
 // ---------- The stub ----------
 
-function StubPdfButton({ id, filename, label }: { id: string; filename: string; label: string }): ReactElement {
+function StubPdfButton({ id, filename, label, stubId }: { id: string; filename: string; label: string; stubId?: string }): ReactElement {
   const { api, state: session } = useReadySession();
   const { hidden } = useHideAmounts();
+  const location = useLocation();
+  // Only a screen that reports itself narrow gets the in-app viewer; anything else keeps the download.
+  const narrow = useMediaQuery(NARROW_QUERY);
   const linkId = session.link.id;
   const fetchPdf = useCallback(() => api.statementPdf(linkId, id), [api, linkId, id]);
   const { state, start } = useDownload(fetchPdf, filename);
+  if (narrow) {
+    // A phone opens it in the app, readable, with a way back to the stub.
+    // An earlier version opens from the stub it belongs to (stubId), so Back returns there.
+    const search = new URLSearchParams(location.search);
+    search.set('pdf', stubId ? id : OWN_PDF);
+    return (
+      <EmpButtonLink to={`/pay/${stubId ?? id}?${search.toString()}`} variant="secondary" block className="emp-narrow-button" onClick={focusHeadingOnNextScreen}>
+        <FileText aria-hidden="true" className="size-6" />
+        {pdfDownloadLabel(label.replace(/^Download /, 'Open '), hidden)}
+      </EmpButtonLink>
+    );
+  }
   const buttonLabel = pdfDownloadLabel(label, hidden);
   return (
     <div className="space-y-2">
@@ -719,7 +863,7 @@ function StubPdfButton({ id, filename, label }: { id: string; filename: string; 
   );
 }
 
-function EarlierStubs({ versions, payDate, corrected, ytdChanged }: { versions: EarlierVersion[]; payDate: string; corrected: boolean; ytdChanged: boolean }): ReactElement {
+function EarlierStubs({ stubId, versions, payDate, corrected, ytdChanged }: { stubId: string; versions: EarlierVersion[]; payDate: string; corrected: boolean; ytdChanged: boolean }): ReactElement {
   return (
     <details className="rounded-xl border border-neutral-200 px-3">
       <summary className="min-h-11 cursor-pointer py-2.5 font-semibold">{corrected ? 'Corrected — see the original' : 'See earlier versions'}</summary>
@@ -735,8 +879,8 @@ function EarlierStubs({ versions, payDate, corrected, ytdChanged }: { versions: 
               {version.postedAt && <p className="text-sm text-neutral-700">Posted {formatGuamDateTime(version.postedAt, { second: undefined })}</p>}
               {version.ytdChanged && <p className="text-sm text-neutral-700">Year-to-date figures updated</p>}
               {version.paymentLine && <p className="text-sm text-neutral-700">{version.paymentLine}</p>}
-              <StubPdfButton id={version.id}
-                filename={original ? `original-pay-stub-${payDate}.pdf` : `earlier-pay-stub-${payDate}-${version.id}.pdf`}
+              <StubPdfButton id={version.id} stubId={stubId}
+                filename={earlierPdfFilename(versions, version.id, payDate) ?? `pay-stub-${version.id}.pdf`}
                 label={original ? 'Download original PDF' : 'Download earlier PDF'} />
             </li>
           );
@@ -764,6 +908,12 @@ function EarningRow({ line }: { line: EarningLine }): ReactElement {
             {hours} hrs{rate && <> × <Amount>{rate}</Amount></>}
           </span>
         )}
+        {/* A salary or flat fee has no hours: its rate is what the PDF prints in the Rate column (review 1, point 7). */}
+        {!hasHours && rate && line.payBasis && (
+          <span className="emp-term block" data-testid="stub-line-rate">
+            {line.payBasis === 'salary' ? <><Amount>{rate}</Amount> a year</> : <>Rate <Amount>{rate}</Amount></>}
+          </span>
+        )}
       </th>
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
@@ -785,6 +935,36 @@ function AmountRow({ line, tax, notes }: { line: TaxLine; tax: true; notes?: str
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
     </tr>
+  );
+}
+
+/**
+ * Phones hide the "This year" column, so its numbers sit in one closed section under the current
+ * amounts: the same figures the wide table shows, line by line (review 1, point 7). Amounts follow
+ * the hide-amounts setting like every other Money. Hidden from 600px, where the column shows.
+ */
+function YearByLine({ groups }: { groups: { caption: string; lines: { label: string; ytd: string | null }[] }[] }): ReactElement | null {
+  const phone = useMediaQuery(PHONE_QUERY);
+  // Its lines are drawn only while it's open, so a closed section never repeats a label on the page.
+  const [open, setOpen] = useState(false);
+  const shown = groups.filter((group) => group.lines.length > 0);
+  if (!phone || !shown.some((group) => group.lines.some((line) => line.ytd !== null))) return null;
+  return (
+    <details className="emp-details emp-ytd-lines" data-testid="ytd-by-line" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>This year, line by line</summary>
+      {open && <div className="space-y-3 pb-3">
+        {shown.map((group) => (
+          <section key={group.caption} aria-label={`${group.caption} this year`}>
+            <h4 className="emp-label-quiet">{group.caption}</h4>
+            <dl className="emp-totals">
+              {group.lines.map((line, index) => (
+                <div key={`${line.label}-${index}`}><dt><MaskedText text={line.label} /></dt><dd><Money value={line.ytd} /></dd></div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>}
+    </details>
   );
 }
 
@@ -923,7 +1103,7 @@ export function StubDetailView({
       </header>
 
       {!stub.withdrawn && <>
-        {stub.earlierVersions.length > 0 && <EarlierStubs key={stub.id} versions={stub.earlierVersions} payDate={stub.payDate} corrected={stub.corrected} ytdChanged={stub.ytdChanged} />}
+        {stub.earlierVersions.length > 0 && <EarlierStubs key={stub.id} stubId={stub.id} versions={stub.earlierVersions} payDate={stub.payDate} corrected={stub.corrected} ytdChanged={stub.ytdChanged} />}
 
         <div className="emp-net">
           <p className="emp-label-quiet">Take-home pay <span className="emp-term">(net pay)</span></p>
@@ -977,19 +1157,24 @@ export function StubDetailView({
           </>
         )}
 
-        {(stub.ytdNet || stub.ytdGross) && (
+        <YearByLine key={stub.id} groups={[
+          { caption: contractor ? 'Total pay' : 'Pay before taxes', lines: stub.earnings },
+          { caption: 'Taxes', lines: stub.taxes.map((line) => ({ label: line.displayLabel ?? line.label, ytd: line.ytd })) },
+          { caption: 'Deductions', lines: stub.deductions },
+          { caption: 'Added after taxes', lines: stub.otherPay },
+          { caption: 'Paid by your employer', lines: stub.employerContributions },
+        ]} />
+
+        {(contractor ? stub.ytdGross : stub.ytdNet || stub.ytdGross) && (
           <section aria-label="This year so far" className="space-y-2">
             <h3 className="emp-h3">This year so far</h3>
-            <dl className="emp-totals">
-              {stub.ytdNet && <div><dt>Take-home pay</dt><dd><Money value={stub.ytdNet} /></dd></div>}
-              {stub.ytdGross && <div><dt><GrossLabel /></dt><dd><Money value={stub.ytdGross} /></dd></div>}
-            </dl>
+            <YearTotals ytdNet={stub.ytdNet} ytdGross={stub.ytdGross} />
             {stub.ytdNote && <p role="status" className="emp-hint">{stub.ytdNote}</p>}
           </section>
         )}
 
         {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && (
-          <StubPdfButton id={stub.id} filename={`${quickbooks ? 'original-pay-stub' : 'pay-stub'}-${stub.payDate}.pdf`}
+          <StubPdfButton id={stub.id} filename={stubPdfFilename(stub)}
             label={quickbooks ? 'View original stub (PDF)' : 'Download PDF'} />
         )}
         {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={stub.id} id={stub.id} />}
@@ -998,6 +1183,7 @@ export function StubDetailView({
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>
         )}
       </>}
+      <Suspense fallback={null}><SomethingLooksWrong payDate={stub.payDate} /></Suspense>
       <PrevNext siblings={siblings} id={stub.id} linkSuffix={linkSuffix} className="emp-prevnext-bottom" newScreen={newScreen} />
     </article>
   );

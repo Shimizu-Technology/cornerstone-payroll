@@ -14,6 +14,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeContactDetailsPath, employeePath } from '@/lib/routes';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import {
   employeeAppOff, employeeAppRolloutApi, formatEmployeeAppDate,
   type EmployeeAppRollout as Rollout, type InviteBatch, type PrintedInvite, type WaveOutcome,
@@ -42,6 +43,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
   const [started, setStarted] = useState<InviteBatch | null>(null);
   const [hiddenGroup, setHiddenGroup] = useState<number | null>(null);
   const activeDemo = useCompany().activeCompany?.demo;
+  const firm = useFirmName();
   const getRollout = useCallback(() => employeeAppRolloutApi(companyId, audience).get(), [companyId, audience]);
 
   useEffect(() => {
@@ -66,7 +68,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
     <div>
       <Header title="Employee app" mobileSticky={false} actions={(
         <div className="flex flex-wrap gap-x-4">
-          <Link className={textLink} to={employeeAppStatusPath(companyId)}>Who has signed in</Link>
+          <Link className={textLink} to={employeeAppStatusPath(companyId)}>Who has signed up</Link>
           {showSettings && <Link className={textLink} to={employeeAppSettingsPath(companyId)}>Branding and Help settings</Link>}
         </div>
       )} />
@@ -78,7 +80,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
             <div role="status" className="space-y-1 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-800">
               <p className="font-semibold text-neutral-900">{employeeAppOff}</p>
               <p>
-                {audience === 'client' && 'Cornerstone turns the app on. '}
+                {audience === 'client' && `${sentenceStart(firm)} turns the app on. `}
                 You can add missing emails and mobile numbers now so invites are ready.
               </p>
               {audience === 'admin' && <p><EmployeeAppTurnOnStep companyId={companyId} audience="admin" /></p>}
@@ -91,8 +93,8 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
                 {!rollout.can_manage_invites
                   ? 'See where everyone is with the app. A manager on your team can send invites.'
                   : rollout.enabled
-                    ? 'Each invite goes to the person’s email on file. Invite everyone at once, or pick people below.'
-                    : audience === 'client' ? 'You can invite employees once Cornerstone turns the app on.' : 'You can invite employees once the app is turned on.'}
+                    ? 'Each invite goes to the person’s email on file. Invite everyone at once, tick people below, or use Invite on one person’s row.'
+                    : audience === 'client' ? `You can invite employees once ${firm} turns the app on.` : 'You can invite employees once the app is turned on.'}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">

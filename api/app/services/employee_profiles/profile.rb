@@ -18,7 +18,8 @@ module EmployeeProfiles
         address: @employee.slice(*EmployeeChangeRequest::ADDRESS_FIELDS), payment_method: @employee.payment_delivery_method,
         emergency_contacts: contacts.order(:id).map(&:as_profile_json),
         address_request: serialize_request(own_pending || last_decision),
-        other_request_pending: pending.present? && own_pending.nil?
+        other_request_pending: pending.present? && own_pending.nil?,
+        other_request: (other_request(pending) if pending && own_pending.nil?)
       }
     end
 
@@ -37,6 +38,18 @@ module EmployeeProfiles
     end
 
     private
+
+    # Who asked and when, for a change waiting on this worker's record that
+    # isn't their own address request from this sign-in. Only a role, never
+    # the asker's name, and none of the change itself (round 1, M1).
+    def other_request(record)
+      from = if record.requested_by_link_id.present? || record.own_record? then "you"
+      elsif record.requested_by&.client? then "manager"
+      else "payroll"
+      end
+      fields = record.proposed_changes.to_h.keys.map(&:to_s)
+      { from: from, address: fields.intersect?(EmployeeChangeRequest::ADDRESS_FIELDS.map(&:to_s)), sent_at: record.created_at }
+    end
 
     def serialize_request(record)
       return unless record

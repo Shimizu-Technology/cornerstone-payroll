@@ -184,3 +184,164 @@ it('shows Rejecting… on Reject and Approving… on Approve while each request 
   await act(async () => { resolveApprove(); });
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false));
 });
+
+it('shows a client leaving with its last day, the warnings, and when it can be finished', async () => {
+  vi.clearAllMocks();
+  const leaving: EmployeeChangeRequest = {
+    ...request(5, 'Mia Cruz', ''), request_kind: 'termination', people_request_kind: 'termination',
+    requested_by_name: 'Emma Harbor', requested_effective_on: '2027-01-05', finish_on: '2027-01-05',
+    request_notes: 'Moving off island', proposed_changes: { last_day: '2027-01-05', reason_category: 'voluntary' },
+    approval_warnings: [{ code: 'approved_covers_part', key: 'approved_covers_part:payroll-7:2027-01-05', message: 'The Dec 29, 2026 – Jan 11, 2027 payroll is approved and covers Mia Cruz\'s last day.' }],
+  };
+  apiMocks.list.mockResolvedValue({ data: [leaving] });
+  apiMocks.get.mockResolvedValue({ data: leaving });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect(await screen.findByText('Last day on payroll: Jan 5, 2027 · Why: Quit')).toBeTruthy();
+  expect(screen.getByText(/Asked by Emma Harbor/)).toBeTruthy();
+  expect(screen.getByText('Their note: Moving off island')).toBeTruthy();
+  expect(screen.getByText('You can finish this on Jan 5, 2027. It stays in your Inbox until then.')).toBeTruthy();
+  expect(screen.getByText('Before you approve')).toBeTruthy();
+  expect(screen.getByText(/payroll is approved and covers Mia Cruz's last day/)).toBeTruthy();
+  expect(screen.getAllByText('Someone left').length).toBeGreaterThan(0);
+  expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+const raiseRequest = (overrides: Partial<EmployeeChangeRequest> = {}): EmployeeChangeRequest => ({
+  ...request(6, 'Rowan Fixture', ''), people_request_kind: 'raise', can_review: true,
+  requested_by_name: 'Wren Example', requested_effective_on: '2026-12-15', proposed_compensation_effective_on: '2026-12-15',
+  proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
+  approval_warnings: [], approval_warnings_for: '2026-12-15', ...overrides,
+});
+const midPeriod = { code: 'mid_period', key: 'mid_period:payroll-7:2026-12-28:2026-12-20', message: 'The raise starts partway through the Dec 15–28, 2026 payroll, on Dec 20, 2026.' };
+
+it('checks the warnings again for a new Raise starts date before Approve, and sends the ones shown', async () => {
+  vi.clearAllMocks();
+  const raise = raiseRequest();
+  let resolveTyped!: (value: { data: EmployeeChangeRequest }) => void;
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, effectiveOn?: string) => effectiveOn
+    ? new Promise((resolve) => { resolveTyped = resolve; })
+    : Promise.resolve({ data: raise }));
+  apiMocks.approve.mockResolvedValue({ data: { ...raise, status: 'approved', message: "Rowan Fixture's raise is saved." } });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  const date = await screen.findByLabelText(/Raise starts/);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+
+  fireEvent.change(date, { target: { value: '2026-12-20' } });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
+  expect(screen.getByRole('status').textContent).toBe('Checking what starting on Dec 20, 2026 changes…');
+  await waitFor(() => expect(apiMocks.get).toHaveBeenCalledWith(raise.id, '2026-12-20'));
+  await act(async () => { resolveTyped({ data: raiseRequest({ approval_warnings: [midPeriod], approval_warnings_for: '2026-12-20' }) }); });
+
+  expect(screen.getByText(midPeriod.message)).toBeTruthy();
+  const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' });
+  expect(approve.disabled).toBe(false);
+  fireEvent.click(approve);
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenCalledWith(raise.id, '', '2026-12-20', [midPeriod.key]));
+});
+
+it('says so and offers Try again when a new Raise starts date could not be checked', async () => {
+  vi.clearAllMocks();
+  const raise = raiseRequest();
+  let attempts = 0;
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, effectiveOn?: string) => {
+    if (!effectiveOn) return Promise.resolve({ data: raise });
+    attempts += 1;
+    return attempts === 1 ? Promise.reject(new Error('Service unavailable'))
+      : Promise.resolve({ data: raiseRequest({ approval_warnings: [midPeriod], approval_warnings_for: effectiveOn }) });
+  });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText(/Raise starts/), { target: { value: '2026-12-20' } });
+  expect(await screen.findByText("We couldn't check what starting on Dec 20, 2026 changes, so you can't approve yet.")).toBeTruthy();
+  expect(screen.queryByText(/Checking what starting on/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(midPeriod.message)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+});
+
+it('drops a late answer about one request once staff opened another', async () => {
+  vi.clearAllMocks();
+  const raise = raiseRequest();
+  const leaving: EmployeeChangeRequest = { ...raiseRequest(), id: 61, employee_name: 'Sol Sample', request_kind: 'termination', people_request_kind: 'termination',
+    proposed_compensation_effective_on: null, requested_effective_on: '2026-12-18', approval_warnings_for: '2026-12-18',
+    proposed_changes: { last_day: '2026-12-18' } };
+  let resolveTyped!: (value: { data: EmployeeChangeRequest }) => void;
+  apiMocks.list.mockResolvedValue({ data: [raise, leaving] });
+  apiMocks.get.mockImplementation((id: number, effectiveOn?: string) => {
+    if (id === 61) return Promise.resolve({ data: leaving });
+    return effectiveOn ? new Promise((resolve) => { resolveTyped = resolve; }) : Promise.resolve({ data: raise });
+  });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText(/Raise starts/), { target: { value: '2026-12-20' } });
+  await waitFor(() => expect(apiMocks.get).toHaveBeenCalledWith(raise.id, '2026-12-20'));
+  fireEvent.click(screen.getAllByText('Sol Sample')[0]);
+  await screen.findByText('Request #61');
+  await act(async () => { resolveTyped({ data: raiseRequest({ approval_warnings: [midPeriod], approval_warnings_for: '2026-12-20' }) }); });
+
+  expect(screen.queryByText(midPeriod.message)).toBeNull();
+  expect(screen.queryByText(/Checking what starting on/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+});
+
+it('shows what changed when the server says a warning appeared that staff did not see', async () => {
+  vi.clearAllMocks();
+  const leaving = { ...raiseRequest(), request_kind: 'termination' as const, people_request_kind: 'termination' as const,
+    proposed_compensation_effective_on: null, requested_effective_on: '2026-12-18', approval_warnings_for: '2026-12-18',
+    proposed_changes: { last_day: '2026-12-18' } };
+  apiMocks.list.mockResolvedValue({ data: [leaving] });
+  apiMocks.get.mockResolvedValue({ data: leaving });
+  const recalc = { code: 'calculated_needs_recalc', key: 'calculated_needs_recalc:payroll-7:2026-12-18', message: 'The Dec 15–28, 2026 payroll is calculated.' };
+  apiMocks.approve.mockRejectedValue(Object.assign(new Error('Nothing was changed. Something changed since you opened this request. Read what to check below, then approve again.'), {
+    status: 409, data: { code: 'warnings_changed', approval_warnings: [recalc], approval_warnings_for: '2026-12-18' },
+  }));
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenCalledWith(leaving.id, '', undefined, []));
+  expect(await screen.findByText(recalc.message)).toBeTruthy();
+  expect(screen.getByText(/Something changed since you opened this request/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+});
+
+it('keeps the request, its date and the list as they are while an approval is being saved', async () => {
+  vi.clearAllMocks();
+  const raise = raiseRequest();
+  const other: EmployeeChangeRequest = { ...raiseRequest(), id: 61, employee_name: 'Sol Sample' };
+  let rejectApprove!: (reason: unknown) => void;
+  apiMocks.list.mockResolvedValue({ data: [raise, other] });
+  apiMocks.get.mockImplementation((id: number) => Promise.resolve({ data: id === 61 ? other : raise }));
+  apiMocks.approve.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectApprove = reject; }));
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenCalled());
+  expect(screen.getByLabelText<HTMLInputElement>(/Raise starts/).disabled).toBe(true);
+  screen.getAllByText('Sol Sample').forEach((row) => fireEvent.click(row));
+  expect(apiMocks.get).not.toHaveBeenCalledWith(61);
+
+  await act(async () => { rejectApprove(Object.assign(new Error('Nothing was changed.'), {
+    status: 409, data: { code: 'warnings_changed', approval_warnings: [midPeriod], approval_warnings_for: '2026-12-15' },
+  })); });
+  expect(await screen.findByText(midPeriod.message)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+  expect(screen.getByLabelText<HTMLInputElement>(/Raise starts/).disabled).toBe(false);
+});
+
+it('shows the date an approved raise really started, and the date asked for', async () => {
+  vi.clearAllMocks();
+  const approved = raiseRequest({ status: 'approved', requested_effective_on: '2026-12-18', applied_effective_on: '2026-12-29',
+    reviewed_by_name: 'Ari Example', reviewed_at: '2026-12-28T03:00:00Z', approval_warnings: [] });
+  apiMocks.list.mockResolvedValue({ data: [approved] });
+  apiMocks.get.mockResolvedValue({ data: approved });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect(await screen.findByText('Raise started Dec 29, 2026 (asked for Dec 18, 2026)')).toBeTruthy();
+});

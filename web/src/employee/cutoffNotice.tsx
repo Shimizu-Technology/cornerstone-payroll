@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { EmployeeApiError, type PhoneCutoffState } from './api';
 import { cutoffNoticeTitle, waitingForApprovalDetail, waitingForApprovalText } from './cutoffNoticeText';
 import { useReadySession } from './contexts';
+import { contractorWording } from './contractor-wording';
 import { EmpButton } from './ui';
 
 /**
@@ -17,6 +18,7 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
   const { api, state: session, isViewOnly } = useReadySession();
   const linkId = session.link.id;
   const enabled = Boolean(session.info.features.phoneClock) && available;
+  const words = session.info.workerType === '1099' ? contractorWording : (text: string) => text;
   const [cutoff, setCutoff] = useState<PhoneCutoffState | null>(null);
   const [saving, setSaving] = useState(false);
   const [recount, setRecount] = useState(0);
@@ -42,8 +44,8 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
     if (!showWaiting) return null;
     return (
       <section className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-3" aria-label="Waiting for approval">
-        <p className="text-sm font-semibold text-neutral-900">{waitingForApprovalText(waiting)}</p>
-        <p className="mt-1 text-sm text-neutral-700">{waitingForApprovalDetail(waiting)}</p>
+        <p className="text-sm font-semibold text-neutral-900">{words(waitingForApprovalText(waiting))}</p>
+        <p className="mt-1 text-sm text-neutral-700">{words(waitingForApprovalDetail(waiting))}</p>
       </section>
     );
   }
@@ -66,16 +68,16 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
 
   return (
     <section className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-3" aria-label="Time cutoff" data-cutoff-notice={notice.stage}>
-      <p className="text-sm font-semibold text-neutral-900">{cutoffNoticeTitle(notice)}</p>
-      {showWaiting && <p className="mt-1 text-sm font-medium text-neutral-900">{waitingForApprovalText(waiting)}</p>}
+      <p className="text-sm font-semibold text-neutral-900">{words(cutoffNoticeTitle(notice))}</p>
+      {showWaiting && <p className="mt-1 text-sm font-medium text-neutral-900">{words(waitingForApprovalText(waiting))}</p>}
       {/* The waiting shifts can be in an earlier pay period than the notice: say which. */}
       {showWaiting && (waiting.period.startDate !== notice.period.startDate || waiting.period.endDate !== notice.period.endDate) && (
-        <p className="mt-1 text-sm text-neutral-700">{waitingForApprovalDetail(waiting)}</p>
+        <p className="mt-1 text-sm text-neutral-700">{words(waitingForApprovalDetail(waiting))}</p>
       )}
       <p className="mt-1 text-sm text-neutral-700">
-        {notice.stage === 'locked'
+        {words(notice.stage === 'locked'
           ? 'You can still clock in and out. Tell your manager about any missed punch.'
-          : 'Tell your manager now about any missed punch.'}
+          : 'Tell your manager now about any missed punch.')}
       </p>
       <div className="mt-2 flex min-h-11 items-center">
         {notice.acknowledged ? (

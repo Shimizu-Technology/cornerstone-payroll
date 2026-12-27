@@ -46,7 +46,8 @@ module Api
 
           page_employees = employees.to_a
           @listing = true
-          @new_hire_states = NewHireApprovalState.for(page_employees)
+          # Contact Details never shows new-hire states, so it skips their query (as the admin list does).
+          @new_hire_states = NewHireApprovalState.for(page_employees) unless EmployeeContactProjection.requested?(params)
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
           else
@@ -77,6 +78,7 @@ module Api
             data["w4_digital_enabled"] = true
             data["w4_editions"] = W4PaperEntryService.editions_payload
           end
+          data["people_requests"] = people_requests_context(@employee) unless client_managed || current_user.client_viewer?
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?
@@ -545,6 +547,40 @@ module Api
 
           election.as_json(only: EmployeeW4Election::SNAPSHOT_ATTRIBUTES - [ :w4_source_reference ] +
             [ :id, :employee_id, :company_id, :effective_on, :source, :created_at ])
+        end
+
+        # Piece 2b: what the person's page needs to offer "Ask for a raise",
+        # "Someone left" and "Bring someone back" in approval-first mode.
+        def people_requests_context(employee)
+          own_record = begin
+            EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_user)
+          rescue EmployeeProfileIdentity::LinkCheckUnavailable
+            true
+          end
+          {
+            "available" => current_user.client? && !Current.impersonated_session? && !current_company.test_workspace_read_only?,
+            "own_record" => own_record,
+            "today" => PayrollBusinessClock.today.iso8601,
+            "employee_lifecycle_mode" => CompanyFeatures.for(current_company).employee_lifecycle_mode,
+            "waiting_request" => ClientPeopleRequest.waiting_summary(employee),
+            "main_rate" => people_request_main_rate(employee),
+            # A W-9 intake or a new hire still waiting (or turned down) can't
+            # leave or come back, so the page offers neither.
+            "not_started" => employee.w9_intake_pending? || employee.portal_pending_approval?
+          }
+        end
+
+        # A raise changes only the main rate. When the person has other rates
+        # too, the form says so: { label, other_rates }, or nil.
+        def people_request_main_rate(employee)
+          today = PayrollBusinessClock.today
+          return unless employee.payroll_compensation_on(today).hourly_pay_basis?
+
+          rates = employee.wage_rates_on(today)
+          primary = employee.primary_wage_rate_on(today)
+          return unless primary && rates.size > 1
+
+          { "label" => primary.label, "other_rates" => rates.size - 1 }
         end
 
         def can_edit_compensation_timing?

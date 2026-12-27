@@ -62,6 +62,15 @@ class W9CeremonyVersion < ApplicationRecord
       latest_first.first
   end
 
+  # Whether signing online is allowed for this company now, read only: what
+  # usable_for_company? would answer for the version ensure_draft! returns,
+  # without its insert. With no version yet, that would be a new draft, which
+  # only a demo company may use.
+  def self.usable_now_for?(company)
+    version = current
+    version ? version.usable_for_company?(company) : company&.demo? == true
+  end
+
   def self.ensure_draft!
     current || begin
       edition = W9FormEdition.current

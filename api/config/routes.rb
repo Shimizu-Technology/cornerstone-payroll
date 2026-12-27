@@ -375,6 +375,7 @@ Rails.application.routes.draw do
           get :download, on: :member
         end
         resource :w9, only: [ :show ], controller: :w9, format: false do
+          post :check_tin
           post :preview
           post :sign
         end
@@ -667,7 +668,7 @@ Rails.application.routes.draw do
         resources :portal_file_requests, only: [] do
           post :respond, on: :member
         end
-        resources :employee_change_requests, only: [ :index, :show ] do
+        resources :employee_change_requests, only: [ :index, :show, :create ] do
           get :contact_changes, on: :collection
           patch :approve, on: :member
           patch :reject, on: :member

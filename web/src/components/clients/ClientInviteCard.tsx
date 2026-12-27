@@ -46,7 +46,7 @@ function serverFieldErrors(err: unknown): FieldErrors {
   return errors;
 }
 
-interface SentInvite { name: string; email: string; personId: number; notSent: string | null }
+interface SentInvite { name: string; email: string; personId: number; notSent: string | null; queued: boolean }
 
 /**
  * "Invite someone" on a client's overview page (#1577): the person's name,
@@ -137,7 +137,9 @@ export function ClientInviteCard({ companyId, companyName, approvalRequired }: {
       const notSent = invitationNotSent(response) || response.invitation_delivery_status === 'not_requested' || response.invitation_delivery_status === 'captured'
         ? invitationOutcomeMessage(response, 'Users & access') || 'The invitation email didn’t go out. Resend it from Users & access.'
         : null;
-      setSent({ name: response.data.name || name.trim(), email: cleanEmail, personId: response.data.id, notSent });
+      // "queued": the email is waiting to go out, so it isn't called sent yet.
+      setSent({ name: response.data.name || name.trim(), email: cleanEmail, personId: response.data.id, notSent,
+        queued: response.invitation_delivery_status === 'queued' });
       reset();
       setOpen(false);
       setFocusAfterSend('result');
@@ -173,10 +175,11 @@ export function ClientInviteCard({ companyId, companyName, approvalRequired }: {
         {sent && (
           <div className="rounded-lg border border-success-200 bg-success-50 p-3 text-sm text-success-900">
             <p ref={resultRef} tabIndex={-1} role="status" className="font-semibold outline-none">
-              {sent.notSent ? `${sent.name} can sign in once the email goes out.` : `Invitation sent to ${sent.email}.`}
+              {sent.notSent ? `${sent.name} can sign in once the email goes out.`
+                : sent.queued ? `Invitation queued for ${sent.email}.` : `Invitation sent to ${sent.email}.`}
             </p>
             <p className="mt-1">
-              {sent.notSent ?? `${sent.name} gets an email from Cornerstone Payroll with a button to set up their sign-in. The link works once.`}
+              {sent.notSent ?? `${sent.queued ? 'It goes out in a minute or two. Then ' : ''}${sent.name} gets an email from Cornerstone Payroll with a button to set up their sign-in. The link works once.`}
             </p>
             <Link to={existingLoginHref({ id: sent.personId, name: sent.name, email: sent.email })} className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline">
               See {sent.name} in Users &amp; access

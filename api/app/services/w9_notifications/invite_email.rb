@@ -115,7 +115,7 @@ module W9Notifications
         PortalNotifications::Transport.deliver(payload, idempotency_key: idempotency_key)
       end
       return [ :skipped, nil ] if response["suppressed"]
-      return [ :captured, nil ] if response["captured"] || response["staging_captured"]
+      return [ :captured, nil ] if response["captured"] || response["staging_captured"] || response["local_captured"]
 
       # Only a real provider id can be matched to a later delivery event.
       message_id = response["id"].first(255).presence if response["id"].is_a?(String)

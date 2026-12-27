@@ -1,9 +1,11 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { AccountCell, AnswerCell, TermsFact } from '@/components/employee-app/AppStatusFacts';
+import { RowInvite } from '@/components/employee-app/RowInvite';
+import { useRowInvites } from '@/components/employee-app/useRowInvites';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -11,9 +13,10 @@ import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { employeeAppRolloutPath, employeeAppStatusPath, employeePath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
-import { employeeAppOff } from '@/services/employee-app-rollout-api';
+import { employeeAppOff, employeeAppRolloutApi, groupGone, type RolloutPerson } from '@/services/employee-app-rollout-api';
 import {
   employeeAppStatusApi, opensCoverageNote, type AppStatusFilter, type AppStatusQuery, type AppStatusReport, type AppStatusRow,
 } from '@/services/employee-app-status-api';
@@ -29,6 +32,8 @@ const STATUS_FILTERS: [AppStatusFilter, string][] = [
 
 // Nobody is asked while paperless delivery is off, and paper continues for everyone.
 const PAPERLESS_FILTERS = new Set<AppStatusFilter>(['no_paperless_answer', 'kept_paper']);
+// How often a group of invites already going out is checked, as on the invites page.
+const GROUP_POLL_MS = 3_000;
 
 type SortKey = 'name' | 'account';
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
@@ -64,6 +69,62 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   const [downloadError, setDownloadError] = useState('');
   const query = useDebounced(search.trim());
   const searchId = useId();
+  // Who can get an invite now, by the invite's own rule (EmployeeAppRollout#person): the
+  // report has no email checks, so Invite shows only where the rollout says it would go out.
+  const [invitable, setInvitable] = useState<Map<number, RolloutPerson>>(new Map());
+  const [invitableAttempt, setInvitableAttempt] = useState(0);
+  // A login that can only look still gets to the app page, but the link doesn't promise inviting.
+  const [canManageInvites, setCanManageInvites] = useState(false);
+  // A group of invites already going out when the page opened (or since): Invite waits until it ends.
+  const [runningGroup, setRunningGroup] = useState<number | null>(null);
+  // Until who can be invited has loaded again, the old list may still offer Invite to someone just invited.
+  const [reloadingInvitable, setReloadingInvitable] = useState(false);
+  // After an invite ends, reload both who can be invited and everyone's status.
+  const reloadAfterInvite = useCallback(() => {
+    setReloadingInvitable(true);
+    setInvitableAttempt((value) => value + 1);
+    setAttempt((value) => value + 1);
+  }, []);
+  const rowInvites = useRowInvites({ companyId, audience, onFinished: reloadAfterInvite });
+
+  useEffect(() => {
+    let current = true;
+    void employeeAppRolloutApi(companyId, audience).get().then(({ data }) => {
+      if (!current) return;
+      setCanManageInvites(data.can_manage_invites);
+      const canInvite = data.enabled && data.can_manage_invites;
+      setInvitable(new Map((canInvite ? data.people ?? [] : []).filter((person) => person.can_invite).map((person) => [person.id, person])));
+      setRunningGroup(canInvite && data.invite_batch?.state === 'running' ? data.invite_batch.id : null);
+      setReloadingInvitable(false);
+    }).catch(() => {
+      // Without it the page still shows everyone's status; Invite stays on the invites page.
+      if (!current) return;
+      setInvitable(new Map());
+      setReloadingInvitable(false);
+    });
+    return () => { current = false; };
+  }, [companyId, audience, invitableAttempt]);
+
+  // Follow that group with the same live refresh the invites page uses, and bring Invite back when it ends.
+  useLiveRefresh({
+    intervalMs: GROUP_POLL_MS,
+    enabled: runningGroup !== null,
+    resetKey: runningGroup,
+    onRefresh: async (signal) => {
+      if (runningGroup === null) return;
+      try {
+        const { data } = await employeeAppRolloutApi(companyId, audience).group(runningGroup, signal);
+        if (data.state === 'running') return;
+      } catch (caught) {
+        if (!groupGone(caught)) throw caught;
+      }
+      setRunningGroup(null);
+      reloadAfterInvite();
+    },
+  });
+  const inviting = runningGroup !== null || reloadingInvitable || rowInvites.busy;
+  // Invite shows where the rollout offers it, and stays (with its result) once tapped.
+  const showInvite = (id: number) => invitable.has(id) || rowInvites.used(id);
 
   // Filtering happens in the API, so the export matches what's on screen.
   const params: AppStatusQuery = useMemo(() => ({
@@ -115,11 +176,12 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   const summary = report?.summary;
   return (
     <div>
-      <Header title="Employee app status" mobileSticky={false} actions={
-        <Link className={textLink} to={employeeAppRolloutPath(companyId)}>{audience === 'client' ? 'Invites' : 'Rollout and invites'}</Link>
+      <Header title="Who has signed up for the employee app" mobileSticky={false} actions={
+        <Link className={textLink} to={employeeAppRolloutPath(companyId)}>{canManageInvites ? 'Invite people' : 'Employee app'}</Link>
       } />
       <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
         {loadError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger-700">{loadError}</p><Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button></div>}
+        {runningGroup !== null && <p role="status" className="text-sm text-neutral-700">Invites are going out now. Invite comes back on each row when they finish.</p>}
         {!report && !loadError && <WorkspaceLoader label="Loading employee app status" />}
         {report && summary && <>
           {!report.enabled && <p role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-800">{employeeAppOff}</p>}
@@ -200,7 +262,10 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     <Link className="inline-flex min-h-11 items-center text-base font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]" to={recordPath(row.id)}>{row.name}</Link>
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                     <div className="mt-3 grid grid-cols-2 gap-3">
-                      <MobileField label="App account" value={<AccountCell account={row.account} showLastOpened />} className="col-span-2" />
+                      <MobileField label="App account" value={<>
+                        <AccountCell account={row.account} showLastOpened />
+                        {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
+                      </>} className="col-span-2" />
                       <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
                       <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} />} />
                       <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} />} />
@@ -229,7 +294,10 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                           {(row.department || row.role) && <p className="text-xs text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                         </div>
                       </TableCell>
-                      <TableCell className="whitespace-normal"><AccountCell account={row.account} showLastOpened /></TableCell>
+                      <TableCell className="whitespace-normal">
+                        <AccountCell account={row.account} showLastOpened />
+                        {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
+                      </TableCell>
                       <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
                       <TableCell><AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} /></TableCell>
                       <TableCell><AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} /></TableCell>

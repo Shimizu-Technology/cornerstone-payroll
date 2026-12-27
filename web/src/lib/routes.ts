@@ -73,6 +73,15 @@ export function employeeEditPath(companyId: number, employeeId: number, context:
   return withReturnContext(`${employeesPath(companyId)}/${employeeId}/edit`, context);
 }
 
+/** Opens Edit employee with the paper W-4 entry already started, scrolled to the W-4 card. */
+export function paperW4EntryPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  const base = `${employeesPath(companyId)}/${employeeId}/edit`;
+  const params = new URLSearchParams({ paper_w4: '1' });
+  if (context.returnTo) params.set('return_to', context.returnTo);
+  const path = `${base}?${params.toString()}#employee-tax`;
+  return path.length <= MAX_APP_URL_LENGTH ? path : `${base}?paper_w4=1#employee-tax`;
+}
+
 /** Opens the employee's document manager, where new-hire documents are uploaded and verified. */
 export function employeeDocumentsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
   return employeePath(companyId, employeeId, 'documents', context);

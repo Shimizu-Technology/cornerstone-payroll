@@ -26,6 +26,11 @@ export interface FormsTrackerRow {
   open_request_on?: string | null;
   /** A request is out and still waiting on the worker (not answered, closed, or on file). */
   awaiting_worker?: boolean;
+  /**
+   * W-4 rows: where the latest request stands, for the "whose turn" line. Separate from awaiting_worker, which
+   * drives the Open request count. Left out while a signed W-4 waits for review or an IRS letter set withholding.
+   */
+  w4_turn?: 'sending' | 'not_delivered' | 'not_emailed' | 'not_confirmed' | 'link' | 'app' | 'app_not_signed_up' | null;
   /** The signed W-4 or W-9 waiting for review, for the review screen. */
   review_id?: number | null;
   default_selected?: boolean;

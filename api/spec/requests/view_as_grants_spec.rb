@@ -897,6 +897,7 @@ RSpec.describe "View-only support sessions", type: :request do
     client_headers = viewing(token_for(client))
     [
       [ :post, "/api/v1/client/employee_app_rollout/#{company.id}/invite" ],
+      [ :post, "/api/v1/client/employee_change_requests" ],
       [ :patch, "/api/v1/client/employee_change_requests/1/approve" ],
       [ :patch, "/api/v1/client/employee_change_requests/1/reject" ]
     ].each do |verb, path|

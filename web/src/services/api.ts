@@ -6039,7 +6039,20 @@ export interface EmployeeChangeRequest {
   proposed_compensation_effective_on?: string | null;
   id: number;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'superseded';
-  request_kind: 'create' | 'update' | 'w4';
+  request_kind: 'create' | 'update' | 'w4' | 'termination' | 'rehire';
+  /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
+  people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
+  requested_effective_on?: string | null;
+  /** A client's approved raise: the date staff put it on payroll from. */
+  applied_effective_on?: string | null;
+  /** A leaving or return asked for a later date: staff can finish it on this day. */
+  finish_on?: string | null;
+  /** key names the warning (kind, payroll, date); an approval sends back the keys staff saw. */
+  approval_warnings?: { code: string; key: string; message: string }[];
+  /** The date approval_warnings are for: the Raise starts date asked about, or the leaving or return date. */
+  approval_warnings_for?: string | null;
+  /** Set on a staff approval of a raise, leaving or return. */
+  message?: string;
   apply_by_pay_date?: string | null;
   can_attach_w4_scan?: boolean;
   company_id?: number;
@@ -6437,7 +6450,19 @@ export const clientEmployeeChangeRequestsApi = {
     api.patch<{ data: EmployeeChangeRequest }>(`/client/employee_change_requests/${id}/${decision}`, { review_notes: reviewNotes }),
   contactChanges: (page: number) =>
     api.get<EmployeeContactActivityResponse>('/client/employee_change_requests/contact_changes', { page, per_page: 25 }),
+  ask: (body: PeopleRequestInput) =>
+    api.post<{ data: EmployeeChangeRequest; message: string }>('/client/employee_change_requests', body),
 };
+
+export interface PeopleRequestInput {
+  employee_id: number;
+  kind: 'raise' | 'termination' | 'rehire';
+  requested_effective_on: string;
+  pay_rate?: string;
+  reason_category?: string;
+  note?: string;
+  expected_lifecycle_mode?: string;
+}
 
 export const staffEmployeeContactChangesApi = {
   list: (companyId: number, filters: ContactActivityFilters, page: number) =>
@@ -6453,10 +6478,12 @@ export const staffEmployeeContactChangesApi = {
 export const adminEmployeeChangeRequestsApi = {
   list: (params?: { status?: string }) =>
     api.get<{ data: EmployeeChangeRequest[] }>('/admin/employee_change_requests', params),
-  get: (id: number) =>
-    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`),
-  approve: (id: number, reviewNotes?: string, effectiveOn?: string) =>
-    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn }),
+  /** effectiveOn: a Raise starts date to get the approval warnings for. */
+  get: (id: number, effectiveOn?: string) =>
+    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`, effectiveOn ? { effective_on: effectiveOn } : undefined),
+  /** seenWarnings: for a raise, leaving or return, the keys of the warnings on screen when staff approved. */
+  approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[]) =>
+    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings }),
   reject: (id: number, reviewNotes?: string) =>
     api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/reject`, { review_notes: reviewNotes }),
 };

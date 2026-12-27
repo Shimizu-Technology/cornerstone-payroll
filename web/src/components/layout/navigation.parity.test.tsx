@@ -456,7 +456,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         ...(company && portals
           ? [
               item('Employee app', '/companies/7/employee-app/rollout', 'lucide-smartphone'),
-              item('Employee app status', '/companies/7/employee-app/status', 'lucide-user-check'),
+              item('App sign-ups', '/companies/7/employee-app/status', 'lucide-user-check'),
             ]
           : []),
       ],
@@ -600,7 +600,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
         ...(showEmployeeApp
           ? [
               item('Employee app', '/companies/7/employee-app/rollout', 'lucide-smartphone'),
-              item('Employee app status', '/companies/7/employee-app/status', 'lucide-user-check'),
+              item('App sign-ups', '/companies/7/employee-app/status', 'lucide-user-check'),
             ]
           : []),
       ],
@@ -1555,7 +1555,7 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
       );
 
       readSidebarSections();
-      for (const name of ['Employee app', 'Employee app status', 'Employee app branding & help', 'Turn employee app on or off']) {
+      for (const name of ['Employee app', 'App sign-ups', 'Employee app branding & help', 'Turn employee app on or off']) {
         expect(screen.queryByRole('link', { name })).toBeNull();
       }
 

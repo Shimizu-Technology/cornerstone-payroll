@@ -158,8 +158,8 @@ for (const vp of VIEWPORTS) {
       await step(page, answer('some-work'), 'success');
       const home = punches(state).at(-1);
       expect([home?.path, home?.body?.fully_relieved, home?.body?.clock_out]).toEqual(['/breaks/end', false, true]);
-      // Success with Undo clears itself after 10 s.
-      await advance(page, 11_000);
+      // Success with Undo clears itself once Undo's 12 s are up (round 1, N2).
+      await advance(page, 12_500);
       await screenIs(page, 'idle');
       expect(punches(state)).toHaveLength(4);
       await expectNoSecretsInStorage(page);

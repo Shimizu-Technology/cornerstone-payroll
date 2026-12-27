@@ -16,6 +16,7 @@ import {
   onboardingFormsApi,
 } from '@/services/onboarding-forms-api';
 import { W4_ROUTE_RECHECK, w4RouteLabel, w4RouteSentence } from './w4-route';
+import { useFirmName } from '@/hooks/useFirmName';
 
 // Review and send W-4s and W-9s together from the forms tracker. Employees get
 // a W-4 invite and contractors a W-9 link, each at the email on file. A company
@@ -80,6 +81,7 @@ export function SendFormsDialog({
   onRefresh?: () => void;
   pollMs?: number; waitLimitMs?: number;
 }): ReactElement {
+  const firm = useFirmName();
   const [snapshot] = useState(() => ({ w4: [...w4Ids], w9: [...w9Ids] }));
   const [w4Preview, setW4Preview] = useState<FormsBatchPreview | null>(null);
   const [w9Preview, setW9Preview] = useState<FormsBatchPreview | null>(null);
@@ -489,7 +491,7 @@ export function SendFormsDialog({
                 before the W-9s start, send the W-9s again from the tracker.
               </p>
             )}
-            <p className="text-neutral-600">Approving the forms that come back stays with Cornerstone staff.</p>
+            <p className="text-neutral-600">Approving the forms that come back stays with staff at {firm}.</p>
             {total > 0 && <p className="text-neutral-600" data-testid="daily-remaining">
               Left to send today: {w4Count > 0 ? plural(w4Preview.daily_remaining, 'W-4 invite') : null}
               {w4Count > 0 && w9Count > 0 ? ' and ' : null}

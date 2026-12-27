@@ -180,10 +180,11 @@ class PayStubGenerator
 
   def render_employee_info(pdf)
     pdf.font_size(9) do
+      person = contractor_statement? ? "Contractor" : "Employee"
       data = [
-        [ "Employee:", employee.legal_name ],
-        [ "Employee ID:", employee.id.to_s ],
-        [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ],
+        [ "#{person}:", employee.legal_name ],
+        [ "#{person} ID:", employee.id.to_s ],
+        printed_tax_number,
         [ "Department:", employee.department&.name || "N/A" ]
       ]
 
@@ -193,6 +194,28 @@ class PayStubGenerator
       end
     end
     pdf.move_down 6
+  end
+
+  # A 1099 contractor's statement says "Contractor", never "Employee" or "Hours"
+  # where no hours were paid (round 1, I2 and I4). Read from the paycheck's own
+  # saved type, so a statement keeps the words it was paid under after the
+  # worker changes type.
+  def contractor_statement?
+    payroll_item.contractor?
+  end
+
+  # Masked as before: last four only. A contractor's line names the number
+  # their 1099-NEC is filed under (Employee#form_1099_tin), so one filed
+  # under an EIN never reads "SSN:"; with no valid filing number it prints
+  # no digits at all. An employee's SSN line is unchanged.
+  def printed_tax_number
+    return [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ] unless contractor_statement?
+
+    tin = employee.form_1099_tin
+    return [ "EIN:", "XX-XXX#{tin[:digits].last(4)}" ] if tin&.dig(:type) == "EIN"
+    return [ "SSN:", "XXX-XX-#{tin[:digits].last(4)}" ] if tin
+
+    [ "SSN:", "XXX-XX-****" ]
   end
 
   def render_pay_period_info(pdf)
@@ -228,8 +251,11 @@ class PayStubGenerator
     end
     pdf.move_down 3
 
+    rows = printable_earning_rows
+    # A contractor paid with no hours on any line gets no Hours column.
+    hours_column = !contractor_statement? || rows.any? { |row| row[1] != "—" }
     earnings_data = [ [ "Description", "Hours", "Rate", "Current", "YTD" ] ]
-    earnings_data.concat(printable_earning_rows)
+    earnings_data.concat(rows)
 
     # Gross total
     earnings_data << [
@@ -239,16 +265,21 @@ class PayStubGenerator
       { content: format_currency(payroll_item.gross_pay), font_style: :bold },
       { content: format_currency(pay_ytd_total), font_style: :bold }
     ]
+    widths = [ pdf.bounds.width - 278, 46, 64, 80, 88 ]
+    unless hours_column
+      earnings_data = earnings_data.map { |row| row.values_at(0, 2, 3, 4) }
+      widths = [ pdf.bounds.width - 232, 64, 80, 88 ]
+    end
+    last_column = widths.length - 1
 
     pdf.font_size(8) do
       # Long source descriptions wrap in their own column; never squeeze a
       # currency value or its decimal onto a second line to accommodate them.
-      pdf.table(earnings_data, header: true, width: pdf.bounds.width,
-        column_widths: [ pdf.bounds.width - 278, 46, 64, 80, 88 ]) do
+      pdf.table(earnings_data, header: true, width: pdf.bounds.width, column_widths: widths) do
         row(0).font_style = :bold
         row(0).background_color = "EEEEEE"
         cells.padding = [ 2, 6 ]
-        columns(1..4).align = :right
+        columns(1..last_column).align = :right
         row(-1).background_color = "F5F5F5"
       end
     end
@@ -348,6 +379,30 @@ class PayStubGenerator
     end
   end
 
+  # Gross less the taxable additions printed on their own lines: the salary or
+  # contract fee of a paycheck saved without earning rows.
+  def unitemized_base_pay
+    ce_total = Array(payroll_item.custom_earnings).sum(0.to_d) { |ce| ce["amount"].to_d } + payroll_item.taxable_payroll_adjustments_total.to_d
+    payroll_item.gross_pay.to_d - payroll_item.bonus.to_d - payroll_item.reported_tips.to_d -
+      payroll_item.service_charge_wages.to_d - ce_total - payroll_item.taxable_payroll_field_entries_total.to_d
+  end
+
+  # Whether this contractor paycheck was paid by the hour, from the paycheck
+  # itself, not the worker's pay type today: the pay type its calculation
+  # saved or, on an older paycheck that saved none, a base pay that is its
+  # hours at its rate (ContractorPayrollCalculator pays regular and overtime
+  # hours at the one contract rate).
+  def hourly_contract_paycheck?
+    return false unless payroll_item.contractor?
+
+    saved = PayrollCalculationContext.employee_value(payroll_item.calculation_context_snapshot, :contractor_pay_type)
+    return saved == "hourly" if saved.present?
+
+    hours = payroll_item.hours_worked.to_d + payroll_item.overtime_hours.to_d
+    rate = payroll_item.pay_rate.to_d
+    hours.positive? && rate.positive? && (hours * rate).round(2) == unitemized_base_pay.round(2)
+  end
+
   def earning_line(label, hours, rate, amount, category, pay_basis: nil, ytd: nil)
     { label: label, hours: hours, rate: rate, pay_basis: pay_basis, amount: amount, category: category, ytd: ytd }
   end
@@ -382,7 +437,7 @@ class PayStubGenerator
       correction_earnings.each do |earning|
         earnings_data << earning_line(earning.label, earning.hours, earning.rate, earning.amount, nil)
       end
-    elsif payroll_item.hourly? || (payroll_item.employee.contractor_hourly? &&
+    elsif payroll_item.hourly? || (hourly_contract_paycheck? &&
         payroll_item.salary_override.to_d <= 0 && payroll_item.total_hours.to_d.positive?)
       # Regular pay
       if payroll_item.hours_worked.to_f > 0
@@ -409,13 +464,9 @@ class PayStubGenerator
           payroll_item.pto_hours.to_d * payroll_item.pay_rate.to_d, "pto")
       end
     else
-      # Subtract separately displayed taxable additions from the legacy base pay.
-      ce_total = Array(payroll_item.custom_earnings).sum(0.to_d) { |ce| ce["amount"].to_d } + payroll_item.taxable_payroll_adjustments_total.to_d
-      contractor = payroll_item.employee.contractor?
+      contractor = payroll_item.contractor?
       earnings_data << earning_line(contractor ? "Contract Fee" : "Salary", nil, payroll_item.pay_rate,
-        payroll_item.gross_pay.to_d - payroll_item.bonus.to_d - payroll_item.reported_tips.to_d -
-          payroll_item.service_charge_wages.to_d - ce_total - payroll_item.taxable_payroll_field_entries_total.to_d,
-        contractor ? "contract_fee" : "salary", pay_basis: contractor ? "contractor" : "salary")
+        unitemized_base_pay, contractor ? "contract_fee" : "salary", pay_basis: contractor ? "contractor" : "salary")
     end
 
     if correction_earnings.nil?
@@ -682,7 +733,8 @@ class PayStubGenerator
       [ label, format_currency(ytd) ]
     end
     ytd_data = [
-      [ "Gross Earnings", format_currency(pay_ytd_total) ],
+      # A contractor's one year total, named as the employee app names it.
+      [ contractor_statement? ? "Paid this year" : "Gross Earnings", format_currency(pay_ytd_total) ],
       [ "Non-Taxable Pay", format_currency(statement_ytd_breakdown.other_pay.sum(0.to_d) { |row| row.ytd.to_d }) ],
       *tax_rows,
       [ "Deductions", format_currency(statement_ytd_breakdown.deductions.sum(0.to_d) { |row| row.ytd.to_d }) ],
