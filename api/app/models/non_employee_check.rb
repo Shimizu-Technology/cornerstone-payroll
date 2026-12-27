@@ -432,7 +432,7 @@ class NonEmployeeCheck < ApplicationRecord
       tax_year&.to_s
     when "pay_period"
       return nil unless pay_period
-      "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+      DateRangeLabel.join(pay_period.start_date.strftime("%m/%d/%Y"), pay_period.end_date.strftime("%m/%d/%Y"))
     end
   end
 

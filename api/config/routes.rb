@@ -426,6 +426,7 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/lunch_paid", to: "timekeeping_reviews#mark_lunch_paid"
+        post "timekeeping_reviews/shifts/:shift_id/clock_out", to: "clock_outs#create", constraints: { shift_id: /\d+/ }
         get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
         post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
         post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
@@ -835,6 +836,7 @@ Rails.application.routes.draw do
         resource :pay_schedule_settings, only: [ :show, :update ] do
           get :payday_calendar
           get :payday_proposal
+          get :upcoming_paydays
         end
         resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
@@ -1160,6 +1162,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            post :start_payroll
             patch :firm_deadlines
             get :activity
           end
@@ -1595,6 +1598,7 @@ Rails.application.routes.draw do
             post :run_payroll
             post :discard_certified_hours
             post :refresh_setup
+            post :add_usual_pay
             get :correction_preflight
             post :reopen_unpaid
             post :complete_rollback_review

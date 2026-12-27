@@ -2862,7 +2862,7 @@ module Api
           start_date = row.fetch(:start_date).to_date
           end_date = row.fetch(:end_date).to_date
 
-          "#{start_date.strftime('%b %-d, %Y')} - #{end_date.strftime('%b %-d, %Y')}"
+          DateRangeLabel.join(start_date.strftime("%b %-d, %Y"), end_date.strftime("%b %-d, %Y"))
         end
 
         def payroll_item_detail(item, fallback_tip_components: nil)

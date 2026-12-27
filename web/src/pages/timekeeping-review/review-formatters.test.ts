@@ -7,6 +7,7 @@ import {
   formatShiftBreakSummary,
   formatShiftLabel,
   isBreakInputChanged,
+  hasUnsettledLongBreak,
   isBulkApproveEligible,
   isBulkReviewEligible,
   policyAttentionReasons,
@@ -126,6 +127,45 @@ describe('bulk eligibility helpers', () => {
     const working = { ...baseShift, status: 'working' as const };
     expect(isBulkReviewEligible(working)).toBe(false);
     expect(isBulkApproveEligible(working)).toBe(false);
+  });
+
+  it('leaves a shift with a long break nobody has settled out of bulk Approve, and lets it back in once settled', () => {
+    const flagged = {
+      ...baseShift,
+      exceptions: [{ id: 'e1', exception_type: 'long_break_review', recorded_at: '2026-12-18T14:00:00+10:00' }],
+      corrections: [],
+      long_break_corrections: [{ source_break_id: '55', exception_ids: ['e1'], break_type: 'unpaid_meal', started_at: '', ended_at: '', duration_seconds: 7200, worker_said_relieved: false }],
+      effective: { ...baseShift.effective, unpaid_meal_intervals: [] },
+    } as unknown as TimekeepingShiftReviewItem;
+    expect(hasUnsettledLongBreak(flagged)).toBe(true);
+    expect(isBulkApproveEligible(flagged)).toBe(false);
+    // Still eligible for a bulk send-back: only Approve needs the break settled.
+    expect(isBulkReviewEligible(flagged)).toBe(true);
+
+    // The reviewer entered the real lunch inside it.
+    const withLunch = { ...flagged, effective: { ...flagged.effective, unpaid_meal_intervals: [{ source_break_id: 55 }] } } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(withLunch)).toBe(true);
+    // Or saved a correction after it was flagged, keeping the break paid.
+    const kept = { ...flagged, corrections: [{ revision_number: 1, recorded_at: '2026-12-18T15:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(kept)).toBe(true);
+    // A correction from before the flag settles nothing.
+    const earlier = { ...flagged, corrections: [{ revision_number: 1, recorded_at: '2026-12-18T13:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(earlier)).toBe(false);
+
+    const later = (revision_number: number, more: object) => ({ revision_number, recorded_at: `2026-12-18T1${4 + revision_number}:00:00+10:00`, ...more });
+    const withCorrections = (...corrections: object[]) => ({ ...flagged, corrections }) as unknown as TimekeepingShiftReviewItem;
+    // "Mark lunch paid" on another lunch settles nothing here; on this one it does.
+    expect(isBulkApproveEligible(withCorrections(later(1, { worked_meal_break_ids: ['54'] })))).toBe(false);
+    expect(isBulkApproveEligible(withCorrections(later(1, { worked_meal_break_ids: ['55'] })))).toBe(true);
+    // A real correction after it, which carries the other paid lunch along, does.
+    expect(isBulkApproveEligible(withCorrections(later(2, { worked_meal_break_ids: ['54'] }), later(1, { worked_meal_break_ids: ['54'] })))).toBe(true);
+    // A flag that isn't on the shift can't be compared with, so a person looks.
+    expect(isBulkApproveEligible({ ...withCorrections(later(1, {})), exceptions: [] } as unknown as TimekeepingShiftReviewItem)).toBe(false);
+    // Two flagged breaks: a lunch entered for one leaves the other to settle.
+    const two = { ...withCorrections(later(1, {})), long_break_corrections: [...flagged.long_break_corrections!, { ...flagged.long_break_corrections![0], source_break_id: '56' }] };
+    const lunches = (...ids: number[]) => ({ ...two, effective: { ...flagged.effective, unpaid_meal_intervals: ids.map((source_break_id) => ({ source_break_id })) } }) as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(lunches(55))).toBe(false);
+    expect(isBulkApproveEligible(lunches(55, 56))).toBe(true);
   });
 
   it('formats shift labels with worker name and Guam date', () => {

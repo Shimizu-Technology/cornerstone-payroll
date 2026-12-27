@@ -2645,6 +2645,8 @@ function plainChangeSummary(summary: string): string {
     'Closed active break and shift with recovered clock-out': 'A missed break end and clock-out were added.',
     'Staff clocked the worker out': 'Your manager or office clocked you out.',
     'Staff clocked the worker out at a corrected time': 'Your manager or office clocked you out at a corrected time.',
+    'Supervisor clocked the worker out': 'Your supervisor clocked you out.',
+    'Supervisor clocked the worker out at a corrected time': 'Your supervisor clocked you out at a corrected time.',
     'Staff recorded shift': 'Your manager or office added this shift.',
   };
   return plain[summary.replace(/ \([^)]*\)$/, '')] ?? summary;
