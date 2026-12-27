@@ -63,6 +63,24 @@ RSpec.describe "Client hours report check", type: :request do
     expect(response.parsed_body.fetch("data")).to eq("start_date" => nil, "end_date" => nil, "matches" => nil)
   end
 
+  it "says nothing, without an error, about a broken or locked PDF" do
+    act_as(client)
+    body = +"%PDF-1.7\n"
+    offsets = [ "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>",
+      "<< /Filter /Standard /V 4 /R 4 /CF 123 /StmF /StdCF /StrF /StdCF >>" ].each_with_index.map do |object, index|
+      body.bytesize.tap { body << "#{index + 1} 0 obj\n#{object}\nendobj\n" }
+    end
+    xref = body.bytesize
+    body << "xref\n0 4\n0000000000 65535 f \n" << offsets.map { |offset| format("%010d 00000 n \n", offset) }.join
+    body << "trailer\n<< /Size 4 /Root 1 0 R /Encrypt 3 0 R /ID [<00><00>] >>\nstartxref\n#{xref}\n%%EOF\n"
+    locked = Tempfile.new([ "locked", ".pdf" ]).tap { |tmp| tmp.write(body); tmp.close }
+    expect { PDF::Reader.new(locked.path) }.to raise_error(NoMethodError)
+    check(Rack::Test::UploadedFile.new(locked.path, "application/pdf", true, original_filename: "hours.pdf"))
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data")).to eq("start_date" => nil, "end_date" => nil, "matches" => nil)
+  end
+
   it "trusts only the dates on a Revel payroll report's first pages" do
     act_as(client)
     other = Tempfile.new([ "invoice", ".pdf" ]).tap(&:close)

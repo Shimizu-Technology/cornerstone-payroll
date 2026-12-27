@@ -7885,6 +7885,7 @@ export interface ClientOpenPayrollPeriod {
   client_state?: string;
   pay_date_expected?: boolean;
   opens_on?: string;
+  last_submitted_at?: string | null;
 }
 
 export interface ClientPayrollHistoryResponse {

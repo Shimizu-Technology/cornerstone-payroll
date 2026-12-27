@@ -65,7 +65,7 @@ it('shows the current revision and keeps the superseded one visible', async () =
   const current = screen.getByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
   expect(within(current).getByText('In use')).toBeTruthy();
   expect(within(current).getByText(/Sam Worker · 35 hours paid leave/)).toBeTruthy();
-  expect(within(current).getByText(/Waiting for Tasa Bookkeeping to confirm they have your files/)).toBeTruthy();
+  expect(within(current).queryByText(/Waiting for/)).toBeNull();
   expect(screen.getByText('Replaced by your Nov 17, 12:00 PM ChST update')).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/[Rr]evision|[Ss]uperseded|opened/);
   // The Status box says the status in the client's words, with the firm's name.
@@ -244,10 +244,32 @@ it('says it is waiting for the firm only while it really is', async () => {
   expect(screen.getAllByText('Received by Tasa Bookkeeping.')).toHaveLength(1);
 });
 
-it('says the status once, in the Status box, for every client state', async () => {
+it('says it is waiting once, in the Status box, and not again on the files', async () => {
   renderAt('client');
-  expect(await screen.findByText('Sent Nov 17, 12:00 PM ChST. Waiting for Tasa Bookkeeping to confirm they have your files.')).toBeTruthy();
-  expect(screen.getAllByText(/Waiting for Tasa Bookkeeping to confirm they have your files\.$/)).toHaveLength(1);
+  const status = await screen.findByRole('region', { name: 'Status' });
+  expect(within(status).getByText('Sent Nov 17, 12:00 PM ChST. Waiting for Tasa Bookkeeping to confirm they have your files.')).toBeTruthy();
+  expect(screen.getAllByText(/Waiting for Tasa Bookkeeping to confirm they have your files/)).toHaveLength(1);
+});
+
+it('reads out that the old file won’t be used on the field Replace moves to', async () => {
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace revel-2.pdf' }));
+  const input = within(screen.getByRole('form', { name: 'Replace revel-2.pdf' })).getByLabelText('Revel hours report (PDF)');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(document.getElementById(input.getAttribute('aria-describedby') || '')?.textContent)
+    .toBe('revel-2.pdf won’t be used once you send this. Choose the file to use instead.');
+});
+
+it('ticking Keep again takes a file back out of the replaced ones', async () => {
+  const withNote = { ...revision(2, true), documents: [...revision(2, true).documents,
+    { role: 'attachment' as const, file_name: 'support.txt', file_size: 10, document: doc(202, 'support.txt') }] } as SubmissionRevision;
+  mocks.get.mockResolvedValue({ data: period({ submissions: [withNote, revision(1, false)] }) });
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace support.txt' }));
+  const form = screen.getByRole('form', { name: 'Replace support.txt' });
+  fireEvent.click(within(form).getByRole('checkbox', { name: 'Keep support.txt' }));
+  expect(within(form).getByRole('heading', { name: 'Send an update' })).toBeTruthy();
+  expect(within(form).queryByText(/won’t be used once you send this/)).toBeNull();
 });
 
 it('closes an open form when the page moves to another payday', async () => {

@@ -87,7 +87,6 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const api = audience === 'client' ? clientPayrollSubmissionsApi : adminPayrollSubmissionsApi;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // false, or what the client is changing: a whole update, or one file to replace.
   // false, or an open update; replace is the latest Replace pressed in it.
   const [editing, setEditing] = useState<false | { replace?: ReplaceRequest }>(false);
   const firm = useFirmName();
@@ -106,9 +105,11 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
   }, [api, ref, accept]);
   useEffect(() => { void load(); }, [load]);
-  // An open update belongs to one payday; moving to another closes it.
+  // An open update belongs to one payday and the files it changes; moving to
+  // another payday, or newer files arriving, closes it.
   const payday = period ? `${period.start_date}_${period.end_date}` : null;
-  useEffect(() => { setEditing(false); }, [payday]);
+  const currentId = period?.submissions.find(s => s.current)?.id ?? null;
+  useEffect(() => { setEditing(false); }, [payday, currentId]);
   // Links from the pay run point at a revision; bring it into view once loaded.
   const loaded = Boolean(period);
   useEffect(() => {
@@ -192,7 +193,6 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({})}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            awaitingReceipt={state.key === 'files_sent'}
             onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ replace: { role, documentId, seq: ((open && open.replace?.seq) || 0) + 1 } })) : undefined} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}

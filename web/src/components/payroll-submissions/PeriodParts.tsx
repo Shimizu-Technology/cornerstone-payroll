@@ -76,9 +76,8 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
 // Clients read dates, not revision numbers: "What you sent on Dec 28, 3:10 PM".
 // replacedAt: when the client's next update replaced this one.
 // onReplace: on the files in use, for a client who can send.
-// awaitingReceipt: the period is still waiting for the firm to confirm it has
-// these files; once payroll has moved on, the card doesn't say it's waiting.
-export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace, awaitingReceipt = false }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void; awaitingReceipt?: boolean }): ReactElement {
+// Waiting for the firm to confirm is said once, in the page's Status box.
+export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void }): ReactElement {
   const firm = useFirmName();
   const client = audience === 'client';
   const hasLinkableSlot = !descriptor || descriptor.files.some(slot => slot.supports_link);
@@ -99,7 +98,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
         Sent by {revision.submitted_by_name || 'Former portal user'} · {formatGuam(revision.submitted_at)}
         {revision.acknowledged_at
           ? client ? <> · Received by {firm} · {formatGuam(revision.acknowledged_at)}</> : <> · Received by {revision.acknowledged_by_name} · {formatGuam(revision.acknowledged_at)}</>
-          : revision.current ? client ? awaitingReceipt ? <> · Waiting for {firm} to confirm they have your files</> : null : <> · Not yet confirmed by Cornerstone</> : null}
+          : revision.current && !client ? <> · Not yet confirmed by Cornerstone</> : null}
       </p>
       {workbookSummary && <p className="text-sm text-neutral-700">{workbookSummary}</p>}
       {revision.imported_at && <p className="text-sm font-semibold text-success-800">Imported · {formatGuam(revision.imported_at)}</p>}

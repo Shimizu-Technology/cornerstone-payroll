@@ -136,8 +136,9 @@ function FieldError({ messages }: { messages?: string[] }): ReactElement | null 
 }
 
 // Said beside the field a Replace opened on, until a new file is chosen there.
-function ReplacedNote({ name, chosen = false }: { name: string; chosen?: boolean }): ReactElement {
-  return <p className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950 [overflow-wrap:anywhere]">
+// The field names it in aria-describedby, so it is read out when Replace moves focus there.
+function ReplacedNote({ id, name, chosen = false }: { id: string; name: string; chosen?: boolean }): ReactElement {
+  return <p id={id} className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950 [overflow-wrap:anywhere]">
     {name} won’t be used once you send this.{chosen ? '' : ' Choose the file to use instead.'}
   </p>;
 }
@@ -175,9 +176,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   const carryable = current?.documents.filter(d => d.document && (d.role === 'attachment' || portalSlots.some(slot => slot.portal_role === d.role))) || [];
   // Sent files the client pressed Replace on, oldest first.
   const [replacedIds, setReplacedIds] = useState<number[]>([]);
-  const replacedDocs = replacedIds.flatMap(id => carryable.filter(d => d.document?.id === id));
-  const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
   const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
+  // Ticking Keep again takes a file back out of the replaced ones.
+  const replacedDocs = replacedIds.flatMap(id => keep.includes(id) ? [] : carryable.filter(d => d.document?.id === id));
+  const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
+  const replacedAttachments = replacedDocs.filter(d => d.role === 'attachment');
   // "Anything else changed?" An update starts from what was sent last time; a first send asks.
   const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(current ? (current.no_changes ? 'no' : 'yes') : null);
   const noChanges = anythingElse === 'no';
@@ -593,8 +596,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
               <FieldError messages={details.workbook_choice} />
               {workbookChoice === 'attach' && <div className="space-y-2">
                 {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
-                {replacedFor(slot.portal_role) && !chosen && <ReplacedNote name={replacedFor(slot.portal_role)!.file_name} />}
-                <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+                {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
+                <input key={inputKeys[slot.portal_role] || 0} aria-label={label} aria-describedby={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
                 {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
                 {!chosen && <FieldError messages={details[slot.portal_role]} />}
               </div>}
@@ -616,8 +619,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             {hint?.split('\n\n').map((paragraph, at) => <p key={at} className="text-sm text-neutral-600">{paragraph}</p>)}
             {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
-            {replacedFor(slot.portal_role) && !chosen && <ReplacedNote name={replacedFor(slot.portal_role)!.file_name} />}
-            <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+            {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
+            <input key={inputKeys[slot.portal_role] || 0} aria-label={label} aria-describedby={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
             {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
             {chosen && slot.portal_role === HOURS_REPORT_ROLE && hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
             {!chosen && <FieldError messages={details[slot.portal_role]} />}
@@ -680,8 +683,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         {carryable.filter(d => d.role === 'attachment').map(d => (
           <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
         ))}
-        {replacedDocs.filter(d => d.role === 'attachment' && !keep.includes(d.document!.id)).map(d => <ReplacedNote key={d.document!.id} name={d.file_name} chosen={attachments.length > 0} />)}
-        <input aria-label="Other files" type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+        {replacedAttachments.map(d => <ReplacedNote key={d.document!.id} id={`replaced-file-${d.document!.id}`} name={d.file_name} chosen={attachments.length > 0} />)}
+        <input aria-label="Other files" aria-describedby={replacedAttachments.map(d => `replaced-file-${d.document!.id}`).join(' ') || undefined} type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
         {linkableSlot && !hasNewWorkbook && attachments.filter(file => /\.xlsx?$/i.test(file.name)).map((file, index) => <div key={`${file.name}-${index}`} className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
           <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans workbook?</p>
           <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file, false); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one you sent ${sentAt})` : 'Yes, move to workbook slot'}</span></Button>
@@ -703,11 +706,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         <p id="anything-else-ask" role="status" className="text-sm font-medium text-warning-950 empty:hidden">{askAnythingElse && !anythingElse ? 'Answer this, then press Send again.' : ''}</p>
         <div className="flex flex-col gap-1 sm:flex-row sm:gap-6">
           <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-            <input type="radio" name="anything-else" className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => setAnythingElse('no')} />
+            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => setAnythingElse('no')} />
             No, nothing else changed
           </label>
           <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-            <input type="radio" name="anything-else" className="h-5 w-5" checked={anythingElse === 'yes'} onChange={() => setAnythingElse('yes')} />
+            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'yes'} onChange={() => setAnythingElse('yes')} />
             Yes, add what changed
           </label>
         </div>

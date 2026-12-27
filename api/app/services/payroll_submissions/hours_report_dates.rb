@@ -20,11 +20,10 @@ module PayrollSubmissions
       return unless pdf_signature?
 
       text = first_pages_text
-      return unless text.match?(PayrollImport::RevelPdfParser::HEADER)
+      return unless text&.match?(PayrollImport::RevelPdfParser::HEADER)
 
       PayrollImport::RevelPdfParser.period_in(text) || PayrollImport::RevelPdfParser.period_in(@file.original_filename.to_s)
-    rescue PDF::Reader::Error, PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
-           ArgumentError, Date::Error, Zlib::Error, IOError, EOFError, SystemCallError
+    rescue Date::Error
       nil
     end
 
@@ -38,9 +37,15 @@ module PayrollSubmissions
       signature == "%PDF-"
     end
 
+    # A broken or locked PDF makes the reader raise almost anything (cipher,
+    # index and missing-method errors included). This check is only advice, so
+    # none of them may stop the client.
     def first_pages_text
       reader = PDF::Reader.new(@file.path)
       (1..[ reader.page_count, PAGES ].min).map { |number| reader.page(number).text }.join("\n")
+    rescue StandardError => e
+      Rails.logger.warn("Hours report dates unreadable: #{e.class}")
+      nil
     end
   end
 end

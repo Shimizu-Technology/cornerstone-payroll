@@ -117,7 +117,7 @@ for (const viewport of VIEWPORTS) {
       if (after) {
         // The Status box says it in the home page's words.
         await expect(page.getByRole('region', { name: 'Status' })).toContainText(sentence);
-        await expect(current).toContainText(`Waiting for ${FIRM} to confirm they have your files`);
+        await expect(current).not.toContainText('Waiting for');
         await expect(current).not.toContainText(/[Rr]evision|[Ss]uperseded|opened|Cornerstone/);
       }
       await current.scrollIntoViewIfNeeded();
