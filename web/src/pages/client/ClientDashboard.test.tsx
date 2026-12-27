@@ -229,3 +229,18 @@ it('after the client asks for a change, says the firm is working on it, not that
   expect(screen.queryByText('No payroll needs your approval right now.')).toBeNull();
   expect(screen.queryByText(/send (updated|payroll) files/i)).toBeNull();
 });
+
+it("shows this year's payroll cost, not net pay, and links to what's in it", async () => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce(emptyPayroll);
+  vi.mocked(clientReportsApi.dashboard).mockResolvedValueOnce({
+    stats: { active_employees: 3, total_employees: 3, ytd_totals: { net_pay: 1090, total_payroll_cost: 1572.1, payroll_count: 2 }, recent_payrolls: [] },
+  } as unknown as Awaited<ReturnType<typeof clientReportsApi.dashboard>>);
+
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+
+  expect(await screen.findByText('$1,572.10')).toBeTruthy();
+  expect(screen.getByText("This year's payroll cost")).toBeTruthy();
+  expect(screen.queryByText('YTD net pay')).toBeNull();
+  expect(screen.queryByText('$1,090.00')).toBeNull();
+  expect(screen.getByRole('link', { name: "What's in it" })).toHaveProperty('hash', '#this-years-payroll-cost');
+});

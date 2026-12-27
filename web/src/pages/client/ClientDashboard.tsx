@@ -20,6 +20,7 @@ import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 import { OpenFileRequestsCard } from './OpenFileRequestsCard';
+import { YEAR_COST_ANCHOR } from './ClientYearPayrollCost';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
 /** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -305,10 +306,10 @@ export function ClientDashboard(): ReactElement {
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
-            label="YTD net pay"
+            label="This year's payroll cost"
             loading={loading}
-            value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
-            sublabel={loading ? undefined : `${stats?.ytd_totals?.payroll_count ?? 0} pay periods`}
+            value={stats?.ytd_totals?.total_payroll_cost == null ? '—' : formatCurrency(stats.ytd_totals.total_payroll_cost)}
+            sublabel={loading ? undefined : <Link to={`/reports#${YEAR_COST_ANCHOR}`} className="font-medium text-primary-800 underline underline-offset-2">What's in it</Link>}
             icon={<CalendarDays className="h-5 w-5" />}
           />
           <PortalStat
@@ -400,7 +401,7 @@ export function ClientDashboard(): ReactElement {
 interface PortalStatProps {
   label: string;
   value: string;
-  sublabel?: string;
+  sublabel?: React.ReactNode;
   icon: React.ReactNode;
   loading?: boolean;
 }

@@ -221,6 +221,8 @@ module Api
             effective_check_date: (item.check_date || pay_period.pay_date)&.iso8601,
             # Paper check, bank deposit, none ($0 this time) or a correction not paid out, as the run totals count it.
             payment_method: PayrollRunTotals.payment_method(item),
+            # A paper check that was voided, or replaced by a new check. No check numbers.
+            check_state: client_check_state(item),
             # All tips in pay before taxes; the part already paid in cash; the part paid in this check.
             reported_tips: item.reported_tips.to_d.round(2),
             tips_paid_in_cash: item.tips_paid_out.to_d.round(2),
@@ -231,6 +233,13 @@ module Api
           Rails.logger.warn("Client pay line #{item.id} for company #{item.company_id}: #{error.class}: #{error.message}")
           Rails.error.report(error, handled: true, context: { company_id: item.company_id, payroll_item_id: item.id })
           summary.merge(details_error: PAY_LINE_DETAILS_UNAVAILABLE, pay_stub_available: false)
+        end
+
+        def client_check_state(item)
+          return unless PayrollRunTotals.payment_method(item) == "paper_check"
+          return "voided" if item.voided?
+
+          "replaced" if item.reprint_of_check_number.present? || item.replaced_check_number.present?
         end
 
         def pay_item_breakdown(item)

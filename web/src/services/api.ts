@@ -2549,7 +2549,7 @@ export const clientDashboardApi = {
 };
 
 export const clientPayPeriodsApi = {
-  list: (params?: { status?: string; year?: number; page?: number; per_page?: number }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
+  list: (params?: { status?: string; year?: number; page?: number; per_page?: number; sort?: string; direction?: 'asc' | 'desc'; source?: 'cornerstone'; register_eligible?: boolean }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
     api.get<ClientPayrollHistoryResponse>('/client/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/client/pay_periods/${id}`, undefined, { companyId }),
@@ -3316,6 +3316,8 @@ export interface DashboardResponse {
       payroll_count: number;
       imported_payroll_count: number;
       imported_opening_summary_count: number;
+      /** This year's payroll cost: the annual summary's row for this year (older servers leave it out). */
+      total_payroll_cost?: number;
     };
     recent_payrolls: {
       key?: string;
@@ -3850,6 +3852,8 @@ export interface AnnualPayrollSummaryRow {
   excluded_unlinked_paycheck_count: number;
   excluded_unlinked_gross_pay: number;
   excluded_unlinked_net_pay: number;
+  /** Paychecks whose employer contributions history can't settle; each possible copy counted once. */
+  unconfirmed_employer_paycheck_count?: number;
   hours: number;
   gross_pay: number;
   non_taxable_pay: number;
@@ -3876,6 +3880,8 @@ export interface AnnualPayrollSummaryReport {
     years: AnnualPayrollSummaryRow[];
     totals: Omit<AnnualPayrollSummaryRow, 'year'> & { year_count: number };
   };
+  /** "This year" by the payroll business clock, as the home page uses it. */
+  current_year?: number;
 }
 
 export interface OfficialFormTemplateStatus {

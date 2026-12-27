@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import type { ClientPortalThread } from '@/services/api';
 import { PortalMessagesPanel } from './PortalMessagesPanel';
-import { clearAllDrafts } from './messageDrafts';
+import { clearAllDrafts, EMPTY_DRAFT, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
@@ -492,6 +492,37 @@ it('answers a file request outside the conversation, with one upload button and 
   fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
   expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
   respond.mockRestore();
+});
+
+it('opens a reply already drafted for the conversation in the reply box, even with a file request open', async () => {
+  mocks.firm = 'Tasa Bookkeeping';
+  writeDraft('5:2:thread:2', { ...EMPTY_DRAFT, body: "Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived." });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="Tasa Bookkeeping" description="Client messages" />));
+  await waitFor(() => expect((screen.getByPlaceholderText('Reply Tasa Bookkeeping') as HTMLTextAreaElement).value)
+    .toBe("Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived."));
+  expect(screen.queryByRole('button', { name: 'Write a message instead' })).toBeNull();
+  // The request is still there to answer.
+  expect(screen.getAllByText(/Riley timesheet/).length).toBeGreaterThan(0);
+
+  // Cleared to rewrite it, then a live update arrives: the reply box stays.
+  fireEvent.change(screen.getByPlaceholderText('Reply Tasa Bookkeeping'), { target: { value: '' } });
+  await waitFor(() => expect(mocks.callbacks).toHaveLength(1));
+  api.get.mockResolvedValue({ data: { ...requestThread(riley), updated_at: '2026-11-12T02:00:00Z' } });
+  await act(async () => mocks.callbacks[0].onThread({ thread: { id: 2 } as ClientPortalThread }));
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Write a message instead' })).toBeNull();
+});
+
+it('opens a linked request even when a reply is drafted for the conversation', async () => {
+  writeDraft('5:2:thread:2', { ...EMPTY_DRAFT, body: 'A drafted question.' });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Write a message instead' })).toBeTruthy();
+  expect(screen.queryByPlaceholderText('Reply your payroll firm')).toBeNull();
 });
 
 it('marks an earlier file for a request Replaced and keeps it in the conversation', async () => {

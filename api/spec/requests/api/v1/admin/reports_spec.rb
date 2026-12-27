@@ -3187,6 +3187,30 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(text).to include("Annual Pay Totals", "Employer Cost and Payroll Sources", "Report Information")
       expect(text).to include("All", "years")
     end
+
+    it "says once in each file, in staff words, when a paycheck's employer amounts couldn't be confirmed" do
+      unclear = create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 7, 17))
+      item = create(:payroll_item, pay_period: unclear, employee: employee, company: company, gross_pay: 1_000, net_pay: 800,
+        employer_retirement_match: 25)
+      match = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "retirement",
+        name: "401(k) Employer Match", active: true)
+      PayrollItemDeduction.create!(payroll_item: item, deduction_type: match, category: "employer_contribution",
+        label: "401(k) Employer Match", amount: 25)
+      note = "1 legacy paycheck has ambiguous employer contribution history: each possible copy is counted once. " \
+        "Reconcile its components before relying on these totals."
+
+      get "/api/v1/admin/reports/annual_payroll_summary_csv"
+      expect(response).to have_http_status(:ok)
+      expect(CSV.parse(response.body).flatten.count(note)).to eq(1)
+
+      get "/api/v1/admin/reports/annual_payroll_summary_xlsx"
+      workbook = Roo::Excelx.new(StringIO.new(response.body))
+      expect(workbook.sheets.flat_map { |sheet| workbook.sheet(sheet).to_a.flatten }.count(note)).to eq(1)
+
+      get "/api/v1/admin/reports/annual_payroll_summary_pdf"
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join(" ").squish
+      expect(text.scan("ambiguous employer contribution history").length).to eq(1)
+    end
   end
 
   describe "custom pay-date reporting periods and payroll field disclosure" do
