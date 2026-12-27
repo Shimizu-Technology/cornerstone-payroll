@@ -12,6 +12,10 @@ RSpec.describe "One-day correction runs in test, practice and promoted copies" d
   let(:maps) { { pay_schedules: {}, workweeks: {}, employees: {} } }
   let(:one_day) { Date.new(2026, 12, 24) }
 
+  def practice_cloner
+    TrainingReplay::Cloner.new(company: workspace("training_replay"), actor: actor)
+  end
+
   def workspace(purpose)
     batch = if purpose == "migration_rehearsal"
       create(:historical_import_batch, company: source_company, status: "locked", importer_version: "legacy-test-importer")
@@ -104,7 +108,29 @@ RSpec.describe "One-day correction runs in test, practice and promoted copies" d
     end
   end
 
+  # Approving or noting a copy runs scoped to its own company, where the run it
+  # came from (another company's) can't be read.
+  it "keeps a saved one-day copy editable without reading the run it came from" do
+    correction = correction_of(bonus_in(source_company))
+    copy = practice_cloner.send(:create_period!, correction, maps, role: "practice", status: "draft").reload
+    allow(copy).to receive(:single_day_allowed?).and_return(false)
+
+    expect(copy.update(notes: "Checked")).to be(true)
+    copy.run_purpose = "regular"
+    expect(copy).not_to be_valid
+    expect(copy.errors[:end_date]).to be_present
+  end
+
   it "stops at a loop of copy links" do
+    first = correction_of(bonus_in(source_company))
+    second = correction_of(first)
+    first.update_columns(source_pay_period_id: nil, promotion_source_pay_period_id: second.id)
+    second.update_columns(source_pay_period_id: nil, promotion_source_pay_period_id: first.id)
+
+    expect(second.reload).not_to be_single_day_allowed
+  end
+
+  it "stops at a loop of correction links" do
     first = bonus_in(source_company)
     second = correction_of(first)
     first.update_columns(run_purpose: "correction", source_pay_period_id: second.id)

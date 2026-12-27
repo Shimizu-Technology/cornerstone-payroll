@@ -468,3 +468,28 @@ it('asks before staff leave a pay period with a message they have not sent', asy
   expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions');
   confirm.mockRestore();
 });
+
+it('does not ask when saving moves the same pay period to its permanent address, and still asks on leaving', async () => {
+  const dates = '2026-11-02_2026-11-15';
+  mocks.threadGet.mockResolvedValue({ data: { id: 5, company_id: 2, subject: 'Payroll', status: 'open', unread: false, created_at: '2026-11-12T00:00:00Z', updated_at: '2026-11-12T00:00:00Z', messages: [] } });
+  mocks.get.mockImplementation((ref: string) => Promise.resolve({ data: ref === dates
+    ? period({ id: null, ref: dates, thread_id: 5, allowed_actions: ['acknowledge', 'message'] }) : period({ thread_id: 5 }) }));
+  mocks.acknowledge.mockResolvedValue({ data: period({ thread_id: 5 }) });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const router = createMemoryRouter([
+    { path: '/companies/:companyId/payroll-submissions/:ref', element: <FeedbackProvider><PayrollPeriodPage audience="staff" /></FeedbackProvider> },
+    { path: '/companies/:companyId/payroll-submissions', element: <p>Pay period files</p> },
+  ], { initialEntries: [`/companies/2/payroll-submissions/${dates}`] });
+  render(<RouterProvider router={router} />);
+  fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Is the bonus on this payroll?' } });
+
+  fireEvent.click(screen.getByRole('button', { name: /Confirm receipt/ }));
+  await waitFor(() => expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions/9'));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(((await screen.findByLabelText('Message')) as HTMLTextAreaElement).value).toBe('Is the bonus on this payroll?');
+
+  await router.navigate('/companies/2/payroll-submissions');
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions/9');
+  confirm.mockRestore();
+});

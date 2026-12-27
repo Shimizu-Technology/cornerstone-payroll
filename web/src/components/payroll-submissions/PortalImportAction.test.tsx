@@ -195,3 +195,17 @@ it('counts a typed reason as unsaved until the import finishes, and keeps it aft
   expect(onApplied).toHaveBeenCalledTimes(1);
   expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
 });
+
+it('stops counting a reason as unsaved once its box is closed, and counts it again when reopened', () => {
+  const onUnsavedChange = vi.fn();
+  render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} onUnsavedChange={onUnsavedChange} />);
+  const toggle = screen.getByRole('button', { name: 'Don’t use this submission — record why' });
+  fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Wrong dates' } });
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+  fireEvent.click(toggle);
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+  fireEvent.click(toggle);
+  expect((screen.getByLabelText('Why isn’t the latest revision being used?') as HTMLTextAreaElement).value).toBe('Wrong dates');
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+});

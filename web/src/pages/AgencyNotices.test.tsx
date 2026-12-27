@@ -1610,7 +1610,7 @@ describe('AgencyNotices when logging is turned off', () => {
   });
 
   const moduleStatus = (combined: string, practiceCopy = false) => ({
-    practice_copy: practiceCopy, modules: [{ key: 'payroll.filing_corrections_and_notices', label: 'Corrected filings, notices & commit receipts', on: false, combined_status: combined, history: [] }],
+    practice_copy: practiceCopy, modules: [{ key: 'payroll.filing_corrections_and_notices', label: 'Corrected filings, notices & commit receipts', on: false, combined_status: combined, enforcement_scope: 'organization', history: [] }],
   });
 
   afterEach(() => {
@@ -1639,12 +1639,22 @@ describe('AgencyNotices when logging is turned off', () => {
       .toBe('/companies/10/operating-profile#company-modules');
   });
 
-  it('does not tell an admin they can turn it on when the client’s plan does not include it', async () => {
+  it('tells an admin it couldn’t check, not to ask an admin, when the switch can’t be read', async () => {
+    accessState.canManageOrganization = true;
+    accessState.moduleStatus.mockRejectedValue(new Error('offline'));
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(await screen.findByText(/We couldn’t check whether it can be turned on for Coral Reef Demo Co/)).toBeTruthy();
+    expect(screen.queryByText(/Ask an admin/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' })).toBeTruthy();
+  });
+
+  it('does not tell an admin they can turn it on when the plan does not include it', async () => {
     accessState.canManageOrganization = true;
     accessState.moduleStatus.mockResolvedValue(moduleStatus('not_in_plan'));
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
 
-    expect(await screen.findByText(/isn’t in Coral Reef Demo Co’s plan, so it can’t be turned on/)).toBeTruthy();
+    expect(await screen.findByText(/isn’t in your organization’s plan, so it can’t be turned on for Coral Reef Demo Co/)).toBeTruthy();
     expect(screen.queryByText(/You can turn it on/)).toBeNull();
     expect(screen.queryByRole('link', { name: /Turn it on/ })).toBeNull();
     expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' })).toBeTruthy();

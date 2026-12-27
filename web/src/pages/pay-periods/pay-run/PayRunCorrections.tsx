@@ -25,8 +25,10 @@ export function PayRunCorrections({
   // voids and redoes the whole payroll. Say only what can be done here.
   const companyId = payPeriod.company_id;
   const regularRun = payPeriod.cycle !== 'supplemental';
-  const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId;
-  const replacesCheck = (payPeriod.payroll_items ?? []).some(item => !!item.check_number && !item.voided && item.employment_type !== 'contractor');
+  // Results offers Correct and Replace check on employees' rows, never on a contractor's.
+  const employeeItems = (payPeriod.payroll_items ?? []).filter(item => item.employment_type !== 'contractor');
+  const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
+  const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
   const redoText = !isCommitted || isVoided || !regularRun ? null
     : payPeriod.can_void ? 'To redo the whole payroll, void it below and start a correction run.'
       : 'To redo the whole payroll, ask an admin to void it and start a correction run.';

@@ -27,8 +27,10 @@ export function PortalImportAction({ period, companyId, onApplied, onUnsavedChan
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
   const [savedImports, setSavedImports] = useState(0);
   // Typed reasons and a chosen workbook live only here; switching clients or leaving asks first.
-  useReportUnsaved(Boolean(staffWorkbook || supersededReason.trim() || replaceReason.trim() || dispositionReason.trim()), onUnsavedChange);
+  // Only what is on screen counts: a reason whose box was closed isn't being written.
   const selected = period.submissions.find(row => row.id === selectedId);
+  useReportUnsaved(Boolean(staffWorkbook || (!selected?.current && supersededReason.trim())
+    || (replace && replaceReason.trim()) || (resolve && dispositionReason.trim())), onUnsavedChange);
   if (!period.pay_period_id || !selected) return <p className="text-sm text-neutral-700">Create a matching pay run before opening these files in import review.</p>;
   const runId = period.pay_period_id;
   const resetReplacement = (offer: ReplacementPackage | null = null) => {

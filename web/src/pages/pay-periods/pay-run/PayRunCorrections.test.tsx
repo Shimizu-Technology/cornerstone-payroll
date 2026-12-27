@@ -56,6 +56,12 @@ describe('PayRunCorrections', () => {
     expect(screen.getByText(/Earlier corrections, and the correction run for this payroll/)).toBeTruthy();
   });
 
+  it('leaves the one-person steps out when everyone on the payroll is a contractor', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'contractor', check_number: '1001' }] as PayPeriod['payroll_items'] }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+    expect(screen.queryByText(/Replace check/)).toBeNull();
+  });
+
   it('leaves the one-person steps out where a corrective paycheck is not offered', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ correction_status: 'voided' }))} /></MemoryRouter>);
     expect(screen.queryByText('Fix one person’s pay')).toBeNull();

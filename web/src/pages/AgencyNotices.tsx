@@ -211,7 +211,7 @@ const NOTICES_MODULE = 'Corrected filings, notices & commit receipts';
 
 const NOTICES_MODULE_KEY = 'payroll.filing_corrections_and_notices';
 
-type NoticesModuleState = { companyId: number; notInPlan: boolean; practiceCopy: boolean } | { companyId: number; failed: true };
+type NoticesModuleState = { companyId: number; notInPlan: boolean; organizationPlan: boolean; practiceCopy: boolean } | { companyId: number; failed: true };
 
 /** Who turns logging on and where, for the person reading. */
 function LoggingOffNotice() {
@@ -228,7 +228,7 @@ function LoggingOffNotice() {
     moduleSwitchesApi.get(companyId, controller.signal)
       .then(status => {
         const item = status.modules.find(row => row.key === NOTICES_MODULE_KEY);
-        setModule({ companyId, notInPlan: item?.combined_status === 'not_in_plan', practiceCopy: status.practice_copy === true });
+        setModule({ companyId, notInPlan: item?.combined_status === 'not_in_plan', organizationPlan: item?.enforcement_scope === 'organization', practiceCopy: status.practice_copy === true });
       })
       .catch(() => { if (!controller.signal.aborted) setModule({ companyId, failed: true }); });
     return () => controller.abort();
@@ -241,6 +241,7 @@ function LoggingOffNotice() {
   const notInPlan = !!known?.notInPlan;
   const canTurnOn = isAdmin && !!known && !notInPlan && !inPracticeCopy;
   const name = activeCompany?.name;
+  const planOwner = known?.organizationPlan ? 'your organization’s plan' : `${name}’s plan`;
   return (
     <Alert tone="warning" role="status">
       <div className="space-y-2 text-sm">
@@ -251,8 +252,10 @@ function LoggingOffNotice() {
             : canTurnOn
               ? <>You can turn it on for each client: open the client’s <strong>How this client runs</strong> page, go to <strong>Modules</strong> and turn on “{NOTICES_MODULE}”.</>
               : isAdmin && notInPlan
-                ? <>“{NOTICES_MODULE}” isn’t in {name}’s plan, so it can’t be turned on for {name} yet. Its Modules page says which plan includes it.</>
-                : <>An admin turns it on for each client, under <strong>Modules</strong> on the client’s <strong>How this client runs</strong> page (“{NOTICES_MODULE}”). Ask an admin to turn it on for the client the letter is for.</>}
+                ? <>“{NOTICES_MODULE}” isn’t in {planOwner}, so it can’t be turned on for {name} yet. Its Modules page says which plan includes it.</>
+                : isAdmin && companyId
+                  ? <>We couldn’t check whether it can be turned on for {name}. Its <strong>Modules</strong> page, on <strong>How this client runs</strong>, shows “{NOTICES_MODULE}”.</>
+                  : <>An admin turns it on for each client, under <strong>Modules</strong> on the client’s <strong>How this client runs</strong> page (“{NOTICES_MODULE}”). Ask an admin to turn it on for the client the letter is for.</>}
           {' '}Letters already logged stay here to read.
         </p>
         {activeCompany && !inPracticeCopy && (

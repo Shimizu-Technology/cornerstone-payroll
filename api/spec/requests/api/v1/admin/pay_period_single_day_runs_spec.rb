@@ -70,6 +70,19 @@ RSpec.describe "Single-day bonus and off-cycle runs", type: :request do
       expect(period.reload.run_purpose).to eq("bonus")
     end
 
+    it "refuses shrinking a draft correction of a regular run to one day by calling it a bonus" do
+      source = PayPeriod.create!(company: company, start_date: Date.new(2026, 12, 14), end_date: Date.new(2026, 12, 27),
+        pay_date: Date.new(2026, 12, 31), status: "committed", committed_at: Time.current)
+      source.update_columns(correction_status: "voided", voided_at: Time.current, void_reason: "Wrong hours")
+      draft = PayPeriodCorrectionService.create_correction_run!(source_pay_period: source, actor: admin, reason: "Redo it")
+
+      patch "/api/v1/admin/pay_periods/#{draft.id}", params: { pay_period: one_day.merge(run_purpose: "bonus") }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).to include("can be a single day")
+      expect(draft.reload).to have_attributes(start_date: source.start_date, end_date: source.end_date, run_purpose: "correction")
+    end
+
     it "can't touch another company's one-day run" do
       foreign = PayPeriod.create!(company: other_company, run_purpose: "bonus", includes_base_salary: false,
         includes_recurring_items: false, start_date: Date.new(2026, 12, 24), end_date: Date.new(2026, 12, 24),
@@ -124,6 +137,13 @@ RSpec.describe "Single-day bonus and off-cycle runs", type: :request do
       expect(correction_of(correction_of(bonus).tap { |run| run.save!(validate: false) })).to be_single_day_allowed
       supplemental = PayPeriod.new(company: company, cycle: "supplemental", run_purpose: "correction", corrects_pay_period: bonus)
       expect(supplemental).to be_single_day_allowed
+    end
+
+    it "does not follow a correction link into another company" do
+      foreign = PayPeriod.create!(company: other_company, run_purpose: "bonus", includes_base_salary: false,
+        includes_recurring_items: false, start_date: Date.new(2026, 12, 24), end_date: Date.new(2026, 12, 24),
+        pay_date: Date.new(2026, 12, 24))
+      expect(correction_of(foreign)).not_to be_single_day_allowed
     end
 
     it "does not let a correction of a regular run shrink to one day" do

@@ -649,16 +649,15 @@ class PayPeriod < ApplicationRecord
   end
 
   # Only bonus, commission and off-cycle tips runs; regular, final and
-  # adjustment runs carry hours and keep a real span. A correction run or a
-  # corrective paycheck copies the dates of the run it corrects, so it follows
-  # that run (through any earlier corrections).
+  # adjustment runs carry hours and keep a real span.
   # A correction (a correction run or a corrective paycheck) keeps the dates of
-  # the run it corrects, so it may be one day only when that run may. A test,
-  # practice or promoted copy has no link to the run it corrects, so it follows
-  # the run it was copied from instead. `seen` stops a loop of links.
+  # the run it corrects, so it may be one day only when that run may, whatever
+  # purpose a draft correction is changed to. A test, practice or promoted copy
+  # has no link to the run it corrects, so it follows the run it was copied
+  # from instead. `seen` stops a loop of links.
   def single_day_allowed?(seen = Set.new)
-    return true if !supplemental? && run_purpose.in?(SINGLE_DAY_RUN_PURPOSES)
-    return false unless supplemental? || run_purpose == "correction"
+    correction = supplemental? || correction_run? || source_pay_period_id.present? || run_purpose == "correction"
+    return run_purpose.in?(SINGLE_DAY_RUN_PURPOSES) unless correction
 
     corrected = supplemental? ? corrects_pay_period_id : source_pay_period_id
     next_id = corrected || test_workspace_source_pay_period_id || promotion_source_pay_period_id
@@ -669,7 +668,9 @@ class PayPeriod < ApplicationRecord
     else
       test_workspace_source_pay_period || promotion_source_pay_period
     end
-    next_run&.single_day_allowed?(seen) || false
+    return false if next_run.nil? || (corrected && next_run.company_id != company_id)
+
+    next_run.single_day_allowed?(seen)
   end
 
   def recurring_items_enabled?
@@ -937,9 +938,20 @@ class PayPeriod < ApplicationRecord
     errors.add(:supplemental_withholding_method, "can only change while the pay period is a draft")
   end
 
+  SINGLE_DAY_FIELDS = %w[start_date end_date cycle run_purpose source_pay_period_id corrects_pay_period_id
+    test_workspace_source_pay_period_id promotion_source_pay_period_id].freeze
+  private_constant :SINGLE_DAY_FIELDS
+
+  # A saved one-day run passed the rule already. Approving or noting it later
+  # doesn't ask again: the run a copy came from is in another company, which a
+  # request scoped to this one may not read.
+  def single_day_already_checked?
+    persisted? && (changed & SINGLE_DAY_FIELDS).empty?
+  end
+
   def end_date_after_start_date
     return unless start_date && end_date
-    return if end_date == start_date && single_day_allowed?
+    return if end_date == start_date && (single_day_already_checked? || single_day_allowed?)
 
     if end_date < start_date
       errors.add(:end_date, "must be on or after start date")

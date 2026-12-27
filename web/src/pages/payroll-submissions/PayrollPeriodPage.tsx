@@ -2,7 +2,7 @@ import { clientPeriodState } from '@/lib/clientPeriodState';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +18,7 @@ import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submis
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
-import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
+import { UnsavedPayrollChangesGuard, type AddressMove } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
@@ -105,10 +105,15 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
+  const addressMove = useRef<AddressMove | null>(null);
   const accept = useCallback((detail: PeriodDetail) => {
     setPeriod(detail);
     // A saved period gets a stable id; keep the address on it so reloads land here.
-    if (detail.id && String(detail.id) !== ref) navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+    if (detail.id && String(detail.id) !== ref) {
+      // Still this page: anything typed in it stays, so the guard doesn't ask.
+      addressMove.current = { from: `${listPath}/${ref}`, to: `${listPath}/${detail.id}` };
+      navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+    }
   }, [listPath, navigate, ref]);
   const load = useCallback(async () => {
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
@@ -171,7 +176,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
       : 'Pay date set by Cornerstone';
   return (
     <div>
-      <UnsavedPayrollChangesGuard dirty={unsavedParts.size > 0} message={UNSAVED_PERIOD_MESSAGE} />
+      <UnsavedPayrollChangesGuard dirty={unsavedParts.size > 0} message={UNSAVED_PERIOD_MESSAGE} addressMove={addressMove} />
       <Header title={`Payroll ${formatDateRange(period.start_date, period.end_date) || period.label}`} description={headerDescription} />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
