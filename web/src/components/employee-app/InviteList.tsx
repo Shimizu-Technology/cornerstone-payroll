@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { extractConflictPayload, extractContactValidation } from '@/lib/employee-contact-editor';
 import { clientEmployeesApi, employeesApi } from '@/services/api';
@@ -11,6 +12,7 @@ import {
   employeeAppRolloutApi, formatEmployeeAppDate, newRequestKey,
   type InviteBatch, type PersonState, type RolloutPerson,
 } from '@/services/employee-app-rollout-api';
+import { RowInvite } from './RowInvite';
 
 type Filter = 'all' | 'needs_attention' | PersonState;
 
@@ -51,12 +53,12 @@ const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string
 
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
 
-function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: boolean): string | null {
-  const cornerstone = audience === 'client' ? 'Cornerstone' : 'Staff';
+function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: boolean, firm: string): string | null {
+  const cornerstone = audience === 'client' ? sentenceStart(firm) : 'Staff';
   switch (person.state) {
     case 'missing_email': {
       const problem = person.email_problem ? EMAIL_PROBLEMS[person.email_problem] : null;
-      return problem && audience === 'client' && canManage ? `${problem} Or ask Cornerstone for a printed code.` : problem;
+      return problem && audience === 'client' && canManage ? `${problem} Or ask ${firm} for a printed code.` : problem;
     }
     case 'needs_info':
       return person.needs_info_reason || 'Some details are missing. Open their record to add them.';
@@ -103,6 +105,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   const [startError, setStartError] = useState('');
   const [editing, setEditing] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  const firm = useFirmName();
   const canAct = canManage && enabled;
 
   const counts = useMemo(() => {
@@ -202,6 +205,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
         <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white sm:max-h-[36rem] sm:overflow-y-auto">
           {shown.map((person) => (
             <PersonRow key={person.id} person={person} audience={audience} companyId={companyId} canAct={canAct} canEdit={canManage}
+              firm={firm} groupRunning={groupRunning} onStarted={onStarted} refresh={refresh}
               selectable={canAct && invitable.length > 0}
               checked={selectedIds.includes(person.id)} recordPath={recordPath}
               onToggle={() => setSelected((previous) => previous.includes(person.id) ? previous.filter((id) => id !== person.id) : [...previous, person.id])}
@@ -212,9 +216,10 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
         </ul>
       )}
 
-      {/* Shown once someone is picked: over the list on a phone, under it on wider screens. */}
+      {/* Shown once someone is picked, and kept in view at the bottom of the screen while the list scrolls. */}
       {canAct && selectedIds.length > 0 && (
-        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
+        <div data-testid="invite-selected-bar"
+          className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] sm:mx-0 sm:rounded-xl sm:border">
           <Button type="button" disabled={groupRunning} onClick={() => confirm('invite', selectedIds, 'selected')}>
             Invite selected ({selectedIds.length})
           </Button>
@@ -236,7 +241,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
           {!resend && pending?.scope === 'everyone' && missingEmail > 0 && (
             <p className="text-sm text-neutral-700">
               {peopleCount(missingEmail)} {missingEmail === 1 ? 'doesn’t' : 'don’t'} have a usable email. {audience === 'client'
-                ? 'Ask Cornerstone for printed sign-up codes, or add or fix their email first.'
+                ? `Ask ${firm} for printed sign-up codes, or add or fix their email first.`
                 : 'Print sign-up codes from their records, or add or fix their email first.'}
             </p>
           )}
@@ -253,12 +258,16 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   );
 }
 
-function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
+function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRunning, onStarted, refresh, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
   person: RolloutPerson;
   audience: 'admin' | 'client';
   companyId: number;
   canAct: boolean;
   canEdit: boolean;
+  firm: string;
+  groupRunning: boolean;
+  onStarted: (batch: InviteBatch) => void;
+  refresh: () => void;
   selectable: boolean;
   checked: boolean;
   recordPath: (employeeId: number) => string;
@@ -269,7 +278,9 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, c
   onSaved: (text: string) => void;
 }) {
   const badge = (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
-  const note = detail(person, audience, canEdit);
+  // Once Invite is tapped the row keeps its result, though the reload drops can_invite.
+  const [inviteUsed, setInviteUsed] = useState(false);
+  const note = detail(person, audience, canEdit, firm);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>
       {selectable && (
@@ -299,16 +310,23 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, c
         )}
         {note && !editing && <p className="text-sm text-neutral-600 sm:col-start-2">{note}</p>}
         {notice && !editing && <p role="status" className="text-sm text-success-800 sm:col-start-2">{notice}</p>}
-        {editing && <EmailEditor person={person} audience={audience} companyId={companyId} onCancel={() => onEdit(false)} onSaved={onSaved} />}
+        {((canAct && person.can_invite) || inviteUsed) && !editing && (
+          <div className="pb-1 sm:col-start-2">
+            <RowInvite personId={person.id} personName={person.name} companyId={companyId} audience={audience}
+              disabled={groupRunning} onStarted={(batch) => { setInviteUsed(true); onStarted(batch); }} onFinished={refresh} />
+          </div>
+        )}
+        {editing && <EmailEditor person={person} audience={audience} companyId={companyId} firm={firm} onCancel={() => onEdit(false)} onSaved={onSaved} />}
       </div>
     </li>
   );
 }
 
-function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
+function EmailEditor({ person, audience, companyId, firm, onCancel, onSaved }: {
   person: RolloutPerson;
   audience: 'admin' | 'client';
   companyId: number;
+  firm: string;
   onCancel: () => void;
   onSaved: (text: string) => void;
 }) {
@@ -347,7 +365,7 @@ function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
         ? await clientEmployeesApi.update(person.id, payload)
         : await employeesApi.update(person.id, payload, companyId);
       const request = 'change_request' in response ? response.change_request : null;
-      onSaved(request ? 'Sent to Cornerstone to review. The current email stays until they approve it.' : 'Email saved.');
+      onSaved(request ? `Sent to ${firm} to review. The current email stays until they approve it.` : 'Email saved.');
     } catch (caught) {
       const conflict = extractConflictPayload(caught);
       if (conflict) {
@@ -366,7 +384,7 @@ function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
     <form className="mt-1 space-y-2 pb-1 sm:col-span-2 sm:col-start-2" onSubmit={(event) => void save(event)}>
       {person.own_record && (
         <p className="rounded-lg border border-neutral-200 bg-neutral-50 p-2 text-sm text-neutral-800">
-          This is your own employee record. Cornerstone reviews changes to your own email before they save, so nobody changes their own record without a second look.
+          This is your own employee record. {sentenceStart(firm)} reviews changes to your own email before they save, so nobody changes their own record without a second look.
         </p>
       )}
       <div className="space-y-1">
@@ -385,7 +403,7 @@ function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
       )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" loading={saving} disabled={samePersonRequired && !samePerson}>
-          {person.own_record ? 'Send to Cornerstone' : 'Save email'}
+          {person.own_record ? `Send to ${firm}` : 'Save email'}
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onCancel}>Cancel</Button>
       </div>

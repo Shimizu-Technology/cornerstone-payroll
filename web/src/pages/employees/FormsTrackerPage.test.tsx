@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FormsTracker, FormsTrackerRow } from '@/services/onboarding-forms-api';
 
 const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false }));
+const company = vi.hoisted(() => ({ current: { id: 7, name: 'Harbor Synthetic Co' } as Record<string, unknown> }));
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   preview: vi.fn(),
@@ -20,7 +21,7 @@ const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: auth.isClient, user: { id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Synthetic Co' } }),
+  useCompany: () => ({ activeCompanyId: 7, activeCompany: company.current, activeOrganizationName: company.current.organization_name }),
 }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => auth.viewOnly }));
 vi.mock('@/hooks/useLiveRefresh', () => ({ useLiveRefresh: vi.fn() }));
@@ -80,6 +81,7 @@ describe('FormsTrackerPage', () => {
     vi.clearAllMocks();
     auth.isClient = true;
     auth.viewOnly = false;
+    company.current = { id: 7, name: 'Harbor Synthetic Co' };
   });
   afterEach(cleanup);
 
@@ -125,7 +127,7 @@ describe('FormsTrackerPage', () => {
 
   it.each([
     [0, /no W-4 on record yet, for example new hires who haven't turned one in\. Send a W-4 invite or record their paper W-4\./, /no paper was found/],
-    [2, /no W-4 on record, and no paper was found\. Cornerstone staff decide their withholding case by case\./, /new hires/],
+    [2, /no W-4 on record, and no paper was found\. Staff at your payroll firm decide their withholding case by case\./, /new hires/],
     [1, /For 1 of them, a search found no paper W-4.*The other employee hasn't turned one in yet\./, /and no paper was found|The others/],
   ])('words the No W-4 ever received card for %i searched of 2', async (searched, shown, hidden) => {
     const base = tracker();
@@ -145,7 +147,7 @@ describe('FormsTrackerPage', () => {
       search: { id: 1, reason: 'Checked the files', recorded_at: '2026-12-21T14:30:00Z', recorded_by: 'Cornerstone' } })] }) });
     renderPage();
 
-    expect(await screen.findByText(/Searched, not found Dec 22, 2026 by Cornerstone/)).toBeTruthy();
+    expect(await screen.findByText(/Searched, not found: Cornerstone looked for the signed paper W-4 on Dec 22, 2026 and/)).toBeTruthy();
   });
 
   it('filters to the no-email pile', async () => {
@@ -437,7 +439,7 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
     // Not told to review what they can't open.
-    expect(screen.getAllByText('Waiting for staff review')).toHaveLength(2);
+    expect(screen.getAllByText('Your payroll firm is checking this. Nothing for you to do.')).toHaveLength(2);
     expect(screen.queryByText('Review the signed W-4')).toBeNull();
     // The W-4 badge says staff have it, once, and never "No W-4 ever received".
     expect(screen.getAllByText('Signed, waiting for review')).toHaveLength(1);
@@ -550,5 +552,53 @@ describe('FormsTrackerPage', () => {
     expect(within(chips).getByRole('tab', { name: /Needs new form/ })).toBeTruthy();
     expect(within(chips).getByRole('tab', { name: /Done\s*0/ })).toBeTruthy();
     expect(screen.getByText('New form requested')).toBeTruthy();
+  });
+
+  describe('a paper W-4 from the list', () => {
+    it('offers the paper W-4 entry on each W-4 row a client manager can enter, with whose turn it is', async () => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+      api.get.mockResolvedValue({ data: tracker() });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      const entry = within(avery).getByRole('link', { name: 'They gave me a paper W-4 for Avery Synthetic' });
+      expect(entry.getAttribute('href')).toMatch(/^\/companies\/7\/employees\/1\/edit\?paper_w4=1&return_to=.*#employee-tax$/);
+      expect(within(avery).getByTestId('forms-row-turn').textContent).toBe('Your turn.');
+      // The entry replaces "Upload paper" on a W-4 row; the W-9 row keeps it.
+      expect(within(avery).queryByRole('link', { name: 'Upload paper' })).toBeNull();
+      const blake = screen.getByText('Blake Synthetic').closest('li') as HTMLElement;
+      expect(within(blake).getByRole('link', { name: 'They gave me a paper W-4 for Blake Synthetic' })).toBeTruthy();
+      expect(within(blake).getByText(/Searched, not found: use it when you looked for their signed paper W-4 and it isn’t anywhere\./)).toBeTruthy();
+      expect(within(screen.getByText('Drew Synthetic Contractor').closest('li') as HTMLElement).queryByRole('link', { name: /paper W-4/ })).toBeNull();
+    });
+
+    it('tells a client to upload a photo or scan when digital W-4s are off', async () => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: false, organization_name: 'Tasa Bookkeeping' };
+      api.get.mockResolvedValue({ data: tracker() });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).queryByRole('link', { name: /They gave me a paper W-4/ })).toBeNull();
+      expect(within(avery).getByTestId('paper-w4-upload-hint').textContent).toContain('Take a photo or scan it and upload it; Tasa Bookkeeping enters it.');
+    });
+
+    it('offers it to firm staff too', async () => {
+      auth.isClient = false;
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, active: true };
+      api.get.mockResolvedValue({ data: tracker({ permissions: { ...reviewer, staff: true } }) });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).getByRole('link', { name: 'They gave me a paper W-4 for Avery Synthetic' })).toBeTruthy();
+    });
+
+    it('shows a viewer neither the entry nor the upload hint', async () => {
+      auth.viewOnly = true;
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true };
+      api.get.mockResolvedValue({ data: tracker({ permissions: { view_only: true, can_send: false, can_record_search: false,
+        can_change_setting: false, can_print_codes: false, staff: false } }) });
+      renderPage();
+      await screen.findByText('Avery Synthetic');
+      expect(screen.queryByRole('link', { name: /They gave me a paper W-4/ })).toBeNull();
+      expect(screen.queryByTestId('paper-w4-upload-hint')).toBeNull();
+      expect(screen.queryByTestId('forms-row-turn')).toBeNull();
+    });
   });
 });

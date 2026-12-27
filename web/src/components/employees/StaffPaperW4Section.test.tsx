@@ -255,8 +255,8 @@ describe('StaffPaperW4Section', () => {
     render(<Harness initial={{ active: true }} />);
 
     // While timing is still pending, staff fills custodian, filing location, and reason
-    await user.selectOptions(screen.getByLabelText(/Custodian/i), 'client_office');
-    await user.type(screen.getByLabelText(/Filing location/i), 'Cabinet C binder 4');
+    await user.selectOptions(screen.getByLabelText(/Who keeps the signed paper/i), 'client_office');
+    await user.type(screen.getByLabelText(/Where it.s kept/i), 'Cabinet C binder 4');
     await user.type(screen.getByLabelText(/Reason for this W-4 entry/i), 'Updated paper W-4');
 
     // Now the slow timing response resolves
@@ -269,8 +269,8 @@ describe('StaffPaperW4Section', () => {
     // Timing defaulted effective_on AND all concurrent form edits were preserved
     const radios = screen.getAllByRole('radio') as HTMLInputElement[];
     expect(radios[1].checked).toBe(true);
-    expect((screen.getByLabelText(/Custodian/i) as HTMLSelectElement).value).toBe('client_office');
-    expect((screen.getByLabelText(/Filing location/i) as HTMLInputElement).value).toBe('Cabinet C binder 4');
+    expect((screen.getByLabelText(/Who keeps the signed paper/i) as HTMLSelectElement).value).toBe('client_office');
+    expect((screen.getByLabelText(/Where it.s kept/i) as HTMLInputElement).value).toBe('Cabinet C binder 4');
     expect((screen.getByLabelText(/Reason for this W-4 entry/i) as HTMLInputElement).value).toBe('Updated paper W-4');
   });
 

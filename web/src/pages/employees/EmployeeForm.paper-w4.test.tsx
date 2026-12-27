@@ -252,10 +252,10 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     expect(document.querySelector('input[type="date"][name="w4_effective_on"]')).toBeNull();
 
     fireEvent.click(screen.getByRole('checkbox', { name: /Exempt from income tax withholding/i }));
-    fireEvent.change(screen.getByLabelText(/Custodian/i), {
+    fireEvent.change(screen.getByLabelText(/Who keeps the signed paper/i), {
       target: { value: 'client_office' },
     });
-    fireEvent.change(screen.getByLabelText(/Filing location/i), {
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), {
       target: { value: 'HR binder B' },
     });
     fireEvent.change(document.querySelector('[name="w4_change_reason"]')!, {
@@ -279,6 +279,46 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     });
   });
 
+  it('starts the paper W-4 entry and brings it into view when opened from "They gave me a paper W-4"', async () => {
+    renderEdit('/companies/1/employees/7/edit?paper_w4=1#employee-tax');
+    const box = await screen.findByRole('checkbox', { name: /Record a new paper Form W-4/i });
+    await waitFor(() => expect((box as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(screen.getByLabelText(/Who keeps the signed paper/i)).toBeTruthy();
+    // Only one way in: the same section, the same save.
+    expect(screen.getAllByTestId('staff-paper-w4-section')).toHaveLength(1);
+  });
+
+  it('does not start a paper W-4 for a plain Edit employee', async () => {
+    renderEdit();
+    const box = await screen.findByRole('checkbox', { name: /Record a new paper Form W-4/i });
+    expect((box as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('uses the pre-2020 form’s own line names instead of Step 4(c)', async () => {
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
+    mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
+    renderEdit();
+    await screen.findByText('Approved default withholding');
+    expect(screen.getByText('4(c) Extra Withholding ($)')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Form revision year'), { target: { value: '2019' } });
+    expect(screen.queryByText(/4\(c\)/)).toBeNull();
+    expect(screen.getByLabelText('Line 6: Additional amount withheld from each paycheck ($)')).toBeTruthy();
+    expect(screen.getByText('Line 3: Single or married')).toBeTruthy();
+    expect(screen.queryByText(/Step [234]/)).toBeNull();
+    expect(screen.getByText(/“Married, but withhold at higher Single rate” is entered as Single/)).toBeTruthy();
+  });
+
+  it('tells a client-managed manager that the firm also gets the W-4 as an employee update to verify', async () => {
+    mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+    mocks.activeCompany.employee_lifecycle_mode = 'client_managed';
+    renderEdit();
+    await screen.findByTestId('staff-paper-w4-section');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    expect(screen.getByText(/also gets it as an\s+“Employee update to verify” and checks it before finishing that payroll\. You don’t need to do anything else\./)).toBeTruthy();
+  });
+
   it('keeps the legacy W-4 form unchanged when hr.w4_digital is off', async () => {
     mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
     mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
@@ -295,9 +335,11 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
 
     await screen.findByTestId('staff-paper-w4-section');
     fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
-    expect(screen.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeTruthy();
+    expect(screen.getByText(/will check this W-4 and choose the first payroll it applies to/i)).toBeTruthy();
     expect(screen.queryByTestId('w4-timing-picker')).toBeNull();
     expect(screen.queryByLabelText(/Reason for this W-4 entry/i)).toBeNull();
+    // Said before saving: the W-4 goes as a W-4 to check; other changes on the page go separately as an employee update.
+    expect(screen.getByText(/Saving sends it to your payroll firm as a W-4 to check\. If you also change other details on this page, such as pay,\s+those go to them separately as an employee update\./)).toBeTruthy();
   });
 
   it('shows review timing for a client manager editing their own W-4 in client-managed mode', async () => {
@@ -313,7 +355,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
 
     await screen.findByTestId('staff-paper-w4-section');
     fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
-    expect(screen.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeTruthy();
+    expect(screen.getByText(/will check this W-4 and choose the first payroll it applies to/i)).toBeTruthy();
     expect(screen.queryByTestId('w4-timing-picker')).toBeNull();
   });
 
@@ -329,8 +371,8 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
 
     fireEvent.change(screen.getByLabelText(/Step 1\(c\) Filing status/i), { target: { value: 'married' } });
     fireEvent.change(screen.getByLabelText(/Step 3 Credits/i), { target: { value: '2,200.00' } });
-    fireEvent.change(screen.getByLabelText(/Custodian/i), { target: { value: 'client_office' } });
-    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'HR cabinet B' } });
+    fireEvent.change(screen.getByLabelText(/Who keeps the signed paper/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), { target: { value: 'HR cabinet B' } });
 
     fireEvent.submit(document.getElementById('employee-form')!);
 
@@ -359,8 +401,8 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     await waitFor(() => expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy());
 
     fireEvent.change(screen.getByLabelText(/Step 4\(c\) Extra withholding/i), { target: { value: 'abc' } });
-    fireEvent.change(screen.getByLabelText(/Custodian/i), { target: { value: 'client_office' } });
-    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'HR binder B' } });
+    fireEvent.change(screen.getByLabelText(/Who keeps the signed paper/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), { target: { value: 'HR binder B' } });
     fireEvent.change(document.querySelector('[name="w4_change_reason"]')!, { target: { value: 'Updated W-4' } });
 
     fireEvent.submit(document.getElementById('employee-form')!);
@@ -382,7 +424,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     const toggle = screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }) as HTMLInputElement;
     fireEvent.click(toggle);
     expect(toggle.checked).toBe(true);
-    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'Company 1 binder' } });
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), { target: { value: 'Company 1 binder' } });
 
     mocks.activeCompanyId = 2;
     mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };

@@ -785,7 +785,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   {
     id: 'employee-app-rollout',
     label: 'Employee app',
-    description: 'Invite employees and track employee app rollout.',
+    description: 'Invite employees to the app and fix what stops an invite.',
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppRolloutPath(ctx.activeCompanyId) : '/employee-app/rollout'),
@@ -795,14 +795,15 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'employee-app-status',
-    label: 'Employee app status',
-    description: 'Check employee app sign-in and activation status.',
+    label: 'App sign-ups',
+    formerLabel: 'Employee app status',
+    description: 'Who has signed up for the employee app, who has opened it, and who hasn’t.',
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppStatusPath(ctx.activeCompanyId) : '/employee-app/status'),
     visible: showsEmployeeAppNav,
     icon: UserCheck,
-    keywords: ['employee app', 'employee app status', 'status', 'activation'],
+    keywords: ['employee app', 'employee app status', 'status', 'activation', 'sign-ups', 'signed up', 'who has signed up'],
   },
 
   // ── Time & shifts (selected client) ──────────────────────────────────

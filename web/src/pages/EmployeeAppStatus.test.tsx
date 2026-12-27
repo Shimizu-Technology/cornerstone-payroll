@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppStatusReport, AppStatusRow } from '@/services/employee-app-status-api';
 import { EmployeeAppStatus } from './EmployeeAppStatus';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), getBlobWithParams: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), getBlobWithParams: vi.fn(), post: vi.fn() }));
 const saved = vi.hoisted(() => ({ saveBlob: vi.fn() }));
 vi.mock('@/services/api', () => ({ apiClient: mocks }));
 vi.mock('@/lib/save-blob', () => saved);
@@ -53,7 +53,7 @@ function openPage(audience: 'admin' | 'client' = 'client') {
   return userEvent.setup();
 }
 
-const lastQuery = () => mocks.get.mock.calls.at(-1)?.[1];
+const lastQuery = () => mocks.get.mock.calls.filter(([path]) => !String(path).includes('employee_app_rollout')).at(-1)?.[1];
 
 describe('Employee app status report', () => {
   beforeEach(() => {
@@ -206,14 +206,16 @@ describe('Employee app status report', () => {
   it.each([['no_paperless_answer', /No paperless answer/], ['kept_paper', /Kept paper/]])('drops the %s filter left on once paperless delivery turns off, so nobody is hidden', async (filter, chip) => {
     // Paperless delivery is on for the first load and off from then on.
     let calls = 0;
-    mocks.get.mockImplementation(async (_path: string, params: Record<string, string>) => {
+    mocks.get.mockImplementation(async (path: string, params: Record<string, string>) => {
+      // The page also reads the invite list once (for row Invite buttons): only report loads count.
+      if (path.includes('employee_app_rollout')) return { data: { enabled: false, can_manage_invites: false, people: [] } };
       calls += 1;
       const employees = params.filter === filter ? [cy] : [ben, cy, ana];
       return { data: { ...report(employees), delivery_consent_enabled: calls === 1 } };
     });
     const user = openPage();
     await user.click(await screen.findByRole('button', { name: chip }));
-    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params.filter === filter)).toBe(true));
+    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params?.filter === filter)).toBe(true));
     await waitFor(() => expect(lastQuery()?.filter).toBeUndefined());
     expect(screen.queryByRole('button', { name: chip })).toBeNull();
     expect(await screen.findByText('Showing 3 employees')).toBeTruthy();
@@ -225,5 +227,40 @@ describe('Employee app status report', () => {
     expect(screen.getByRole('button', { name: 'CSV' }).className).toContain('gap-2');
     expect(screen.getByRole('button', { name: 'Excel' }).className).toContain('gap-2');
     expect(within(list).getByRole('link', { name: 'Ana Sample' }).className).toContain('min-h-11');
+  });
+
+  it('puts Invite on the rows the invite list says an invite would go to', async () => {
+    const invitePerson = (id: number, name: string, can_invite: boolean) => ({ id, name, can_invite, state: can_invite ? 'not_invited' : 'invited' });
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path === '/client/employee_app_rollout/7') {
+        return { data: { enabled: true, can_manage_invites: true, invite_batch: null,
+          people: [invitePerson(1, 'Ana Sample', false), invitePerson(2, 'Ben Example', false), invitePerson(3, 'Cy Placeholder', true)] } };
+      }
+      return { data: report([ben, cy, ana]) };
+    });
+    mocks.post.mockResolvedValue({ data: { id: 90, operation: 'invite', state: 'running', total: 1, done: 0, sent: 0, problems: 0,
+      started_at: '2026-12-21T01:00:00Z', finished_at: null, started_by: 'Sample Manager', results: [] } });
+    const user = openPage();
+    const table = await screen.findByRole('table');
+    expect(within(table).getByRole('button', { name: 'Invite Cy Placeholder' })).toBeTruthy();
+    expect(within(table).queryByRole('button', { name: 'Invite Ana Sample' })).toBeNull();
+    expect(within(table).queryByRole('button', { name: 'Invite Ben Example' })).toBeNull();
+    await user.click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
+    expect(await within(table).findByText('Invite queued for Cy Placeholder. The email goes out in a minute or so.')).toBeTruthy();
+    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
+      expect.objectContaining({ employee_ids: [3], delivery: 'email' }), { companyId: 7 });
+  });
+
+  it('shows no row Invite when the invite list says this person can’t manage invites', async () => {
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path === '/client/employee_app_rollout/7') {
+        return { data: { enabled: true, can_manage_invites: false, invite_batch: null, people: [{ id: 3, name: 'Cy Placeholder', can_invite: true }] } };
+      }
+      return { data: report([ben, cy, ana]) };
+    });
+    openPage();
+    await screen.findByRole('table');
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7', undefined, { companyId: 7 }));
+    expect(screen.queryByRole('button', { name: /^Invite (Ana|Ben|Cy)/ })).toBeNull();
   });
 });

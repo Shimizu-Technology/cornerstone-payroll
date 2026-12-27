@@ -7,7 +7,7 @@ import { ApiError, apiErrorMessage } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), update: vi.fn(), departments: vi.fn(), refresh: vi.fn(), intake: vi.fn(), viewer: false, company: undefined as Record<string, unknown> | undefined }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { company_id: 1, role: 'client' }, isClient: true, isClientViewer: mocks.viewer, isSuperAdmin: false, isManager: false }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies: mocks.refresh, activeCompanyId: 1, activeCompany: mocks.company }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies: mocks.refresh, activeCompanyId: 1, activeCompany: mocks.company, activeOrganizationName: mocks.company?.organization_name }) }));
 vi.mock('@/hooks/useEmployeeIntakeSettings', () => ({ useEmployeeIntakeSettings: mocks.intake }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/employees/EmployeeDocumentsPanel', () => ({ EmployeeDocumentsPanel: () => null }));
@@ -135,7 +135,7 @@ describe('Client employee form payload', () => {
     view(7);
     expect(await screen.findByText(/payment method, name, birth date, hire date, or email go to Cornerstone for review/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '15.75' } });
-    expect(screen.getByText('Cornerstone will review when the new pay rate should take effect.')).toBeTruthy();
+    expect(screen.getByText('Your payroll firm will review when the new pay rate should take effect.')).toBeTruthy();
     expect(screen.queryByLabelText('Pay change effective date')).toBeNull();
   });
 

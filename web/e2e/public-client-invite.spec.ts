@@ -128,7 +128,7 @@ for (const viewport of VIEWPORTS) {
       await expect(card.getByRole('radio', { name: /^Can only look/ })).toBeChecked();
       await page.keyboard.press('Enter');
 
-      await expect(card.getByRole('status')).toHaveText('Invitation sent to mina@harborfinch.example.');
+      await expect(card.getByRole('status')).toHaveText('Invitation queued for mina@harborfinch.example.');
       await expect(card.getByRole('status')).toBeFocused();
       expect(invites.at(-1)).toEqual({ company_id: 14, invite: { name: 'Mina Cruz', email: 'mina@harborfinch.example', access: 'viewer' } });
       await expect(card.getByRole('button', { name: 'Invite someone else' })).toBeVisible();

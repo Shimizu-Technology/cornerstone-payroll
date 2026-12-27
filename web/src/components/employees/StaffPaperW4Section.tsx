@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
@@ -84,6 +85,7 @@ export function StaffPaperW4Section({
 }: StaffPaperW4SectionProps): ReactElement {
   const awaitingReview = entryMode === 'client-review';
   const staffEntry = entryMode === 'staff';
+  const firm = useFirmName();
   const guamToday = guamBusinessDate();
   const [timing, setTiming] = useState<W4TimingResponse | null>(null);
   const [timingLoading, setTimingLoading] = useState(false);
@@ -519,7 +521,7 @@ export function StaffPaperW4Section({
               {value.nonresident_alien && (
                 <p className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
                   <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                  <span>Cornerstone figures withholding by hand (Pub 15-T) and enters the item override before payroll approval.</span>
+                  <span>{sentenceStart(firm)} figures withholding by hand (Pub 15-T) and enters the item override before payroll approval.</span>
                 </p>
               )}
               {getFieldError('nonresident_alien') && (
@@ -649,11 +651,14 @@ export function StaffPaperW4Section({
 
           {/* Original storage location */}
           <div>
-            <h4 className="mb-2 text-sm font-semibold text-neutral-900">Where the signed original is kept</h4>
+            <h4 className="mb-2 text-sm font-semibold text-neutral-900">Where the signed paper is kept</h4>
+            <p className="mb-3 text-xs leading-5 text-neutral-600">
+              The employer keeps the signed paper W-4 in case the IRS asks for it. Say who has it and where.
+            </p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-holder">
-                  Custodian <span className="text-danger-600">*</span>
+                  Who keeps the signed paper <span className="text-danger-600">*</span>
                 </label>
                 <Select
                   id="w4-paper-original-holder"
@@ -663,9 +668,10 @@ export function StaffPaperW4Section({
                   aria-invalid={Boolean(getFieldError('w4_original_holder'))}
                   required
                 >
-                  <option value="">Choose where the original is kept…</option>
-                  <option value="client_office">Client office</option>
-                  <option value="cornerstone_file">Cornerstone file</option>
+                  <option value="">Choose who keeps it…</option>
+                  {/* The stored values stay client_office and cornerstone_file; only the words changed. */}
+                  <option value="client_office">{staffEntry ? 'The business, at its office' : 'We do, at our office'}</option>
+                  <option value="cornerstone_file">{staffEntry ? 'We do, in our files' : `${sentenceStart(firm)}, in their files`}</option>
                 </Select>
                 {getFieldError('w4_original_holder') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_original_holder')}</p>
@@ -674,7 +680,7 @@ export function StaffPaperW4Section({
 
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-location">
-                  Filing location {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
+                  Where it’s kept {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
                 </label>
                 <Input
                   id="w4-paper-original-location"
@@ -691,9 +697,24 @@ export function StaffPaperW4Section({
             </div>
           </div>
 
+          {entryMode === 'client-direct' && (
+            <Alert tone="info">
+              {/* Client-managed saves also open a w4_change verification item (ClientEmployeeUpdateService). */}
+              Payroll uses this W-4 from the payroll you pick below. {sentenceStart(firm)} also gets it as an
+              “Employee update to verify” and checks it before finishing that payroll. You don’t need to do anything else.
+            </Alert>
+          )}
+
           {/* W4Timing Pay-Date Choices (never a raw date picker for effective_on) */}
           {awaitingReview ? (
-            <Alert tone="info">Cornerstone will review the form and choose the starting payroll. The current election applies until review.</Alert>
+            <Alert tone="info">
+              <span className="block">{sentenceStart(firm)} will check this W-4 and choose the first payroll it applies to. Until then, the W-4 on file stays in use.</span>
+              {/* Why another request can appear: only other changes on this page make one (ClientEmployeeUpdateService). */}
+              <span className="mt-1 block">
+                Saving sends it to {firm} as a W-4 to check. If you also change other details on this page, such as pay,
+                those go to them separately as an employee update.
+              </span>
+            </Alert>
           ) : <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">

@@ -181,10 +181,10 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('combobox', { name: 'Cornerstone review' })).toHaveValue('true');
     await page.getByRole('button', { name: 'Rowan Fixture' }).click();
     await expect(page.getByText(staffNote)).toBeVisible();
-    await page.getByRole('button', { name: 'Reply to Cornerstone' }).click();
-    await page.getByRole('textbox', { name: 'Reply to Cornerstone' }).fill('Direct deposit is correct.');
+    await page.getByRole('button', { name: 'Reply to your payroll firm' }).click();
+    await page.getByRole('textbox', { name: 'Reply to your payroll firm' }).fill('Direct deposit is correct.');
     await page.getByRole('button', { name: 'Send reply' }).click();
-    await expect(page.getByText('Response sent to Cornerstone for review.')).toBeVisible();
+    await expect(page.getByText('Response sent to your payroll firm for review.')).toBeVisible();
     await expect(page.getByText(staffNote)).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Terminate', exact: true }).click();
