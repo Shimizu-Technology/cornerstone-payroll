@@ -7,7 +7,7 @@ import { formatDate } from '@/lib/payrollSubmissionFormat';
 import type { ClientOpenFileRequest } from '@/services/api';
 
 /** Where a request is answered: its conversation in Messages, opened on that request. */
-export function fileRequestPath(request: Pick<ClientOpenFileRequest, 'id' | 'thread_id'>): string {
+function fileRequestPath(request: Pick<ClientOpenFileRequest, 'id' | 'thread_id'>): string {
   return `/messages?thread_id=${request.thread_id}&request=${request.id}`;
 }
 
