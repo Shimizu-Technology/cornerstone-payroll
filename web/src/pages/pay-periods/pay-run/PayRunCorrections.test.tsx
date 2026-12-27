@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
+import type { ComponentProps } from 'react';
+import type { PayPeriod } from '@/types';
+import { PayRunCorrections } from './PayRunCorrections';
+
+vi.mock('@/components/payroll/CorrectionPanel', () => ({ CorrectionPanel: () => <div>Void and correction history</div> }));
+
+type Props = ComponentProps<typeof PayRunCorrections>;
+const period = (overrides: Partial<PayPeriod> = {}) => ({
+  id: 12, company_id: 7, status: 'committed', cycle: 'regular', run_purpose: 'regular', correction_status: null,
+  can_issue_corrective_paycheck: true, can_void: true,
+  payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'hourly', check_number: '1001' }], ...overrides,
+}) as PayPeriod;
+const props = (payPeriod: PayPeriod, flags: Partial<Props> = {}): Props => ({
+  commitRouteGenerationRef: { current: 0 }, correctionRouteGeneration: 0, isCommitted: payPeriod.status === 'committed',
+  isCorrection: false, isVoided: payPeriod.correction_status === 'voided', loadPayPeriod: vi.fn(), payPeriod, payRunId: payPeriod.id,
+  returnTo: '/companies/7/pay-runs', setCheckPrintRefreshToken: vi.fn(), setPayPeriod: vi.fn(), setPayrollItems: vi.fn(), ...flags,
+}) as unknown as Props;
+
+afterEach(cleanup);
+
+describe('PayRunCorrections', () => {
+  it('says how to fix one person in both Results layouts and links to Results', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period())} /></MemoryRouter>);
+
+    expect(screen.getByText('Fix one person’s pay')).toBeTruthy();
+    const steps = screen.getByText(/go to Results and choose/).textContent ?? '';
+    // With tax detail shown, Correct is a button on the row; without it, it's in the More actions menu.
+    expect(steps).toMatch(/Correct.*button on their row when tax detail is shown/);
+    expect(steps).toMatch(/More actions.*when it isn’t/);
+    expect(screen.getByText(/For an uncashed paper check, choose/).textContent).toContain('Replace check');
+    expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
+      .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
+    expect(screen.getByText(/To redo the whole payroll, void it below/)).toBeTruthy();
+  });
+
+  it('says an admin redoes the whole payroll when this person cannot void it', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false }))} /></MemoryRouter>);
+    expect(screen.queryByText(/void it below/)).toBeNull();
+    expect(screen.getByText(/ask an admin to void it and start a correction run/)).toBeTruthy();
+  });
+
+  it('leaves Replace check out when no check can be replaced', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'hourly', check_number: null }] as PayPeriod['payroll_items'] }))} /></MemoryRouter>);
+    expect(screen.getByText('Fix one person’s pay')).toBeTruthy();
+    expect(screen.queryByText(/Replace check/)).toBeNull();
+  });
+
+  it('says nothing about voiding or fixing one person on a corrective paycheck', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ cycle: 'supplemental', run_purpose: 'correction' }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+    expect(screen.queryByText(/redo the whole payroll/)).toBeNull();
+    expect(screen.getByText(/Earlier corrections, and the correction run for this payroll/)).toBeTruthy();
+  });
+
+  it('leaves the one-person steps out when everyone on the payroll is a contractor', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'contractor', check_number: '1001' }] as PayPeriod['payroll_items'] }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+    expect(screen.queryByText(/Replace check/)).toBeNull();
+  });
+
+  it('leaves the one-person steps out where a corrective paycheck is not offered', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ correction_status: 'voided' }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+    expect(screen.getByText(/Earlier corrections, and the correction run for this payroll/)).toBeTruthy();
+
+    cleanup();
+    render(<MemoryRouter><PayRunCorrections {...props(period({ can_issue_corrective_paycheck: false }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+  });
+});

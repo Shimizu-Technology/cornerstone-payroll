@@ -61,6 +61,11 @@ export interface WorkforceHoursWorker {
   shift_ids: number[];
 }
 
+export interface QuickPayPeriod {
+  start_date: string;
+  end_date: string;
+}
+
 export interface WorkforceHoursPreview {
   company: { id: number; name: string; demo: boolean };
   scope: {
@@ -76,6 +81,11 @@ export interface WorkforceHoursPreview {
   formats: { key: WorkforceExportKind; label: string }[];
   review_group_options: { id: number; name: string }[];
   pay_periods: { id: number; start_date: string; end_date: string }[];
+  /** This and last pay period's dates, from pay runs or the pay schedule; missing when the company has neither. */
+  quick_pay_periods?: {
+    current?: QuickPayPeriod;
+    last?: QuickPayPeriod;
+  };
   rows: WorkforceHoursRow[];
   open_shifts: {
     shift_id: number;

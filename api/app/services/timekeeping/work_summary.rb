@@ -85,6 +85,25 @@ module Timekeeping
       new(company: grant.company, worker_name: user.name.presence || user.email, kind: "time_only", grant: grant, user: user)
     end
 
+    # "This pay period" and "Last pay period" for the team hours views: the
+    # same periods a worker's own hours use (pay runs, then the pay
+    # schedule), dates only. Nil for either when the company has neither, so
+    # a calendar fallback is never called a pay period.
+    def self.quick_pay_periods(company, today: PayrollBusinessClock.today)
+      summary = new(company: company, worker_name: "", kind: "employee")
+      periods = summary.available_periods(today)
+        .select { |row| %w[pay_run schedule].include?(row.source) }
+        .sort_by { |row| [ row.start_date, row.end_date ] }.reverse
+      current = periods.find { |row| row.covers?(today) }
+      last = periods.find { |row| row.end_date < (current&.start_date || today) && row.end_date >= row.start_date }
+      # The first pay run already on record has no run before it: the pay
+      # schedule still knows the period that came first.
+      last ||= current && summary.scheduled_period_before(current.start_date, today)
+      { "current" => current, "last" => last }.compact.transform_values do |row|
+        { "start_date" => row.start_date.iso8601, "end_date" => row.end_date.iso8601 }
+      end
+    end
+
     def self.hours(minutes)
       format("%.2f", minutes.to_r / 60)
     end
@@ -157,6 +176,12 @@ module Timekeeping
       end
     end
 
+    # The pay schedule's period that ends the day before date, or nil.
+    def scheduled_period_before(date, today)
+      schedule = CompanyPaySchedule.for_date(@company.id, today)
+      schedule && scheduled_period_covering(schedule, date - 1)
+    end
+
     private
 
     # Regular runs that still stand, each date range once: the original
@@ -165,7 +190,7 @@ module Timekeeping
     # runs and retired history are never listed.
     def recorded_periods(today)
       scope = PayPeriod.where(company_id: @company.id, cycle: "regular", status: ACTIVE_RUN_STATUSES,
-        test_workspace_role: nil, parallel_run: false)
+        test_workspace_role: nil, parallel_run: false, voided_at: nil)
         .where(start_date: ..today).where("end_date >= start_date")
       originals = scope.where(run_purpose: "regular", correction_status: nil)
         .order(start_date: :desc, end_date: :desc).limit(MAX_RECORDED_PERIODS).pluck(:start_date, :end_date)
@@ -254,6 +279,9 @@ module Timekeeping
         else
           Period.new(start_date: date.change(day: 16), end_date: date.end_of_month, source: "schedule")
         end
+      when "semimonthly_nth_weekdays"
+        start_date, end_date = PaySchedule::NthWeekdayCalendar.period_containing(schedule, date)
+        start_date && Period.new(start_date: start_date, end_date: end_date, source: "schedule")
       end
     end
 

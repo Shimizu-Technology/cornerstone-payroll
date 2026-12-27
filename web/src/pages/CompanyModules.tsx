@@ -246,6 +246,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                         : `Not in ${planOwner(item)} (${neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.`}
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
+                    {!canManage && !status.practice_copy && !item.on && !blocker && !notInPlan && <p className="text-sm text-neutral-600">
+                      An admin can turn this on here. Ask one of them.
+                    </p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
                         <AppLink to={`/companies/${companyId}/policies`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">

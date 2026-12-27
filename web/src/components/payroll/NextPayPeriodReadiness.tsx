@@ -29,6 +29,8 @@ interface NextPayPeriodReadinessProps {
   onNavigate: (alert: PayPeriodReadinessAlert, path: string) => void;
   showCompany?: boolean;
   className?: string;
+  /** Called after each check answers, so a page can hold content below until this notice has its height. */
+  onSettled?: () => void;
 }
 
 /**
@@ -37,7 +39,7 @@ interface NextPayPeriodReadinessProps {
  * whose cutoff the source hasn't confirmed. Renders nothing while every
  * period is ready.
  */
-export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = false, className }: NextPayPeriodReadinessProps): ReactElement | null {
+export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = false, className, onSettled }: NextPayPeriodReadinessProps): ReactElement | null {
   const { notify } = useFeedback();
   const [alerts, setAlerts] = useState<PayPeriodReadinessAlert[]>([]);
   const [error, setError] = useState(false);
@@ -47,6 +49,8 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
   // the server's answer decides (a deleted draft offers Create again).
   const [created, setCreated] = useState<Map<string, number>>(() => new Map());
   const request = useRef(0);
+  const settled = useRef(onSettled);
+  useEffect(() => { settled.current = onSettled; });
 
   const load = useCallback(async (): Promise<void> => {
     const current = ++request.current;
@@ -56,10 +60,12 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
       setAlerts(response.data);
       setCreated(marks => (marks.size ? new Map([...marks].filter(([, refresh]) => refresh > current)) : marks));
       setError(false);
+      settled.current?.();
     } catch {
       if (current !== request.current) return;
       setAlerts([]);
       setError(true);
+      settled.current?.();
     }
   }, [companyId]);
 
