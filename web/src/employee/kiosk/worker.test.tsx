@@ -666,6 +666,135 @@ describe('the session after a failed Undo, and a sleep on the success screen (re
     }
   });
 
+  // The tablet sleeps for `ms` with its own clock stopped; `during` is what lands while it's hidden.
+  const sleepFor = async (ms: number, during: () => void = () => undefined) => {
+    const start = 1_800_000_000_000;
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      setVisibility('hidden');
+      await act(async () => { during(); });
+      wall.mockReturnValue(start + ms - 1);
+      // Some browsers report hidden twice; the sleep still counts from the first.
+      setVisibility('hidden');
+      wall.mockReturnValue(start + ms);
+      setVisibility('visible');
+      await flush();
+    } finally {
+      wall.mockRestore();
+    }
+  };
+
+  it('a punch saved while the tablet slept never shows its result to the next person', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000, () => answer.resolve(clockOutResult()));
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.clockOut).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch saved during a short cover still tells its own worker', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(3_000, () => answer.resolve(clockOutResult()));
+      expect(heading("You're clocked out")).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a retry saved while the tablet slept on "we don\'t know" closes too', async () => {
+    await boot();
+    const retry = deferred<KioskClockActionResponse>();
+    api.clockOut.mockRejectedValueOnce(new TypeError('Network request failed')).mockReturnValue(retry.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await flush(5_000);
+      expect(api.clockOut).toHaveBeenCalledTimes(2);
+      await sleepFor(15_000, () => retry.resolve(clockOutResult()));
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(api.end).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch still sending after a sleep is left to finish by itself, on the same key', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValueOnce(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(statusText()).toContain('The time clock keeps trying.');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      answer.reject(new TypeError('Network request failed'));
+      await flush(5_000);
+      expect(api.clockOut).toHaveBeenCalledTimes(2);
+      const [first, second] = api.clockOut.mock.calls;
+      expect(second[2]).toMatchObject({ actionKey: first[2].actionKey, commitGrant: 'grant-luis', attended: false });
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it.each([['while it slept', true], ['just after it woke', false]])('a sign-in answered %s never opens for the next person', async (_when, during) => {
+    await boot();
+    const answer = deferred<KioskSessionResponse>();
+    api.start.mockReturnValueOnce(answer.promise);
+    try {
+      typeSpaced('123456');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      await sleepFor(15_000, () => { if (during) answer.resolve(session()); });
+      if (!during) {
+        expect(document.body.textContent).toContain('Please sign in again.');
+        answer.resolve(session());
+        await flush();
+      }
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(greeting()).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a sign-in that never answered before a sleep does not hold up the next person', async () => {
+    await boot();
+    api.start.mockReturnValueOnce(new Promise<KioskSessionResponse>(() => undefined));
+    try {
+      typeSpaced('123456');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      await sleepFor(15_000);
+      await signIn(session({ display_name: 'Mia T.' }));
+      expect(heading('Hi, Mia T.')).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
   it('(c) a success screen that slept goes to idle: no name, no Undo, the session ended once', async () => {
     await boot();
     const undoSpy = vi.spyOn(kioskApi, 'undoAction');
