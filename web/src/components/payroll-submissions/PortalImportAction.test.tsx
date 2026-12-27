@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalImportAction } from './PortalImportAction';
 import type { PeriodDetail } from '@/services/payrollSubmissions';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { ApiError } from '@/services/api';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
-const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn() }));
+const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn(), start: vi.fn() }));
 vi.mock('@/services/api', async original => ({ ...await original<typeof import('@/services/api')>(), payPeriodsApi: { previewPortalSubmission: mocks.preview, resolvePortalSource: mocks.resolve } }));
+vi.mock('@/services/payrollSubmissions', async original => ({ ...await original<typeof import('@/services/payrollSubmissions')>(), adminPayrollSubmissionsApi: { startPayroll: mocks.start } }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false, useOptionalSelectedCompanyCapability: () => false, useOptionalWorkerStatusAccess: () => ({ canReactivate: false, canRehire: false }) }));
 vi.mock('@/components/import/ImportModal', () => ({ ImportModal: ({ initialPreview }: { initialPreview: { portal_source: { revision: number } } }) => <div role="dialog">Review portal revision {initialPreview.portal_source.revision}</div> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -16,7 +18,7 @@ const period = { pay_period_id: 9, submissions: [{ id: 20, revision: 2, current:
 it('opens the current retained revision straight in the existing import modal', async () => {
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   expect(await screen.findByRole('dialog')).toBeTruthy();
   expect(mocks.preview).toHaveBeenCalledWith(9, 20, expect.objectContaining({ tips_paid_out_from_tips: false }));
   expect(screen.queryByLabelText(/upload/i)).toBeNull();
@@ -26,9 +28,9 @@ it('requires an explicit reason to select a superseded revision', async () => {
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 1 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
-  expect((screen.getByRole('button', { name: 'Review these submitted files' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Use the client’s files' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Why use an older revision instead of the latest?'), { target: { value: 'Client confirmed revision 2 has wrong dates' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(9, 10, expect.objectContaining({ superseded_reason: 'Client confirmed revision 2 has wrong dates' })));
 });
 
@@ -36,7 +38,7 @@ it('offers corrected files on the first click without showing an error', async (
   mocks.preview.mockResolvedValueOnce({ replacement_required: true, current_package: { package_id: 'retained-package', package_revision: 3 } })
     .mockResolvedValueOnce({ import_id: 31, portal_source: { selection_id: 2, revision: 2 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   expect(await screen.findByText(/already in import review \(import version 3\)/)).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(mocks.preview).toHaveBeenCalledWith(9, 20, expect.objectContaining({ offer_replacement: true }));
@@ -53,7 +55,7 @@ it('also offers corrected files while the previous API version is still serving 
   }));
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   expect(await screen.findByLabelText('Use corrected files')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -67,7 +69,7 @@ it('explains a stale confirmation and offers the now-current import version', as
     .mockResolvedValueOnce({ import_id: 31, portal_source: { selection_id: 2, revision: 2 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   fireEvent.click(await screen.findByLabelText('Use corrected files'));
   fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Corrected hours' } });
   fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
@@ -92,7 +94,7 @@ it('opens a new import when the latest revision returns to previously reviewed f
     .mockResolvedValueOnce({ import_id: 41, portal_source: { selection_id: 3, revision: 3 } });
   render(<PortalImportAction period={withReturn} companyId={7} onApplied={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   fireEvent.click(await screen.findByLabelText('Use corrected files'));
   fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Client confirmed the original hours' } });
   fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
@@ -107,12 +109,18 @@ it('opens a new import when the latest revision returns to previously reviewed f
 it('records a reason against the current revision when staff disposition a wrong-period source', async () => {
   mocks.resolve.mockResolvedValue({ resolved_submission_id: 20 });
   const done = vi.fn();
+  // The Inbox badge re-reads its count as soon as the change is saved.
+  const changed = vi.fn();
+  window.addEventListener('portal-work-changed', changed);
   render(<PortalImportAction period={period} companyId={7} onApplied={done} />);
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
   fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Wrong period; client will resend' } });
+  expect(changed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save: don’t use the latest revision' }));
   await waitFor(() => expect(done).toHaveBeenCalled());
   expect(mocks.resolve).toHaveBeenCalledWith(9, 20, 'Wrong period; client will resend');
+  expect(changed).toHaveBeenCalledTimes(1);
+  window.removeEventListener('portal-work-changed', changed);
 });
 
 
@@ -129,7 +137,7 @@ it('keeps superseded selection and current disposition reasons independent in bo
   fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'New revision has wrong dates' } });
   fireEvent.click(save);
   await waitFor(() => expect(mocks.resolve).toHaveBeenCalledWith(9, 20, 'New revision has wrong dates'));
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(9, 10, expect.objectContaining({ superseded_reason: 'Use old hours confirmed by client' })));
 });
 
@@ -138,7 +146,7 @@ it('does not use a disposition reason to enable a superseded source', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
   fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Current files have wrong dates' } });
   fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
-  expect((screen.getByRole('button', { name: 'Review these submitted files' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Use the client’s files' }) as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByLabelText('Why use an older revision instead of the latest?') as HTMLTextAreaElement).value).toBe('');
 });
 
@@ -147,7 +155,7 @@ it('names the client submission and the import version separately, with plain-la
   expect(screen.getByText(/The import version is separate/)).toBeTruthy();
   const options = Array.from((screen.getByLabelText('Client’s revision') as HTMLSelectElement).options).map(option => option.text);
   expect(options).toEqual(['Revision 2 (latest)', 'Revision 1 (older, replaced by a newer one)']);
-  expect(screen.getByRole('button', { name: 'Review these submitted files' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Use the client’s files' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Don’t use this submission — record why' })).toBeTruthy();
   expect(screen.queryByText(/disposition|retained import package|Source revision/i)).toBeNull();
 });
@@ -160,7 +168,7 @@ it('shows a link and passes the downloaded workbook as staff evidence for the se
   expect(screen.getByText('Open it, download the workbook, and attach it here.')).toBeTruthy();
   const file = new File(['synthetic'], 'downloaded.xlsx');
   fireEvent.change(screen.getByLabelText('Downloaded workbook (Excel)'), { target: { files: [file] } });
-  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(9, 20, expect.objectContaining({ staff_workbook: file })));
 });
 
@@ -173,4 +181,56 @@ it('clears the downloaded workbook picker when staff select another client revis
   expect(picker.files?.length).toBe(1);
   fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
   expect((screen.getByLabelText('Downloaded workbook (Excel)') as HTMLInputElement).files?.length).toBe(0);
+});
+
+describe('when no payroll exists for these dates yet', () => {
+  const unstarted = { ...period, id: 5, ref: '2024-01-01', start_date: '2024-01-01', end_date: '2024-01-14', pay_period_id: null } as unknown as PeriodDetail;
+
+  it('starts the payroll and opens the client’s files without picking them again', async () => {
+    mocks.start.mockResolvedValue({ data: { ...unstarted, pay_period_id: 12 }, pay_period_id: 12, created: true });
+    mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });
+    const started = vi.fn();
+    render(<PortalImportAction period={unstarted} companyId={7} onApplied={vi.fn()} onStarted={started} />);
+    expect(screen.queryByRole('button', { name: 'Use the client’s files' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(mocks.start).toHaveBeenCalledWith('5', undefined);
+    expect(mocks.preview).toHaveBeenCalledWith(12, 20, expect.anything());
+    expect(started).toHaveBeenCalledWith(expect.objectContaining({ pay_period_id: 12 }));
+  });
+
+  it('asks to confirm the pay date, then sends back the date it showed', async () => {
+    mocks.start.mockRejectedValueOnce(new ApiError('Confirm the pay date for this payroll.', 422, undefined, { code: 'pay_date_confirmation_required', pay_date: '2026-12-18' }))
+      .mockRejectedValueOnce(new ApiError('The payday for these dates is now Dec 19, 2026, not Dec 18, 2026 as you confirmed. Check it, then confirm again.', 422, undefined, { code: 'pay_date_confirmation_required', pay_date: '2026-12-19' }))
+      .mockResolvedValueOnce({ data: { ...unstarted, pay_period_id: 12 }, pay_period_id: 12, created: true });
+    mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });
+    render(<PortalImportAction period={unstarted} companyId={7} onApplied={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Confirm the pay date');
+    fireEvent.click(screen.getByRole('button', { name: /^Use Dec 18, 2026 and start$/ }));
+    await waitFor(() => expect(mocks.start).toHaveBeenLastCalledWith('5', '2026-12-18'));
+    // The payday moved: the new date is shown, and confirming sends that one.
+    expect((await screen.findByRole('alert')).textContent).toContain('now Dec 19, 2026');
+    fireEvent.click(screen.getByRole('button', { name: /^Use Dec 19, 2026 and start$/ }));
+    await waitFor(() => expect(mocks.start).toHaveBeenLastCalledWith('5', '2026-12-19'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('says why when more than one payroll has these dates, and opens nothing', async () => {
+    mocks.start.mockRejectedValue(new ApiError('More than one payroll has these dates. Open the right one and use the client’s files there.', 422));
+    render(<PortalImportAction period={unstarted} companyId={7} onApplied={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
+    expect((await screen.findByRole('alert')).textContent).toContain('More than one payroll has these dates');
+    expect(screen.queryByRole('button', { name: /^Use .* and start$/ })).toBeNull();
+    expect(mocks.preview).not.toHaveBeenCalled();
+  });
+
+  it('waits for the downloaded workbook before opening the review', async () => {
+    const linked = { ...unstarted, submissions: [{ ...period.submissions[0], documents: [], changes_link_url: 'https://example.test/workbook', workbook_choice: 'link' }] } as unknown as PeriodDetail;
+    mocks.start.mockResolvedValue({ data: { ...linked, pay_period_id: 12 }, pay_period_id: 12, created: true });
+    render(<PortalImportAction period={linked} companyId={7} onApplied={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
+    expect(await screen.findByLabelText('Downloaded workbook (Excel)')).toBeTruthy();
+    expect(mocks.preview).not.toHaveBeenCalled();
+  });
 });
