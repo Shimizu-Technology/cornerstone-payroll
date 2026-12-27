@@ -174,6 +174,37 @@ RSpec.describe "Employee app invite from one row", type: :request do
       expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
     end
 
+    it "shows no Invite to a support session: View As or Clerk's Sign in as" do
+      person = worker("Ika")
+      get rollout_path(manager), headers: headers(manager)
+      expect(response.parsed_body["data"]).to include("can_manage_invites" => true)
+
+      # Sign in as: the Clerk token carries an act claim.
+      get rollout_path(staff), headers: bearer(staff.clerk_id, act: { "sub" => "user_row_support" }).merge("X-Company-Id" => company.id.to_s)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["data"]).to include("can_manage_invites" => false)
+      get "/api/v1/admin/employees/#{person.id}/employee_app",
+        headers: bearer(staff.clerk_id, act: { "sub" => "user_row_support" }).merge("X-Company-Id" => company.id.to_s)
+      expect(response.parsed_body.dig("data", "can_manage_invites")).to be(false)
+
+      support = create(:user, company: company, organization: organization, role: :super_admin, view_as_allowed: true,
+        clerk_id: "user_row_support_look", name: "Support Example")
+      saved = ENV["REQUIRE_MFA"]
+      ENV["REQUIRE_MFA"] = "true"
+      begin
+        auth = bearer(support.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true)
+        post "/api/v1/auth/view_as", params: { target_type: "client", target_id: manager.id, reason: "Check an invite question" },
+          headers: auth.merge("X-Company-Id" => company.id.to_s), as: :json
+        expect(response).to have_http_status(:created), response.body
+        get rollout_path(manager), headers: auth.merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"), "X-Company-Id" => company.id.to_s)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["data"]).to include("can_manage_invites" => false)
+      ensure
+        ENV["REQUIRE_MFA"] = saved
+      end
+      expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
+    end
+
     it "lets firm staff invite from a row too" do
       person = worker("Rua")
       invite_row(staff, person)

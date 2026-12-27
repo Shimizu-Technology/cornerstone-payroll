@@ -176,8 +176,9 @@ module EmployeeAppRolloutActions
     EmployeeLinks.require_invitation_management!(current_user, current_company)
   end
 
+  # A support session (View As, or Clerk's Sign in as) only looks: no Invite buttons.
   def can_manage_invites?
-    EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
+    !Current.impersonated_session? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
 
   def staff_actions?

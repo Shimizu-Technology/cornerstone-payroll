@@ -9,7 +9,7 @@ import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
-import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
+import { formatW4FilingStatus, formatW4RunSummary, isLegacyW4Form } from '@/lib/w4-display';
 import { w4FieldHelp } from '@/lib/w4-field-help';
 import {
   DEFAULT_W4_EDITIONS,
@@ -86,6 +86,7 @@ export function StaffPaperW4Section({
   const awaitingReview = entryMode === 'client-review';
   const staffEntry = entryMode === 'staff';
   const firm = useFirmName();
+  const legacyCurrent = isLegacyW4Form(currentW4?.w4_form_version);
   const guamToday = guamBusinessDate();
   const [timing, setTiming] = useState<W4TimingResponse | null>(null);
   const [timingLoading, setTimingLoading] = useState(false);
@@ -323,15 +324,23 @@ export function StaffPaperW4Section({
             <div>
               <dt className="text-xs text-primary-700">Filing status</dt>
               <dd className="font-medium">
-                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt)}
+                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt, currentW4.w4_form_version)}
               </dd>
             </div>
+            {/* A 2019 or older W-4 has numbered lines: allowances on line 5 and the extra amount on line 6, no Step 3. */}
+            {legacyCurrent ? (
+              <div>
+                <dt className="text-xs text-primary-700">Line 5 allowances</dt>
+                <dd className="font-medium tabular-nums">{currentW4.allowances ?? 0}</dd>
+              </div>
+            ) : (
+              <div>
+                <dt className="text-xs text-primary-700">Step 3 credit</dt>
+                <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.w4_dependent_credit) || 0)}</dd>
+              </div>
+            )}
             <div>
-              <dt className="text-xs text-primary-700">Step 3 credit</dt>
-              <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.w4_dependent_credit) || 0)}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-primary-700">Step 4(c) extra</dt>
+              <dt className="text-xs text-primary-700">{legacyCurrent ? 'Line 6 extra' : 'Step 4(c) extra'}</dt>
               <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.additional_withholding) || 0)}</dd>
             </div>
           </dl>
@@ -891,7 +900,9 @@ export function StaffPaperW4Section({
                   <p className="mt-1 text-xs text-neutral-700">
                     {election.withholding_exempt
                       ? `Exempt (${election.exempt_tax_year ?? election.w4_form_version})`
-                      : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
+                      : isLegacyW4Form(election.w4_form_version)
+                        ? `${formatW4FilingStatus(election.filing_status, false, election.w4_form_version)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`
+                        : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
                     {' · '}Form {election.w4_form_version}
                   </p>
                   {election.reason && (

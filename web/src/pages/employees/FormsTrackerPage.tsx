@@ -13,7 +13,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useFirmName } from '@/hooks/useFirmName';
 import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
-import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
+import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { formatDate } from '@/lib/display-date';
 import { currentAppPath, employeePath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
@@ -67,6 +67,8 @@ const WAITING_FOR_REVIEW = 'Signed, waiting for review';
 const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
+// W-4 request states (w4_turn) where nothing has reached the worker yet.
+const W4_SENDER_TURNS = new Set<NonNullable<FormsTrackerRow['w4_turn']>>(['sending', 'not_delivered', 'not_emailed', 'not_confirmed']);
 
 // "No paper was found" only for people someone searched paper for. The rest,
 // usually new hires, just haven't turned in a W-4 yet.
@@ -210,11 +212,13 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const firm = useFirmName();
   const { activeCompany } = useCompany();
   const ownCompany = activeCompany?.id === companyId ? activeCompany : null;
-  // Same rule as Edit employee: the paper W-4 entry needs digital W-4s, and a
-  // client in client-managed mode needs profile write access.
-  const clientManaged = ownCompany?.employee_lifecycle_mode === 'client_managed';
+  // The paper W-4 entry needs digital W-4s and an Edit employee that opens as a
+  // form (EmployeeForm's own check), in approval-first and client-managed companies.
+  const clientManaged = audience === 'client' && ownCompany?.employee_lifecycle_mode === 'client_managed';
   const canEnterPaperW4 = !viewOnly && ownCompany?.w4_digital_enabled === true
-    && (audience === 'client' ? (!clientManaged || canWriteClientEmployeeProfile(ownCompany)) : canWriteCompany(ownCompany));
+    && canOpenEmployeeForm(ownCompany, { isClient: audience === 'client', clientManaged, isClientViewer: viewOnly });
+  // The photo-or-scan hint links to their documents, which a read-only company can't take either.
+  const canUploadPaper = audience !== 'client' || (!viewOnly && !ownCompany?.client_view_only && canWriteClientEmployeeProfile(ownCompany));
   const canSend = Boolean(permissions?.can_send) && !viewOnly;
   const canSendW9 = canSend && Boolean(permissions?.can_send_w9);
   // The server mirrors the review screens' own checks (module switch, client
@@ -414,7 +418,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                         canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
                         canReview={canReview[row.form]}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
-                        audience={audience} firm={firm} canEnterPaperW4={canEnterPaperW4}
+                        audience={audience} firm={firm} canEnterPaperW4={canEnterPaperW4} canUploadPaper={canUploadPaper}
                         selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
                         onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />
                     ))}
@@ -504,10 +508,10 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   );
 }
 
-function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, audience, firm, canEnterPaperW4, selected, onToggle, onSend, onSearch }: {
+function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, audience, firm, canEnterPaperW4, canUploadPaper, selected, onToggle, onSend, onSearch }: {
   row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSendW9: boolean; w9Unavailable: string | null;
   canSearch: boolean; canReview: boolean; canPrintCodes: boolean; audience: FormsAudience; firm: string; canEnterPaperW4: boolean;
-  selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
+  canUploadPaper: boolean; selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
 }): ReactElement {
   const selectable = canSend && isSelectable(row);
   const due = row.due_on ? ` ${formatDate(row.due_on)}` : '';
@@ -519,14 +523,15 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
   const reviewLabel = canReview ? PENDING_REVIEW : WAITING_FOR_REVIEW;
   const statusLabel = reviewing && row.form === 'w4' ? reviewLabel : row.status_label;
   // A form waiting for review: the turn line says who has it (and someone who can't open the review screen isn't told to review).
-  const nextAction = reviewing ? null : row.next_action;
+  // A request still sending, or one that didn't reach them, isn't "waiting on them": the turn line says what to do instead.
+  const nextAction = reviewing || (row.w4_turn && W4_SENDER_TURNS.has(row.w4_turn)) ? null : row.next_action;
   // A paper W-4 can be entered unless a signed one is waiting for review, the
   // IRS set the withholding, or the W-4 is keyed in and only its scan is missing.
   const paperW4Row = row.form === 'w4' && !reviewing && row.status !== 'set_by_agency' && row.status !== 'keyed_scan_missing';
   const showPaperEntry = paperW4Row && canEnterPaperW4;
   const uploadHref = employeePath(companyId, row.employee_id, 'documents');
   // A client who can't type it in can still send a photo or scan for the firm to enter.
-  const showUploadHint = paperW4Row && !canEnterPaperW4 && audience === 'client' && canSend && !DONE.has(row.status);
+  const showUploadHint = paperW4Row && !canEnterPaperW4 && audience === 'client' && canSend && canUploadPaper && !DONE.has(row.status);
   const searchable = canSearch && !reviewing && SEARCHABLE[row.form].has(row.status);
   const turn = w4TurnLine(row, { audience, firm, canReview, canAct: canSend || showPaperEntry || searchable });
   const reviewHref = row.review_id

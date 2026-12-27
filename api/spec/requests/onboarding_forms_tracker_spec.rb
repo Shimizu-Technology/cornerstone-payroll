@@ -86,10 +86,12 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get base(staff), headers: headers(staff)
       expect(response).to have_http_status(:ok)
       rows = data["rows"].index_by { |row| row["employee_id"] }
-      expect(rows[waiting.id]).to include("awaiting_worker" => true, "review_id" => nil)
-      expect(rows[papered.id]).to include("request_line" => "Paper received", "status" => "paper_on_file", "awaiting_worker" => false)
+      # w4_turn says whose turn it is (in their app, not signed up yet); the count still reads awaiting_worker.
+      expect(rows[waiting.id]).to include("awaiting_worker" => true, "review_id" => nil, "w4_turn" => "app_not_signed_up")
+      expect(rows[papered.id]).to include("request_line" => "Paper received", "status" => "paper_on_file", "awaiting_worker" => false,
+        "w4_turn" => nil)
       expect(rows[reviewing.id]).to include("request_line" => "Signed, ready to review", "awaiting_worker" => false,
-        "review_id" => review.id)
+        "review_id" => review.id, "w4_turn" => nil)
       expect(data.dig("counts", "open_request")).to eq(1)
     end
   end
@@ -205,7 +207,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
 
       # A client viewer sees statuses only: no request line, open request or review.
       get base(viewer), headers: headers(viewer)
-      expect(data["rows"]).to all(satisfy { |row| (row.keys & %w[awaiting_worker review_id request_line open_request_on]).empty? })
+      expect(data["rows"]).to all(satisfy { |row| (row.keys & %w[awaiting_worker w4_turn review_id request_line open_request_on]).empty? })
       expect(data.dig("counts", "open_request")).to eq(0)
     end
   end

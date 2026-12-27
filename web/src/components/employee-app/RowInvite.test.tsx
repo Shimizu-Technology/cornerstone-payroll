@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InviteBatch } from '@/services/employee-app-rollout-api';
 import { RowInvite } from './RowInvite';
+import { useRowInvites } from './useRowInvites';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/services/api', () => ({ apiClient: { get: mocks.get, post: mocks.post } }));
@@ -14,8 +15,17 @@ const batch = (overrides: Partial<InviteBatch> = {}): InviteBatch => ({
   started_at: '2026-12-21T01:00:00Z', finished_at: null, started_by: 'Sample Manager', results: [], ...overrides,
 });
 
-function renderRow(props: Partial<Parameters<typeof RowInvite>[0]> = {}) {
-  render(<RowInvite personId={21} personName="Sample One" companyId={7} audience="client" {...props} />);
+function Harness({ audience = 'client', disabled = false, onFinished, copies = 1 }: {
+  audience?: 'admin' | 'client'; disabled?: boolean; onFinished?: () => void; copies?: number;
+}) {
+  const invites = useRowInvites({ companyId: 7, audience, onFinished });
+  return <>{Array.from({ length: copies }, (_, index) => (
+    <div key={index} data-testid={`copy-${index}`}><RowInvite personId={21} personName="Sample One" invites={invites} disabled={disabled} /></div>
+  ))}</>;
+}
+
+function renderRow(props: Parameters<typeof Harness>[0] = {}) {
+  render(<Harness {...props} />);
 }
 
 describe('RowInvite', () => {
@@ -37,6 +47,23 @@ describe('RowInvite', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
     expect(await screen.findByText('Invite email sent.')).toBeTruthy();
     expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7/batches/90', undefined, expect.objectContaining({ companyId: 7 }));
+    expect(onFinished).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the phone and computer copies of a row on one result, with one poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.post.mockResolvedValue({ data: batch() });
+    mocks.get.mockResolvedValue({ data: batch({ state: 'finished', done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] }) });
+    const onFinished = vi.fn();
+    renderRow({ copies: 2, onFinished });
+
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(screen.getByTestId('copy-0')).getByRole('button', { name: 'Invite Sample One' }));
+    expect(await within(screen.getByTestId('copy-1')).findByText(/Invite queued for Sample One/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Invite Sample One' })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    expect(within(screen.getByTestId('copy-0')).getByText('Invite email sent.')).toBeTruthy();
+    expect(within(screen.getByTestId('copy-1')).getByText('Invite email sent.')).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(onFinished).toHaveBeenCalledTimes(1);
   });
 

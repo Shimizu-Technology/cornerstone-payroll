@@ -580,6 +580,44 @@ describe('FormsTrackerPage', () => {
       expect(within(avery).getByTestId('paper-w4-upload-hint').textContent).toContain('Take a photo or scan it and upload it; Tasa Bookkeeping enters it.');
     });
 
+    it.each([
+      ['approval-first, can’t be written to', { employee_lifecycle_mode: 'approval_first', workspace_can_write: false }],
+      ['approval-first practice copy, closed', { employee_lifecycle_mode: 'approval_first', test_workspace: true, practice_portal: true, test_workspace_read_only: true }],
+      ['client-managed, can’t be written to', { employee_lifecycle_mode: 'client_managed', workspace_can_write: false }],
+      ['client-managed, view-only mode', { employee_lifecycle_mode: 'client_managed', client_view_only: true }],
+    ])('offers no paper W-4 entry or upload hint where Edit employee would be read-only (%s)', async (_label, mode) => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, organization_name: 'Tasa Bookkeeping', ...mode };
+      api.get.mockResolvedValue({ data: tracker() });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).queryByRole('link', { name: /They gave me a paper W-4/ })).toBeNull();
+      expect(within(avery).queryByTestId('paper-w4-upload-hint')).toBeNull();
+    });
+
+    it('offers it in a client-managed company that can be written to', async () => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, employee_lifecycle_mode: 'client_managed', organization_name: 'Tasa Bookkeeping' };
+      api.get.mockResolvedValue({ data: tracker() });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).getByRole('link', { name: 'They gave me a paper W-4 for Avery Synthetic' })).toBeTruthy();
+    });
+
+    it('says a bounced W-4 link is the sender’s to fix, not “waiting on them”', async () => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+      const open = 'Waiting on them. Send again if they need a new link; the old one stops working.';
+      api.get.mockResolvedValue({ data: tracker({ rows: [
+        row({ employee_id: 1, name: 'Avery Synthetic', awaiting_worker: true, w4_turn: 'not_delivered', request_line: 'Bounced', next_action: open }),
+        row({ employee_id: 2, name: 'Blake Synthetic', awaiting_worker: true, w4_turn: 'link', request_line: 'W-4 link sent Dec 19', next_action: open }),
+      ] }) });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).getByTestId('forms-row-turn').textContent).toBe('The email didn’t reach them. Fix the address and send it again.');
+      expect(within(avery).queryByText(open)).toBeNull();
+      const blake = screen.getByText('Blake Synthetic').closest('li') as HTMLElement;
+      expect(within(blake).getByTestId('forms-row-turn').textContent).toBe('Their turn: they have the W-4 link.');
+      expect(within(blake).getByText(open)).toBeTruthy();
+    });
+
     it('offers it to firm staff too', async () => {
       auth.isClient = false;
       company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, active: true };

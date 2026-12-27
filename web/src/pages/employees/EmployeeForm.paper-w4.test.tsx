@@ -296,18 +296,68 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     expect((box as HTMLInputElement).checked).toBe(false);
   });
 
-  it('uses the pre-2020 form’s own line names instead of Step 4(c)', async () => {
-    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
-    mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
-    renderEdit();
-    await screen.findByText('Approved default withholding');
-    expect(screen.getByText('4(c) Extra Withholding ($)')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Form revision year'), { target: { value: '2019' } });
-    expect(screen.queryByText(/4\(c\)/)).toBeNull();
-    expect(screen.getByLabelText('Line 6: Additional amount withheld from each paycheck ($)')).toBeTruthy();
-    expect(screen.getByText('Line 3: Single or married')).toBeTruthy();
-    expect(screen.queryByText(/Step [234]/)).toBeNull();
-    expect(screen.getByText(/“Married, but withhold at higher Single rate” is entered as Single/)).toBeTruthy();
+  describe('a 2019 or older W-4', () => {
+    const FORBIDDEN = /Step 1\(c\)|Step 5|line 4\(c\)|4\(c\)|2020\+/;
+    const legacyEmployee = {
+      ...baseEmployee, w4_digital_enabled: false, w4_form_version: 2019,
+      current_w4_election: { id: 41, source: 'legacy_profile', effective_on: '2019-01-01', w4_form_version: 2019, filing_status: 'single', allowances: 2 },
+      w4_elections: [{ id: 41, source: 'legacy_profile', effective_on: '2019-01-01', w4_form_version: 2019, filing_status: 'single', allowances: 2 }],
+    };
+    const card = () => document.getElementById('employee-tax') as HTMLElement;
+    const filingOptions = () => Array.from((screen.getByLabelText(/^Filing Status/) as HTMLSelectElement).options).map((option) => [option.value, option.textContent]);
+
+    beforeEach(() => {
+      mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
+    });
+
+    it('uses that form’s own lines and choices for staff, and never mentions Steps, line 4(c) or 2020+', async () => {
+      mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
+      renderEdit();
+      await screen.findByText('Approved default withholding');
+      expect(screen.getByText('4(c) Extra Withholding ($)')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Form revision year'), { target: { value: '2019' } });
+      expect(card().textContent).not.toMatch(FORBIDDEN);
+      expect(screen.getByLabelText('Line 6: Additional amount withheld from each paycheck ($)')).toBeTruthy();
+      expect(screen.getByText('Line 3: Single or married')).toBeTruthy();
+      expect(screen.queryByText(/Step [234]/)).toBeNull();
+      expect(filingOptions()).toEqual([['single', 'Single, or married but withhold at the higher single rate'], ['married', 'Married']]);
+      expect(screen.getByText(/A form from before 2020 is recorded, but payroll can’t calculate withholding from it/)).toBeTruthy();
+    });
+
+    it('reads the same way for a client, help lines included', async () => {
+      mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+      mocks.activeCompany = { ...mocks.activeCompany, employee_lifecycle_mode: 'approval_first' };
+      mocks.clientGet.mockResolvedValue({ data: legacyEmployee });
+      renderEdit();
+      await screen.findByText('Line 3: Single or married');
+      expect(card().textContent).not.toMatch(FORBIDDEN);
+      expect(screen.getByText('Copy the box they checked on line 3 of their W-4.')).toBeTruthy();
+      expect(screen.getByText('The date next to their signature at the bottom of their W-4.')).toBeTruthy();
+      expect(screen.getByText(/The amount on line 6: extra tax they want taken out of each paycheck/)).toBeTruthy();
+    });
+
+    it('keeps Head of Household only when it is already stored, and changes no stored value on open or save', async () => {
+      mocks.get.mockResolvedValue({ data: { ...legacyEmployee, filing_status: 'head_of_household' } });
+      mocks.update.mockResolvedValue({ data: { ...legacyEmployee, filing_status: 'head_of_household' } });
+      renderEdit();
+      await screen.findByText('Line 3: Single or married');
+      expect(filingOptions()).toEqual([
+        ['single', 'Single, or married but withhold at the higher single rate'], ['married', 'Married'], ['head_of_household', 'Head of Household'],
+      ]);
+      expect((screen.getByLabelText(/^Filing Status/) as HTMLSelectElement).value).toBe('head_of_household');
+      expect((screen.getByLabelText('Form revision year') as HTMLInputElement).value).toBe('2019');
+      fireEvent.submit(document.getElementById('employee-form')!);
+      await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+      const payload = mocks.update.mock.calls[0][1] as Record<string, unknown>;
+      expect(payload).toMatchObject({ filing_status: 'head_of_household', w4_form_version: 2019 });
+    });
+
+    it('leaves Head of Household off when it isn’t stored', async () => {
+      mocks.get.mockResolvedValue({ data: legacyEmployee });
+      renderEdit();
+      await screen.findByText('Line 3: Single or married');
+      expect(filingOptions().map(([value]) => value)).toEqual(['single', 'married']);
+    });
   });
 
   it('tells a client-managed manager that the firm also gets the W-4 as an employee update to verify', async () => {

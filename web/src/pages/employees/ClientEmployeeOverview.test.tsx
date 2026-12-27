@@ -367,6 +367,27 @@ describe('ClientEmployeeOverview', () => {
     await waitFor(() => expect(apiMocks.appGet.mock.calls.length).toBeGreaterThan(panelReads));
   });
 
+  describe('"They gave me a paper W-4"', () => {
+    const entry = { name: 'They gave me a paper W-4' };
+    it.each([
+      ['an approval-first company that can be written to', { employee_lifecycle_mode: 'approval_first' }, true],
+      ['a client-managed company that can be written to', { employee_lifecycle_mode: 'client_managed' }, true],
+      ['an approval-first company that can’t be written to', { employee_lifecycle_mode: 'approval_first', workspace_can_write: false }, false],
+      ['an approval-first practice copy that is closed', { employee_lifecycle_mode: 'approval_first', test_workspace: true, practice_portal: true, test_workspace_read_only: true }, false],
+      ['a client-managed company that can’t be written to', { employee_lifecycle_mode: 'client_managed', workspace_can_write: false }, false],
+      ['a client-managed company in view-only mode', { employee_lifecycle_mode: 'client_managed', client_view_only: true }, false],
+    ])('in %s: shown only where Edit employee opens as a form', async (_label, company, shown) => {
+      companyState.activeCompany = { id: 1, w4_digital_enabled: true, ...company };
+      apiMocks.get.mockResolvedValue({ data: { ...dina, readiness, lifecycle_edit_context: lifecycle } });
+      apiMocks.appGet.mockImplementation(async (url: string) => url === '/client/verification_items'
+        ? { data: [], meta: { total_pages: 1 } }
+        : { data: { enabled: false, status: 'not_invited' } });
+      renderOverview();
+      await screen.findByText('dina.old@example.net');
+      expect(Boolean(screen.queryByRole('link', entry))).toBe(shown);
+    });
+  });
+
   it('hides contact editing on a closed practice copy', async () => {
     companyState.activeCompany = { id: 1, test_workspace: true, practice_portal: true, test_workspace_read_only: true };
     apiMocks.get.mockResolvedValue({ data: dina });

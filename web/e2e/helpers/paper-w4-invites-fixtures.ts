@@ -16,6 +16,12 @@ export interface FixtureOptions {
   /** hr.w4_digital, as the company reports it (never turned on by the test). */
   digital?: boolean;
   lifecycle?: 'approval_first' | 'client_managed';
+  /** Every worker's W-4 is a 2019 form (numbered lines, no Steps). */
+  legacy?: boolean;
+  /** A group of invites is already going out when the page opens; it ends at the first check. */
+  runningGroup?: boolean;
+  /** The company can't be written to (a closed copy, or no write access). */
+  readOnly?: boolean;
 }
 
 export interface Calls {
@@ -30,22 +36,23 @@ export const people = [
   { id: 3, first: 'Casey', last: 'Synthetic' },
 ];
 
-function worker(id: number, staff: boolean) {
+function worker(id: number, staff: boolean, { digital = true, legacy = false }: { digital?: boolean; legacy?: boolean } = {}) {
   const person = people.find((item) => item.id === id) ?? people[0];
+  const year = legacy ? 2019 : 2026;
   const election = {
-    id: 900 + id, source: 'paper', effective_on: '2026-01-02', w4_form_version: 2026, filing_status: 'single',
+    id: 900 + id, source: 'paper', effective_on: legacy ? '2019-03-01' : '2026-01-02', w4_form_version: year, filing_status: legacy ? 'married' : 'single', allowances: legacy ? 2 : 0,
     withholding_exempt: false, exempt_tax_year: null, nonresident_alien: false, w4_step2_multiple_jobs: false,
     w4_dependent_credit: 0, w4_step4a_other_income: 0, w4_step4b_deductions: 0, additional_withholding: 0,
     w4_signed_on: '2025-12-29', received_on: '2025-12-30', w4_source_reference: 'Client office: HR binder A',
   };
   return {
     id, company_id: companyId, first_name: person.first, last_name: person.last, employment_type: 'hourly', status: 'active',
-    pay_frequency: 'biweekly', pay_rate: 17.5, hire_date: '2025-01-06', filing_status: 'single', allowances: 0,
+    pay_frequency: 'biweekly', pay_rate: 17.5, hire_date: legacy ? '2019-03-01' : '2025-01-06', filing_status: legacy ? 'married' : 'single', allowances: legacy ? 2 : 0,
     additional_withholding: 0, w4_dependent_credit: 0, w4_step2_multiple_jobs: false, w4_step4a_other_income: 0,
-    w4_step4b_deductions: 0, w4_form_version: 2026, w4_effective_on: '2026-01-02', w4_signed_on: '2025-12-29',
+    w4_step4b_deductions: 0, w4_form_version: year, w4_effective_on: election.effective_on, w4_signed_on: legacy ? '2019-02-25' : '2025-12-29',
     w4_source_reference: 'Client office: HR binder A', ssn: staff ? '900-00-0000' : null, ssn_last_four: '0000', email: `${person.first.toLowerCase()}@example.test`,
     address_line1: '100 Example Lane', city: 'Hagatna', state: 'GU', zip: '96910', department: { id: 3, name: 'Kitchen' },
-    w4_digital_enabled: true, w4_editions: editions, current_w4_election: election, w4_elections: [election],
+    w4_digital_enabled: digital, w4_editions: editions, current_w4_election: election, w4_elections: [election],
     intake_readiness: { profile_incomplete: false, missing_fields: [], exception: null },
     default_payroll_adjustments: [], default_custom_earnings: [], wage_rates: [], deductions: [],
     payment_delivery_method: 'paper_check', contact_revision: 'rev-1',
@@ -77,6 +84,17 @@ const trackerRows = [
     search: { id: 5, reason: 'Office files and the old payroll box', recorded_at: '2026-12-18T01:00:00Z', recorded_by: 'Sample Manager' } },
   { ...base, employee_id: 3, name: 'Casey Synthetic', status: 'paper_on_file', status_label: 'Paper on file', review_id: 41,
     request_line: 'Signed, ready to review', send_block: 'Signed, ready to review', next_action: 'Review the signed W-4' },
+  // Requests out: one whose emailed W-4 link bounced (still counted as open), one waiting in an app they haven't
+  // signed up for yet, and one still going out.
+  { ...base, employee_id: 7, name: 'Devon Synthetic', status: 'missing', status_label: 'Missing', wording: 'please_complete',
+    awaiting_worker: true, w4_turn: 'not_delivered', request_line: 'Bounced', open_request_on: '2026-12-19',
+    next_action: 'Waiting on them. Send again if they need a new link; the old one stops working.' },
+  { ...base, employee_id: 8, name: 'Emery Synthetic', status: 'missing', status_label: 'Missing', wording: 'please_complete', app_state: 'invited',
+    awaiting_worker: true, w4_turn: 'app_not_signed_up', request_line: 'Sent Dec 19', open_request_on: '2026-12-19',
+    next_action: 'Waiting on them. Send again if they need a new link; the old one stops working.' },
+  { ...base, employee_id: 9, name: 'Finley Synthetic', status: 'missing', status_label: 'Missing', wording: 'please_complete',
+    awaiting_worker: true, w4_turn: 'sending', request_line: 'Sending…', open_request_on: '2026-12-21',
+    next_action: 'Waiting on them. Send again if they need a new link; the old one stops working.' },
 ];
 
 const rolloutPerson = (id: number, name: string, state: string, overrides: Record<string, unknown> = {}) => ({
@@ -96,12 +114,14 @@ function json(route: Route, body: unknown, status = 200) {
   return route.fulfill({ status, json: body });
 }
 
-export async function mockPaperW4App(page: Page, { role, digital = true, lifecycle = 'approval_first' }: FixtureOptions): Promise<Calls> {
+export async function mockPaperW4App(page: Page, {
+  role, digital = true, lifecycle = 'approval_first', legacy = false, runningGroup = false, readOnly = false,
+}: FixtureOptions): Promise<Calls> {
   const calls: Calls = { updates: [], invites: [], groupPolls: 0 };
   const audience = role === 'staff' ? 'admin' : 'client';
   const company = {
     id: companyId, name: 'Harbor Synthetic Co', active: true, payroll_environment: 'live', pay_frequency: 'biweekly',
-    organization_id: 1, organization_name: firmName, workspace_can_write: true, w4_digital_enabled: digital, w4_editions: editions,
+    organization_id: 1, organization_name: firmName, workspace_can_write: !readOnly, w4_digital_enabled: digital, w4_editions: editions,
     employee_lifecycle_mode: lifecycle, client_view_only: role === 'viewer', client_capabilities: ['manage_client_configuration'],
   };
   const user = role === 'staff'
@@ -113,6 +133,8 @@ export async function mockPaperW4App(page: Page, { role, digital = true, lifecyc
       organization_id: 1, organization_name: firmName, capabilities: [] };
 
   let inviteDone = false;
+  // The group already going out when the page opened (runningGroup), until its first check.
+  let earlierGroupRunning = runningGroup;
   const group = () => ({
     id: 70, operation: 'invite', state: inviteDone ? 'finished' : 'running', total: 1, done: inviteDone ? 1 : 0, sent: inviteDone ? 1 : 0,
     problems: 0, started_at: '2026-12-21T01:00:00Z', finished_at: inviteDone ? '2026-12-21T01:01:00Z' : null, started_by: user.name,
@@ -134,16 +156,17 @@ export async function mockPaperW4App(page: Page, { role, digital = true, lifecyc
         const body = request.postDataJSON() as Record<string, unknown>;
         calls.updates.push({ path, body });
         return json(route, role === 'staff'
-          ? { data: worker(id, true) }
-          : { data: worker(id, false), w4_request: { id: 300, status: 'pending', request_kind: 'w4' }, message: `Sent to ${firmName} to check.` });
+          ? { data: worker(id, true, { digital, legacy }) }
+          : { data: worker(id, false, { digital, legacy }), w4_request: { id: 300, status: 'pending', request_kind: 'w4' }, message: `Sent to ${firmName} to check.` });
       }
-      return json(route, { data: worker(id, role === 'staff') });
+      return json(route, { data: worker(id, role === 'staff', { digital, legacy }) });
     }
     if (/\/employees\/\d+\/w4_paper_entry\/timing$/.test(path) || path.endsWith('/w4_paper_entry/timing')) return json(route, { data: timing });
     if (path === `/${audience}/forms_tracker/${companyId}`) {
       return json(route, { data: {
         company_id: companyId, rows: trackerRows,
-        counts: { w4: 3, w9: 0, missing: 1, no_email: 0, never_received: 1, never_received_searched: 0, redo_needed: 0, open_request: 0, by_status: {} },
+        counts: { w4: trackerRows.length, w9: 0, missing: 4, no_email: 0, never_received: 1, never_received_searched: 0, redo_needed: 0,
+          open_request: trackerRows.filter((row) => row.awaiting_worker).length, by_status: {} },
         setting: { redo_all: false, redo_all_since: null }, batch: null, app_enabled: true, online_w4_open: true, w4_form_year: 2027,
         max_batch_size: 50, daily_remaining: 200,
         permissions: { view_only: role === 'viewer', can_send: role !== 'viewer', can_record_search: role !== 'viewer',
@@ -153,6 +176,11 @@ export async function mockPaperW4App(page: Page, { role, digital = true, lifecyc
     if (path === `/${audience}/employee_app_rollout/${companyId}/invite`) {
       calls.invites.push({ path, body: request.postDataJSON() as Record<string, unknown> });
       return json(route, { data: group() }, 202);
+    }
+    if (path === `/${audience}/employee_app_rollout/${companyId}/batches/60`) {
+      calls.groupPolls += 1;
+      earlierGroupRunning = false;
+      return json(route, { data: { ...group(), id: 60, total: 4, state: 'finished', done: 4, sent: 4, results: [] } });
     }
     if (path === `/${audience}/employee_app_rollout/${companyId}/batches/70`) {
       calls.groupPolls += 1;
@@ -173,7 +201,7 @@ export async function mockPaperW4App(page: Page, { role, digital = true, lifecyc
           rolloutPerson(5, 'Emery Synthetic', 'set_up'),
           rolloutPerson(6, 'Former Synthetic', 'turned_off'),
         ],
-        invite_batch: started ? group() : null,
+        invite_batch: started ? group() : earlierGroupRunning ? { ...group(), id: 60, total: 4, state: 'running' } : null,
       } });
     }
     if (path === `/${audience}/employee_app_status/${companyId}` || path.startsWith(`/${audience}/employee_app_status`)) {

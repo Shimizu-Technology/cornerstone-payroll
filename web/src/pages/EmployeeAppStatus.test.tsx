@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,7 +63,7 @@ describe('Employee app status report', () => {
       return { data: report([ben, cy, ana]) };
     });
   });
-  afterEach(() => { cleanup(); vi.resetAllMocks(); });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
   it('leads with how many signed in and shows each person’s account, terms and answers', async () => {
     openPage();
@@ -262,5 +262,76 @@ describe('Employee app status report', () => {
     await screen.findByRole('table');
     await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7', undefined, { companyId: 7 }));
     expect(screen.queryByRole('button', { name: /^Invite (Ana|Ben|Cy)/ })).toBeNull();
+  });
+  describe('row Invite and groups already going out', () => {
+    const group = (overrides: Record<string, unknown> = {}) => ({ id: 90, operation: 'invite', state: 'running', total: 1, done: 0, sent: 0,
+      problems: 0, started_at: '2026-12-21T01:00:00Z', finished_at: null, started_by: 'Sample Manager', results: [], ...overrides });
+    const rolloutLoads = () => mocks.get.mock.calls.filter(([path]) => path === '/client/employee_app_rollout/7').length;
+    const inviteButtons = () => screen.getAllByRole('button', { name: 'Invite Cy Placeholder' }) as HTMLButtonElement[];
+
+    it('waits on a group already running when the page opens, then brings Invite back when it ends', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let finished = false;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: finished ? group({ id: 80, state: 'finished' }) : group({ id: 80, total: 5 }),
+            people: [{ id: 3, name: 'Cy Placeholder', can_invite: true, state: 'not_invited' }] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/80') return { data: group({ id: 80, state: finished ? 'finished' : 'running', total: 5 }) };
+        return { data: report([ben, cy, ana]) };
+      });
+      openPage();
+      await screen.findByRole('table');
+      await waitFor(() => expect(inviteButtons().every((button) => button.disabled)).toBe(true));
+      expect(screen.getByText('Invites are going out now. Invite comes back on each row when they finish.')).toBeTruthy();
+      // The phone and computer copies of the row both wait.
+      expect(inviteButtons()).toHaveLength(2);
+
+      finished = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+      await waitFor(() => expect(inviteButtons().every((button) => !button.disabled)).toBe(true));
+      expect(screen.queryByText(/Invites are going out now/)).toBeNull();
+      expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7/batches/80', undefined, expect.objectContaining({ companyId: 7 }));
+      expect(rolloutLoads()).toBe(2);
+    });
+
+    it('shows one result for a person on the phone and computer rows, and reloads who can be invited when it ends', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let invited = false;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: null,
+            people: [{ id: 3, name: 'Cy Placeholder', can_invite: !invited, state: invited ? 'invited' : 'not_invited' }] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/90') {
+          invited = true;
+          return { data: group({ state: 'finished', done: 1, sent: 1, results: [{ id: 3, name: 'Cy Placeholder', outcome: 'sent' }] }) };
+        }
+        return { data: report([ben, cy, ana]) };
+      });
+      mocks.post.mockResolvedValue({ data: group() });
+      openPage();
+      const table = await screen.findByRole('table');
+      const list = screen.getByRole('list', { name: 'Employees' });
+      await waitFor(() => expect(inviteButtons()).toHaveLength(2));
+
+      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
+      const queued = 'Invite queued for Cy Placeholder. The email goes out in a minute or so.';
+      expect(await within(table).findByText(queued)).toBeTruthy();
+      // The phone copy says the same, with no second Invite left to tap.
+      expect(within(list).getByText(queued)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Invite Cy Placeholder' })).toBeNull();
+
+      const loadsBefore = rolloutLoads();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+      expect(await within(table).findByText('Invite email sent.')).toBeTruthy();
+      expect(within(list).getByText('Invite email sent.')).toBeTruthy();
+      // One poll for the person, not one per copy of the row.
+      expect(mocks.get.mock.calls.filter(([path]) => path === '/client/employee_app_rollout/7/batches/90')).toHaveLength(1);
+      await waitFor(() => expect(rolloutLoads()).toBe(loadsBefore + 1));
+      // The reload says they're invited now: the result stays, and Invite doesn't come back.
+      expect(screen.queryByRole('button', { name: 'Invite Cy Placeholder' })).toBeNull();
+      expect(mocks.post).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -72,7 +72,21 @@ for (const width of [390, 1280]) {
       const casey = list.getByTestId('forms-row').filter({ hasText: 'Casey Synthetic' });
       await expect(casey.getByTestId('forms-row-turn')).toHaveText('Your turn: check the signed W-4 and apply it.');
       await expect(casey.getByRole('link', { name: /They gave me a paper W-4/ })).toHaveCount(0);
+      // A request out says where it stands: a bounced link is the sender's to fix, not the worker's.
+      await expect(list.getByTestId('forms-row').filter({ hasText: 'Devon Synthetic' }).getByTestId('forms-row-turn'))
+        .toHaveText('The email didn’t reach them. Fix the address and send it again.');
+      await expect(list.getByTestId('forms-row').filter({ hasText: 'Emery Synthetic' }).getByTestId('forms-row-turn'))
+        .toHaveText('Their turn: it’s waiting in their employee app. They haven’t signed up yet.');
+      await expect(list.getByTestId('forms-row').filter({ hasText: 'Finley Synthetic' }).getByTestId('forms-row-turn'))
+        .toHaveText('Sending the W-4 link now.');
+      await expect(list.getByText('Their turn: they have the W-4 link.')).toHaveCount(0);
+      // Only the request that reached them still says it's waiting on them.
+      await expect(list.getByText(/Waiting on them/)).toHaveCount(1);
       await shot(page, '03-staff-w4-list', width, true);
+      // The requests out, scrolled into view (the list scrolls inside the page on a computer).
+      await list.getByTestId('forms-row').filter({ hasText: 'Devon Synthetic' }).scrollIntoViewIfNeeded();
+      await page.evaluate(() => window.scrollBy(0, -80));
+      await shot(page, '03b-staff-w4-list-requests', width);
       await avery.getByRole('link', { name: 'They gave me a paper W-4 for Avery Synthetic' }).click();
       await enterPaperW4(page, { staff: true });
       await save(page, calls);
@@ -88,7 +102,14 @@ for (const width of [390, 1280]) {
       const blake = list.getByTestId('forms-row').filter({ hasText: 'Blake Synthetic' });
       await expect(blake.getByText(/Searched, not found: Sample Manager looked for the signed paper W-4 on Dec 18, 2026/)).toBeVisible();
       await expect(blake.getByText(/use it when you looked for their signed paper W-4 and it isn’t anywhere/)).toBeVisible();
+      await expect(list.getByTestId('forms-row').filter({ hasText: 'Devon Synthetic' }).getByTestId('forms-row-turn'))
+        .toHaveText('The email didn’t reach them. Fix the address and send it again.');
+      await expect(list.getByTestId('forms-row').filter({ hasText: 'Emery Synthetic' }).getByTestId('forms-row-turn'))
+        .toHaveText('Their turn: it’s waiting in their employee app. They haven’t signed up yet.');
       await shot(page, '04-client-w4-list', width, true);
+      await list.getByTestId('forms-row').filter({ hasText: 'Devon Synthetic' }).scrollIntoViewIfNeeded();
+      await page.evaluate(() => window.scrollBy(0, -80));
+      await shot(page, '04b-client-w4-list-requests', width);
 
       await list.getByTestId('forms-row').filter({ hasText: 'Avery Synthetic' })
         .getByRole('link', { name: 'They gave me a paper W-4 for Avery Synthetic' }).click();
@@ -116,6 +137,44 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('link', { name: 'They gave me a paper W-4' })).toHaveCount(0);
       await shot(page, '06-client-upload-hint', width);
     });
+
+    for (const lifecycle of ['approval_first', 'client_managed'] as const) {
+      test(`a client manager at ${lifecycle === 'approval_first' ? 'an approval-first' : 'a client-managed'} company that can’t be written to gets no paper W-4 entry`, async ({ page }) => {
+        await mockPaperW4App(page, { role: 'client', lifecycle, readOnly: true });
+        await page.goto(`/companies/${companyId}/employees/1/overview`);
+        await expect(page.getByRole('heading', { name: 'Avery Synthetic' })).toBeVisible();
+        await expect(page.getByRole('link', { name: /They gave me a paper W-4/ })).toHaveCount(0);
+        await page.goto(`/companies/${companyId}/employees/forms`);
+        await expect(page.getByText('Avery Synthetic')).toBeVisible();
+        await expect(page.getByRole('link', { name: /They gave me a paper W-4/ })).toHaveCount(0);
+        await expect(page.getByTestId('paper-w4-upload-hint')).toHaveCount(0);
+      });
+    }
+
+    for (const role of ['staff', 'client'] as const) {
+      test(`a 2019 W-4 reads as that form does for ${role === 'staff' ? 'firm staff' : 'a client manager'}`, async ({ page }) => {
+        await mockPaperW4App(page, { role, digital: false, legacy: true });
+        await page.goto(`/companies/${companyId}/employees/1/edit`);
+        const card = page.locator('#employee-tax');
+        await expect(card.getByText('Line 3: Single or married')).toBeVisible();
+        expect(await card.innerText()).not.toMatch(/Step 1\(c\)|Step 5|line 4\(c\)|4\(c\)|2020\+/);
+        const filing = card.getByLabel(/^Filing Status/);
+        await expect(filing.locator('option')).toHaveText(['Single, or married but withhold at the higher single rate', 'Married']);
+        // The stored choice stays as it was.
+        await expect(filing).toHaveValue('married');
+        await expect(card.getByLabel('Line 6: Additional amount withheld from each paycheck ($)')).toBeVisible();
+        // The card's own lines in view, clear of the sticky header.
+        await card.getByText('Line 3: Single or married').scrollIntoViewIfNeeded();
+        await page.evaluate(() => window.scrollBy(0, -160));
+        await shot(page, `${role === 'staff' ? '11-staff' : '12-client'}-pre-2020-w4`, width);
+        if (width === 390) {
+          // A phone shows the rest of the card, line 6 and its help, on a second screen.
+          await card.getByText('Line 6: Additional amount (optional)').scrollIntoViewIfNeeded();
+          await page.evaluate(() => window.scrollBy(0, 160));
+          await shot(page, `${role === 'staff' ? '11b-staff' : '12b-client'}-pre-2020-w4-line-6`, width);
+        }
+      });
+    }
 
     test('a view-only manager sees no paper W-4 entry or row Invite', async ({ page }) => {
       await mockPaperW4App(page, { role: 'viewer' });
@@ -166,6 +225,20 @@ for (const width of [390, 1280]) {
       await invite.click();
       await expect(page.getByText('Invite queued for Avery Synthetic. The email goes out in a minute or so.').filter({ visible: true })).toBeVisible();
       expect(calls.invites).toHaveLength(1);
+    });
+
+    test('the sign-ups page waits on a group already going out, then brings Invite back', async ({ page }) => {
+      const calls = await mockPaperW4App(page, { role: 'client', runningGroup: true });
+      await page.goto(`/companies/${companyId}/employee-app/status`);
+      const invite = page.getByRole('button', { name: 'Invite Avery Synthetic' }).filter({ visible: true });
+      await expect(invite).toBeDisabled();
+      await expect(page.getByText('Invites are going out now. Invite comes back on each row when they finish.')).toBeVisible();
+      await invite.scrollIntoViewIfNeeded();
+      await shot(page, '13-status-group-running', width);
+      await page.clock.runFor(3_500);
+      await expect(invite).toBeEnabled({ timeout: 10_000 });
+      await expect(page.getByText(/Invites are going out now/)).toHaveCount(0);
+      expect(calls.groupPolls).toBeGreaterThanOrEqual(1);
     });
   });
 }

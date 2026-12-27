@@ -68,12 +68,17 @@ module OnboardingForms
       "the old one stops working. Or upload a paper W-9."
     # A W-4 send this recent counts as an open request: bulk skips the person.
     OPEN_REQUEST_FOR = 7.days
+    # Where a W-4 row's latest request stands (Row#w4_turn): its email is going
+    # out; it failed, wasn't emailed, or may not have gone (the sender's turn);
+    # or the worker has it, as an emailed link or in the employee app (signed
+    # up or not yet).
+    W4_TURNS = %w[sending not_delivered not_emailed not_confirmed link app app_not_signed_up].freeze
     NEVER_RECEIVED_LABEL = "No W-4 ever received"
     NEVER_RECEIVED_NOTE = "Staff decide withholding case by case. Nothing changes automatically."
 
     Row = Data.define(:employee, :form, :status, :status_label, :due_on, :next_action, :request_line, :has_email,
       :app_state, :no_email_pile, :never_received, :redo_needed, :search, :send_block, :default_selected, :wording,
-      :last_send, :open_request, :awaiting_worker, :review_id) do
+      :last_send, :open_request, :awaiting_worker, :review_id, :w4_turn) do
       def missing?
         form == "w4" ? W4_MISSING.include?(status) : W9_MISSING.include?(status)
       end
@@ -181,8 +186,39 @@ module OnboardingForms
         # An unanswered request is open even when an earlier W-4 is on file
         # (an optional update or a redo request); the tracker then doesn't
         # count the row as done. #1502's employee Home prompt agrees.
-        awaiting_worker: review_id.nil? && w4_awaiting_worker?(employee, send), review_id: review_id
+        awaiting_worker: review_id.nil? && w4_awaiting_worker?(employee, send), review_id: review_id,
+        w4_turn: (w4_turn(employee, send) if review_id.nil? && status != "set_by_agency")
       )
+    end
+
+    # Where the latest W-4 request stands, for the row's "whose turn" line:
+    # W4_TURNS, or nil when no request is out. awaiting_worker stays as it is
+    # (it drives the Open request count and "done"); this only says why. A
+    # signed W-4 waiting for review and an agency letter both win over it, so
+    # the caller leaves it out for those.
+    def w4_turn(employee, send)
+      return unless send
+      return "sending" if send.status == "queued"
+      if %w[failed skipped].include?(send.status)
+        # A failed send has no sent_at: a W-4 received since it was made answers it.
+        return if w4_request_answered?(employee, send.created_at) || w4_returned_since?(employee, send.created_at)
+
+        return send.status == "failed" ? "not_delivered" : "not_emailed"
+      end
+      return unless w4_request_open?(employee, send)
+      return w4_link_turn(w4_invites[send.employee_w4_invite_id]&.delivery_status) if send.channel == "w4_link"
+
+      links[employee.id]&.active? ? "app" : "app_not_signed_up"
+    end
+
+    # The W-9 side's rule (W9_DELIVERED): only a delivery known to have gone
+    # out puts the link in the worker's hands.
+    def w4_link_turn(delivery)
+      return "link" if W9_DELIVERED.include?(delivery)
+      return "not_emailed" if delivery == "skipped"
+      return "not_confirmed" if delivery.nil? || delivery == "unknown"
+
+      "not_delivered"
     end
 
     def w4_next_action(status, review_id, block, open_since)
@@ -425,7 +461,8 @@ module OnboardingForms
         redo_needed: redo_needed, search: search, send_block: block,
         default_selected: block.nil? && open_since.nil? && (W9_MISSING.include?(status) || redo_needed),
         wording: W9Batch::WORDING, last_send: send, open_request: open_since,
-        awaiting_worker: send&.status == "queued" || w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
+        awaiting_worker: send&.status == "queued" || w9_awaiting_worker?(employee, pending, review), review_id: pending&.id,
+        w4_turn: nil
       )
     end
 

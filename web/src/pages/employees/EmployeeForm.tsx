@@ -32,7 +32,7 @@ import {
 import type { W4TimingResponse } from '@/services/w4-paper-entry';
 import { canonicalSsn, importedProfileAllowsBlank, validateHireDate, withDocumentReadiness } from '@/lib/employee-profile';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
-import { canWriteClientEmployeeProfile, canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
+import { canOpenEmployeeForm, canWriteClientEmployeeProfile, canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { clientEmployeesApi, employeesApi, departmentsApi, employeeWageRatesApi, clientDepartmentsApi, employeePayrollFieldsApi, payPeriodsApi, ApiError, errorFieldLabel, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import { clientManagedEmployeePayload, lifecycleModeChanged, maskLifecycleNote, ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import { staffEmployeeLifecycleApi, type VerificationDetails } from '@/services/staff-employee-lifecycle';
@@ -71,7 +71,8 @@ import {
 import { PayRateHistory } from '@/components/employees/PayRateHistory';
 import { formatDate } from '@/lib/display-date';
 import { DirectDepositSetupNote, EmployeeReadinessCard } from './EmployeeReadinessCard';
-import { w4FieldHelp } from '@/lib/w4-field-help';
+import { legacyW4FieldHelp, w4FieldHelp } from '@/lib/w4-field-help';
+import { formatW4FilingStatus, isLegacyW4Form, LEGACY_W4_FILING_LABELS } from '@/lib/w4-display';
 import type { ContactEmployee, Department, Employee, EmployeeContactWarning, EmployeeFormData, FilingStatus, EmploymentType, PayFrequency, PaymentDeliveryMethod, ContractorType, ContractorPayType, EmployeeWageRate, PayrollAdjustmentTreatment, EmployeePayrollField, PayrollFieldDefinition, PayrollFieldKind, PayrollFieldTaxTreatment, PayrollFieldCategory, PayrollFieldReportingGroup, PayrollFieldAmountType } from '@/types';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
@@ -353,8 +354,10 @@ export function EmployeeForm() {
   const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value(activeCompany?.w4_editions));
   const [staffPaperW4Timing, setStaffPaperW4Timing] = useState<W4TimingResponse | null>(null);
   const w4DigitalEnabled = activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true;
-  // Forms before 2020 use numbered lines (line 6 is the additional amount), not Steps 1-4.
-  const legacyW4Form = Number(form.w4_form_version) < 2020;
+  // Forms before 2020 use numbered lines (line 6 is the additional amount), not Steps 1-5,
+  // so the card's labels and help read as that form does. Stored values never change for it.
+  const legacyW4Form = isLegacyW4Form(form.w4_form_version);
+  const w4Help = legacyW4Form ? legacyW4FieldHelp : w4FieldHelp;
   // New hires have no loaded employee; the company list carries the editions offered today.
   const w4Editions = loadedEmployee?.w4_editions?.length ? loadedEmployee.w4_editions : activeCompany?.w4_editions;
   const clientPaperReview = isClient && w4DigitalEnabled && (!clientManaged || Boolean(lifecycleContext?.own_record));
@@ -1848,7 +1851,7 @@ export function EmployeeForm() {
   const ssnComparisonReady = ssnDigits.length === 9 && ssnConfirmationDigits.length === 9;
   const ssnsMatch = ssnComparisonReady && ssnDigits === ssnConfirmationDigits;
 
-  if ((clientManaged && (isClientViewer || activeCompany?.client_view_only)) || !(isClient ? canWriteClientEmployeeProfile(activeCompany) : canWriteCompany(activeCompany))) {
+  if (!canOpenEmployeeForm(activeCompany, { isClient, clientManaged, isClientViewer: Boolean(isClientViewer) })) {
     return <section className="space-y-4 rounded-xl border border-neutral-200 bg-white p-6" aria-label="Read-only employee access">
       <h1 className="text-xl font-semibold text-neutral-900">Employee details are read-only</h1>
       <p className="text-sm leading-6 text-neutral-700">{companyReadOnlyMessage(activeCompany)}</p>
@@ -2741,7 +2744,7 @@ export function EmployeeForm() {
             <CardHeader>
               <CardTitle>W-4 Tax Withholding</CardTitle>
               <p className="text-sm text-gray-500 mt-1">
-                {clientManaged ? 'Record the details from the employee’s W-4 when you have it.' : allowsUnverifiedBlank('withholding_election') ? 'The employee withholding election is outstanding. Payroll requires an explicitly reviewed withholding decision.' : <>Based on IRS Form W-4 (2020+). Each saved change becomes a dated, read-only election in the employee&apos;s history.</>}
+                {clientManaged ? 'Record the details from the employee’s W-4 when you have it.' : allowsUnverifiedBlank('withholding_election') ? 'The employee withholding election is outstanding. Payroll requires an explicitly reviewed withholding decision.' : <>{legacyW4Form ? `Based on the employee’s ${form.w4_form_version} IRS Form W-4.` : 'Based on IRS Form W-4 (2020+).'} Each saved change becomes a dated, read-only election in the employee&apos;s history.</>}
               </p>
             </CardHeader>
             <CardContent>
@@ -2785,7 +2788,7 @@ export function EmployeeForm() {
                     </div>
                     {!clientManaged && <Badge variant="default">{loadedEmployee?.w4_elections?.length || 1} recorded</Badge>}
                   </div>                  {clientManaged && <dl className="mt-2 grid gap-x-4 gap-y-2 text-sm text-primary-950 sm:grid-cols-2">
-                    <div><dt>Filing status</dt><dd className="font-medium">{filingStatusLabels[currentW4.filing_status]}</dd></div>
+                    <div><dt>Filing status</dt><dd className="font-medium">{isLegacyW4Form(currentW4.w4_form_version) ? formatW4FilingStatus(currentW4.filing_status, false, currentW4.w4_form_version) : filingStatusLabels[currentW4.filing_status]}</dd></div>
                     <div><dt>Multiple jobs</dt><dd className="font-medium">{currentW4.w4_step2_multiple_jobs ? 'Yes' : 'No'}</dd></div>
                     <div><dt>Dependent credit</dt><dd className="font-medium">{formatCurrency(Number(currentW4.w4_dependent_credit))}</dd></div>
                     <div><dt>Other income</dt><dd className="font-medium">{formatCurrency(Number(currentW4.w4_step4a_other_income))}</dd></div>
@@ -2826,12 +2829,19 @@ export function EmployeeForm() {
                       value={form.filing_status}
                       onChange={(e) => handleChange('filing_status', e.target.value as FilingStatus)}
                     >
-                      <option value="single">Single or Married Filing Separately</option>
-                      <option value="married">Married Filing Jointly</option>
-                      <option value="head_of_household">Head of Household</option>
+                      {legacyW4Form ? <>
+                        {/* The older form's own choices, on the same stored values. Head of Household isn't on it: kept only when already stored. */}
+                        <option value="single">{LEGACY_W4_FILING_LABELS.single}</option>
+                        <option value="married">{LEGACY_W4_FILING_LABELS.married}</option>
+                        {(form.filing_status === 'head_of_household' || loadedEmployee?.filing_status === 'head_of_household') &&
+                          <option value="head_of_household">Head of Household</option>}
+                      </> : <>
+                        <option value="single">Single or Married Filing Separately</option>
+                        <option value="married">Married Filing Jointly</option>
+                        <option value="head_of_household">Head of Household</option>
+                      </>}
                     </Select>
-                    {legacyW4Form && <p className="mt-1 text-xs text-gray-500">On a {form.w4_form_version} form, “Married, but withhold at higher Single rate” is entered as Single.</p>}
-                    {isClient && <p className="mt-1 text-xs text-gray-500">{w4FieldHelp.filing_status}</p>}
+                    {isClient && <p className="mt-1 text-xs text-gray-500">{w4Help.filing_status}</p>}
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-16">
@@ -2844,7 +2854,7 @@ export function EmployeeForm() {
                       value={form.w4_form_version}
                       onChange={(e) => handleChange('w4_form_version', Number(e.target.value) || 2020)}
                     />
-                    <p className="mt-1 text-xs text-gray-500">{isClient ? w4FieldHelp.form_year : 'Pre-2020 forms are recorded but blocked from the 2020+ calculation engine.'}</p>
+                    <p className="mt-1 text-xs text-gray-500">{isClient ? w4Help.form_year : legacyW4Form ? 'A form from before 2020 is recorded, but payroll can’t calculate withholding from it. Ask for a current W-4.' : 'Pre-2020 forms are recorded but blocked from the 2020+ calculation engine.'}</p>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-17">
@@ -2860,7 +2870,7 @@ export function EmployeeForm() {
                     />
                     <p className="mt-1 text-xs text-gray-500">{clientManaged && isEditing && loadedEmployee?.readiness
                       ? `Defaults to the next open payday, ${formatDate(loadedEmployee.readiness.w4_on)}.`
-                      : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : isClient ? w4FieldHelp.effective_date : 'Record the date this withholding election became effective.'}</p>
+                      : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : isClient ? w4Help.effective_date : 'Record the date this withholding election became effective.'}</p>
                     {/* Staff accept the hire date explicitly; a silent default could date the election before the W-4 was signed. */}
                     {!isEditing && form.hire_date && form.w4_effective_on !== form.hire_date && (
                       <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => handleChange('w4_effective_on', form.hire_date)}>
@@ -2876,11 +2886,11 @@ export function EmployeeForm() {
               <div className="mb-4 grid gap-4 md:grid-cols-2">
                 <div>
                   <label htmlFor="employee-w4-signed-on" className="mb-1 block text-sm font-medium text-gray-700">Signed date on source W-4{!clientManaged && ' (optional)'}</label>
-                  <Input id="employee-w4-signed-on" name="w4_signed_on" error={getFieldError('w4_signed_on')} helperText={isClient ? w4FieldHelp.signed_on : undefined} type="date" value={form.w4_signed_on || ''} onChange={(event) => handleChange('w4_signed_on', event.target.value || null)} />
+                  <Input id="employee-w4-signed-on" name="w4_signed_on" error={getFieldError('w4_signed_on')} helperText={isClient ? w4Help.signed_on : undefined} type="date" value={form.w4_signed_on || ''} onChange={(event) => handleChange('w4_signed_on', event.target.value || null)} />
                 </div>
                 <div>
                   <label htmlFor="employee-w4-source-reference" className="mb-1 block text-sm font-medium text-gray-700">Source document / reference{!clientManaged && ' (optional)'}</label>
-                  <Input id="employee-w4-source-reference" maxLength={255} helperText={isClient ? w4FieldHelp.source_reference : undefined} value={clientManaged && !w4SourceFocused ? maskLifecycleNote(form.w4_source_reference || '') : form.w4_source_reference || ''} onFocus={() => setW4SourceFocused(true)} onBlur={() => setW4SourceFocused(false)} onChange={(event) => handleChange('w4_source_reference', event.target.value)} placeholder="Signed W-4 filename or verified source reference" />
+                  <Input id="employee-w4-source-reference" maxLength={255} helperText={isClient ? w4Help.source_reference : undefined} value={clientManaged && !w4SourceFocused ? maskLifecycleNote(form.w4_source_reference || '') : form.w4_source_reference || ''} onFocus={() => setW4SourceFocused(true)} onBlur={() => setW4SourceFocused(false)} onChange={(event) => handleChange('w4_source_reference', event.target.value)} placeholder="Signed W-4 filename or verified source reference" />
                 </div>
                 {w4SignedAfterEffective && (w4DateOrderEnforced ? (
                   <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900 md:col-span-2">
@@ -2914,7 +2924,7 @@ export function EmployeeForm() {
                   </span>
                 </label>
                 <p className="mt-1 text-xs text-gray-500 ml-7">
-                  {isClient ? w4FieldHelp.multiple_jobs : 'When checked, withholding uses the higher rate schedule to account for multiple income sources.'}
+                  {isClient ? w4Help.multiple_jobs : 'When checked, withholding uses the higher rate schedule to account for multiple income sources.'}
                 </p>
               </div>}
 
@@ -2934,7 +2944,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_dependent_credit')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      {isClient ? w4FieldHelp.dependent_credit : 'Enter the total annual amount from Step 3 of the employee’s signed W-4, including any other credits.'}
+                      {isClient ? w4Help.dependent_credit : 'Enter the total annual amount from Step 3 of the employee’s signed W-4, including any other credits.'}
                     </p>
                   </div>
                 </div>
@@ -2956,7 +2966,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_step4a_other_income')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      {isClient ? w4FieldHelp.other_income : 'Annual estimate of non-job income (interest, dividends, etc.)'}
+                      {isClient ? w4Help.other_income : 'Annual estimate of non-job income (interest, dividends, etc.)'}
                     </p>
                   </div>}
                   {(!legacyW4Form || toNumberOrZero(form.w4_step4b_deductions) !== 0) && <div>
@@ -2971,7 +2981,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_step4b_deductions')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      {isClient ? w4FieldHelp.deductions : 'Annual amount if deductions exceed the standard deduction'}
+                      {isClient ? w4Help.deductions : 'Annual amount if deductions exceed the standard deduction'}
                     </p>
                   </div>}
                   <div>
@@ -2986,7 +2996,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('additional_withholding')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      {isClient ? w4FieldHelp.extra_withholding : 'Extra amount to withhold each pay period'}
+                      {isClient ? w4Help.extra_withholding : 'Extra amount to withhold each pay period'}
                     </p>
                   </div>
                 </div>
@@ -3022,7 +3032,7 @@ export function EmployeeForm() {
                           <span className="text-xs font-medium uppercase tracking-wide text-neutral-500">{election.source.replace('_', ' ')}</span>
                         </div>
                         <p className="mt-1 text-neutral-600">Signed: {election.w4_signed_on || 'not recorded'} · Source: {election.w4_source_reference || 'not recorded'}</p>
-                        <p className="mt-1 text-neutral-600">{filingStatusLabels[election.filing_status] || election.filing_status} · Form {election.w4_form_version} · {formatCurrency(Number(election.additional_withholding) || 0)} extra per pay period</p>
+                        <p className="mt-1 text-neutral-600">{(isLegacyW4Form(election.w4_form_version) && LEGACY_W4_FILING_LABELS[election.filing_status]) || filingStatusLabels[election.filing_status] || election.filing_status} · Form {election.w4_form_version} · {formatCurrency(Number(election.additional_withholding) || 0)} extra per pay period</p>
                         <p className="mt-2 text-xs leading-5 text-neutral-500">{election.reason}{election.created_by_name ? ` · Recorded by ${election.created_by_name}` : ''}</p>
                       </div>
                     ))}

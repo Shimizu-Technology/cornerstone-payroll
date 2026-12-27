@@ -13,6 +13,7 @@ import {
   type InviteBatch, type PersonState, type RolloutPerson,
 } from '@/services/employee-app-rollout-api';
 import { RowInvite } from './RowInvite';
+import { useRowInvites, type RowInvites } from './useRowInvites';
 
 type Filter = 'all' | 'needs_attention' | PersonState;
 
@@ -107,6 +108,8 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const firm = useFirmName();
   const canAct = canManage && enabled;
+  // One result per person; each finished invite reloads who can be invited.
+  const rowInvites = useRowInvites({ companyId, audience, onStarted, onFinished: refresh });
 
   const counts = useMemo(() => {
     const result = Object.fromEntries(FILTERS.map(([key]) => [key, 0])) as Record<Filter, number>;
@@ -205,7 +208,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
         <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white sm:max-h-[36rem] sm:overflow-y-auto">
           {shown.map((person) => (
             <PersonRow key={person.id} person={person} audience={audience} companyId={companyId} canAct={canAct} canEdit={canManage}
-              firm={firm} groupRunning={groupRunning} onStarted={onStarted} refresh={refresh}
+              firm={firm} groupRunning={groupRunning} rowInvites={rowInvites}
               selectable={canAct && invitable.length > 0}
               checked={selectedIds.includes(person.id)} recordPath={recordPath}
               onToggle={() => setSelected((previous) => previous.includes(person.id) ? previous.filter((id) => id !== person.id) : [...previous, person.id])}
@@ -258,7 +261,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   );
 }
 
-function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRunning, onStarted, refresh, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
+function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRunning, rowInvites, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
   person: RolloutPerson;
   audience: 'admin' | 'client';
   companyId: number;
@@ -266,8 +269,7 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRu
   canEdit: boolean;
   firm: string;
   groupRunning: boolean;
-  onStarted: (batch: InviteBatch) => void;
-  refresh: () => void;
+  rowInvites: RowInvites;
   selectable: boolean;
   checked: boolean;
   recordPath: (employeeId: number) => string;
@@ -278,8 +280,6 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRu
   onSaved: (text: string) => void;
 }) {
   const badge = (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
-  // Once Invite is tapped the row keeps its result, though the reload drops can_invite.
-  const [inviteUsed, setInviteUsed] = useState(false);
   const note = detail(person, audience, canEdit, firm);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>
@@ -310,10 +310,10 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRu
         )}
         {note && !editing && <p className="text-sm text-neutral-600 sm:col-start-2">{note}</p>}
         {notice && !editing && <p role="status" className="text-sm text-success-800 sm:col-start-2">{notice}</p>}
-        {((canAct && person.can_invite) || inviteUsed) && !editing && (
+        {/* Once Invite is tapped the row keeps its result, though the reload drops can_invite. */}
+        {((canAct && person.can_invite) || rowInvites.used(person.id)) && !editing && (
           <div className="pb-1 sm:col-start-2">
-            <RowInvite personId={person.id} personName={person.name} companyId={companyId} audience={audience}
-              disabled={groupRunning} onStarted={(batch) => { setInviteUsed(true); onStarted(batch); }} onFinished={refresh} />
+            <RowInvite personId={person.id} personName={person.name} invites={rowInvites} disabled={groupRunning} />
           </div>
         )}
         {editing && <EmailEditor person={person} audience={audience} companyId={companyId} firm={firm} onCancel={() => onEdit(false)} onSaved={onSaved} />}
