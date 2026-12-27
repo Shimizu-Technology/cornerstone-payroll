@@ -64,6 +64,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.goto('/companies/12/pay-runs/91');
     await expect(page.getByRole('heading', { name: 'Oct 22, 2026 payday' })).toBeVisible();
     await expect(page.getByText("Details for this pay line aren't available yet. Contact Cornerstone.").filter({ visible: true })).toBeVisible();
+    // On a phone each person is a short row that opens on a tap.
+    if (viewport.width < 1024) await page.locator('summary').filter({ hasText: 'Synthetic Worker' }).click();
     await page.getByRole('button', { name: /View (pay )?stub for Synthetic Worker/ }).filter({ visible: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByLabel('Page 1 preview')).toBeVisible();

@@ -173,13 +173,13 @@ export function ClientPayPeriods(): ReactElement {
             <Table stickyHeader>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Pay period</TableHead>
-                  <TableHead>Pay date</TableHead>
-                  <TableHead>People</TableHead>
-                  <TableHead>Pay before taxes</TableHead>
-                  <TableHead>Take-home pay</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right"><span className="sr-only">Open</span></TableHead>
+                  <TableHead className="px-4!">Pay period</TableHead>
+                  <TableHead className="px-4!">Pay date</TableHead>
+                  <TableHead className="px-4!">People</TableHead>
+                  <TableHead className="px-4!">Pay before taxes</TableHead>
+                  <TableHead className="px-4!">Take-home pay</TableHead>
+                  <TableHead className="px-4!">Status</TableHead>
+                  <TableHead className="px-4! text-right"><span className="sr-only">Open</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody striped>
@@ -189,20 +189,20 @@ export function ClientPayPeriods(): ReactElement {
                   // The whole row opens the payroll for a mouse; its button is the keyboard way in.
                   // The button stops its click so the page opens once.
                   <TableRow key={period.key} className="cursor-pointer hover:bg-primary-50/50" onClick={() => openPeriod(period)}>
-                    <TableCell className="font-medium text-gray-900">
+                    <TableCell className="whitespace-normal! px-4! font-medium text-gray-900">
                       <div className="flex flex-wrap items-center gap-2">
                         <span>{formatDateRange(period.start_date, period.end_date)}</span>
                         {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
                       </div>
                     </TableCell>
-                    <TableCell>{formatDate(period.pay_date)}</TableCell>
-                    <TableCell>{period.employee_count}</TableCell>
-                    <TableCell>{formatCurrency(period.total_gross ?? 0)}</TableCell>
-                    <TableCell>{formatCurrency(period.total_net ?? 0)}</TableCell>
-                    <TableCell>
+                    <TableCell className="px-4!">{formatDate(period.pay_date)}</TableCell>
+                    <TableCell className="px-4!">{period.employee_count}</TableCell>
+                    <TableCell className="px-4!">{formatCurrency(period.total_gross ?? 0)}</TableCell>
+                    <TableCell className="px-4!">{formatCurrency(period.total_net ?? 0)}</TableCell>
+                    <TableCell className="whitespace-normal! px-4!">
                       <PeriodStatusBadge period={period} />
                     </TableCell>
-                    <TableCell className="w-px whitespace-nowrap text-right">
+                    <TableCell className="w-px whitespace-nowrap px-4! text-right">
                       <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-11" onClick={(event) => { event.stopPropagation(); openPeriod(period); }}>
                         {period.can_decide_payroll_review ? 'Review & approve' : 'View'}
                       </Button>
