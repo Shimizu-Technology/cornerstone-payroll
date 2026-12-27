@@ -4,9 +4,11 @@ import { PortalMessagesPanel } from '@/components/client-portal/PortalMessagesPa
 import { clientPortalThreadsApi, clientDocumentsApi } from '@/services/api';
 import { clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { useFirmName } from '@/hooks/useFirmName';
+import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 
 export function ClientMessages(): ReactElement {
   const firm = useFirmName();
+  const viewOnly = useClientViewOnly();
   return (
     <div>
       <Header
@@ -21,7 +23,7 @@ export function ClientMessages(): ReactElement {
           documentsApi={clientDocumentsApi}
           audience="client"
           audienceLabel={firm}
-          description="Ask a question, reply, or send a file your payroll team asked for."
+          description={viewOnly ? 'Questions, replies and file requests about your payroll.' : 'Ask a question, reply, or send a file your payroll team asked for.'}
         />
       </div>
     </div>

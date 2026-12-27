@@ -214,9 +214,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const ownCompany = activeCompany?.id === companyId ? activeCompany : null;
   // The paper W-4 entry needs digital W-4s and an Edit employee that opens as a
   // form (EmployeeForm's own check), in approval-first and client-managed companies.
-  const clientManaged = audience === 'client' && ownCompany?.employee_lifecycle_mode === 'client_managed';
   const canEnterPaperW4 = !viewOnly && ownCompany?.w4_digital_enabled === true
-    && canOpenEmployeeForm(ownCompany, { isClient: audience === 'client', clientManaged, isClientViewer: viewOnly });
+    && canOpenEmployeeForm(ownCompany, { isClient: audience === 'client', isClientViewer: viewOnly });
   // The photo-or-scan hint links to their documents, which a read-only company can't take either.
   const canUploadPaper = audience !== 'client' || (!viewOnly && !ownCompany?.client_view_only && canWriteClientEmployeeProfile(ownCompany));
   const canSend = Boolean(permissions?.can_send) && !viewOnly;

@@ -173,7 +173,9 @@ export function ClientChangeRequests() {
   return (
     <div>
       <Header title="Change requests"
-        description={profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.'} />
+        description={viewOnly
+          ? (profileRequestsEnabled ? 'See address requests and applied contact changes.' : 'See payroll-sensitive updates and where the payroll team’s approval stands.')
+          : (profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.')} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
@@ -210,12 +212,12 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
+                      {viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
-                    <p>
+                    {!viewOnly && <p>
                       To ask for a change, open <Link className="font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link>, choose the employee and select <strong>Edit employee</strong>.
-                    </p>
+                    </p>}
                   </div>
                 )
               ) : (

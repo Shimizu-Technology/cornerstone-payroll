@@ -14,8 +14,11 @@ export function isBillingClient(company: CompanyListItem | null | undefined, bil
 
 // The practice-portal flag is scoped by the server to the client's own copy.
 // Client profile changes use client endpoints and their approval flow, not the
-// staff payroll permission represented by workspace_can_write.
+// staff payroll permission represented by workspace_can_write. A login that
+// can only look (client_view_only) never edits, practice copy or not: the
+// server refuses a viewer every client write.
 export function canWriteClientEmployeeProfile(company: CompanyListItem | null | undefined): boolean {
+  if (company?.client_view_only) return false;
   if (!company?.practice_portal) return canWriteCompany(company);
   return company.active !== false && !company.test_workspace_read_only && !company.test_workspace_expired
     && !company.test_workspace_archived_at && !company.test_workspace_sealed_at
@@ -25,10 +28,11 @@ export function canWriteClientEmployeeProfile(company: CompanyListItem | null | 
 // Whether Edit employee opens as a form, not its read-only screen (EmployeeForm's
 // own check). Anything that links into the form, like "They gave me a paper W-4",
 // asks this first, in approval-first and client-managed companies alike.
-export function canOpenEmployeeForm(company: CompanyListItem | null | undefined, { isClient, clientManaged, isClientViewer }: {
-  isClient: boolean; clientManaged: boolean; isClientViewer: boolean;
+export function canOpenEmployeeForm(company: CompanyListItem | null | undefined, { isClient, isClientViewer }: {
+  isClient: boolean; isClientViewer: boolean;
 }): boolean {
-  if (clientManaged && (isClientViewer || company?.client_view_only)) return false;
+  // A view-only person never gets the form, in either kind of company (company?.client_view_only is refused below).
+  if (isClient && isClientViewer) return false;
   return isClient ? canWriteClientEmployeeProfile(company) : canWriteCompany(company);
 }
 
@@ -44,8 +48,8 @@ export function canWriteCompany(company: CompanyListItem | null | undefined, cap
   return company?.workspace_write_permissions?.[capability] === true;
 }
 
-/** The API's answer to every write from a Client viewer (ClientPortalAccess::VIEW_ONLY). */
-export const CLIENT_VIEW_ONLY_MESSAGE = 'Your access is view-only. Ask your account manager for changes.';
+/** What a Client viewer reads where a form would be; the API refuses every write they send (ClientPortalAccess::VIEW_ONLY). */
+export const CLIENT_VIEW_ONLY_MESSAGE = 'Your login can look but not change anything. A manager at your company can.';
 
 export function companyReadOnlyMessage(company: CompanyListItem | null | undefined): string {
   if (company?.client_view_only) return CLIENT_VIEW_ONLY_MESSAGE;

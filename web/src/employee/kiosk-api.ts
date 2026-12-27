@@ -390,6 +390,8 @@ export interface KioskBreakEndResponse {
   break: KioskBreakSummary;
   shift: KioskShiftSummary;
   review_exceptions?: KioskReviewException[];
+  /** Go home only: false once an automatic approval recorded a review decision, which ends the worker's Undo window. */
+  undo_available?: boolean;
   next_session?: KioskNextSession;
 }
 

@@ -26,6 +26,10 @@ export interface OrganizationAccess {
   canReadFirmDefaults: boolean;
   /** ...and change them, unless something locks organization changes. */
   canManageFirmDefaults: boolean;
+  /** Who clients call: the firm's own owner or organization admin, for their own firm only... */
+  canReadSupportContact: boolean;
+  /** ...and change it, unless something locks organization changes. */
+  canManageSupportContact: boolean;
 }
 
 export interface OrganizationPanelProps {
@@ -33,9 +37,14 @@ export interface OrganizationPanelProps {
 }
 
 export function organizationAccess({
-  organizationId, organizationName, role, userId, lock,
-}: Pick<OrganizationAccess, 'organizationId' | 'organizationName' | 'role' | 'userId' | 'lock'>): OrganizationAccess {
+  organizationId, organizationName, role, userId, lock, ownOrganization = false,
+}: Pick<OrganizationAccess, 'organizationId' | 'organizationName' | 'role' | 'userId' | 'lock'> & {
+  /** The selected organization is the signed-in user's own (platform admins can select others). */
+  ownOrganization?: boolean;
+}): OrganizationAccess {
   const switchRole = role === 'super_admin' || role === 'org_admin';
+  // manage_organization: owners (the legacy admin role) and organization admins, own firm only.
+  const contactRole = ownOrganization && role !== 'other' && lock?.kind !== 'view_as';
   return {
     organizationId, organizationName, role, userId, lock,
     canEditPackage: role === 'super_admin' && !lock,
@@ -45,5 +54,7 @@ export function organizationAccess({
     // The same people as the switches (manage_organization_modules); support views are refused.
     canReadFirmDefaults: switchRole && lock?.kind !== 'view_as',
     canManageFirmDefaults: switchRole && !lock,
+    canReadSupportContact: contactRole,
+    canManageSupportContact: contactRole && !lock,
   };
 }

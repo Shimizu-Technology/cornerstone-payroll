@@ -11,6 +11,7 @@ import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { supportToken } from '@/support/grant';
 import type { PayrollItem } from '@/types';
 import { messageDraftScope, startDraft } from './messageDrafts';
+import { WhoToCall } from './WhoToCall';
 
 export const MISSING_CHECK_ANCHOR = 'missing-check';
 
@@ -68,13 +69,13 @@ function paymentLines(item: PayrollItem, payday: Payday, firm: string, today: st
       return { how: 'Bank deposit', date: `Deposit date: ${date}`, note: notYet ? `This deposit isn't due yet. It's due ${date}.` : null };
     case 'paper_check':
       if (item.check_state === 'voided') {
-        return { how: 'Paper check', date: `Check date: ${date}`, note: `This check shows as voided, so it can't be cashed. Ask ${firm} whether a new check is coming.` };
+        return { how: 'Paper check', date: `Check date: ${date}`, note: `This check shows as voided. Don't cash it. Ask ${firm} whether a new check is coming.` };
       }
       return {
         how: 'Paper check',
         date: `Check date: ${date}`,
         note: [
-          item.check_state === 'replaced' ? 'The first check was replaced with a new one. Only the new check can be cashed.' : null,
+          item.check_state === 'replaced' ? 'The first check was replaced with a new one. Use the new check, and don\'t cash the old one.' : null,
           notYet ? `This check isn't due yet. It's dated ${date}.` : null,
         ].filter(Boolean).join(' ') || null,
       };
@@ -157,6 +158,7 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
                 <p className="text-xs text-neutral-600">This opens a message about {chosen.employee_name || 'this person'} and this payday in Messages. Nothing is sent until you press Send.</p>
               </div>
             ))}
+            {canTell && <WhoToCall quiet />}
           </div>
         )}
       </CardContent>

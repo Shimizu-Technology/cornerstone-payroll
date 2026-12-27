@@ -172,7 +172,7 @@ describe('Employee app panel', () => {
   it('shows a client viewer the status with a view-only note instead of invite or edit controls', async () => {
     auth.isClientViewer = true;
     openPanel({ ...employee, can_manage_invites: false, can_print_codes: false });
-    expect(await screen.findByText('Your access is view-only. Ask your account manager for changes.')).toBeTruthy();
+    expect(await screen.findByText('A manager at your company can do this.')).toBeTruthy();
     expect(screen.getByText('Invited')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Resend invite' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Edit contact details' })).toBeNull();

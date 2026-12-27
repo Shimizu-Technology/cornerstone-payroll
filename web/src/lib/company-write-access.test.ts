@@ -27,6 +27,10 @@ describe('capability-specific workspace writes', () => {
     expect(canWriteCompany(practice, 'manage_client_configuration')).toBe(false);
     expect(canWriteClientEmployeeProfile({ ...practice, active: false })).toBe(false);
     expect(canWriteClientEmployeeProfile({ ...practice, practice_portal: false })).toBe(false);
+    // A login that can only look never edits, on a practice copy or a live company.
+    expect(canWriteClientEmployeeProfile({ ...practice, client_view_only: true })).toBe(false);
+    expect(canWriteClientEmployeeProfile({ ...live, client_view_only: true })).toBe(false);
+    expect(canWriteClientEmployeeProfile({ ...live, client_view_only: false })).toBe(true);
   });
   it('does not turn payroll operator permission into configuration administration', () => {
     const operator = { ...sandbox, workspace_can_write: true, workspace_write_permissions: { payroll_operations: true, manage_client_configuration: false, manage_payroll_fields: true } };

@@ -524,8 +524,9 @@ describe('C-01 firm schedule dates', () => {
   it('refreshes the deadline dates after a conflict reload, though the draft keeps the same days', async () => {
     mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
     mocks.update.mockImplementationOnce(async () => { throw Object.assign(new Error('Conflict'), { status: 409 }); });
+    // The draft's days match the saved ones, so the card reads the saved dates (no offsets, no effective date).
     const previewCalls = () => (mocks.upcomingPaydays.mock.calls as unknown as [{ count: number; effective_on?: string }][])
-      .filter(([params]) => params.count === 4 && params.effective_on === '2099-02-01').length;
+      .filter(([params]) => params.count === 4).length;
     const user = userEvent.setup();
     await openPage();
     change('Effective date', '2099-02-01');
@@ -539,6 +540,16 @@ describe('C-01 firm schedule dates', () => {
     await screen.findByText(/Latest settings loaded/);
     expect(select('Files due').value).toBe('');
     await waitFor(() => expect(previewCalls()).toBe(2));
+  });
+
+  it('keeps the saved deadline dates on screen when only the effective date changes', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    await openPage();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    await within(deadlineCard).findByText('Mon, Dec 14, 2026');
+    change('Effective date', '2099-02-01');
+    expect(within(deadlineCard).getByText('Mon, Dec 14, 2026')).toBeTruthy();
+    expect(within(deadlineCard).queryByText('Loading the coming dates…')).toBeNull();
   });
 
   it('clears the dates for the last choices as soon as Files due changes, until the new dates arrive', async () => {
@@ -689,6 +700,32 @@ describe('C-01 firm schedule dates', () => {
         client_approval_due_days_before_payday: approval,
       });
     }
+  });
+
+  it('shows the saved deadlines on a read-only page, the same as Coming paydays, when a later schedule has its own', async () => {
+    mocks.activeCompany = company({ test_workspace: false, payroll_environment: 'live' });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ client_files_due_days_before_payday: 4, client_approval_due_days_before_payday: 2 }), params));
+    // Saved: the Jan 1 payday belongs to a later schedule with its own deadlines (Tue and Wed).
+    // A preview of today's 4 and 2 days would put Mon Dec 28 and Wed Dec 30 on it instead.
+    mocks.upcomingPaydays.mockImplementation((...args: unknown[]) => {
+      const saved = fridayPaydays();
+      saved.upcoming_paydays[1].files_due_on = '2026-12-29';
+      saved.upcoming_paydays[1].approval_due_on = '2026-12-31';
+      const params = args[0] as { files_due_days?: unknown };
+      return Promise.resolve('files_due_days' in params ? fridayPaydays() : saved);
+    });
+    render(<PayScheduleSettings />);
+    expect(await screen.findByText('Read-only schedule.')).toBeTruthy();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    const coming = document.getElementById('coming-paydays') as HTMLElement;
+    expect(await within(deadlineCard).findByText('Tue, Dec 29, 2026')).toBeTruthy();
+    expect(within(deadlineCard).queryByText('Mon, Dec 28, 2026')).toBeNull();
+    await waitFor(() => expect(within(coming).getByText('Tue, Dec 29, 2026')).toBeTruthy());
+    expect(within(deadlineCard).getByText('Thu, Dec 31, 2026')).toBeTruthy();
+    const calls = mocks.upcomingPaydays.mock.calls as unknown as [Record<string, unknown>][];
+    expect(calls.every(([params]) => !('files_due_days' in params) && !('approval_due_days' in params))).toBe(true);
+    expect(calls).toContainEqual([{ count: 4 }, expect.anything()]);
   });
 
   it('lists the coming paydays from the saved schedule', async () => {
