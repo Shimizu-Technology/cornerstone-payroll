@@ -45,7 +45,7 @@ class PayRunActivityPhrase
   # Saving a row re-reads the employee's rate and type; they are not entries.
   ROW_CONTEXT_FIELDS = %w[pay_rate employment_type wage_rate_hours].freeze
   PHRASED_ACTIONS = %w[
-    pay_periods#run_payroll
+    pay_periods#run_payroll pay_periods#add_usual_pay
     checks#preview_pdf client_payroll_review#preview_pdf
     payroll_entry_resolutions#save payroll_entry_resolutions#destroy pay_period_excluded_employees#destroy
     payroll_items#create payroll_items#update payroll_items#destroy payroll_items#recalculate
@@ -100,6 +100,7 @@ class PayRunActivityPhrase
 
     case log.action
     when "pay_periods#run_payroll" then calculation_with_inputs
+    when "pay_periods#add_usual_pay" then usual_pay_added
     when "checks#preview_pdf", "client_payroll_review#preview_pdf" then preview_download
     when "payroll_entry_resolutions#save" then resolution_saved
     when "payroll_entry_resolutions#destroy" then resolution_undone
@@ -298,6 +299,12 @@ class PayRunActivityPhrase
     return "set the check number #{target}to #{after}" if before.blank?
 
     "changed the check number #{target}from #{before} to #{after}"
+  end
+
+  def usual_pay_added
+    count = Array(metadata["usual_pay_employee_ids"]).size
+    who = count.positive? ? pluralize(count, "salaried person") : "salaried people"
+    "added the usual pay for #{who} to #{run_label}"
   end
 
   def revision_label
