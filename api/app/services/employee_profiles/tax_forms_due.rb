@@ -36,7 +36,8 @@ module EmployeeProfiles
         pay_period_id: PayPeriod.reportable_committed
           .where(company_id: employee.company_id, pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31)).select(:id)
       )
-      return paid.where.not(employment_type: "contractor").where("payroll_items.gross_pay > 0").exists? unless employee.contractor?
+      # .reportable, as YearEnd::W2PayrollItems reads wages.
+      return paid.reportable.where.not(employment_type: "contractor").where("payroll_items.gross_pay > 0").exists? unless employee.contractor?
 
       gross, withheld = paid.where(employment_type: "contractor")
         .pick(Arel.sql("COALESCE(SUM(gross_pay), 0)"), Arel.sql("COALESCE(SUM(COALESCE(withholding_tax, 0)), 0)"))

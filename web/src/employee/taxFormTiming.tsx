@@ -58,8 +58,10 @@ function W2DeliveryLine({ who }: { who: string }): ReactElement {
  * until then the paper copy comes the usual way, whatever they chose.
  * The page loads the answers and who to name once, for every card on it.
  */
-export function W2PaperLine({ consents: { state: consents }, who }: { consents: DeliveryConsents; who: string }): ReactElement {
+export function W2PaperLine({ consents: { state: consents }, who }: { consents: DeliveryConsents; who: string }): ReactElement | null {
   const { state } = useReadySession();
+  // Say nothing about paper until the worker's own answer is in.
+  if (state.info.features.deliveryConsent && consents.status === 'loading') return null;
   const item = state.info.features.deliveryConsent && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
   if (item && !item.paperContinues) {
     return (

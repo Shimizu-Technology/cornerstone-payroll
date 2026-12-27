@@ -106,7 +106,52 @@ describe('a returning worker with an earlier year posted', () => {
   });
 });
 
+describe('nothing is promised without the server naming a year', () => {
+  const posted = (kind: TaxForm['kind'], taxYear: number): TaxForm => ({ id: `${kind}-${taxYear}`, taxYear, kind, status: 'posted', corrected: false } as TaxForm);
+  const withForms = { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: false };
+
+  it.each([
+    { name: 'a contractor under the threshold who used to be an employee', workerType: '1099' as const, isFormer: false, forms: [posted('w2gu', 2025)], empty: false },
+    { name: 'an employee not paid this year who used to be a contractor', workerType: 'w2' as const, isFormer: false, forms: [posted('form_1099_nec', 2025)], empty: false },
+    { name: 'a former worker with no forms', workerType: 'w2' as const, isFormer: true, forms: [], empty: true },
+    { name: 'a contractor with no forms', workerType: '1099' as const, isFormer: false, forms: [], empty: true },
+  ])('$name', ({ workerType, isFormer, forms, empty }) => {
+    session({ workerType, taxFormsDue: undefined, features: withForms }, { isFormer });
+    data({ forms });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.queryByText(/will be posted here|is due to you/)).toBeNull();
+    expect(Boolean(screen.queryByTestId('no-tax-forms'))).toBe(empty);
+  });
+
+  it('names the Help contact on an old 1099-NEC even when nothing else on the page needs one', () => {
+    session({ w2Delivery: 'handed_out', features: { ...withForms, w4Drafts: true } });
+    data({ forms: [posted('form_1099_nec', 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.getByTestId('nec-paper-line').textContent).toContain('ask Ana Example.');
+    expect(useEmployeeData.mock.calls.filter(([key]) => key === 'help-contacts').length).toBeGreaterThan(0);
+  });
+
+  it('asks for no contact or paperless answer a page doesn\'t use', () => {
+    session({ w2Delivery: 'handed_out', features: { ...withForms, w4Drafts: true } });
+    data({ forms: [posted('w2gu', 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(useEmployeeData.mock.calls.map(([key]) => key)).not.toContain('help-contacts');
+    cleanup();
+    useEmployeeData.mockClear();
+    session({ workerType: '1099', features: { ...withForms, deliveryConsent: true } });
+    data({ forms: [posted('form_1099_nec', 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(useEmployeeData.mock.calls.map(([key]) => key)).not.toContain('delivery-consents');
+  });
+});
+
 describe('how the paper W-2GU comes', () => {
+  it('says nothing about paper while the worker\'s own answer is still loading', () => {
+    session({ w2Delivery: 'mailed', features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true } });
+    render(<MemoryRouter><W2PaperLine who="Ana Example" consents={{ state: { status: 'loading' }, reload: vi.fn(), update: vi.fn() }} /></MemoryRouter>);
+    expect(screen.queryByTestId('w2-paper-line')).toBeNull();
+  });
+
   const renderPaperLine = (consents: DeliveryConsentsState): void => {
     render(<MemoryRouter><W2PaperLine who="Ana Example" consents={{ state: { status: 'ready', data: consents }, reload: vi.fn(), update: vi.fn() }} /></MemoryRouter>);
   };
