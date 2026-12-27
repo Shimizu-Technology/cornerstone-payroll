@@ -185,6 +185,22 @@ RSpec.describe "Invoice email rules", type: :request do
         expect(waiting).to have_attributes(status: "failed")
       end
 
+      it "still refuses an old subject when only the message was cleared" do
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, body: "")
+        expect(messages).to be_empty
+        expect(waiting).to have_attributes(status: "failed")
+      end
+
+      it "sends the invoice's own email for the amount due now when the subject and message were both cleared" do
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, subject: "", body: "")
+        expect(waiting).to have_attributes(status: "sent")
+        expect(messages.sole[:text]).to include("The amount due is $250.00")
+      end
+
       it "sends a message written again for the amount due now" do
         pay(waiting.invoice, "200.00")
 

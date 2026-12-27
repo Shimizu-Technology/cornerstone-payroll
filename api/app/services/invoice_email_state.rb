@@ -228,15 +228,17 @@ class InvoiceEmailState
 
   # The same after a pending send is changed. Call it once the change is saved.
   # The amount due usually stands in the message, so words count as written for
-  # today's amount only when the message itself changed, or when it is left
-  # blank (it is then made at sending) and the subject changed. A new time or
-  # address keeps the amount the words were written for, and the sender still
-  # refuses them once that changed.
+  # today's amount only when the message itself is new. With the message left
+  # blank (it is then made at sending), the subject has to be new, or blank too.
+  # Anything else, such as a new time or address, keeps the amount the words
+  # were written for, and the sender still refuses them once that changed.
   def rewritten_metadata(schedule)
-    return {} unless schedule.saved_change_to_rendered_body? ||
-                     (schedule.saved_change_to_rendered_subject? && schedule.rendered_body.blank?)
-
-    written_metadata(schedule)
+    rewritten = if schedule.rendered_body.present?
+                  schedule.saved_change_to_rendered_body?
+    else
+      schedule.saved_change_to_rendered_subject? || schedule.rendered_subject.blank?
+    end
+    rewritten ? written_metadata(schedule) : {}
   end
 
   private
