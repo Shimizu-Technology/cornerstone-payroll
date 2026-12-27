@@ -430,6 +430,9 @@ describe('kioskReducer', () => {
       expect(run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k2', now: 12_000 })).toBe(keep);
       const late = run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k1', now: 12_000 });
       expect(idle(late)).toMatchObject({ message: { kind: 'savedLate', action: 'clock_in' }, messageUntil: 27_000 });
+      expect(run(keep, { type: 'DELIVERY_ENDED_LATE', actionKey: 'k2', now: 12_000 })).toBe(keep);
+      const ended = run(keep, { type: 'DELIVERY_ENDED_LATE', actionKey: 'k1', now: 12_000 });
+      expect(idle(ended)).toMatchObject({ message: { kind: 'unconfirmed', action: 'clock_in' }, messageUntil: 27_000 });
     });
 
     it('Clock in for a new shift opens the actions on the fresh session, with no PIN', () => {

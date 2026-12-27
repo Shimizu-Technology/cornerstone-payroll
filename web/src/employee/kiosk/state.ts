@@ -410,6 +410,7 @@ export type KioskEvent =
     now: number;
   }
   | { type: 'DELIVERY_SAVED_LATE'; actionKey: string; now: number }
+  | { type: 'DELIVERY_ENDED_LATE'; actionKey: string; now: number }
   | { type: 'STILL_HERE_OPEN'; until: number; limit?: boolean }
   | { type: 'STILL_HERE_CLOSE' }
   | { type: 'SESSION_EXTENDED'; token: string; deadline: number; maxDeadline: number | null }
@@ -1111,6 +1112,14 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return {
         ...model,
         state: { ...state, message: { kind: 'savedLate', action: state.message.action }, messageUntil: event.now + EXIT_MESSAGE_MS },
+      };
+
+    // It stopped trying, or was refused, after the worker left: "keeps trying" would no longer be true.
+    case 'DELIVERY_ENDED_LATE':
+      if (state.kind !== 'idle' || state.message?.kind !== 'keepTrying' || state.message.actionKey !== event.actionKey) return model;
+      return {
+        ...model,
+        state: { ...state, message: { kind: 'unconfirmed', action: state.message.action }, messageUntil: event.now + EXIT_MESSAGE_MS },
       };
 
     case 'STILL_HERE_OPEN':

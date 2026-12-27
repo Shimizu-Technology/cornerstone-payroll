@@ -861,14 +861,15 @@ export function useKioskController({
   /**
    * A success screen that slept closes (final review, item 1), ending the session as Done would: only
    * while it is still open (keepSession), so never twice and never one the server already ended. An
-   * Undo refusal still on screen is said again on idle, so it can't vanish unread.
+   * Undo refusal still on screen is said again on idle, so it can't vanish unread. An Undo still waiting
+   * for its answer holds the screen through a short cover only; after a long sleep its outcome isn't known.
    */
-  const leaveSuccessAfterSleep = useCallback(() => {
+  const leaveSuccessAfterSleep = useCallback((long: boolean) => {
     const s = modelRef.current.state;
-    if (s.kind !== 'success' || s.undoing) return;
+    if (s.kind !== 'success' || (s.undoing && !long)) return;
     const action = s.pending?.kind ?? null;
-    const message: IdleMessage | null = s.undoError && action
-      ? { kind: 'undoAfterSleep', outcome: s.undoError === 'success.undoUnknown' ? 'unknown' : 'expired', action }
+    const message: IdleMessage | null = (s.undoing || s.undoError) && action
+      ? { kind: 'undoAfterSleep', outcome: s.undoing || s.undoError === 'success.undoUnknown' ? 'unknown' : 'expired', action }
       : null;
     clearToIdle(message, s.keepSession);
   }, [clearToIdle]);
@@ -1420,6 +1421,8 @@ export function useKioskController({
             endServerSession(s.session);
           }
           send({ type: 'GIVE_UP', actionKey: key, now: monotonicNow() });
+        } else {
+          send({ type: 'DELIVERY_ENDED_LATE', actionKey: key, now: monotonicNow() });
         }
         return;
       case 'refused': {
@@ -1431,7 +1434,10 @@ export function useKioskController({
         const code = err instanceof KioskApiError ? err.code : 'kiosk_error';
         const mapping = mapErrorCode(code, { kind: delivery.kind });
         if (mapping.logged) console.warn(`[kiosk] ${code} on ${delivery.kind}: the server saw this action key before with a different body`);
-        if (!onScreen(key)) return;
+        if (!onScreen(key)) {
+          send({ type: 'DELIVERY_ENDED_LATE', actionKey: key, now: monotonicNow() });
+          return;
+        }
         const details = err instanceof KioskApiError ? err.details ?? {} : {};
         const now = monotonicNow();
         switch (mapping.next) {
@@ -1609,7 +1615,8 @@ export function useKioskController({
   // A success screen that was hidden (the tablet slept) closes when it's visible again: the next person
   // must never see the last worker's name, start their new shift or report their lunch, and its clock
   // may not have counted the sleep (final review, item 1). The punch is already saved. An Undo already
-  // sent is marked at once: it settles, Undo never comes back, and then the screen closes too.
+  // sent is marked at once: it settles, Undo never comes back, and then the screen closes too (after a long
+  // sleep it closes without waiting).
   // Hidden for 15 s or more, whatever screen it wakes on ends, because an answer can land while it's hidden:
   // a worker screen as "Still here?" running out does, a sign-in unseen, a punch still sending left to the
   // queue. Only the wall clock counts a sleep on every tablet, so it measures how long this was; if someone
@@ -1630,13 +1637,15 @@ export function useKioskController({
         const long = Math.max(Date.now() - slept.at, monotonicNow() - slept.mono) >= HIDDEN_SIGN_OUT_MS;
         if (s.kind === 'success') {
           // A result that came in during a short cover was never seen, so it stays for its own worker.
-          if (slept.onSuccess || long) leaveSuccessAfterSleep();
+          if (slept.onSuccess || long) leaveSuccessAfterSleep(long);
         } else if (long && s.kind === 'saving') {
           leaveFailed(true);
         } else if (long && s.kind === 'checking') {
           clearToIdle({ kind: 'signInAgain' }, false);
           // The old request's answer is closed unseen; it mustn't hold up the next person's sign-in.
           signInFlightRef.current = false;
+        } else if (long && s.kind === 'unconfirmed') {
+          unconfirmedExit();
         } else if (long) {
           stillHereTimedOut();
         }
@@ -1645,7 +1654,7 @@ export function useKioskController({
     };
     document.addEventListener('visibilitychange', onWake);
     return () => document.removeEventListener('visibilitychange', onWake);
-  }, [clearToIdle, leaveFailed, queue, send, leaveSuccessAfterSleep, stillHereTimedOut]);
+  }, [clearToIdle, leaveFailed, queue, send, leaveSuccessAfterSleep, stillHereTimedOut, unconfirmedExit]);
 
   // ----- Success (4.12) -----
   const successClearsAt = model.state.kind === 'success' && !model.state.undoing ? model.state.clearsAt : null;
