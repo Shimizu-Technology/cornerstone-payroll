@@ -11,8 +11,8 @@ import { formatPhone } from '@/lib/display-phone';
 import { telHref } from './format';
 import { helpQuestions } from './helpAnswers';
 import { Card, Page } from './ui';
-import { useWhoToTell } from './helpContacts';
-import { ContactsOrFallback } from './whoToTell';
+import { useHelpContacts, whoToTell } from './helpContacts';
+import { ContactsCard } from './whoToTell';
 
 /**
  * Under sign-in and on Welcome: generic, no named contacts before sign-in,
@@ -39,8 +39,10 @@ export function HelpTab(): ReactElement {
   const { terms } = useEmployeeTerms();
   const brand = useBrand();
   const { state: session, readOnly } = useReadySession();
-  const who = useWhoToTell();
   const contractor = session.info.workerType === '1099';
+  // Read fresh once for the whole page, so the card and the answers always name the same person.
+  const contacts = useHelpContacts({ fresh: true });
+  const who = whoToTell(contacts.state.status === 'ready' ? contacts.state.data : null, brand, contractor);
   const company = brand.isFallback ? (contractor ? 'the company' : 'your employer') : brand.name;
   const questions = helpQuestions({
     features: session.info.features, contractor, company, who, readOnly: readOnly === true, taxFormsDue: session.info.taxFormsDue,
@@ -49,7 +51,7 @@ export function HelpTab(): ReactElement {
     <Page title="Help">
       <div className="emp-cards-grid">
         <Card title={brand.isFallback ? 'Questions about your pay?' : `Ask ${brand.name}`}>
-          <ContactsOrFallback fresh lead="Questions about your pay or this app? These people can help." fallbackTitle="Questions about your pay or this app?" />
+          <ContactsCard contacts={contacts} lead="Questions about your pay or this app? These people can help." fallbackTitle="Questions about your pay or this app?" />
         </Card>
         <Card title="Common questions">
           <div className="emp-faq">

@@ -20,14 +20,8 @@ import {
   deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
-import { isSessionError, useEmployeeData } from './useEmployeeData';
-
-function useDeliveryConsents() {
-  return useEmployeeData<DeliveryConsentsState>(
-    'delivery-consents',
-    (api, linkId, signal) => api.deliveryConsents(linkId, signal),
-  );
-}
+import { useDeliveryConsents } from './deliveryConsents';
+import { isSessionError } from './useEmployeeData';
 
 function itemFor(state: DeliveryConsentsState, kind: DeliveryConsentKind): DeliveryConsentItem | undefined {
   return state.consents.find((entry) => entry.kind === kind);

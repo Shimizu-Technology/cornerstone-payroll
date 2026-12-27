@@ -11,7 +11,9 @@ import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, S
 import { useEmployeeData } from './useEmployeeData';
 import { WITHHOLDING_PATH } from './withholding';
 import { ContractorPaperLine, TaxFormDue, W2PaperLine } from './taxFormTiming';
-import { PaperW4 } from './w4Paper';
+import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
+import { useWhoToTell } from './helpContacts';
+import { PaperW4Steps } from './w4Paper';
 
 const FORM_TEXT = {
   w2gu: {
@@ -30,7 +32,10 @@ const FORM_TEXT = {
   },
 } as const;
 
-function TaxFormCard({ form }: { form: TaxForm }): ReactElement {
+/** Loaded once for the page: the paperless answers, and who to name. */
+interface PaperProps { consents: DeliveryConsents; who: string }
+
+function TaxFormCard({ form, consents, who }: { form: TaxForm } & PaperProps): ReactElement {
   const { api, state: session } = useReadySession();
   const { hidden } = useHideAmounts();
   const linkId = session.link.id;
@@ -60,21 +65,22 @@ function TaxFormCard({ form }: { form: TaxForm }): ReactElement {
             {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
           </>
         )}
-        {form.kind === 'w2gu' ? <W2PaperLine /> : <ContractorPaperLine />}
+        {form.kind === 'w2gu' ? <W2PaperLine consents={consents} who={who} /> : <ContractorPaperLine who={who} />}
       </div>
     </Card>
   );
 }
 
-function W2Placeholder(): ReactElement {
+/** `year` names the form still coming when an earlier year's is already here. */
+function W2Placeholder({ year, consents, who }: { year?: number } & PaperProps): ReactElement {
   return (
-    <Card title="W-2GU">
+    <Card title={year ? `${year} W-2GU` : 'W-2GU'}>
       <div className="space-y-4">
-        <Placeholder icon={FileText} title="Your W-2GU will be posted here when it's ready">
+        <Placeholder icon={FileText} title={`Your ${year ? `${year} ` : ''}W-2GU will be posted here when it's ready`}>
           <p>Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.</p>
         </Placeholder>
         <TaxFormDue kind="w2gu" />
-        <W2PaperLine />
+        <W2PaperLine consents={consents} who={who} />
       </div>
     </Card>
   );
@@ -84,15 +90,15 @@ function W2Placeholder(): ReactElement {
  * A 1099 contractor's form before it's issued: where their 1099-NEC
  * (Copy B) will appear once staff post it.
  */
-function ContractorPlaceholder({ inApp = true }: { inApp?: boolean }): ReactElement {
+function ContractorPlaceholder({ inApp = true, year, who }: { inApp?: boolean; year?: number; who: string }): ReactElement {
   return (
-    <Card title="1099-NEC">
+    <Card title={year ? `${year} 1099-NEC` : '1099-NEC'}>
       <div className="space-y-4" data-testid="contractor-tax-forms">
-        <Placeholder icon={FileText} title={inApp ? "Your 1099-NEC will be posted here when it's ready" : 'Your 1099-NEC comes on paper'}>
+        <Placeholder icon={FileText} title={inApp ? `Your ${year ? `${year} ` : ''}1099-NEC will be posted here when it's ready` : 'Your 1099-NEC comes on paper'}>
           <p>It shows what you were paid as a contractor for the year, and any tax withheld.</p>
         </Placeholder>
         <TaxFormDue kind="form_1099_nec" />
-        <ContractorPaperLine />
+        <ContractorPaperLine who={who} />
       </div>
     </Card>
   );
@@ -100,10 +106,13 @@ function ContractorPlaceholder({ inApp = true }: { inApp?: boolean }): ReactElem
 
 /**
  * The worker's posted forms, newest year first. An employee's W-2GU or a
- * contractor's 1099-NEC keeps its placeholder until one is posted; a
- * worker reclassified mid-year also sees the other form they were given.
+ * contractor's 1099-NEC keeps its placeholder until one is posted, and gets it
+ * back, with the due date, while the next year's form is on its way (the server
+ * sends that year only for a worker who will get one). A worker reclassified
+ * mid-year also sees the other form they were given.
  */
-function TaxFormsList({ contractor }: { contractor: boolean }): ReactElement {
+function TaxFormsList({ contractor, consents, who }: { contractor: boolean } & PaperProps): ReactElement {
+  const { state: session } = useReadySession();
   // Fetched on every visit, so a copy withdrawn since the last one shows as withdrawn.
   const { state, reload } = useEmployeeData<TaxForm[]>('tax-forms', (api, linkId, signal) => api.taxForms(linkId, signal),
     { refreshOnEntry: true });
@@ -112,15 +121,19 @@ function TaxFormsList({ contractor }: { contractor: boolean }): ReactElement {
   // Newest year first; within a year, the W-2GU before the 1099-NEC, as the server lists them.
   const forms = [...state.data].sort((a, b) => b.taxYear - a.taxYear || b.kind.localeCompare(a.kind));
   const ownKind = contractor ? 'form_1099_nec' : 'w2gu';
-  const placeholder = forms.some((form) => form.kind === ownKind) ? null : contractor ? <ContractorPlaceholder /> : <W2Placeholder />;
-  return <>{placeholder}{forms.map((form) => <TaxFormCard key={form.id} form={form} />)}</>;
+  const own = forms.filter((form) => form.kind === ownKind);
+  const comingYear = session.info.taxFormsDue?.taxYear;
+  const coming = own.length === 0 || (comingYear !== undefined && !own.some((form) => form.taxYear === comingYear));
+  const year = own.length > 0 ? comingYear : undefined;
+  const placeholder = !coming ? null : contractor ? <ContractorPlaceholder year={year} who={who} /> : <W2Placeholder year={year} consents={consents} who={who} />;
+  return <>{placeholder}{forms.map((form) => <TaxFormCard key={form.id} form={form} consents={consents} who={who} />)}</>;
 }
 
 /**
  * The W-4 card for employees. With online signing on, the button changes it;
  * otherwise the W-4 on file (when shown here) and a paper W-4 with who to give it to.
  */
-function W4Card(): ReactElement {
+function W4Card({ who }: { who: string }): ReactElement {
   const { state, readOnly } = useReadySession();
   const { withholding, w4Drafts } = state.info.features;
   const canSign = w4Drafts === true && !readOnly;
@@ -132,7 +145,7 @@ function W4Card(): ReactElement {
             {canSign ? 'Change your W-4' : 'See your W-4'}
           </EmpButtonLink>
         )}
-        {!canSign && !readOnly && <PaperW4 />}
+        {!canSign && !readOnly && <PaperW4Steps who={who} />}
         {!withholding && readOnly && <p className="text-neutral-700">Your W-4 isn't shown in this app.</p>}
       </div>
     </Card>
@@ -140,12 +153,20 @@ function W4Card(): ReactElement {
 }
 
 export function TaxesTab(): ReactElement {
-  const { state } = useReadySession();
-  if (state.info.workerType === '1099') {
+  const { state, readOnly, isFormer } = useReadySession();
+  const { features, w2Delivery } = state.info;
+  const contractor = state.info.workerType === '1099';
+  // A contractor sees no paperless W-2GU cards here, only the paper line on an old W-2GU.
+  const consents = useDeliveryConsents({ enabled: features.deliveryConsent && (!contractor || features.taxForms) });
+  // Ask who to name only when a line on this page names someone.
+  const namesSomeone = contractor || (!readOnly && features.w4Drafts !== true)
+    || (!isFormer && (w2Delivery === 'mailed' ? !features.profileRequests : w2Delivery !== 'handed_out'));
+  const who = useWhoToTell({ enabled: namesSomeone });
+  if (contractor) {
     return (
       <Page title="Tax forms">
         <div className="emp-cards-grid">
-          {state.info.features.taxForms ? <TaxFormsList contractor /> : <ContractorPlaceholder inApp={false} />}
+          {features.taxForms ? <TaxFormsList contractor consents={consents} who={who} /> : <ContractorPlaceholder inApp={false} who={who} />}
         </div>
       </Page>
     );
@@ -153,20 +174,20 @@ export function TaxesTab(): ReactElement {
   return (
     <Page title="Tax forms">
       <div className="emp-cards-grid">
-        {state.info.features.taxForms ? <TaxFormsList contractor={false} /> : (
+        {features.taxForms ? <TaxFormsList contractor={false} consents={consents} who={who} /> : (
           <Card title="W-2GU">
             <div className="space-y-4">
               <Placeholder icon={FileText} title="Your W-2GU comes on paper">
                 <p>Your Wage and Tax Statement for the year. Tax forms aren't posted in this app.</p>
               </Placeholder>
               <TaxFormDue kind="w2gu" />
-              <W2PaperLine />
+              <W2PaperLine consents={consents} who={who} />
             </div>
           </Card>
         )}
-        <W4Card />
-        {state.info.features.deliveryConsent && (
-          <DeliveryConsentSection kinds={['w2gu']} />
+        <W4Card who={who} />
+        {features.deliveryConsent && (
+          <DeliveryConsentSection kinds={['w2gu']} loaded={consents} />
         )}
       </div>
     </Page>

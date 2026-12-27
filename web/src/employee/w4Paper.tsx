@@ -7,8 +7,12 @@ import { useWhoToTell } from './helpContacts';
 
 export const BLANK_W4_URL = 'https://www.irs.gov/pub/irs-pdf/fw4.pdf';
 
-export function PaperW4({ lead = 'To change it, fill out a paper Form W-4' }: { lead?: string }): ReactElement {
-  const who = useWhoToTell();
+export function PaperW4({ lead }: { lead?: string }): ReactElement {
+  return <PaperW4Steps lead={lead} who={useWhoToTell()} />;
+}
+
+/** The same steps for a page that already knows who to name. */
+export function PaperW4Steps({ who, lead = 'To change it, fill out a paper Form W-4' }: { who: string; lead?: string }): ReactElement {
   return (
     <div className="space-y-2" data-testid="paper-w4">
       <p className="text-neutral-700">{lead} and give it to {who}.</p>

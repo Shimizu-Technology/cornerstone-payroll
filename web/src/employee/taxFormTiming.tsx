@@ -9,11 +9,9 @@
 import type { ReactElement } from 'react';
 import { CalendarDays, Mail, MapPin, Smartphone } from 'lucide-react';
 import { Link } from 'react-router';
-import type { DeliveryConsentsState } from './contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
-import { useEmployeeData } from './useEmployeeData';
-import { useWhoToTell } from './helpContacts';
+import type { DeliveryConsents } from './deliveryConsents';
 
 import { taxFormDueText, type TaxFormKind } from './taxFormDue';
 
@@ -31,9 +29,8 @@ export function TaxFormDue({ kind }: { kind: TaxFormKind }): ReactElement | null
 }
 
 /** How the paper W-2GU reaches the worker, from the company's setting alone. */
-function W2DeliveryLine(): ReactElement {
+function W2DeliveryLine({ who }: { who: string }): ReactElement {
   const { state, isFormer } = useReadySession();
-  const who = useWhoToTell();
   const delivery = isFormer ? 'mailed_last' : state.info.w2Delivery;
   if (delivery === 'mailed_last') {
     return <p className="emp-inline-icon"><Mail aria-hidden="true" className="size-5 shrink-0" />Your paper copy is mailed to your last address on file.</p>;
@@ -42,7 +39,10 @@ function W2DeliveryLine(): ReactElement {
     return (
       <p className="emp-inline-icon">
         <Mail aria-hidden="true" className="size-5 shrink-0" />
-        <span>Your paper copy is mailed to your home address. <Link to="/my-info" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Check your address</Link></span>
+        {/* My info shows the address only while contact updates are on. */}
+        <span>Your paper copy is mailed to your home address. {state.info.features.profileRequests
+          ? <Link to="/my-info" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Check your address</Link>
+          : <>If you moved, tell {who}.</>}</span>
       </p>
     );
   }
@@ -56,14 +56,11 @@ function W2DeliveryLine(): ReactElement {
  * The W-2GU paper line. Paper stops only for a worker who chose to get it in
  * the app and whose choice the server says is in effect (paperContinues false);
  * until then the paper copy comes the usual way, whatever they chose.
+ * The page loads the answers and who to name once, for every card on it.
  */
-export function W2PaperLine(): ReactElement {
+export function W2PaperLine({ consents: { state: consents }, who }: { consents: DeliveryConsents; who: string }): ReactElement {
   const { state } = useReadySession();
-  const consentOpen = state.info.features.deliveryConsent;
-  // The same session copy the consent cards on this page use.
-  const { state: consents } = useEmployeeData<DeliveryConsentsState>(consentOpen ? 'delivery-consents' : null,
-    (api, linkId, signal) => api.deliveryConsents(linkId, signal));
-  const item = consentOpen && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
+  const item = state.info.features.deliveryConsent && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
   if (item && !item.paperContinues) {
     return (
       <p className="emp-inline-icon" data-testid="w2-paper-line">
@@ -75,13 +72,12 @@ export function W2PaperLine(): ReactElement {
   return (
     <div className="space-y-1" data-testid="w2-paper-line">
       {item?.answer === 'paperless' && <p className="text-neutral-700">You chose to get your W-2GU in this app. A paper copy still comes for now:</p>}
-      <W2DeliveryLine />
+      <W2DeliveryLine who={who} />
     </div>
   );
 }
 
 /** A contractor's 1099-NEC always comes on paper too: there is no paperless choice for it. */
-export function ContractorPaperLine(): ReactElement {
-  const who = useWhoToTell();
+export function ContractorPaperLine({ who }: { who: string }): ReactElement {
   return <p className="text-neutral-700" data-testid="nec-paper-line">A paper copy comes too. To find out how it reaches you, ask {who}.</p>;
 }

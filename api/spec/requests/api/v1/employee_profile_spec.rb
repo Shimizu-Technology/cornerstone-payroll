@@ -575,9 +575,11 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
   end
 
   it "says when the next tax form is due: 2026 forms by Monday, February 1, 2027" do
-    travel_to Time.find_zone("Pacific/Guam").local(2026, 12, 27, 9) do
-      get "#{base}/context", headers: employee_headers
-    end
+    run = create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 11, 20))
+    create(:payroll_item, pay_period: run, employee: employee, company: company, gross_pay: 500, net_pay: 500)
+    # Only the business date is fixed: the sign-in link is made on the real clock.
+    allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 27))
+    get "#{base}/context", headers: employee_headers
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("tax_forms_due")).to eq("tax_year" => 2026, "due_on" => "2027-02-01")
   end

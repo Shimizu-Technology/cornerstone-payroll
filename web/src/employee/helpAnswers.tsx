@@ -75,7 +75,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     questions.push({
       id: 'w2gu',
       q: 'When do I get my W-2GU?',
-      a: <>{due('w2gu')}{features.taxForms ? 'It goes in Tax forms once it is posted. ' : 'It comes on paper. '}<To to="/taxes">Tax forms</To> says how the paper copy reaches you.</>,
+      a: <>{due('w2gu')}{features.taxForms ? 'It goes in Tax forms once it is posted. ' : 'It comes on paper. '}<To to="/taxes">Tax forms</To> says whether a paper copy comes and how it reaches you.</>,
     });
   } else {
     questions.push({

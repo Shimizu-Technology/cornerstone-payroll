@@ -454,7 +454,7 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
 export function OtherRequestNote({ request, brand, contractor }: { request: EmployeeProfile['otherRequest']; brand: EmployeeBrand; contractor: boolean }): ReactElement {
   const what = request?.address ? 'a change to your address' : 'a change to your details';
   // A contractor has no manager there: the company itself asked.
-  const manager = contractor ? companyFor(brand, true, true) : `A manager at ${companyFor(brand, false)}`;
+  const manager = contractor ? companyFor(brand, true, true) : brand.isFallback ? 'A manager' : `A manager at ${brand.name}`;
   const who = request?.from === 'you' ? 'You' : request?.from === 'manager' ? manager : request?.from === 'payroll' ? 'Your payroll office' : null;
   const when = request?.sentOn ? ` on ${longDate(request.sentOn)}` : '';
   return (

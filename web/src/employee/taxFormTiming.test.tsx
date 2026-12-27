@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseContext, type DeliveryConsentsState, type EmployeeContextInfo } from './contracts';
+import { parseContext, type DeliveryConsentsState, type EmployeeContextInfo, type TaxForm } from './contracts';
 import { taxFormDueText } from './taxFormDue';
 import { W2PaperLine } from './taxFormTiming';
 import { TaxesTab } from './taxes';
@@ -30,11 +30,11 @@ function session(info: Partial<EmployeeContextInfo>, extra: Record<string, unkno
 }
 
 /** Each loader by key: Help contacts, delivery consents, tax forms. */
-function data({ consents }: { consents?: DeliveryConsentsState } = {}): void {
+function data({ consents, forms = [] }: { consents?: DeliveryConsentsState; forms?: TaxForm[] } = {}): void {
   useEmployeeData.mockImplementation((key: string | null) => {
     if (key === 'help-contacts') return { state: { status: 'ready', data: [{ name: 'Ana Example', role: null, phone: '6715550123', email: null, textOk: false }] }, reload: vi.fn() };
     if (key === 'delivery-consents' && consents) return { state: { status: 'ready', data: consents }, reload: vi.fn(), update: vi.fn() };
-    if (key === 'tax-forms') return { state: { status: 'ready', data: [] }, reload: vi.fn() };
+    if (key === 'tax-forms') return { state: { status: 'ready', data: forms }, reload: vi.fn() };
     return { state: { status: 'loading' }, reload: vi.fn(), update: vi.fn() };
   });
 }
@@ -75,7 +75,50 @@ describe('when the W-2GU and 1099-NEC come', () => {
   });
 });
 
+describe('a returning worker with an earlier year posted', () => {
+  const posted = (kind: TaxForm['kind'], taxYear: number): TaxForm => ({ id: `${kind}-${taxYear}`, taxYear, kind, status: 'posted', corrected: false } as TaxForm);
+  const withForms = { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: false };
+
+  it.each([
+    { workerType: 'w2' as const, kind: 'w2gu' as const, name: 'W-2GU' },
+    { workerType: '1099' as const, kind: 'form_1099_nec' as const, name: '1099-NEC' },
+  ])('still sees when the 2026 $name comes, until it is posted', ({ workerType, kind, name }) => {
+    session({ workerType, features: withForms });
+    data({ forms: [posted(kind, 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: `2026 ${name}` })).toBeTruthy();
+    expect(screen.getByTestId(`tax-form-due-${kind}`).textContent).toContain(`Your 2026 ${name} is due to you by Mon, Feb 1, 2027.`);
+    expect(screen.getByRole('heading', { name: `2025 ${name}` })).toBeTruthy();
+    cleanup();
+
+    data({ forms: [posted(kind, 2026), posted(kind, 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.queryByTestId(`tax-form-due-${kind}`)).toBeNull();
+    expect(screen.getAllByRole('heading', { name: `2026 ${name}` })).toHaveLength(1);
+  });
+
+  it('promises no new form when the server sends no date, as for someone who left the year before', () => {
+    session({ taxFormsDue: undefined, features: withForms }, { isFormer: true });
+    data({ forms: [posted('w2gu', 2025)] });
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: '2025 W-2GU' })).toBeTruthy();
+    expect(screen.queryByText(/will be posted here/)).toBeNull();
+  });
+});
+
 describe('how the paper W-2GU comes', () => {
+  const renderPaperLine = (consents: DeliveryConsentsState): void => {
+    render(<MemoryRouter><W2PaperLine who="Ana Example" consents={{ state: { status: 'ready', data: consents }, reload: vi.fn(), update: vi.fn() }} /></MemoryRouter>);
+  };
+
+  it.each([true, false])('links to the address only when My info shows it (contact updates on: %s)', (profileRequests) => {
+    session({ w2Delivery: 'mailed', features: { stubs: true, taxForms: false, profileRequests, deliveryConsent: false } });
+    data();
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(Boolean(screen.queryByRole('link', { name: 'Check your address' }))).toBe(profileRequests);
+    expect(screen.getByTestId('w2-paper-line').textContent!.includes('If you moved, tell Ana Example.')).toBe(!profileRequests);
+  });
+
   it.each([
     { w2Delivery: 'mailed' as const, text: 'Your paper copy is mailed to your home address.' },
     { w2Delivery: 'handed_out' as const, text: 'Your paper copy is handed out at work.' },
@@ -83,21 +126,19 @@ describe('how the paper W-2GU comes', () => {
   ])('follows the company\'s setting ($w2Delivery)', ({ w2Delivery, text }) => {
     session({ w2Delivery });
     data();
-    render(<MemoryRouter><W2PaperLine /></MemoryRouter>);
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
     expect(screen.getByTestId('w2-paper-line').textContent).toContain(text);
   });
 
   it('stops promising paper only when the worker\'s paperless choice is in effect', () => {
     session({ w2Delivery: 'mailed', features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true } });
-    data({ consents: consent(false) });
-    render(<MemoryRouter><W2PaperLine /></MemoryRouter>);
+    renderPaperLine(consent(false));
     expect(screen.getByTestId('w2-paper-line').textContent).toBe('You chose to get your W-2GU in this app, so no paper copy is sent.');
   });
 
   it('says paper still comes while a paperless choice isn\'t in effect yet', () => {
     session({ w2Delivery: 'handed_out', features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true } });
-    data({ consents: consent(true) });
-    render(<MemoryRouter><W2PaperLine /></MemoryRouter>);
+    renderPaperLine(consent(true));
     const line = screen.getByTestId('w2-paper-line').textContent;
     expect(line).toContain('You chose to get your W-2GU in this app. A paper copy still comes for now:');
     expect(line).toContain('Your paper copy is handed out at work.');
