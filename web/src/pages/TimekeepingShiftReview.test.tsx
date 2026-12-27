@@ -4897,7 +4897,8 @@ describe('counts beyond the filtered list (rows 65 and 66)', () => {
     const count = (chip: string) => within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: new RegExp(`^${chip}`) }).textContent;
     await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
     expect(reviewsApi.getWorkspace).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' }));
-    expect([count('All'), count('Waiting'), count('Approved')]).toEqual(['All10', 'Waiting2', 'Approved5']);
+    // Waiting counts the people still on the clock too, so it matches the 5 cards shown.
+    expect([count('All'), count('Waiting'), count('Approved')]).toEqual(['All10', 'Waiting5', 'Approved5']);
 
     const seen: (string | null)[] = [];
     const observer = new MutationObserver(() => seen.push(count('Waiting')));
@@ -4905,10 +4906,11 @@ describe('counts beyond the filtered list (rows 65 and 66)', () => {
     reviewsApi.getWorkspace.mockReturnValue(new Promise(() => {}));
     fireEvent.click(screen.getByRole('button', { name: "Approve Ana Cruz's shift" }));
     await waitFor(() => expect(count('Approved')).toBe('Approved6'));
-    expect([count('All'), count('To do'), count('Waiting'), count('Denied')]).toEqual(['All10', 'To do1', 'Waiting1', 'Denied0']);
+    // Ben and the 3 people still on the clock still wait; Ana's card stays until the reload but no longer counts.
+    expect([count('All'), count('To do'), count('Waiting'), count('Denied')]).toEqual(['All10', 'To do4', 'Waiting4', 'Denied0']);
     await act(async () => {});
     observer.disconnect();
-    expect(new Set(seen)).toEqual(new Set(['Waiting1']));
+    expect(new Set(seen)).toEqual(new Set(['Waiting4']));
   });
 
   it('keeps the counts when the saved shift is no longer in the list', async () => {
@@ -4995,5 +4997,116 @@ describe('no cutoff request while cutoff notices are off (row 68)', () => {
     view.unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
     expect(cutoffApi.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('Review shifts for a supervisor: counts, this week, coming back, and clocking out (Phase 2)', () => {
+  afterEach(() => {
+    cleanup();
+  });
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  function openShift(id: string, name: string): TimekeepingShiftReviewItem {
+    return buildShift({
+      id,
+      employee: { id: Number(id), full_name: name, status: 'active' },
+      status: 'working',
+      current_review_status: 'pending',
+      effective: { ...buildShift().effective, clocked_in_at: '2026-12-05T13:00:00+10:00', clocked_out_at: null, clock_out_work_date: null },
+      original: { ...buildShift().original, clocked_in_at: '2026-12-05T13:00:00+10:00', clocked_out_at: null, clock_out_work_date: null },
+    });
+  }
+
+  function supervisorWorkspace(): TimekeepingReviewWorkspace {
+    const shifts = [buildShift(), buildShift({ id: '102', employee: { id: 11, full_name: 'Ben Santos', status: 'active' } }), openShift('103', 'Riley Tan')];
+    const base = buildWorkspace(shifts);
+    // The server counts only finished shifts as waiting; the open one counts apart.
+    return { ...base, summary: { ...base.summary, pending_count: 2, open_count: 1 } };
+  }
+
+  it('counts shifts still clocked in under To do and Waiting, so the number matches the cards', async () => {
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    const chips = await screen.findByTestId('review-filter-chips');
+    expect(within(chips).getByRole('button', { name: /^To do\s*3$/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /^Waiting\s*3$/ })).toBeTruthy();
+  });
+
+  it('asks for this week only, and brings back the filters after leaving and coming back', async () => {
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    const first = render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    const dates = await screen.findByTestId('review-date-chips');
+    fireEvent.click(within(dates).getByRole('button', { name: /^This week/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({
+      work_date_from: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), work_date_to: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    })));
+    fireEvent.click(within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: /^To do/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'needs_review' })));
+    first.unmount();
+
+    reviewsApi.getWorkspace.mockClear();
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalled());
+    expect(reviewsApi.getWorkspace.mock.calls[0][0]).toMatchObject({ status: 'needs_review', work_date_from: expect.any(String) });
+    expect(within(await screen.findByTestId('review-date-chips')).getByRole('button', { name: /^This week/ }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('clocks out a shift still open from its panel, then reloads the list', async () => {
+    const riley = openShift('103', 'Riley Tan');
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift: riley }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    const clockOut = vi.fn().mockResolvedValue({
+      action: 'staff_assisted_clock_out', saved: true, employee_id: 103, reason: 'Forgot', corrected: true,
+      shift: { id: '103', status: 'completed', clocked_in_at: riley.effective.clocked_in_at, clocked_out_at: '2026-12-05T17:00:00+10:00', worked_seconds: 14400 },
+    });
+    render(
+      <FeedbackProvider>
+        <TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} clockOut={clockOut} />
+      </FeedbackProvider>,
+    );
+    const drawer = await openDrawerFor('Riley Tan');
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Clock out Riley Tan' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
+    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
+    const loadsBefore = reviewsApi.getWorkspace.mock.calls.length;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    await waitFor(() => expect(clockOut).toHaveBeenCalledWith(expect.objectContaining({
+      employee_id: 103, shift_id: '103', clocked_out_at: '2026-12-05T17:00:00+10:00', reason: 'Forgot',
+    })));
+    await waitFor(() => expect(reviewsApi.getWorkspace.mock.calls.length).toBeGreaterThan(loadsBefore));
+  });
+
+  it('offers no clock-out on a supervisor’s own open shift, or to staff from the panel', async () => {
+    const own = { ...openShift('104', 'Sam Supervisor'), self_review_blocked: true };
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue({ ...supervisorWorkspace(), shifts: [own] }),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift: own }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} clockOut={vi.fn()} />);
+    const drawer = await openDrawerFor('Sam Supervisor');
+    expect(within(drawer).queryByRole('button', { name: /^Clock out/ })).toBeNull();
   });
 });

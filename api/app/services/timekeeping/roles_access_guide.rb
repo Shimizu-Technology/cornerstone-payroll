@@ -43,6 +43,7 @@ module Timekeeping
         can: [
           BATCH_REVIEW_ITEM,
           "See hours and break details for those shifts",
+          "Clock out a team member in those review groups who forgot, at the time they stopped and with a reason",
           "Approve or decline leave requests from workers in their review groups, undo their own decision " \
             "within 15 minutes, or change a decision with a reason",
           "See the company's site location rules for phone clock-ins, and the location result on each shift they review",

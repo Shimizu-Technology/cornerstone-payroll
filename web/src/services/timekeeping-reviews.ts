@@ -587,7 +587,9 @@ export function isStaleReviewConflict(err: unknown): err is ApiError {
 
 export function formatSecondsAsHours(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds)) return '0.00 h';
-  return `${(seconds / 3600).toFixed(2)} h`;
+  // Hundredths rounded half up from whole seconds, as the server's hours exports round
+  // (`(seconds / 3600).toFixed(2)` drifts on halves like 0.005 h).
+  return `${(Math.round(seconds / 36) / 100).toFixed(2)} h`;
 }
 
 export function generateReviewActionKey(prefix: string): string {

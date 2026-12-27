@@ -17,6 +17,15 @@ import { Card, CardContent } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { EXPORT_CONFIRM_MISSING, isExportAcknowledgementRequired } from '@/lib/work-line-corrections';
+import {
+  readReviewFilters,
+  reviewFilterStorageKey,
+  thisWorkweek,
+  writeReviewFilters,
+  type ReviewDateFilter,
+} from '@/lib/review-filter-memory';
+import { formatDateRange } from '@/lib/display-date';
+import { useGuamToday } from '@/lib/useGuamToday';
 import { ApiError, getActiveCompanyId } from '@/services/api';
 import {
   initialRealBreakDrafts,
@@ -50,6 +59,8 @@ import {
 import { getClientWhosWorking, staffTimekeepingTodayApi, supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import { clientCutoffApi, staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
+import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
+import { clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
@@ -103,6 +114,8 @@ interface TimekeepingShiftReviewProps {
   cutoffApi?: TimekeepingCutoffApi;
   /** Where "See everyone" opens the full live board. Staff get their company's Today page by default. */
   todayPath?: string;
+  /** Clocks out a worker who forgot, from the shift panel. Time supervisors get it; staff use the Team page. */
+  clockOut?: ClockOutApi;
 }
 
 type ReviewWorkspaceTab = 'review' | 'report';
@@ -144,8 +157,8 @@ const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
 // "To do" is everything still open (waiting + needs a fix); "Waiting" is only shifts nobody has decided yet.
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string; help: string }> = [
   { value: 'all', label: 'All', help: 'Every shift on this page.' },
-  { value: 'needs_review', label: 'To do', help: 'Everything still open: waiting shifts plus shifts sent back for a fix.' },
-  { value: 'pending', label: 'Waiting', help: 'Shifts currently waiting for review, including shifts that need re-approval.' },
+  { value: 'needs_review', label: 'To do', help: 'Everything still open: waiting shifts, shifts sent back for a fix, and shifts still clocked in.' },
+  { value: 'pending', label: 'Waiting', help: 'Shifts waiting for review, including shifts that need re-approval and shifts still clocked in.' },
   { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix, still to be corrected.' },
   { value: 'approved', label: 'Approved', help: 'Shifts approved and ready for payroll.' },
   { value: 'denied', label: 'Denied', help: 'Shifts that were denied.' },
@@ -189,11 +202,11 @@ function moveShiftInSummary(
   };
 }
 
-/** Which list a reload asks for: the filters, sort and page. */
+/** Which list a reload asks for: the filters, dates, sort and page. */
 function reviewQueryKey(
-  group: string, status: string, exceptionsOnly: boolean, flag: string, sort: string, cursor: string | undefined,
+  group: string, status: string, exceptionsOnly: boolean, flag: string, sort: string, cursor: string | undefined, dates = '',
 ): string {
-  return [group, status, exceptionsOnly ? '1' : '0', flag, sort, cursor ?? ''].join('|');
+  return [group, status, exceptionsOnly ? '1' : '0', flag, sort, cursor ?? '', dates].join('|');
 }
 
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
@@ -280,7 +293,10 @@ function TimekeepingShiftReviewContent({
   onSelectTab,
   initialStatus,
   initialFlag,
+  clockOut = audience === 'supervisor' ? supervisorClockOut : undefined,
 }: TimekeepingShiftReviewContentProps) {
+  const [clockOutTarget, setClockOutTarget] = useState<ClockOutTarget | null>(null);
+  const clockOutReturnRef = useRef<HTMLElement | null>(null);
   const canAttest = audience !== 'supervisor';
   // Period locks and employer attestations stay staff-only; every audience can bulk review and undo approval batches (p3.09).
   const canBulkReview = typeof reviewsApi.bulkDecide === 'function';
@@ -306,20 +322,52 @@ function TimekeepingShiftReviewContent({
   const [conflictMessage, setConflictMessage] = useState('');
   const [feedback, setFeedback, feedbackAttempt] = useFeedbackState('');
 
-  // Filters
-  const [searchQuery, setSearchQuery] = useState('');
-  const [groupFilter, setGroupFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>(() =>
-    VALID_STATUS_FILTERS.has(initialStatus as ReviewStatusFilter) ? (initialStatus as ReviewStatusFilter) : 'all',
+  // Filters. Coming back to this page (in the same tab) brings back the last filters and scroll
+  // place, unless the link itself names a filter (Today's links, emails).
+  const filterStorageKey = reviewFilterStorageKey(audience, getActiveCompanyId());
+  const [savedFilters] = useState(() => (initialStatus || initialFlag ? null : readReviewFilters(filterStorageKey)));
+  const [searchQuery, setSearchQuery] = useState(savedFilters?.search ?? '');
+  const [groupFilter, setGroupFilter] = useState(savedFilters?.group ?? '');
+  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>(() => {
+    const requested = initialStatus || savedFilters?.status || '';
+    return VALID_STATUS_FILTERS.has(requested as ReviewStatusFilter) ? (requested as ReviewStatusFilter) : 'all';
+  });
+  const [exceptionsOnly, setExceptionsOnly] = useState(savedFilters?.exceptionsOnly === true);
+  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>(() => {
+    const requested = initialFlag || savedFilters?.flag || '';
+    return VALID_FLAG_FILTERS.has(requested as ReviewQueueFlag) ? (requested as ReviewQueueFlag) : 'all';
+  });
+  const [sortOrder, setSortOrder] = useState<ReviewQueueSort>(
+    savedFilters?.sort === 'oldest' ? 'oldest' : 'newest',
   );
-  const [exceptionsOnly, setExceptionsOnly] = useState(false);
-  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>(() =>
-    VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
-  );
-  const [sortOrder, setSortOrder] = useState<ReviewQueueSort>('newest');
+  const [dateFilter, setDateFilter] = useState<ReviewDateFilter>(savedFilters?.dates ?? 'all');
+  const guamToday = useGuamToday();
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];
+  const [workweekStartsOn, setWorkweekStartsOn] = useState(0);
+  const weekRange = useMemo(() => thisWorkweek(guamToday, workweekStartsOn), [guamToday, workweekStartsOn]);
+  const dateRange = dateFilter === 'this_week' ? weekRange : null;
+  const datesKey = dateRange ? `${dateRange.from}..${dateRange.to}` : '';
+
+  useEffect(() => {
+    writeReviewFilters(filterStorageKey, {
+      group: groupFilter, status: statusFilter, exceptionsOnly, flag: flagFilter, sort: sortOrder, dates: dateFilter, search: searchQuery,
+    });
+  }, [filterStorageKey, groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, dateFilter, searchQuery]);
+
+  // The scroll place is saved on the way out and given back once the list is on screen again.
+  const restoreScrollRef = useRef(savedFilters?.scrollY ?? 0);
+  useEffect(() => () => {
+    if (typeof window !== 'undefined') writeReviewFilters(filterStorageKey, { scrollY: window.scrollY });
+  }, [filterStorageKey]);
   const lastAppliedQueryRef = useRef(`${initialStatus}|${initialFlag}`);
+  const workspaceLoaded = workspace !== null;
+  useEffect(() => {
+    if (!workspaceLoaded || restoreScrollRef.current <= 0 || typeof window === 'undefined') return;
+    const y = restoreScrollRef.current;
+    restoreScrollRef.current = 0;
+    window.requestAnimationFrame(() => window.scrollTo({ top: y }));
+  }, [workspaceLoaded]);
 
   useEffect(() => {
     const key = `${initialStatus}|${initialFlag}`;
@@ -354,7 +402,7 @@ function TimekeepingShiftReviewContent({
   // A different filter, sort or page shows other shifts, so the note about the old list goes away.
   useEffect(() => {
     setUncheckedAfterRefusal((current) => (current.size === 0 ? current : new Map()));
-  }, [groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor]);
+  }, [groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor, datesKey]);
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [knownShiftLabels, setKnownShiftLabels] = useState<Map<string, string>>(() => new Map());
@@ -533,7 +581,7 @@ function TimekeepingShiftReviewContent({
     const silent = Boolean(opts?.silent);
     const reqSeq = ++workspaceSeqRef.current;
     const selectionAtStart = selectionSeqRef.current;
-    const requestedQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor);
+    const requestedQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor, datesKey);
     if (!silent) {
       setLoading(true);
       setError('');
@@ -549,6 +597,7 @@ function TimekeepingShiftReviewContent({
         exceptions_only: exceptionsOnly || undefined,
         flag: flagFilter,
         sort: sortOrder,
+        ...(dateRange ? { work_date_from: dateRange.from, work_date_to: dateRange.to } : {}),
         ...(pageCursor ? { cursor: pageCursor } : {}),
       });
       if (opts?.signal?.aborted || reqSeq !== workspaceSeqRef.current) return;
@@ -556,6 +605,7 @@ function TimekeepingShiftReviewContent({
       const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
       setShownQueryKey(requestedQueryKey);
+      if (typeof data?.workweek_starts_on_weekday === 'number') setWorkweekStartsOn(data.workweek_starts_on_weekday);
       // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
       // sequence check drops an older reply.
       setBatchesRefreshToken((token) => token + 1);
@@ -668,7 +718,7 @@ function TimekeepingShiftReviewContent({
         setLoading(false);
       }
     }
-  }, [exceptionsOnly, flagFilter, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, sortOrder, statusFilter]);
+  }, [dateRange, datesKey, exceptionsOnly, flagFilter, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, sortOrder, statusFilter]);
 
   const loadWorkspaceRef = useRef(loadWorkspace);
   loadWorkspaceRef.current = loadWorkspace;
@@ -691,7 +741,7 @@ function TimekeepingShiftReviewContent({
       || loading
       || approvingIdsRef.current.size > 0
       || approvingShiftIds.size > 0,
-    resetKey: `${activeTab}:${groupFilter}:${statusFilter}:${exceptionsOnly ? '1' : '0'}:${flagFilter}:${sortOrder}:${pageCursor ?? ''}`,
+    resetKey: `${activeTab}:${groupFilter}:${statusFilter}:${exceptionsOnly ? '1' : '0'}:${flagFilter}:${sortOrder}:${pageCursor ?? ''}:${datesKey}`,
     onRefresh: (signal) => loadWorkspaceRef.current({ preserveSelection: true, silent: true, signal }),
   });
 
@@ -1504,7 +1554,7 @@ function TimekeepingShiftReviewContent({
   // Requests go to the active company, so a list still showing the last company never says whether
   // the new one uses cutoffs.
   const activeCompanyId = getActiveCompanyId();
-  const currentQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor);
+  const currentQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor, datesKey);
   const cutoffCompanyMatches = workspace !== null
     && (activeCompanyId === null || workspace.company_id === activeCompanyId);
 
@@ -1513,10 +1563,20 @@ function TimekeepingShiftReviewContent({
     switch (value) {
       case 'all':
         return workspace.summary.total_shifts;
+      // These two lists also show shifts still clocked in (they wait for review once closed), so the
+      // number counts them too. On the chosen chip it is the cards on screen that still wait: a shift
+      // just approved here keeps its card until the reload, but no longer counts.
       case 'needs_review':
-        return workspace.summary.pending_count + workspace.summary.needs_correction_count;
+        if (statusFilter === 'needs_review' && shownQueryKey === currentQueryKey) {
+          return workspace.shifts.filter((shift) => shift.status !== 'completed'
+            || shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction').length;
+        }
+        return workspace.summary.pending_count + workspace.summary.needs_correction_count + (workspace.summary.open_count ?? 0);
       case 'pending':
-        return workspace.summary.pending_count;
+        if (statusFilter === 'pending' && shownQueryKey === currentQueryKey) {
+          return workspace.shifts.filter((shift) => shift.status !== 'completed' || shift.current_review_status === 'pending').length;
+        }
+        return workspace.summary.pending_count + (workspace.summary.open_count ?? 0);
       case 'needs_correction':
         return workspace.summary.needs_correction_count;
       case 'approved':
@@ -1891,6 +1951,34 @@ function TimekeepingShiftReviewContent({
                     <option value="oldest">Oldest first</option>
                   </select>
                 </div>
+              </div>
+
+              <div role="group" aria-label="Dates" data-testid="review-date-chips" className="flex flex-wrap items-center gap-2">
+                {([
+                  { value: 'all', label: 'All dates' },
+                  { value: 'this_week', label: `This week · ${formatDateRange(weekRange.from, weekRange.to)}` },
+                ] as const).map((option) => {
+                  const active = dateFilter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (active) return;
+                        changeQueuePage([undefined]);
+                        setDateFilter(option.value);
+                      }}
+                      className={`inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                        active
+                          ? 'border-primary-700 bg-primary-700 text-white'
+                          : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Single-line horizontally scrollable filter chip row (Leon's app-wide UI rule + data-scroll-row for mobile CI) */}
@@ -2364,6 +2452,21 @@ function TimekeepingShiftReviewContent({
       )}
 
       {/* Slide-over Fix / Details Drawer */}
+      {clockOut && (
+        <ClockOutDialog
+          target={clockOutTarget}
+          clockOut={clockOut}
+          returnFocusRef={clockOutReturnRef}
+          onClose={() => setClockOutTarget(null)}
+          onDone={(result, target) => {
+            setClockOutTarget(null);
+            showSavedFeedback(clockOutSavedMessage(result, target));
+            refreshPanels();
+            void loadWorkspaceRef.current({ preserveSelection: false });
+          }}
+        />
+      )}
+
       <ShiftFixDrawer
         open={drawerOpen}
         onClose={closeDrawer}
@@ -2381,6 +2484,14 @@ function TimekeepingShiftReviewContent({
         }}
         audience={audience}
         canAttest={canAttest}
+        onClockOut={clockOut && selectedShift?.employee ? () => {
+          const shift = selectedShift;
+          const employee = shift.employee;
+          if (!employee) return;
+          clockOutReturnRef.current = drawerReturnFocusRef.current;
+          closeDrawer(true);
+          setClockOutTarget({ employeeId: employee.id, name: workerDisplayName(shift), shiftId: shift.id, clockedInAt: shift.effective.clocked_in_at });
+        } : undefined}
         shift={selectedShift}
         detailLoading={detailLoading}
         saving={saving}

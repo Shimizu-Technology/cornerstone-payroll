@@ -36,6 +36,7 @@ module Timekeeping
     MAX_LOOKBACK = 45.days
     REFUSAL_MATCH_WINDOW = 24.hours
     MAX_BREAKS = 10
+    SETTLED_RUN_STATUSES = %w[approved committed].freeze
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
@@ -241,6 +242,7 @@ module Timekeeping
         end
         out_date = PayrollBusinessClock.date_for(parsed_out)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: out_date, error_class: ConflictError)
+        refuse_finished_payroll!(ctx, from: shift.clock_in_work_date, to: out_date)
         refuse_fenced_dates!(ctx, [ shift.clock_in_work_date, out_date ], kind: :close)
         if (overlapping = Timekeeping::ShiftClosure.overlapping_shift(shift, parsed_out))
           raise ConflictError.new("overlapping_shift", "This clock-out overlaps a shift the worker already has. Correct that shift in review instead.",
@@ -547,6 +549,76 @@ module Timekeeping
     def refuse_fenced_dates!(ctx, work_dates, kind:)
       block = Timekeeping::PeriodOwnershipFence.native_block(company: ctx[:company].id, work_dates: work_dates.compact.uniq, kind: kind)
       raise ConflictError.new(block.code, block.message, details: block.details) if block
+    end
+
+    # A real regular payroll that is approved or finished (committed) and
+    # covers any date of the shift. A clock-out dated in one would add hours to
+    # a payroll that is already settled, so it is refused in plain words: staff
+    # unapprove it or make a payroll correction; others ask whoever runs
+    # payroll. Only the regular cycle counts: regular and final pay runs, and
+    # the redo that replaced a voided regular run (run_purpose "correction",
+    # correction_status "correction", as Timekeeping::WorkSummary lists it).
+    # Voided, comparison (parallel), test-workspace, bonus and other off-cycle
+    # runs never stop a clock-out. Read under the Company FOR SHARE lock taken
+    # by with_locked_context; the payroll's own source freshness check still
+    # catches a run approved in the same instant.
+    def refuse_finished_payroll!(ctx, from:, to:)
+      base = PayPeriod.where(company_id: ctx[:company].id, status: SETTLED_RUN_STATUSES, cycle: "regular", parallel_run: false,
+        test_workspace_role: nil, voided_at: nil)
+        .where("correction_status IS NULL OR correction_status <> 'voided'")
+      candidates = base.where(run_purpose: %w[regular final])
+        .or(base.where(run_purpose: %w[regular correction], correction_status: "correction"))
+        .where("start_date <= ? AND end_date >= ?", to, from)
+        .order(:start_date, :id)
+        .to_a
+      lineage = Timekeeping::WorkSummary.new(company: ctx[:company], worker_name: "", kind: "employee")
+      run = candidates.find do |row|
+        row.correction_status != "correction" || lineage.regular_lineage?(row.source_pay_period_id)
+      end
+      return unless run
+
+      dates = format_run_dates(run.start_date, run.end_date)
+      state = run.status == "approved" ? "is approved" : "is finished"
+      next_step = if supervisor_audience? || client_manager_company_scope?
+        "Ask whoever runs your payroll to fix this time."
+      elsif run.status == "approved"
+        "Unapprove that payroll first, or fix the time with a payroll correction."
+      else
+        "Fix the time with a payroll correction."
+      end
+      raise ConflictError.new(
+        "payroll_finished",
+        "The payroll for #{dates} #{state}, so this shift can't be clocked out here. #{next_step}",
+        details: { "pay_period" => { "start_date" => run.start_date.iso8601, "end_date" => run.end_date.iso8601, "status" => run.status } }
+      )
+    end
+
+    def format_run_dates(start_date, end_date)
+      same_year = start_date.year == end_date.year
+      "#{start_date.strftime(same_year ? '%b %-d' : '%b %-d, %Y')} to #{end_date.strftime('%b %-d, %Y')}"
+    end
+
+    def supervisor_audience?
+      @audience == :supervisor
+    end
+
+    def self_entry_message
+      return "You can't clock yourself out or change your own time here. Ask a manager to do it." if supervisor_audience?
+
+      "You cannot record time for yourself. Ask another reviewer."
+    end
+
+    # A supervisor who also works here may have no login link to their own
+    # employee record. EmployeeProfileIdentity's strong signals catch it: a
+    # link in any status or a confirmed same-person email (own_record?), the
+    # same email on the record, or an earlier own-record marker. A name match
+    # alone doesn't refuse, so two people who share a name aren't blocked.
+    def refuse_unlinked_own_record!(employee, actor)
+      return unless EmployeeProfileIdentity.strong_own_record_for_client_managed?(employee, actor)
+
+      raise ForbiddenError.new("self_review_forbidden", self_entry_message)
+    rescue EmployeeProfileIdentity::LinkCheckUnavailable
+      raise ConflictError.new("identity_check_unavailable", "We couldn't confirm this isn't your own record. Try again in a moment.")
     end
 
     def refuse_impersonation!(impersonated)
@@ -897,8 +969,9 @@ module Timekeeping
               raise NotFoundError.new("employee_not_found", "Worker not found.") unless locked_employee
 
               if EmployeeAccountLink.where(company_id: locked_company.id, employee_id: locked_employee.id, user_id: fresh_actor.id).exists?
-                raise ForbiddenError.new("self_review_forbidden", "You cannot record time for yourself. Ask another reviewer.")
+                raise ForbiddenError.new("self_review_forbidden", self_entry_message)
               end
+              refuse_unlinked_own_record!(locked_employee, fresh_actor) if supervisor_audience?
 
               subject = lock_or_create_subject!(locked_company, locked_employee)
               group_id = clocked_in_at && authorize_worker_group!(locked_company, subject, assigned_group_ids, clocked_in_at)

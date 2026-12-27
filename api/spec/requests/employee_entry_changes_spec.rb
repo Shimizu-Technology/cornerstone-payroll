@@ -222,6 +222,13 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
         request_change!(logged_id, key: "chg-approved")
         expect(response).to have_http_status(:conflict)
         expect(response.parsed_body["code"]).to eq("change_not_allowed")
+        # The worker is told why, and who to ask: the person who approved it, or their manager.
+        expect(response.parsed_body["error"]).to start_with("This day is approved, so it can't be changed here")
+        expect(response.parsed_body["error"]).to end_with(", who approved it, or your manager to fix it.")
+        get "/api/v1/employee/clock/entry_changes", headers: worker_headers
+        approved_row = response.parsed_body["shifts"].find { |row| row["shift_id"] == logged_id.to_s }
+        expect(approved_row).to include("can_request_change" => false)
+        expect(approved_row["change_blocked_reason"]).to start_with("This day is approved")
 
         locked_id = log_work!("cw-locked", date: "2026-12-05", from: "13:00", to: "15:00")
         in_tenant do

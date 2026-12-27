@@ -85,6 +85,21 @@ module Timekeeping
       new(company: grant.company, worker_name: user.name.presence || user.email, kind: "time_only", grant: grant, user: user)
     end
 
+    # "This pay period" and "Last pay period" for the team hours views: the
+    # same periods a worker's own hours use (pay runs, then the pay
+    # schedule), dates only. Nil for either when the company has neither, so
+    # a calendar fallback is never called a pay period.
+    def self.quick_pay_periods(company, today: PayrollBusinessClock.today)
+      periods = new(company: company, worker_name: "", kind: "employee").available_periods(today)
+        .select { |row| %w[pay_run schedule].include?(row.source) }
+        .sort_by { |row| [ row.start_date, row.end_date ] }.reverse
+      current = periods.find { |row| row.covers?(today) }
+      last = periods.find { |row| row.end_date < (current&.start_date || today) && row.end_date >= row.start_date }
+      { "current" => current, "last" => last }.compact.transform_values do |row|
+        { "start_date" => row.start_date.iso8601, "end_date" => row.end_date.iso8601 }
+      end
+    end
+
     def self.hours(minutes)
       format("%.2f", minutes.to_r / 60)
     end
@@ -157,6 +172,25 @@ module Timekeeping
       end
     end
 
+    # Whether a correction's source chain starts at a regular pay run (a
+    # redo of a redo walks back through the voided corrections).
+    def regular_lineage?(source_id)
+      MAX_LINEAGE_DEPTH.times do
+        return false if source_id.nil?
+
+        row = PayPeriod.where(company_id: @company.id, id: source_id).pick(:cycle, :run_purpose, :correction_status, :source_pay_period_id)
+        return false unless row
+
+        cycle, run_purpose, correction_status, parent_id = row
+        return false unless cycle == "regular"
+        return correction_status.in?([ nil, "voided" ]) if run_purpose == "regular"
+        return false unless run_purpose == "correction"
+
+        source_id = parent_id
+      end
+      false
+    end
+
     private
 
     # Regular runs that still stand, each date range once: the original
@@ -176,25 +210,6 @@ module Timekeeping
 
       (originals + redos).uniq.sort_by { |start_date, end_date| [ start_date, end_date ] }.reverse.first(MAX_RECORDED_PERIODS)
         .map { |start_date, end_date| Period.new(start_date: start_date, end_date: end_date, source: "pay_run") }
-    end
-
-    # Whether a correction's source chain starts at a regular pay run (a
-    # redo of a redo walks back through the voided corrections).
-    def regular_lineage?(source_id)
-      MAX_LINEAGE_DEPTH.times do
-        return false if source_id.nil?
-
-        row = PayPeriod.where(company_id: @company.id, id: source_id).pick(:cycle, :run_purpose, :correction_status, :source_pay_period_id)
-        return false unless row
-
-        cycle, run_purpose, correction_status, parent_id = row
-        return false unless cycle == "regular"
-        return correction_status.in?([ nil, "voided" ]) if run_purpose == "regular"
-        return false unless run_purpose == "correction"
-
-        source_id = parent_id
-      end
-      false
     end
 
     def time_only?
