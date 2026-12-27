@@ -50,6 +50,8 @@ export const SUCCESS_BUMP_MS = 1_200;
 /** Still here (4.13): 45 s without a tap, then 20 s to answer, opening at least 25 s before the server session ends. */
 export const IDLE_WARN_MS = 45_000;
 export const STILL_HERE_MS = 20_000;
+/** A signed-in screen hidden this long (the tablet slept) is signed out on waking; a shorter cover, such as a notification, isn't. */
+export const HIDDEN_SIGN_OUT_MS = 15_000;
 export const STILL_HERE_LEAD_MS = 25_000;
 /** A tap with under 60 s left extends the session in the background (7.1). */
 export const EXTEND_BELOW_MS = 60_000;
@@ -115,7 +117,13 @@ export type IdleMessage =
   | { kind: 'closedMidCount'; action: ActionKind; slept: boolean }
   | { kind: 'unconfirmed'; action: ActionKind }
   | { kind: 'keepTrying'; action: ActionKind; actionKey: string }
-  | { kind: 'savedLate'; action: ActionKind };
+  | { kind: 'savedLate'; action: ActionKind }
+  /**
+   * The tablet slept on a success screen while an Undo was shown or sent, so the screen closed
+   * (final review, item 1): what came of the Undo, said once on idle. A refusal reads as too late,
+   * because Undo can't come back after a sleep.
+   */
+  | { kind: 'undoAfterSleep'; outcome: 'undone' | 'expired' | 'unknown'; action: ActionKind };
 
 export interface WorkerNotice {
   tone: 'err' | 'info' | 'ok' | 'brk';
@@ -263,6 +271,8 @@ export type KioskState =
     undoUntil: number | null;
     undoing: boolean;
     undoError: StringKey | null;
+    /** The tablet slept while an Undo was being sent: it settles, Undo never comes back, then the screen closes. */
+    slept?: boolean;
     /** "More time added" until then (4.12). */
     bumpUntil: number | null;
   };
@@ -379,10 +389,12 @@ export type KioskEvent =
     now: number;
   }
   | { type: 'UNDO_START' }
-  /** slept: the success screen was hidden, so its clock can't say whether the server's window is over. */
-  | { type: 'UNDO_CLOSE'; now: number; slept?: boolean }
+  | { type: 'UNDO_CLOSE'; now: number }
+  /** The success screen was hidden while its Undo was being sent (final review, item 1). */
+  | { type: 'SUCCESS_SLEPT' }
   | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; sentAt?: number; now: number }
-  | { type: 'UNDO_FAILED'; errorKey: StringKey; now: number }
+  /** sessionEnded: the server had already ended the session, so nothing is left to end (review 2, 3). */
+  | { type: 'UNDO_FAILED'; errorKey: StringKey; sessionEnded?: boolean; now: number }
   | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
   | { type: 'RETRY_NOW'; now: number }
   | { type: 'GIVE_UP'; actionKey: string; now: number }
@@ -985,10 +997,13 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
 
     // The offer ends inside the server's limit; a request already on the wire settles on its own answer.
     case 'UNDO_CLOSE':
-      if (state.kind !== 'success' || !state.canUndo || state.undoing) return model;
-      if (!event.slept && (state.undoUntil === null || event.now < state.undoUntil)) return model;
+      if (state.kind !== 'success' || !state.canUndo || state.undoing || state.undoUntil === null || event.now < state.undoUntil) return model;
       // With Undo gone, only a lunch report still needs the session: the controller ends it now (review 1, 4).
       return { ...model, state: { ...state, canUndo: false, keepSession: state.nextSession !== null || (state.lunchReport ?? null) !== null } };
+
+    case 'SUCCESS_SLEPT':
+      if (state.kind !== 'success' || !state.undoing) return model;
+      return { ...model, state: { ...state, slept: true, canUndo: false } };
 
     case 'UNDO_OK': {
       if (state.kind !== 'success' || !state.session) return model;
@@ -1021,7 +1036,8 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
 
     case 'UNDO_FAILED': {
       if (state.kind !== 'success') return model;
-      const canUndo = event.errorKey === 'success.undoFailed' && (state.undoUntil === null || event.now < state.undoUntil);
+      // After a sleep, Undo never comes back (final review, item 1).
+      const canUndo = !state.slept && event.errorKey === 'success.undoFailed' && (state.undoUntil === null || event.now < state.undoUntil);
       return {
         ...model,
         state: {
@@ -1029,7 +1045,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           undoing: false,
           canUndo,
           // With nothing left to undo, only a lunch report still needs the session: the controller ends it now (review 2, 3).
-          keepSession: canUndo || state.nextSession !== null || (state.lunchReport ?? null) !== null,
+          keepSession: event.sessionEnded !== true && (canUndo || state.nextSession !== null || (state.lunchReport ?? null) !== null),
           undoError: event.errorKey,
           // Never past the screen's 60 s cap, whenever the answer came back.
           clearsAt: Math.min(event.now + SUCCESS_UNDO_MS, state.shownAt + SUCCESS_MAX_MS),
