@@ -34,7 +34,11 @@ module Api
           # The decision, its portal notification and this audit record commit
           # together, so an audit failure keeps none of them.
           EmployeeChangeRequest.transaction do
-            @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on])
+            # A raise, leaving or return is refused when a warning applies now
+            # that staff didn't see (seen_warnings: the messages on their screen).
+            seen = people_request?(@change_request) ? Array(params[:seen_warnings]).map(&:to_s) : nil
+            @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on],
+              seen_warnings: seen)
 
             AuditLog.record!(
               user: current_user,
@@ -54,6 +58,9 @@ module Api
           result = serialize_change_request(@change_request.reload, include_payloads: true)
           result[:message] = approved_message(@change_request) if people_request?(@change_request)
           render json: { data: result }
+        rescue EmployeeChangeRequest::WarningsChanged => e
+          render json: { error: "Nothing was changed. #{e.message}", code: "warnings_changed",
+                         approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
         rescue EmployeeChangeRequest::NotYet => e
           render json: { error: people_error(e), code: "not_yet", finish_on: e.finish_on }, status: :unprocessable_entity
         rescue EmployeeChangeRequest::NoLongerApplies => e
@@ -90,10 +97,7 @@ module Api
               action: "employee_change_requests#reject",
               record_type: "employee_change_requests",
               record_id: @change_request.id,
-              # The date a client's raise was put on payroll from, which the
-              # client's history shows when staff chose another date.
-              metadata: { employee_id: @change_request.employee_id,
-                          effective_on: @change_request.applied_compensation_effective_on&.iso8601 }.compact,
+              metadata: { employee_id: @change_request.employee_id },
               ip_address: request.remote_ip,
               user_agent: request.user_agent
             )
@@ -109,6 +113,15 @@ module Api
         # Plain words for a refusal, using the Raise starts date staff typed.
         def people_error(error)
           EmployeeChangeRequestApprovalCheck.error_message(error, @change_request, effective_on: params[:effective_on])
+        end
+
+        # The date the warnings on the review page are for: the Raise starts
+        # date staff typed (show and approve take it as effective_on), or the
+        # date the client asked for.
+        def warnings_date(change_request)
+          return change_request.requested_effective_on unless change_request.raise_request?
+
+          EmployeeChangeRequestApprovalCheck.raise_date(change_request, params[:effective_on])
         end
 
         def people_request?(change_request)
@@ -167,9 +180,11 @@ module Api
               change_request.reviewable_by?(current_user)
             payload[:proposed_compensation_effective_on] = change_request.proposed_compensation_effective_on
             payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
-            payload[:original_values] = sanitize_payload(change_request.original_values)
+            payload[:original_values] = sanitize_payload(change_request.visible_original_values)
             payload[:direct_changes_applied] = sanitize_payload(change_request.direct_changes_applied)
-            payload[:approval_warnings] = EmployeeChangeRequestApprovalCheck.new(change_request).warnings
+            payload[:approval_warnings] = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on]).warnings
+            payload[:approval_warnings_for] = warnings_date(change_request) if people_request?(change_request)
+            payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end
 
           payload

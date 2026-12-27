@@ -20,6 +20,17 @@ class EmployeeChangeRequest < ApplicationRecord
   # Someone else already recorded the leaving or the return, or the person
   # hasn't started (a W-9 intake or a new hire still waiting or turned down).
   class LifecycleChanged < NoLongerApplies; end
+  # Staff approved a raise, leaving or return without having seen one of the
+  # warnings that applies now (a payroll changed, or they typed another
+  # Raise starts date). Carries the warnings as they are now.
+  class WarningsChanged < StandardError
+    attr_reader :warnings
+
+    def initialize(warnings)
+      @warnings = warnings
+      super("Something changed since you opened this request. Read what to check below, then approve again.")
+    end
+  end
 
   KINDS = %w[create update w4 termination rehire].freeze
   # How a raise's person was paid when the client asked (original_values["pay_basis"]).
@@ -232,7 +243,26 @@ class EmployeeChangeRequest < ApplicationRecord
   # from the one the client asked for when staff chose another.
   attr_reader :applied_compensation_effective_on
 
-  def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil)
+  # For an approved raise, the date staff put it on payroll from, recorded
+  # with their approval (Admin::EmployeeChangeRequestsController#approve).
+  def applied_effective_on
+    return unless raise_request? && approved?
+
+    AuditLog.where(company_id: company_id, action: "employee_change_requests#approve",
+      record_type: "employee_change_requests", record_id: id)
+      .order(:id).pick(Arel.sql("metadata ->> 'effective_on'"))
+  end
+
+  # What was there when the request was made, without how a raise's person
+  # was paid then (pay_basis), which is kept only to check it at approval.
+  def visible_original_values
+    original_values.is_a?(Hash) ? original_values.except("pay_basis") : original_values
+  end
+
+  # seen_warnings: for a raise, leaving or return, the warning messages staff
+  # saw before approving. Checked under the locks against the warnings for
+  # the date being applied; nil (console, jobs) skips the check.
+  def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil, seen_warnings: nil)
     if w4?
       return with_w4_review_lock(actor, approve: true) do |reviewer|
         W4ReviewDecision.new(self).apply!(actor: reviewer, effective_on: effective_on, target_pay_date: target_pay_date,
@@ -240,7 +270,7 @@ class EmployeeChangeRequest < ApplicationRecord
       end
     end
 
-    return apply_lifecycle!(actor: actor, review_notes: review_notes) if lifecycle_request?
+    return apply_lifecycle!(actor: actor, review_notes: review_notes, seen_warnings: seen_warnings) if lifecycle_request?
 
     ActiveRecord::Base.transaction do
       Company.lock.find(company_id)
@@ -249,7 +279,11 @@ class EmployeeChangeRequest < ApplicationRecord
       prelock_payment_method_periods! if !profile_address? && proposed_changes.is_a?(Hash) && proposed_changes.key?("payment_delivery_method")
       employee.lock!
       actor = authorized_review_actor!(actor)
-      verify_raise_still_applies! if raise_request?
+      if raise_request?
+        verify_raise_still_applies!
+        verify_main_rate_unchanged!(effective_on.presence || proposed_compensation_effective_on)
+        verify_warnings_seen!(seen_warnings, effective_on: effective_on)
+      end
       verify_original_values!
       if profile_address?
         apply_profile_address!(reviewer: actor)
@@ -327,7 +361,7 @@ class EmployeeChangeRequest < ApplicationRecord
   # as the status service and payroll calculation take them: the runs a
   # leaving would touch are locked before the employee row, so an approval
   # racing a calculation waits instead of deadlocking.
-  def apply_lifecycle!(actor:, review_notes:)
+  def apply_lifecycle!(actor:, review_notes:, seen_warnings: nil)
     ActiveRecord::Base.transaction do
       Company.lock.find(company_id)
       lock!
@@ -340,6 +374,7 @@ class EmployeeChangeRequest < ApplicationRecord
       employee.lock!
       actor = authorized_review_actor!(actor)
       verify_lifecycle_unchanged!
+      verify_warnings_seen!(seen_warnings)
       notes = lifecycle_event_note
       if termination?
         EmployeeStatusTransitionService.terminate!(employee: employee, actor: actor, attributes: {
@@ -418,11 +453,69 @@ class EmployeeChangeRequest < ApplicationRecord
     case basis["employment_type"]
     when "hourly" then "hourly"
     when "salary"
-      { "annual" => "a yearly salary", "variable" => "an amount set each payday" }.fetch(basis["salary_type"].to_s, "a salary")
+      { "annual" => "a yearly salary", "per_period" => "a salary per pay period",
+        "variable" => "an amount set each payday" }.fetch(basis["salary_type"].to_s, "a salary")
     when "contractor"
       basis["contractor_pay_type"] == "hourly" ? "contractor, paid by the hour" : "contractor, paid a flat fee"
     else basis["employment_type"].to_s.tr("_", " ").presence || "unknown"
     end
+  end
+
+  # An hourly raise must change the rate payroll really pays. Payroll pays
+  # the main wage rate on the day (Employee#default_payroll_rate_on), or the
+  # pay rate when there are no wage rates. So the main rate must still be the
+  # one captured when the client asked (original_values["wage_rates"]; none
+  # captured means they had no wage rates), both today and on the start date,
+  # or approving could save the new pay where payroll doesn't read it.
+  def verify_main_rate_unchanged!(start)
+    today = PayrollBusinessClock.today
+    return unless employee.payroll_compensation_on(today).hourly_pay_basis?
+
+    start = begin
+      start.respond_to?(:to_date) && !start.is_a?(String) ? start.to_date : Date.iso8601(start.to_s)
+    rescue Date::Error, ArgumentError
+      nil
+    end
+    asked = raise_main_rate_id
+    main_today = employee.primary_wage_rate_on(today)&.id
+    main_on_start = start ? employee.primary_wage_rate_on(start)&.id : main_today
+    # A main rate that didn't exist yet on the start date is refused by the
+    # compensation service, which says so ("didn't exist yet on …").
+    same_amount = asked.nil? || employee.primary_wage_rate_on(today)&.rate.to_d == raise_main_rate_amount
+    return if same_amount && main_today == asked && (main_on_start == asked || (asked && main_on_start.nil?))
+
+    name = employee.full_name
+    if same_amount && main_today == asked
+      raise NoLongerApplies, "On #{start.strftime('%b %-d, %Y')}, #{name}'s main pay rate was a different one from the rate " \
+        "the client asked to raise, so payroll wouldn't pay the raise from that day. " \
+        "Choose a later date in Raise starts, or refuse this request with a note."
+    end
+    raise NoLongerApplies, "#{name}'s main pay rate was added or changed after the client asked for this raise, " \
+      "so approving it might not change what payroll pays them. " \
+      "Refuse this request with a note and ask the client to send a new one."
+  end
+
+  # The wage-rate row a raise changes: the main rate captured when the client
+  # asked, or nil when they had no wage rates then.
+  def raise_main_rate_id
+    raise_main_rate&.fetch("id", nil)&.to_i
+  end
+
+  def raise_main_rate_amount
+    raise_main_rate&.fetch("rate", nil)&.to_d
+  end
+
+  def raise_main_rate
+    rates = Array(original_values.is_a?(Hash) ? original_values["wage_rates"] : nil).select { |rate| rate.is_a?(Hash) }
+    rates.find { |rate| rate["is_primary"] } || rates.first
+  end
+
+  def verify_warnings_seen!(seen, effective_on: nil)
+    return if seen.nil?
+
+    current = EmployeeChangeRequestApprovalCheck.new(self, effective_on: effective_on).warnings
+    seen = Array(seen).map(&:to_s)
+    raise WarningsChanged, current if current.any? { |warning| !seen.include?(warning[:message]) }
   end
 
   def validate_lifecycle_payload
@@ -682,9 +775,13 @@ class EmployeeChangeRequest < ApplicationRecord
     # A client's raise changes only the main rate: its other rates stay as
     # they are on every date, including rates added after the raise starts.
     wage_rate_edits = []
-    if raise_request? && wage_rates.present?
+    conflict_wage_rate_ids = nil
+    if raise_request?
       wage_rate_edits = Array(wage_rates).map { |rate| rate.to_h.symbolize_keys.slice(:id, :rate) }
       wage_rates = nil
+      # Only the main rate, the pay rate and how they're paid can block a
+      # client's raise; another rate added after it starts can't.
+      conflict_wage_rate_ids = wage_rate_edits.filter_map { |edit| edit[:id] }
     end
     result = EmployeeCompensationChangeService.new(
       employee: employee,
@@ -696,7 +793,8 @@ class EmployeeChangeRequest < ApplicationRecord
       basis: basis,
       reject_scheduled_conflict: true,
       wage_rates: wage_rates.presence,
-      wage_rate_edits: wage_rate_edits
+      wage_rate_edits: wage_rate_edits,
+      conflict_wage_rate_ids: conflict_wage_rate_ids
     ).call!
     @applied_compensation_effective_on = result&.effective_on if raise_request?
     refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)

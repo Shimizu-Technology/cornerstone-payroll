@@ -139,13 +139,28 @@ describe('ClientPeopleRequests', () => {
     expect(screen.queryByText(/Ask Tasa Practice/)).toBeNull();
   });
 
-  it('refreshes the page when someone else asked first', async () => {
-    const error = Object.assign(new Error('A request from Sam Reyes is already waiting.'), { data: { code: 'request_waiting' } });
+  it('keeps showing what someone else asked first, even if reloading the page fails', async () => {
+    const error = Object.assign(new Error('A request from Sam Reyes is already waiting.'), { data: { code: 'request_waiting',
+      waiting_request: { id: 12, kind: 'termination', from_employee_app: false, requested_by_name: 'Sam Reyes',
+        created_at: '2026-12-28T01:00:00Z', requested_effective_on: '2026-12-27' } } });
     apiMocks.ask.mockRejectedValue(error);
+    // The parent's reload fails, so the context never gets the waiting request.
     const onSent = show();
     fireEvent.click(screen.getByRole('button', { name: 'Someone left' }));
     fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Practice' }));
     await waitFor(() => expect(onSent).toHaveBeenCalled());
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('Sam Reyes asked Tasa Practice about their last day (for Dec 27, 2026) on Dec 28, 2026. Tasa Practice has it now. You can ask for something else once it\'s done.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Someone left' })).toBeNull();
+  });
+
+  it('keeps the form open with the message when the refusal says no more', async () => {
+    apiMocks.ask.mockRejectedValue(Object.assign(new Error('A request from Sam Reyes is already waiting.'), { data: { code: 'request_waiting' } }));
+    const onSent = show();
+    fireEvent.click(screen.getByRole('button', { name: 'Someone left' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Practice' }));
+    expect(await screen.findByText('A request from Sam Reyes is already waiting.')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(onSent).not.toHaveBeenCalled();
   });
 });

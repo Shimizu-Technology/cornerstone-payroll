@@ -39,6 +39,12 @@ function sentenceStart(firm: string): string {
   return firm.charAt(0).toUpperCase() + firm.slice(1);
 }
 
+function waitingRequestFrom(error: unknown): WaitingRequest | null {
+  const data = error instanceof Error && 'data' in error ? (error as { data?: unknown }).data : null;
+  const request = data && typeof data === 'object' && 'waiting_request' in data ? (data as { waiting_request?: unknown }).waiting_request : null;
+  return request && typeof request === 'object' && 'kind' in request && 'created_at' in request ? request as WaitingRequest : null;
+}
+
 function waitingMessage(waiting: WaitingRequest, employee: Employee, firm: string): string {
   const Firm = sentenceStart(firm);
   if (waiting.from_employee_app) {
@@ -61,6 +67,9 @@ export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
 }): ReactElement | null {
   const [open, setOpen] = useState<Kind | null>(null);
   const [sent, setSent] = useState<string | null>(null);
+  // What another manager already asked, from the refusal itself, so it stays
+  // on screen even if reloading the person fails.
+  const [waitingFromRefusal, setWaitingFromRefusal] = useState<WaitingRequest | null>(null);
   const sentRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (sent) sentRef.current?.focus(); }, [sent]);
   if (!context.available) return null;
@@ -73,7 +82,7 @@ export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
   const left = (employee.status === 'terminated' || employee.status === 'inactive') && !notStarted;
   // Pay set each payday goes on the payday form, not a raise.
   const variablePay = employee.employment_type === 'salary' && employee.salary_type === 'variable';
-  const waiting = context.waiting_request;
+  const waiting = context.waiting_request ?? waitingFromRefusal;
   if (!working && !left && !waiting && !sent) return null;
 
   return (
@@ -103,7 +112,7 @@ export function ClientPeopleRequests({ employee, context, firmName, onSent }: {
           context={context}
           onClose={() => setOpen(null)}
           onSent={(message) => { setOpen(null); setSent(message); onSent(); }}
-          onWaiting={() => { setOpen(null); onSent(); }}
+          onWaiting={(request) => { setWaitingFromRefusal(request); setOpen(null); onSent(); }}
         />}
       </CardContent>
     </Card>
@@ -118,7 +127,7 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
   context: PeopleRequestsContext;
   onClose: () => void;
   onSent: (message: string) => void;
-  onWaiting: () => void;
+  onWaiting: (request: WaitingRequest) => void;
 }) {
   const [date, setDate] = useState(context.today);
   const [pay, setPay] = useState('');
@@ -167,7 +176,8 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
     } catch (caught) {
       setSaving(false);
       const code = lifecycleErrorCode(caught);
-      if (code === 'request_waiting') { onWaiting(); return; }
+      const waitingRequest = code === 'request_waiting' ? waitingRequestFrom(caught) : null;
+      if (waitingRequest) { onWaiting(waitingRequest); return; }
       setError(caught instanceof Error ? caught.message : 'This didn\'t send. Try again.');
     }
   }

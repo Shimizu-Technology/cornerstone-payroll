@@ -81,9 +81,12 @@ class EmployeeChangeRequestApprovalCheck
   def self.conflict_message(request, start)
     employee = request.employee
     today = PayrollBusinessClock.today
-    # The same changes EmployeeCompensationChangeService#validate_scheduled_conflict! counts.
+    # The same changes EmployeeCompensationChangeService#validate_scheduled_conflict!
+    # counts for a client's raise: pay rate and pay basis, and the main rate only.
+    main_rate_ids = Array(request.proposed_changes["wage_rates"]).filter_map { |rate| rate.is_a?(Hash) ? rate["id"] : nil }
     scopes = [ employee.employee_compensation_changes.where.not(source: %w[backfill employee_creation client_portal]),
-               employee.employee_wage_rate_versions.where.not(source: %w[backfill wage_rate_created]) ]
+               employee.employee_wage_rate_versions.where.not(source: %w[backfill wage_rate_created])
+                 .where(employee_wage_rate_id: main_rate_ids) ]
     scheduled = scopes.filter_map { |scope| scope.where("effective_on > ?", today).minimum(:effective_on) }.min
     if scheduled
       "#{employee.full_name} already has a pay change scheduled for #{day(scheduled)}. " \
@@ -101,7 +104,7 @@ class EmployeeChangeRequestApprovalCheck
     period = EmployeeCompensationChangeService.locking_periods(employee).where("pay_periods.end_date >= ?", date)
       .order("pay_periods.start_date").first
     locked = EmployeeCompensationChangeService.locked_through(employee)
-    return "Payroll is already approved or finished on #{day(date)}. Choose a later start date." unless period && locked
+    return "Payroll is already approved or finished on #{day(date)}. Choose a later date in Raise starts." unless period && locked
 
     state = period.status == "committed" ? "finished" : "approved"
     "The #{payroll_name(period)} is #{state}, so this raise can't start #{day(date)}. That payroll keeps the old pay. " \
@@ -109,9 +112,12 @@ class EmployeeChangeRequestApprovalCheck
       "#{date_range(date, locked)} as a separate line on the next payroll."
   end
 
-  def initialize(request)
+  # effective_on: the Raise starts date staff typed, when it differs from the
+  # one the client asked for. Leaving and return dates aren't changed by staff.
+  def initialize(request, effective_on: nil)
     @request = request
     @employee = request.employee
+    @effective_on = effective_on
   end
 
   # [{ code:, message: }] for the staff review page. Empty when nothing needs
@@ -216,7 +222,7 @@ class EmployeeChangeRequestApprovalCheck
   end
 
   def raise_warnings
-    start = self.class.raise_date(@request)
+    start = self.class.raise_date(@request, @effective_on)
     list = []
     locked = EmployeeCompensationChangeService.locking_periods(@employee).where("pay_periods.end_date >= ?", start)
     if locked.exists?

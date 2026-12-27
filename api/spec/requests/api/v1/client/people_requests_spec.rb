@@ -59,8 +59,15 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
     post "/api/v1/client/employee_change_requests", params: body.merge(extra), as: :json
   end
 
-  def approve!(request_id, **params)
-    patch "/api/v1/admin/employee_change_requests/#{request_id}/approve", params: params, as: :json
+  # As the review page does: read the warnings for the date being approved,
+  # then approve having seen them. Pass seen_warnings: to send others.
+  def approve!(request_id, seen_warnings: :shown, **params)
+    if seen_warnings == :shown
+      get "/api/v1/admin/employee_change_requests/#{request_id}", params: params.slice(:effective_on)
+      seen_warnings = Array(response.parsed_body.is_a?(Hash) ? response.parsed_body.dig("data", "approval_warnings") : nil)
+        .map { |warning| warning["message"] }
+    end
+    patch "/api/v1/admin/employee_change_requests/#{request_id}/approve", params: params.merge(seen_warnings: seen_warnings), as: :json
   end
 
   def leave!(worker, on:)
@@ -703,6 +710,265 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(detail["request_notes"]).to be_nil
       expect(detail.to_json).not_to include("21.0", "Bump Mia")
       expect(detail.dig("proposed_changes", "department_id")).to eq(department.id)
+    end
+  end
+
+  describe "review 2 fixes" do
+    def approve_error
+      response.parsed_body.fetch("error")
+    end
+
+    def request_id
+      response.parsed_body.dig("data", "id")
+    end
+
+    # Adds or changes a wage rate the way staff do, through the staff API.
+    def staff_rate!(effective_on: TODAY, **rate)
+      get "/api/v1/admin/employee_wage_rates", params: { employee_id: employee.id }
+      revision = response.parsed_body.fetch("compensation_revision")
+      post "/api/v1/admin/employee_wage_rates", params: { employee_wage_rate: rate.merge(employee_id: employee.id,
+        effective_on: effective_on.iso8601, reason: "Spec staff rate", compensation_revision: revision) }, as: :json
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    def rates_on(date)
+      Employee.find(employee.id).wage_rates_on(date).to_h { |rate| [ rate.label, rate.rate.to_d ] }
+    end
+
+    describe "A1. an approved hourly raise is the rate payroll really pays" do
+      {
+        "no wage rates, starting today" => { rates: [], date: TODAY },
+        "one main rate, starting today" => { rates: [ [ "Regular", 15, true ] ], date: TODAY },
+        "a main rate and an extra rate" => { rates: [ [ "Regular", 15, true ], [ "Weekend", 20, false ] ], date: TODAY },
+        "a main rate, backdated" => { rates: [ [ "Regular", 15, true ] ], date: DATES[:past] },
+        "a main rate, future-dated" => { rates: [ [ "Regular", 15, true ] ], date: DATES[:future] },
+        "no wage rates, future-dated" => { rates: [], date: DATES[:future] }
+      }.each do |label, setup|
+        it "with #{label}" do
+          setup[:rates].each { |name, rate, main| employee.employee_wage_rates.create!(label: name, rate: rate, is_primary: main) }
+          ask!("raise", date: setup[:date])
+          expect(response).to have_http_status(:created), response.body
+          approve!(request_id)
+          expect(response).to have_http_status(:ok), response.body
+
+          expect(pay_on(setup[:date])).to eq(18)
+          expect(pay_on(setup[:date] + 7)).to eq(18)
+          expect(pay_on(setup[:date] - 1)).to eq(15) if setup[:date] > TODAY
+          expect(rates_on(setup[:date])["Weekend"]).to eq(20) if setup[:rates].any? { |name, *| name == "Weekend" }
+        end
+      end
+
+      def expect_main_rate_refused!(id)
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "raise_no_longer_applies")
+        expect(approve_error).to eq("Nothing was changed. Mia Cruz's main pay rate was added or changed after the client asked " \
+          "for this raise, so approving it might not change what payroll pays them. Refuse this request with a note and ask the client to send a new one.")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+        expect(pay_on(TODAY)).to eq(15)
+      end
+
+      it "is refused when staff added a main rate after a client asked for someone with no wage rates" do
+        ask!("raise")
+        id = request_id
+        staff_rate!(label: "Regular", rate: 15, is_primary: true)
+        expect_main_rate_refused!(id)
+      end
+
+      it "is refused when the rate asked about wasn't marked main and staff then added a different main rate" do
+        employee.employee_wage_rates.create!(label: "Kitchen", rate: 15, is_primary: false)
+        ask!("raise")
+        id = request_id
+        expect(EmployeeChangeRequest.find(id).original_values.dig("wage_rates", 0, "label")).to eq("Kitchen")
+        staff_rate!(label: "Regular", rate: 15, is_primary: true)
+        expect_main_rate_refused!(id)
+        expect(rates_on(TODAY)).to eq("Regular" => 15, "Kitchen" => 15)
+      end
+
+      it "is refused for an older request with nothing captured once the person has a main rate" do
+        old = create(:employee_change_request, company: company, employee: employee, requested_by: manager,
+          requested_effective_on: TODAY, proposed_changes: { pay_rate: 18.0 }, original_values: { pay_rate: 15.0 })
+        employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        expect_main_rate_refused!(old.id)
+      end
+
+      it "is refused, pointing to Raise starts, when another rate was the main one on a backdated start date" do
+        shift = employee.employee_wage_rates.create!(label: "Shift", rate: 15, is_primary: true)
+        regular = employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: false)
+        # Regular became the main rate on Dec 20, before the client asked.
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: "2026-12-20",
+          wage_rate_edits: [ { id: shift.id, is_primary: false }, { id: regular.id, is_primary: true } ]).call!
+        ask!("raise", date: DATES[:past])
+        id = request_id
+        expect(EmployeeChangeRequest.find(id).original_values.dig("wage_rates", 0, "label")).to eq("Regular")
+
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(approve_error).to eq("Nothing was changed. On Dec 18, 2026, Mia Cruz's main pay rate was a different one from " \
+          "the rate the client asked to raise, so payroll wouldn't pay the raise from that day. " \
+          "Choose a later date in Raise starts, or refuse this request with a note.")
+        approve!(id, effective_on: "2026-12-21")
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay_on(Date.new(2026, 12, 21))).to eq(18)
+        expect(pay_on(Date.new(2026, 12, 20))).to eq(15)
+      end
+    end
+
+    describe "B1. another rate staff added doesn't block a backdated raise" do
+      it "approves it, changing only the main rate, when staff added the other rate through their own screen" do
+        employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        ask!("raise", date: DATES[:past])
+        id = request_id
+        staff_rate!(label: "Weekend", rate: 20)
+        expect(EmployeeWageRateVersion.where(employee_id: employee.id, source: "staff", effective_on: TODAY)).to exist
+
+        approve!(id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(rates_on(DATES[:past])).to eq("Regular" => 18)
+        expect(rates_on(TODAY)).to eq("Regular" => 18, "Weekend" => 20)
+        expect(pay_on(DATES[:past])).to eq(18)
+      end
+
+      it "still refuses it when the main rate itself changed after the raise starts" do
+        employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        regular = employee.employee_wage_rates.find_by!(label: "Regular")
+        ask!("raise", date: DATES[:past])
+        id = request_id
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: Date.new(2026, 12, 22).iso8601, wage_rate_edits: [ { id: regular.id, rate: 15.5 } ]).call!
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "raise_no_longer_applies")
+        expect(approve_error).to include("main pay rate was added or changed after the client asked")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+      end
+
+      it "leaves staff's own pay screens counting every rate, as before" do
+        employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        regular = employee.employee_wage_rates.find_by!(label: "Regular")
+        staff_rate!(label: "Weekend", rate: 20)
+        expect do
+          EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+            reason: "Spec", effective_on: DATES[:past].iso8601, reject_scheduled_conflict: true,
+            wage_rate_edits: [ { id: regular.id, rate: 16 } ]).call!
+        end.to raise_error(EmployeeCompensationChangeService::ConflictError)
+      end
+    end
+
+    it "A2. the staff refusal's audit record carries no start date" do
+      ask!("raise", date: DATES[:past])
+      id = request_id
+      patch "/api/v1/admin/employee_change_requests/#{id}/reject", params: { review_notes: "Not this year" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      log = AuditLog.where(action: "employee_change_requests#reject", record_id: id).sole
+      expect(log.metadata).to eq("employee_id" => employee.id)
+    end
+
+    it "A3. neither detail page returns how the person was paid when the client asked" do
+      ask!("raise")
+      id = request_id
+      expect(EmployeeChangeRequest.find(id).original_values).to have_key("pay_basis")
+      get "/api/v1/admin/employee_change_requests/#{id}"
+      expect(response.parsed_body.dig("data", "original_values")).not_to have_key("pay_basis")
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response.parsed_body.dig("data", "original_values")).not_to have_key("pay_basis")
+      expect(response.body).not_to include("pay_basis")
+    end
+
+    describe "A4. words" do
+      it "names a salary per pay period" do
+        ask!("raise")
+        id = request_id
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: TODAY.iso8601, pay_rate: 1200,
+          basis: { employment_type: "salary", salary_type: "per_period" }).call!
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(approve_error).to include("changed from hourly to a salary per pay period")
+      end
+
+      it "points to Raise starts when a payroll is locked on the date" do
+        ask!("raise")
+        request = EmployeeChangeRequest.find(request_id)
+        allow(EmployeeCompensationChangeService).to receive(:locked_through).and_return(nil)
+        expect(EmployeeChangeRequestApprovalCheck.locked_raise_message(request, date: TODAY))
+          .to eq("Payroll is already approved or finished on Dec 28, 2026. Choose a later date in Raise starts.")
+      end
+    end
+
+    describe "B4. staff approve only having seen the warnings for the date they approve" do
+      def warnings(id, **params)
+        get "/api/v1/admin/employee_change_requests/#{id}", params: params
+        response.parsed_body.fetch("data")
+      end
+
+      it "gives the warnings for the Raise starts date staff typed, and says which date they're for" do
+        payroll!("calculated")
+        ask!("raise", date: Date.new(2026, 12, 15))
+        id = request_id
+        asked = warnings(id)
+        expect(asked.fetch("approval_warnings_for")).to eq("2026-12-15")
+        expect(asked.fetch("approval_warnings").map { |w| w["code"] }).not_to include("mid_period")
+
+        typed = warnings(id, effective_on: "2026-12-20")
+        expect(typed.fetch("approval_warnings_for")).to eq("2026-12-20")
+        expect(typed.fetch("approval_warnings").map { |w| w["code"] }).to include("mid_period")
+      end
+
+      it "refuses an approval for a typed date whose warning staff didn't see, then approves once they have" do
+        payroll!("calculated")
+        ask!("raise", date: Date.new(2026, 12, 15))
+        id = request_id
+        seen = warnings(id).fetch("approval_warnings").map { |w| w["message"] }
+
+        approve!(id, effective_on: "2026-12-20", seen_warnings: seen)
+        expect(response).to have_http_status(:conflict), response.body
+        body = response.parsed_body
+        expect(body).to include("code" => "warnings_changed", "approval_warnings_for" => "2026-12-20")
+        expect(body.fetch("error")).to start_with("Nothing was changed. Something changed since you opened this request.")
+        expect(body.fetch("approval_warnings").map { |w| w["code"] }).to include("mid_period")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+        expect(pay_on(TODAY)).to eq(15)
+
+        approve!(id, effective_on: "2026-12-20", seen_warnings: body.fetch("approval_warnings").map { |w| w["message"] })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay_on(Date.new(2026, 12, 20))).to eq(18)
+      end
+
+      it "refuses a leaving when a payroll was calculated after staff opened it" do
+        ask!("termination", date: DATES[:past])
+        id = request_id
+        seen = warnings(id).fetch("approval_warnings").map { |w| w["message"] }
+        expect(seen).to be_empty
+        payroll!("calculated")
+
+        approve!(id, seen_warnings: seen)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "warnings_changed", "approval_warnings_for" => "2026-12-18")
+        expect(Employee.find(employee.id).status).to eq("active")
+      end
+
+      it "refuses a return the same way, with no warnings sent at all" do
+        leave!(employee, on: Date.new(2026, 12, 1))
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 15), end_date: TODAY,
+          pay_date: Date.new(2027, 1, 2), status: "calculated")
+        ask!("rehire", date: DATES[:past])
+        approve!(request_id, seen_warnings: nil)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(Employee.find(employee.id).status).to eq("terminated")
+      end
+    end
+
+    it "B5. staff see the date an approved raise really started" do
+      payroll!("finished")
+      ask!("raise", date: DATES[:past])
+      id = request_id
+      approve!(id, effective_on: "2026-12-29")
+      expect(response).to have_http_status(:ok), response.body
+      get "/api/v1/admin/employee_change_requests/#{id}"
+      expect(response.parsed_body.fetch("data")).to include("requested_effective_on" => "2026-12-18",
+        "applied_effective_on" => "2026-12-29")
     end
   end
 end

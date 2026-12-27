@@ -92,13 +92,14 @@ const leaving = {
   request_notes: 'Moving to Saipan.', review_notes: null, created_at: '2026-12-28T02:00:00Z', reviewed_at: null,
   requested_effective_on: '2027-01-05', finish_on: '2027-01-05', can_review: true,
   proposed_changes: { last_day: '2027-01-05', reason_category: 'voluntary' }, original_values: { status: 'active' }, approval_warnings: [],
+  approval_warnings_for: '2027-01-05',
 };
 const raise = {
   id: 60, status: 'pending', request_kind: 'update', people_request_kind: 'raise', profile_address: false,
   employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
   request_notes: 'Asked for a raise starting Dec 18, 2026.', review_notes: null, created_at: '2026-12-28T01:00:00Z', reviewed_at: null,
   requested_effective_on: '2026-12-18', finish_on: null, can_review: true, proposed_compensation_effective_on: '2026-12-18',
-  proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
+  proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 }, approval_warnings_for: '2026-12-18',
   approval_warnings: [
     { code: 'finished_covers_part', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Raise starts), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
   ],
@@ -121,9 +122,14 @@ async function mockStaff(page: Page, state: { approvals: unknown[] }): Promise<v
       state.approvals.push(route.request().postDataJSON());
       return json(route, { data: { ...raise, status: 'approved', reviewed_by_name: 'Ari Example', reviewed_at: '2026-12-28T03:00:00Z', message: "Rowan Fixture's raise is saved." } });
     }
-    if (path.endsWith('/60')) return json(route, { data: raise });
+    if (path.endsWith('/60')) {
+      // Dec 29 is after the finished payroll, so nothing needs checking then.
+      const typed = new URL(route.request().url()).searchParams.get('effective_on');
+      return json(route, { data: typed ? { ...raise, approval_warnings: [], approval_warnings_for: typed } : raise });
+    }
     if (path.endsWith('/61')) return json(route, { data: leaving });
-    return json(route, { data: [leaving, raise] });
+    if (path.endsWith('/62')) return json(route, { data: { ...appliedRaise, can_review: false } });
+    return json(route, { data: [leaving, raise, appliedRaise] });
   });
 }
 
@@ -218,7 +224,7 @@ for (const viewport of VIEWPORTS) {
 
       await expect(page.getByText('Last day on payroll: Jan 5, 2027 · Why: Quit')).toBeVisible();
       await expect(page.getByText('You can finish this on Jan 5, 2027. It stays in your Inbox until then.')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       await page.getByText('You can finish this on').scrollIntoViewIfNeeded();
       await noSidewaysScroll(page);
       await shot(page, 'staff-leaving', viewport.width);
@@ -228,13 +234,24 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Before you approve')).toBeVisible();
       await expect(page.getByText(/That payroll keeps the old pay/)).toBeVisible();
       await expect(page.getByText('The client asked for Dec 18, 2026.')).toBeVisible();
-      await page.getByLabel(/Raise starts/).fill('2026-12-29');
       await page.getByText('Before you approve').scrollIntoViewIfNeeded();
       await noSidewaysScroll(page);
       await shot(page, 'staff-raise-warnings', viewport.width);
-      await page.getByRole('button', { name: 'Approve' }).click();
+      // A new Raise starts date gets its own warnings before Approve is allowed.
+      await page.getByLabel(/Raise starts/).fill('2026-12-29');
+      await expect(page.getByText(/That payroll keeps the old pay/)).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
       await expect(page.getByText("Rowan Fixture's raise is saved.")).toBeVisible();
-      expect(state.approvals).toEqual([{ effective_on: '2026-12-29', review_notes: '' }]);
+      expect(state.approvals).toEqual([{ effective_on: '2026-12-29', review_notes: '', seen_warnings: [] }]);
+
+      // An approved raise shows the date it really started.
+      await page.getByRole(viewport.width < 640 ? 'button' : 'row', { name: /Rowan Fixture/ }).last().click();
+      await expect(page.getByText('Raise started Dec 29, 2026 (asked for Dec 18, 2026)')).toBeVisible();
+      await page.getByRole('button', { name: 'Dismiss notification' }).click();
+      await page.getByText('Request #62').evaluate(element => element.scrollIntoView({ block: 'start' }));
+      await noSidewaysScroll(page);
+      await shot(page, 'staff-raise-approved', viewport.width);
       expect(errors).toEqual([]);
     });
   });

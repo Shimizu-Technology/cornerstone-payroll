@@ -83,16 +83,20 @@ RSpec.describe "Approving client people requests concurrently", :postgres_concur
   it "applies a leaving once when two staff approve it at the same moment" do
     request = ask!("termination", Date.new(2026, 12, 18))
     hold_ready = Queue.new
+    held = Queue.new
     release = Queue.new
     # Hold the Company lock so both approvals line up behind it.
     holder = in_thread(hold_ready) do
       ApplicationRecord.transaction do
         Company.lock.find(company.id)
+        held << true
         Timeout.timeout(10) { release.pop }
       end
       :held
     end
     holder_pid = Timeout.timeout(10) { hold_ready.pop }
+    # Start the approvals only once the holder really has the lock.
+    Timeout.timeout(10) { held.pop }
     approval_pids = Queue.new
     approvals = 2.times.map do
       in_thread(approval_pids) do
@@ -121,17 +125,21 @@ RSpec.describe "Approving client people requests concurrently", :postgres_concur
     request = ask!("termination", Date.new(2026, 12, 18))
 
     calc_ready = Queue.new
+    calc_locked = Queue.new
     go_on = Queue.new
     # A calculation's order: the run, then the worker on it.
     calculation = in_thread(calc_ready) do
       ApplicationRecord.transaction do
         PayPeriod.lock.find(period.id)
+        calc_locked << true
         Timeout.timeout(10) { go_on.pop }
         Employee.lock.find(employee.id)
       end
       :calculated
     end
     calc_pid = Timeout.timeout(10) { calc_ready.pop }
+    # Start the approval only once the calculation really holds its locks.
+    Timeout.timeout(10) { calc_locked.pop }
     approval_ready = Queue.new
     approval = in_thread(approval_ready) do
       EmployeeChangeRequest.find(request.id).apply!(actor: User.find(staff.id))
@@ -154,18 +162,22 @@ RSpec.describe "Approving client people requests concurrently", :postgres_concur
     request = ask!("raise", Date.new(2026, 12, 15))
 
     calc_ready = Queue.new
+    calc_locked = Queue.new
     go_on = Queue.new
     # A calculation takes Company first, then the run, then saves the item.
     calculation = in_thread(calc_ready) do
       ApplicationRecord.transaction do
         Company.lock.find(company.id)
         PayPeriod.lock.find(period.id)
+        calc_locked << true
         Timeout.timeout(10) { go_on.pop }
         PayrollItem.lock.find(item.id).update_columns(updated_at: Time.current)
       end
       :calculated
     end
     calc_pid = Timeout.timeout(10) { calc_ready.pop }
+    # Start the approval only once the calculation really holds its locks.
+    Timeout.timeout(10) { calc_locked.pop }
     approval_ready = Queue.new
     approval = in_thread(approval_ready) do
       EmployeeChangeRequest.find(request.id).apply!(actor: User.find(staff.id))

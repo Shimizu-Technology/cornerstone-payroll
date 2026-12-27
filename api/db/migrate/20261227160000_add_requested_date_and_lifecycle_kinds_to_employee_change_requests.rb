@@ -40,6 +40,9 @@ class AddRequestedDateAndLifecycleKindsToEmployeeChangeRequests < ActiveRecord::
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # Lock first, so a dated raise a client is saving right now is either
+    # committed before the count (and refuses the rollback) or waits for it.
+    execute "LOCK TABLE employee_change_requests IN ACCESS EXCLUSIVE MODE"
     in_use = select_value(<<~SQL.squish).to_i
       SELECT COUNT(*) FROM employee_change_requests
       WHERE request_kind IN ('termination', 'rehire') OR requested_effective_on IS NOT NULL

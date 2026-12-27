@@ -215,9 +215,9 @@ module Api
               !change_request.same_person_reviewer?(current_user)
           elsif include_payloads
             payload[:proposed_changes] = hide_pay(hide_birth_dates(sanitize_payload(change_request.proposed_changes)))
-            payload[:original_values] = hide_pay(hide_birth_dates(sanitize_payload(change_request.original_values)))
+            payload[:original_values] = hide_pay(hide_birth_dates(sanitize_payload(change_request.visible_original_values)))
             payload[:direct_changes_applied] = hide_pay(hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
-            payload[:applied_effective_on] = applied_effective_on(change_request) if change_request.raise_request?
+            payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end
 
           payload
@@ -242,16 +242,6 @@ module Api
           return values unless current_user.client_viewer? && values.is_a?(Hash)
 
           values.reject { |key, _| PAY_KEYS.include?(key.to_s) }
-        end
-
-        # The date staff put the raise on payroll from, recorded with their
-        # approval (Admin::EmployeeChangeRequestsController#approve).
-        def applied_effective_on(change_request)
-          return unless change_request.approved?
-
-          AuditLog.where(company_id: current_company_id, action: "employee_change_requests#approve",
-            record_type: "employee_change_requests", record_id: change_request.id)
-            .order(:id).pick(Arel.sql("metadata ->> 'effective_on'"))
         end
 
         def sanitize_payload(value)

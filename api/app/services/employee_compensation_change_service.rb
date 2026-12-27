@@ -377,10 +377,15 @@ class EmployeeCompensationChangeService
   #   in which case they are ended, never deleted.
   # wage_rate_edits: single-row edits applied as given, each
   #   { id:, label:, rate:, is_primary:, active: } or { id:, remove: true }.
+  # conflict_wage_rate_ids: with reject_scheduled_conflict, only versions of
+  #   these wage-rate rows count as a conflict (a client's raise edits just the
+  #   main rate, so another rate added later doesn't block it). nil, the
+  #   default, counts every row, as staff's own pay screens always have.
   def initialize(employee:, actor:, source:, reason: nil, effective_on: nil, pay_rate: UNCHANGED,
                  wage_rates: nil, replace_missing_wage_rates: false, wage_rate_edits: [],
                  historical_correction: false, basis: {}, expected_revision: UNCHANGED, cancel: false,
-                 reject_scheduled_conflict: false, require_revision: false, acknowledged_payroll_ids: nil)
+                 reject_scheduled_conflict: false, require_revision: false, acknowledged_payroll_ids: nil,
+                 conflict_wage_rate_ids: nil)
     @employee = employee
     @actor = actor || Current.user || Current.actor
     @source = source.to_s
@@ -391,6 +396,7 @@ class EmployeeCompensationChangeService
     @cancel = cancel
     @reject_scheduled_conflict = reject_scheduled_conflict
     @acknowledged_payroll_ids = acknowledged_payroll_ids
+    @conflict_wage_rate_ids = conflict_wage_rate_ids&.map(&:to_i)
     @requested_effective_on = effective_on
     @pay_rate = pay_rate
     @wage_rates = wage_rates
@@ -555,8 +561,10 @@ class EmployeeCompensationChangeService
   def validate_scheduled_conflict!(effective_on)
     conflict = "effective_on >= :proposed OR effective_on > :today"
     dates = { proposed: effective_on, today: PayrollBusinessClock.today }
+    wage_versions = employee.employee_wage_rate_versions.where(conflict, dates).where.not(source: %w[backfill wage_rate_created])
+    wage_versions = wage_versions.where(employee_wage_rate_id: @conflict_wage_rate_ids) unless @conflict_wage_rate_ids.nil?
     return unless employee.employee_compensation_changes.where(conflict, dates).where.not(source: %w[backfill employee_creation client_portal]).exists? ||
-      employee.employee_wage_rate_versions.where(conflict, dates).where.not(source: %w[backfill wage_rate_created]).exists?
+      wage_versions.exists?
 
     raise ConflictError, "The employee already has a compensation change on or after the proposed date. Review their pay history."
   end
