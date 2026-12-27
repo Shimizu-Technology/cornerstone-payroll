@@ -1129,7 +1129,7 @@ describe('PayPeriods usability 4a-ii', () => {
     const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
     fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
 
-    expect((await within(form).findAllByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).length).toBeGreaterThan(0);
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
 
     fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });

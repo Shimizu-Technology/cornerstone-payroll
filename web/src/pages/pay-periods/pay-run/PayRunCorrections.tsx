@@ -23,8 +23,9 @@ export function PayRunCorrections({
 }: PayRunSectionProps<'corrections'>) {
   // One person's pay is fixed from their row in Results; this section only
   // voids and redoes the whole payroll.
-  const fixesOnePerson = isCommitted && !isVoided && payPeriod.cycle !== 'supplemental' && !!payPeriod.can_issue_corrective_paycheck;
-  const resultsPath = `${payRunPath(payPeriod.company_id, payRunId, 'work', { returnTo })}#payroll-results`;
+  const companyId = payPeriod.company_id;
+  const fixesOnePerson = isCommitted && !isVoided && payPeriod.cycle !== 'supplemental' && !!payPeriod.can_issue_corrective_paycheck && !!companyId;
+  const resultsPath = companyId ? `${payRunPath(companyId, payRunId, 'work', { returnTo })}#payroll-results` : '';
   return (<>
 {(isCommitted || isVoided || isCorrection) && (
           <Card>
