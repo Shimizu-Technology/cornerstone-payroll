@@ -2,6 +2,7 @@
 
 module EmployeeW9Actions
   extend ActiveSupport::Concern
+  include SupportSessionRefusal
 
   included do
     before_action :set_private_headers!
@@ -48,7 +49,10 @@ module EmployeeW9Actions
       .recent_first
       .limit(10)
     uploads_enabled = ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
-    read_only = Current.view_as_grant.present? || (client_audience? && current_user.client_viewer?)
+    # A support session (View As or Sign in as) sends no W-9 request and
+    # uploads no paper copy, so the page says why once instead of offering them.
+    support_session = Current.impersonated_session?
+    read_only = support_session || (client_audience? && current_user.client_viewer?)
     blocked_invite = EmployeeW9Invite.blocking_delivery_for(
       company_id: current_company_id,
       employee_id: @contractor.id,
@@ -69,6 +73,7 @@ module EmployeeW9Actions
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
         can_upload_paper: !read_only && uploads_enabled && !@contractor.w9_intake_closed?,
         can_download_paper: can_download_paper_scan?,
+        read_only_reason: (support_session_reason if support_session),
         paper_retention_notice: SignedFormUploadActions::PAPER_RETENTION_NOTICE,
         invites: invites.map { |invite| serialize_invite(invite) },
         submissions: submissions.map { |sub| serialize_submission(sub) }
@@ -78,6 +83,7 @@ module EmployeeW9Actions
 
   def create_invite
     return if client_audience? && refuse_impersonated_client_form_write!
+    return if refuse_support_session!(message: OnboardingForms::Guard::IMPERSONATION_MESSAGE)
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to send Digital W-9 invites." }, status: :forbidden
     end
@@ -103,6 +109,7 @@ module EmployeeW9Actions
 
   def paper_upload
     return if client_audience? && refuse_impersonated_client_form_write!
+    return if refuse_support_session!(message: OnboardingForms::Guard::IMPERSONATION_MESSAGE)
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to upload signed paper W-9 forms." }, status: :forbidden
     end
@@ -134,6 +141,10 @@ module EmployeeW9Actions
   end
 
   private
+
+  def support_session_reason
+    Current.view_as_grant ? "Not available in a view-only support session." : OnboardingForms::Guard::IMPERSONATION_MESSAGE
+  end
 
   # Same rule as the scan download itself (SignedFormUploadActions#can_download_w4?):
   # a client viewer never, and a client manager only while the full-copy rules

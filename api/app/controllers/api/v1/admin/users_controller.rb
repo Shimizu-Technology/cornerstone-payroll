@@ -8,6 +8,7 @@ module Api
         include InvitationDeliveryOutcome
         include RecentVerification
         include StaffSeatLimitHandling
+        include SupportSessionRefusal
         include TaxStaffInviteWorkflow
         # "Can send files and approve" and "Can only look" on the invite form.
         CLIENT_INVITE_ACCESS = { "manager" => "manager", "viewer" => "viewer" }.freeze
@@ -36,6 +37,14 @@ module Api
 
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
+        # Sign in as only looks here: no invite, new login, or change to a
+        # login's sign-in or access goes out under the person being helped.
+        # (Two-step resets, sign out everywhere and phone lookups refuse it on
+        # their own, below.)
+        before_action :refuse_support_session!, only: %i[
+          create create_client_invite update destroy activate deactivate resend_invitation
+          lookup_clerk_id bind_clerk_id move_practice_copy
+        ]
         before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
         before_action :require_recovery_environment!, only: [ :lookup_clerk_id, :bind_clerk_id ]
 
@@ -806,7 +815,7 @@ module Api
         end
 
         def two_step_resettable?(user)
-          !StagingOutboundPolicy.staging? && TwoStepSignInReset.resettable_by?(current_user, user)
+          !impersonated_session? && !StagingOutboundPolicy.staging? && TwoStepSignInReset.resettable_by?(current_user, user)
         end
 
         # A revoked or signed-out session keeps a valid token until it
@@ -1413,7 +1422,8 @@ module Api
             invitation_pending: user.invitation_pending?,
             invite_email_status: user.invite_email_status,
             invite_email_status_at: user.invite_email_status_at,
-            can_recover_clerk_invitation: !StagingOutboundPolicy.staging? && PayrollInvitation.recoverable_by?(user, current_user),
+            can_recover_clerk_invitation: !impersonated_session? && !StagingOutboundPolicy.staging? &&
+              PayrollInvitation.recoverable_by?(user, current_user),
             can_reset_two_step: two_step_resettable?(user),
             invited_at: user.invited_at,
             invited_by_id: user.invited_by_id,

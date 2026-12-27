@@ -470,3 +470,31 @@ it('tells a demo sender where the W-9 email goes, without showing the one-time l
   expect(notice.textContent).toContain('Digital W-9 invite created for c***@example.test.');
   expect(notice.textContent).not.toMatch(/Demo link|\/w9#t=|https?:/);
 });
+
+describe('during a support session', () => {
+  const REASON = 'Exit Sign in as first. Requests to employees go out under your own sign-in.';
+
+  it('hides sending and uploading, and says why once', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ can_invite: false, paper_uploads_enabled: true, can_upload_paper: false, read_only_reason: REASON }),
+    });
+    render(<MemoryRouter><FeedbackProvider><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></FeedbackProvider></MemoryRouter>);
+
+    expect(await screen.findByText(REASON)).toBeTruthy();
+    expect(screen.getAllByText(REASON)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Send digital W-9 request' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Upload signed paper W-9' })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('hides nothing in a normal session', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true, read_only_reason: null }),
+    });
+    render(<MemoryRouter><FeedbackProvider><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></FeedbackProvider></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: 'Send digital W-9 request' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Upload signed paper W-9' })).toBeTruthy();
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+});

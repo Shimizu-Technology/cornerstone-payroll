@@ -463,6 +463,35 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
     end
   end
 
+  # A support session only looks: a PIN is the worker's sign-in at the
+  # kiosk. The unlock and reset beside this one show a normal session works.
+  it "refuses unlock and a new PIN under Sign in as, and changes nothing" do
+    device = pair_kiosk!
+    lock_number!(device, "1103")
+    before_credential = credential_for(employee_k).attributes.slice("pin_verifier", "locked_until", "failed_attempts")
+    sign_in_as = { act: { "sub" => "user_pin_support" } }
+
+    headers = bearer(admin.clerk_id, **sign_in_as).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+    %w[unlock reset].each do |operation|
+      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/#{operation}", headers: headers
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => Api::V1::Admin::TimekeepingKioskPinsController::PIN_SUPPORT_SESSION_MESSAGE,
+        "code" => "impersonated")
+    end
+    # Looking still works.
+    get "/api/v1/admin/timekeeping_kiosk_pins", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    # A supervisor's workspace already refuses Sign in as as a whole.
+    post "/api/v1/supervisor/kiosk_pins/workers/#{employee_k.id}/reset",
+      headers: bearer(supervisor.clerk_id, **sign_in_as).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:forbidden)
+
+    expect(credential_for(employee_k).attributes.slice("pin_verifier", "locked_until", "failed_attempts")).to eq(before_credential)
+    expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION)).to be_empty
+    expect(audits("timekeeping_kiosk#worker_code_unlocked")).to be_empty
+    expect(kiosk_sign_in(device, "1103", "8642")).to have_http_status(:too_many_requests)
+  end
+
   describe "time supervisor help" do
     def sup_headers(target: company)
       staff_headers(supervisor, target: target)

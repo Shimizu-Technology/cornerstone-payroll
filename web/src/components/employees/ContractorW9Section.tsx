@@ -210,7 +210,8 @@ export function ContractorW9Section({
               }}
             />
           )}
-          {!readOnly && !overview.onboarding?.w9_intake?.closed_at && (
+          {overview.read_only_reason && !readOnly && <Alert tone="info">{overview.read_only_reason}</Alert>}
+          {!readOnly && !overview.read_only_reason && !overview.onboarding?.w9_intake?.closed_at && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Send className="h-4 w-4 text-primary-700" />
@@ -267,7 +268,7 @@ export function ContractorW9Section({
             </div>
           )}
 
-          {overview.paper_uploads_enabled && !readOnly && overview.can_upload_paper && (
+          {overview.paper_uploads_enabled && !readOnly && !overview.read_only_reason && overview.can_upload_paper && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <FileUp className="h-4 w-4 text-primary-700" />
