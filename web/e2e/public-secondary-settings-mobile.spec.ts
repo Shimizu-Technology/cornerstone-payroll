@@ -83,10 +83,12 @@ test('wraps a long audit activity label at 1440px', async ({ page }) => {
   await mockStaffSettings(page, activity);
   await page.goto('/settings/audit-logs');
 
-  const cell = page.getByRole('cell', { name: activity, exact: true });
+  // "What happened" holds the activity, what changed and the affected record.
+  const cell = page.getByRole('cell').filter({ hasText: activity });
   await expect(cell).toBeVisible();
   await expect(cell).toHaveCSS('white-space', 'normal');
-  const lines = await cell.evaluate((element) => {
+  const label = cell.getByText(activity, { exact: true });
+  const lines = await label.evaluate((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);
     return range.getClientRects().length;

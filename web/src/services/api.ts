@@ -1441,8 +1441,9 @@ export const auditLogsApi = {
     per_page?: number;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
-  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta }> =>
-    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta }>('/admin/audit_logs', params, { companyId: params?.company_id }),
+    employee_id?: number;
+  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }> =>
+    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }>('/admin/audit_logs', params, { companyId: params?.company_id }),
   exportCsv: (params?: {
     user_id?: number;
     event_action?: string;
@@ -1455,8 +1456,28 @@ export const auditLogsApi = {
     to?: string;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
+    employee_id?: number;
   }): Promise<BlobDownload> => api.getBlobWithParams('/admin/audit_logs/export', params, { companyId: params?.company_id }),
+  /** Everyone on one client, people who left included; linked W-2/1099 records are one choice. */
+  workers: (companyId: number) =>
+    api.get<{ company_id: number; data: AuditWorkerChoice[] }>('/admin/audit_logs/workers', { company_id: companyId }, { companyId }),
 };
+
+export interface AuditWorkerChoice {
+  id: number;
+  name: string;
+  status: string;
+  left_on: string | null;
+  record_ids: number[];
+  note: string | null;
+}
+
+export interface AuditWorkerFilter {
+  id: number;
+  name: string;
+  company_id: number;
+  record_ids: number[];
+}
 
 export interface RecordCreatorInfo { name: string; role: string | null; created_at: string }
 

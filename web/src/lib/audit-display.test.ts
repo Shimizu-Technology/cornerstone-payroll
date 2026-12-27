@@ -105,3 +105,19 @@ describe('forms events without a server label', () => {
     expect(formatAuditAction('employee_w9#masked_copy')).toBe('Employee W-9 masked copy');
   });
 });
+
+describe('pay change summaries', () => {
+  it('shows a switch of the primary wage rate even when labels and amounts stay the same', () => {
+    const rates = (primary: 'Kitchen' | 'Front') => [
+      { label: 'Kitchen', rate: '15.0', active: true, is_primary: primary === 'Kitchen' },
+      { label: 'Front', rate: '16.0', active: true, is_primary: primary === 'Front' },
+    ];
+    const changes = meaningfulAuditChanges(audit({
+      action: 'employee#compensation_changed', record_type: 'Employee', record_id: 31, event_category: 'activity',
+      metadata: { before: { wage_rates: rates('Kitchen') }, after: { wage_rates: rates('Front') }, effective_on: '2026-12-01' },
+    }));
+    const wage = changes.find((change) => change.field === 'wage_rates');
+    expect(wage?.before).toBe('Kitchen: $15.00 (primary)\nFront: $16.00');
+    expect(wage?.after).toBe('Kitchen: $15.00\nFront: $16.00 (primary)');
+  });
+});
