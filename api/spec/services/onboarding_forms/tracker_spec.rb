@@ -753,6 +753,11 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
       expect(row(employee)).to have_attributes(w4_turn: "not_emailed", awaiting_worker: false)
     end
 
+    it "can't tell whether a send that stopped partway reached them" do
+      send!(status: "failed").update_columns(reason_code: "unconfirmed")
+      expect(row(employee)).to have_attributes(w4_turn: "not_confirmed", awaiting_worker: false)
+    end
+
     it "clears a failed send's turn once a W-4 arrives after it" do
       send!(status: "failed")
       elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
@@ -781,6 +786,16 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
       OnboardingFormSend.delete_all
       send!(channel: "app_request", link: link)
       expect(row(employee)).to have_attributes(w4_turn: "app", awaiting_worker: true)
+    end
+
+    it "isn't the worker's turn while their sign-up is locked, revoked or expired" do
+      link = invite!(employee, actor: staff).link
+      send!(link: link)
+      open_invite = { status: link.status, invite_expires_at: link.invite_expires_at, activation_locked_until: nil, revoked_at: link.revoked_at }
+      [ { activation_locked_until: 1.hour.from_now }, { invite_expires_at: 1.minute.ago }, { status: "revoked", revoked_at: Time.current } ].each do |change|
+        link.update_columns(open_invite.merge(change))
+        expect(row(employee)).to have_attributes(w4_turn: nil, awaiting_worker: true), "for #{change.keys.first}"
+      end
     end
 
     it "has no turn once the request is past its life, cancelled, or answered" do

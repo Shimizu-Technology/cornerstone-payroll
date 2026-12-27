@@ -16,7 +16,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { employeeAppRolloutPath, employeeAppStatusPath, employeePath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
-import { employeeAppOff, employeeAppRolloutApi, type RolloutPerson } from '@/services/employee-app-rollout-api';
+import { employeeAppOff, employeeAppRolloutApi, groupGone, type RolloutPerson } from '@/services/employee-app-rollout-api';
 import {
   employeeAppStatusApi, opensCoverageNote, type AppStatusFilter, type AppStatusQuery, type AppStatusReport, type AppStatusRow,
 } from '@/services/employee-app-status-api';
@@ -75,8 +75,11 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   const [invitableAttempt, setInvitableAttempt] = useState(0);
   // A group of invites already going out when the page opened (or since): Invite waits until it ends.
   const [runningGroup, setRunningGroup] = useState<number | null>(null);
+  // Until who can be invited has loaded again, the old list may still offer Invite to someone just invited.
+  const [reloadingInvitable, setReloadingInvitable] = useState(false);
   // After an invite ends, reload both who can be invited and everyone's status.
   const reloadAfterInvite = useCallback(() => {
+    setReloadingInvitable(true);
     setInvitableAttempt((value) => value + 1);
     setAttempt((value) => value + 1);
   }, []);
@@ -88,10 +91,13 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
       if (!current) return;
       const canInvite = data.enabled && data.can_manage_invites;
       setInvitable(new Map((canInvite ? data.people ?? [] : []).filter((person) => person.can_invite).map((person) => [person.id, person])));
-      setRunningGroup(data.invite_batch?.state === 'running' ? data.invite_batch.id : null);
+      setRunningGroup(canInvite && data.invite_batch?.state === 'running' ? data.invite_batch.id : null);
+      setReloadingInvitable(false);
     }).catch(() => {
       // Without it the page still shows everyone's status; Invite stays on the invites page.
-      if (current) setInvitable(new Map());
+      if (!current) return;
+      setInvitable(new Map());
+      setReloadingInvitable(false);
     });
     return () => { current = false; };
   }, [companyId, audience, invitableAttempt]);
@@ -103,13 +109,17 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     resetKey: runningGroup,
     onRefresh: async (signal) => {
       if (runningGroup === null) return;
-      const { data } = await employeeAppRolloutApi(companyId, audience).group(runningGroup, signal);
-      if (data.state === 'running') return;
+      try {
+        const { data } = await employeeAppRolloutApi(companyId, audience).group(runningGroup, signal);
+        if (data.state === 'running') return;
+      } catch (caught) {
+        if (!groupGone(caught)) throw caught;
+      }
       setRunningGroup(null);
       reloadAfterInvite();
     },
   });
-  const inviting = runningGroup !== null || rowInvites.busy;
+  const inviting = runningGroup !== null || reloadingInvitable || rowInvites.busy;
   // Invite shows where the rollout offers it, and stays (with its result) once tapped.
   const showInvite = (id: number) => invitable.has(id) || rowInvites.used(id);
 

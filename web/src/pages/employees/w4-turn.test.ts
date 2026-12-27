@@ -5,10 +5,10 @@ import { w4TurnLine } from './w4-turn';
 const row = (overrides: Partial<FormsTrackerRow>): FormsTrackerRow => ({
   employee_id: 1, name: 'Avery Synthetic', form: 'w4', status: 'missing', status_label: 'Missing', ...overrides,
 } as FormsTrackerRow);
-const client = { audience: 'client' as const, firm: 'Tasa Bookkeeping', canReview: false, canAct: true };
-const staff = { audience: 'admin' as const, firm: 'Tasa Bookkeeping', canReview: true, canAct: true };
-const clientNoSend = { ...client, canAct: false };
-const staffNoSend = { ...staff, canReview: false, canAct: false };
+const client = { audience: 'client' as const, firm: 'Tasa Bookkeeping', canReview: false, canAct: true, canSend: true };
+const staff = { audience: 'admin' as const, firm: 'Tasa Bookkeeping', canReview: true, canAct: true, canSend: true };
+const clientNoSend = { ...client, canAct: false, canSend: false };
+const staffNoSend = { ...staff, canReview: false, canAct: false, canSend: false };
 
 type Turn = FormsTrackerRow['w4_turn'];
 
@@ -19,15 +19,18 @@ const TABLE: Array<[Turn, string | null, string | null, string | null, string | 
   ['not_delivered',
     'The email didn’t reach them. Fix the address and send it again.',
     'The email didn’t reach them. Tasa Bookkeeping will fix the address and send it again.',
-    'The email didn’t reach them. Fix the address and send it again.', null],
+    'The email didn’t reach them. Fix the address and send it again.',
+    'The email didn’t reach them. Ask someone at your firm who sends these to fix the address and send it again.'],
   ['not_emailed',
     'The W-4 email wasn’t sent. Send it again.',
     'The W-4 email wasn’t sent. Tasa Bookkeeping will send it again.',
-    'The W-4 email wasn’t sent. Send it again.', null],
+    'The W-4 email wasn’t sent. Send it again.',
+    'The W-4 email wasn’t sent. Ask someone at your firm who sends these to send it again.'],
   ['not_confirmed',
     'We can’t tell if the W-4 email reached them. Send it again if they don’t have it.',
     'We can’t tell if the W-4 email reached them. Tasa Bookkeeping will send it again if they don’t have it.',
-    'We can’t tell if the W-4 email reached them. Send it again if they don’t have it.', null],
+    'We can’t tell if the W-4 email reached them. Send it again if they don’t have it.',
+    'We can’t tell if the W-4 email reached them. Ask someone at your firm who sends these to send it again if they don’t have it.'],
   ['link', 'Their turn: they have the W-4 link.', 'Their turn: they have the W-4 link.', 'Their turn: they have the W-4 link.', 'Their turn: they have the W-4 link.'],
   ['app', 'Their turn: it’s waiting in their employee app.', 'Their turn: it’s waiting in their employee app.',
     'Their turn: it’s waiting in their employee app.', 'Their turn: it’s waiting in their employee app.'],
@@ -59,6 +62,22 @@ describe('w4TurnLine', () => {
         expect(w4TurnLine(row({ w4_turn: turn, status: 'set_by_agency' }), reader)).toBe('Nothing for you to do. An IRS letter set this withholding.');
       }
     });
+  });
+
+  it('never tells staff who can only enter a paper W-4 to send the email', () => {
+    const payrollOnly = { ...staff, canSend: false };
+    expect(w4TurnLine(row({ w4_turn: 'not_emailed' }), payrollOnly)).toBe('The W-4 email wasn’t sent. Ask someone at your firm who sends these to send it again.');
+    expect(w4TurnLine(row({ w4_turn: null }), payrollOnly)).toBe('Your turn.');
+  });
+
+  it('leaves the next step to the row’s own reason when it can’t be sent now', () => {
+    expect(w4TurnLine(row({ w4_turn: 'not_emailed', send_block: 'Add email first' }), client)).toBe('The W-4 email wasn’t sent.');
+  });
+
+  it('asks for nothing when an update didn’t go out but a good W-4 is on file', () => {
+    for (const turn of ['not_delivered', 'not_emailed', 'not_confirmed'] as const) {
+      expect(w4TurnLine(row({ status: 'paper_on_file', w4_turn: turn }), { ...client, done: true })).toBeNull();
+    }
   });
 
   it('never says they have a link when awaiting_worker is set but the request didn’t reach them', () => {

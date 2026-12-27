@@ -592,6 +592,7 @@ describe('FormsTrackerPage', () => {
       const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
       expect(within(avery).queryByRole('link', { name: /They gave me a paper W-4/ })).toBeNull();
       expect(within(avery).queryByTestId('paper-w4-upload-hint')).toBeNull();
+      expect(within(avery).queryByRole('link', { name: 'Upload paper' })).toBeNull();
     });
 
     it('offers it in a client-managed company that can be written to', async () => {
@@ -616,6 +617,25 @@ describe('FormsTrackerPage', () => {
       const blake = screen.getByText('Blake Synthetic').closest('li') as HTMLElement;
       expect(within(blake).getByTestId('forms-row-turn').textContent).toBe('Their turn: they have the W-4 link.');
       expect(within(blake).getByText(open)).toBeTruthy();
+    });
+
+    it('doesn’t say “waiting on them” while their sign-up is locked', async () => {
+      company.current = { id: 7, name: 'Harbor Synthetic Co', w4_digital_enabled: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+      const open = 'Waiting on them. Send again if they need a new link; the old one stops working.';
+      const locked = 'Sign-up is locked. Unlock it from their employee page first.';
+      api.get.mockResolvedValue({ data: tracker({ rows: [
+        row({ employee_id: 1, name: 'Avery Synthetic', awaiting_worker: true, w4_turn: null, next_action: open, send_block: locked }),
+        row({ employee_id: 2, name: 'Blake Synthetic', status: 'paper_on_file', w4_turn: 'not_emailed' }),
+      ] }) });
+      renderPage();
+      const avery = (await screen.findByText('Avery Synthetic')).closest('li') as HTMLElement;
+      expect(within(avery).getByTestId('forms-row-turn').textContent).toBe('Your turn.');
+      expect(within(avery).getByText(locked)).toBeTruthy();
+      expect(within(avery).queryByText(open)).toBeNull();
+      // A good W-4 is on file and this row has no Send button, so it asks for nothing.
+      const blake = screen.getByText('Blake Synthetic').closest('li') as HTMLElement;
+      expect(within(blake).queryByTestId('forms-row-turn')).toBeNull();
+      expect(within(blake).queryByRole('button', { name: /Send/ })).toBeNull();
     });
 
     it('offers it to firm staff too', async () => {

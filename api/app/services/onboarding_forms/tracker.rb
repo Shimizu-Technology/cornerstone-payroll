@@ -203,12 +203,21 @@ module OnboardingForms
         # A failed send has no sent_at: a W-4 received since it was made answers it.
         return if w4_request_answered?(employee, send.created_at) || w4_returned_since?(employee, send.created_at)
 
-        return send.status == "failed" ? "not_delivered" : "not_emailed"
+        return "not_emailed" if send.status == "skipped"
+        # The send stopped before anyone could tell whether the email went out.
+        return "not_confirmed" if send.reason_code == "unconfirmed"
+
+        return "not_delivered"
       end
       return unless w4_request_open?(employee, send)
       return w4_link_turn(w4_invites[send.employee_w4_invite_id]&.delivery_status) if send.channel == "w4_link"
 
-      links[employee.id]&.active? ? "app" : "app_not_signed_up"
+      # A sign-up that is locked, revoked or expired isn't the worker's to do:
+      # no turn here, so the row says what staff or the manager do next.
+      link = links[employee.id]
+      return "app" if link&.active?
+
+      "app_not_signed_up" if link&.invite_open? && !link.activation_locked?
     end
 
     # The W-9 side's rule (W9_DELIVERED): only a delivery known to have gone

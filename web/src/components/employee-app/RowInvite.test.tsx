@@ -67,6 +67,21 @@ describe('RowInvite', () => {
     expect(onFinished).toHaveBeenCalledTimes(1);
   });
 
+  it('settles the row when the server no longer has the group', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const onFinished = vi.fn();
+    mocks.post.mockResolvedValue({ data: batch() });
+    mocks.get.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    renderRow({ onFinished });
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Invite Sample One' }));
+    await screen.findByText(/Invite queued for Sample One/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    expect(await screen.findByText('Check this person’s app status.')).toBeTruthy();
+    expect(onFinished).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+
   it('starts one invite for two quick taps', async () => {
     let resolve: (value: { data: InviteBatch }) => void = () => {};
     mocks.post.mockImplementation(() => new Promise((done) => { resolve = done; }));

@@ -524,7 +524,9 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
   const statusLabel = reviewing && row.form === 'w4' ? reviewLabel : row.status_label;
   // A form waiting for review: the turn line says who has it (and someone who can't open the review screen isn't told to review).
   // A request still sending, or one that didn't reach them, isn't "waiting on them": the turn line says what to do instead.
-  const nextAction = reviewing || (row.w4_turn && W4_SENDER_TURNS.has(row.w4_turn)) ? null : row.next_action;
+  // Nor is one whose sign-up is locked, revoked or expired (awaiting, with nobody's turn).
+  const notWithThem = row.w4_turn ? W4_SENDER_TURNS.has(row.w4_turn) : row.w4_turn === null && row.awaiting_worker;
+  const nextAction = reviewing || notWithThem ? null : row.next_action;
   // A paper W-4 can be entered unless a signed one is waiting for review, the
   // IRS set the withholding, or the W-4 is keyed in and only its scan is missing.
   const paperW4Row = row.form === 'w4' && !reviewing && row.status !== 'set_by_agency' && row.status !== 'keyed_scan_missing';
@@ -533,7 +535,8 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
   // A client who can't type it in can still send a photo or scan for the firm to enter.
   const showUploadHint = paperW4Row && !canEnterPaperW4 && audience === 'client' && canSend && canUploadPaper && !DONE.has(row.status);
   const searchable = canSearch && !reviewing && SEARCHABLE[row.form].has(row.status);
-  const turn = w4TurnLine(row, { audience, firm, canReview, canAct: canSend || showPaperEntry || searchable });
+  const turn = w4TurnLine(row, { audience, firm, canReview, canAct: canSend || showPaperEntry || searchable,
+    canSend, done: isDone(row) && !row.redo_needed });
   const reviewHref = row.review_id
     ? (row.form === 'w4' ? w4ReviewsPath(companyId, row.review_id) : w9ReviewsPath(companyId, row.review_id))
     : null;
@@ -612,7 +615,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
             {searchable && (
               <Button size="sm" variant="outline" onClick={onSearch} aria-describedby={`searched-hint-${row.employee_id}`}>Searched, not found</Button>
             )}
-            {canSend && !showPaperEntry && !showUploadHint && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
+            {canSend && canUploadPaper && !showPaperEntry && !showUploadHint && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={uploadHref}>Upload paper</Link>
             )}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import {
-  employeeAppRolloutApi, inviteOutcomeMessage, newRequestKey, type InviteBatch,
+  employeeAppRolloutApi, groupGone, inviteOutcomeMessage, newRequestKey, type InviteBatch,
 } from '@/services/employee-app-rollout-api';
 
 const POLL_MS = 3_000;
@@ -13,6 +13,7 @@ export type RowInviteStep =
   | { kind: 'done'; text: string; problem: boolean }
   | { kind: 'error'; text: string };
 
+const CHECK_STATUS = 'Check this person’s app status.';
 const IDLE: RowInviteStep = { kind: 'idle' };
 
 export interface RowInvites {
@@ -63,7 +64,7 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     const row = batch.results.find((result) => result.id === personId);
     if (!row && batch.state === 'running') return false;
     const problem = !row || row.outcome === 'error' || row.outcome === 'failed' || row.outcome === 'skipped';
-    put(personId, { kind: 'done', text: row ? inviteOutcomeMessage(row) : 'Check this person’s app status.', problem });
+    put(personId, { kind: 'done', text: row ? inviteOutcomeMessage(row) : CHECK_STATUS, problem });
     callbacks.current.onFinished?.();
     return true;
   }, [put]);
@@ -95,8 +96,15 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     onRefresh: async (signal) => {
       const batchIds = [...new Set(queued.map(([, batchId]) => batchId))];
       for (const batchId of batchIds) {
-        const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId, signal);
-        for (const [personId, id] of queued) if (id === batchId) settle(personId, data);
+        const people = queued.filter(([, id]) => id === batchId).map(([personId]) => personId);
+        try {
+          const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId, signal);
+          for (const personId of people) settle(personId, data);
+        } catch (caught) {
+          if (!groupGone(caught)) throw caught;
+          for (const personId of people) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+          callbacks.current.onFinished?.();
+        }
       }
     },
   });

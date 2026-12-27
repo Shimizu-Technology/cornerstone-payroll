@@ -70,6 +70,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
   describe "open requests" do
     it "counts only requests still waiting on the worker, never a paper received or a W-4 awaiting review" do
       waiting, papered, reviewing = workers(3, prefix: "open")
+      invite!(waiting, actor: staff)
       [ waiting, papered, reviewing ].each do |employee|
         OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
           wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
