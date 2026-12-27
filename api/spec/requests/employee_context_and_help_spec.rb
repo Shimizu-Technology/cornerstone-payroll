@@ -49,6 +49,8 @@ RSpec.describe "Employee context and help", type: :request do
       expect(context).to eq(
         "first_name" => "Jordan", "status" => "active", "worker_type" => "w2", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
+        # The next W-2GU or 1099-NEC and its due date (EmployeeProfiles::TaxFormsDue).
+        "tax_forms_due" => EmployeeProfiles::TaxFormsDue.for.transform_keys(&:to_s),
         # The terms in effect (spec/support/employee_terms_acceptance.rb counts them accepted).
         "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",
           "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => true, "changed_documents" => [] }
