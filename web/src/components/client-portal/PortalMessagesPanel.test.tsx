@@ -576,6 +576,58 @@ it('a send that finishes late closes only its own form', async () => {
   respond.mockRestore();
 });
 
+it('a send that finishes after leaving and coming back keeps the next request open', async () => {
+  const other = { ...riley, id: 4, title: 'Riley W-4' };
+  const both = (first: typeof riley): ClientPortalThread => { const base = requestThread(first); return { ...base, messages: [...(base.messages || []), { ...base.messages![0], id: 9, file_request: other }] }; };
+  const elsewhere = { ...requestThread({ ...riley, id: 7, thread_id: 5, title: 'Pat timesheet' }), id: 5, subject: 'Another topic' };
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [both(riley), elsewhere] });
+  api.get.mockImplementation(id => Promise.resolve({ data: id === 5 ? elsewhere : both(riley) }));
+  const responded = { ...riley, status: 'responded' as const, responded_at: '2026-11-12T00:33:00Z', last_response_message_id: 2 };
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: responded, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:33:00Z' } });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2']}><PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const first = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(first.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  let refreshed!: () => void;
+  api.get.mockImplementationOnce(() => new Promise(resolve => { refreshed = () => resolve({ data: both(responded) }); }));
+  fireEvent.click(within(first).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(refreshed).toBeTruthy());
+  // The file is on its way, so its form can't be cancelled as if it weren't.
+  expect((within(first).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+
+  api.get.mockImplementation(id => Promise.resolve({ data: id === 5 ? elsewhere : both(responded) }));
+  fireEvent.click(screen.getByRole('button', { name: /Another topic/ }));
+  await screen.findByRole('region', { name: 'Your payroll firm asked for: Pat timesheet' });
+  fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
+  fireEvent.click(screen.getByRole('button', { name: /Payroll Nov 2–15/ }));
+  const second = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley W-4' });
+  expect(await within(second).findByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  await act(async () => { refreshed(); });
+  expect(within(second).getByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  respond.mockRestore();
+});
+
+it('a failed send leaves the request waiting, with its form open and the uploaded file kept', async () => {
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockRejectedValue(new Error('No connection.'));
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" />));
+  const answer = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(answer.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  fireEvent.click(within(answer).getByRole('button', { name: 'Send' }));
+  expect(await screen.findByText(/No connection\. Your text and files are kept/)).toBeTruthy();
+  const again = await within(answer).findByRole('button', { name: 'Send' });
+  expect(within(answer).getByRole('list', { name: 'Files to send' }).textContent).toContain('riley');
+  expect(answer.textContent).toContain('Waiting for your file');
+  fireEvent.click(again);
+  await waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+  expect(files.upload).toHaveBeenCalledTimes(1);
+  expect(respond.mock.calls[1][1]).toEqual(respond.mock.calls[0][1]);
+  respond.mockRestore();
+});
+
 it('keeps the selected conversation in the URL on desktop without adding history', async () => {
   const first = { ...thread(2, 'First desk'), id: 31 };
   const second = { ...thread(2, 'Second desk'), id: 32 };

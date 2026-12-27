@@ -153,14 +153,17 @@ export function FileRequestCard({ request, audience, onChanged }: {
 // The client's answer to one request, kept outside the scrolling conversation
 // so its Send button is always in view. One upload button; after a file is
 // sent: "Sent <date, time>" and "Wrong file? Send a different one".
-export function FileRequestAnswer({ request, active, draftScope, documentsApi, onOpen, onClose, onSent, onChanged }: {
+export function FileRequestAnswer({ request, active, sending, draftScope, documentsApi, onOpen, onClose, onSendingChange, onSent, onChanged }: {
   request: PortalFileRequest;
   /** The form for this request is open. */
   active: boolean;
+  /** Its file is on the way, even if the form was closed since. */
+  sending: boolean;
   draftScope: string;
   documentsApi: PortalDocumentsApi;
   onOpen: () => void;
   onClose: () => void;
+  onSendingChange: (sending: boolean) => void;
   /** The file was sent and the conversation refreshed. */
   onSent: () => void;
   onChanged: () => void | Promise<void>;
@@ -191,6 +194,7 @@ export function FileRequestAnswer({ request, active, draftScope, documentsApi, o
           <MessageComposer draftKey={`${draftScope}:request:${request.id}`} documentsApi={documentsApi} label={`Note for ${firm} (optional)`}
             requireAttachment rows={2} uploadOnly uploadLabel="Choose the file" submitLabel="Send" sentMessage=""
             uploadFields={{ category: request.category, ...(request.employee_id ? { employee_id: String(request.employee_id) } : {}) }}
+            onSendingChange={onSendingChange}
             onSend={async payload => {
               await clientPortalFileRequestsApi.respond(request.id, { body: payload.body || undefined, document_ids: payload.document_ids, idempotency_key: payload.idempotency_key });
               window.dispatchEvent(new Event('portal-work-changed'));
@@ -204,11 +208,11 @@ export function FileRequestAnswer({ request, active, draftScope, documentsApi, o
                 onSent();
               }
             }}
-            actions={<Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>} />
+            actions={<Button type="button" variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>} />
         </div>
       ) : (
-        <Button type="button" size="sm" variant={sent ? 'outline' : 'primary'} className="mt-3" onClick={onOpen}>
-          <Upload className="mr-2 h-4 w-4" aria-hidden />{sent ? 'Wrong file? Send a different one' : 'Send the file'}
+        <Button type="button" size="sm" variant={sent ? 'outline' : 'primary'} className="mt-3" disabled={sending} onClick={onOpen}>
+          <Upload className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : sent ? 'Wrong file? Send a different one' : 'Send the file'}
         </Button>
       )}
     </section>

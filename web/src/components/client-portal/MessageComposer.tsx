@@ -35,6 +35,8 @@ type Props = {
   uploadOnly?: boolean;
   /** The toast after a successful send. */
   sentMessage?: string;
+  /** True from the moment Send is pressed until it worked or failed. */
+  onSendingChange?: (sending: boolean) => void;
   onSend: (payload: ComposerSend) => Promise<ComposerSent>;
 };
 
@@ -48,7 +50,7 @@ function uploadMessage(error: unknown): string {
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSend }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend }: Props): ReactElement {
   const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -142,6 +144,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     if (!body && !current.attachments.length && !(withSubject && current.subject.trim())) { setError('Write a message or attach a file.'); return; }
     inFlight.current = true;
     setSending(true);
+    onSendingChange?.(true);
     setError(null);
     try {
       if (!(await uploadPending(key))) {
@@ -174,6 +177,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     } finally {
       inFlight.current = false;
       setSending(false);
+      onSendingChange?.(false);
     }
   };
 

@@ -141,8 +141,6 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialThreadId || urlThreadId);
-  const selectedIdRef = useRef(selectedId);
-  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -161,6 +159,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [requestOpen, setRequestOpen] = useState<{ threadId: number | null; subject: string | null } | null>(null);
   // The client's choice in a conversation: answer this request, or (null) write a message.
   const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
+  const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
   const pushedConversation = useRef(false);
@@ -660,11 +659,16 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
   const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
   const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };
+  // Pressing Send makes that form the person's choice, so a live update can't
+  // swap it for the next request while the file is on its way.
+  const requestSending = (threadId: number, requestId: number, sending: boolean): void => {
+    setSendingRequestIds(current => (sending ? [...current, requestId] : current.filter(id => id !== requestId)));
+    if (sending) setAnswerChoice({ threadId, requestId });
+  };
   // A send can finish after the person opened another conversation or request:
   // it closes only its own form.
   const closeSentAnswer = (threadId: number, requestId: number): void => {
-    if (selectedIdRef.current !== threadId) return;
-    setAnswerChoice(current => (current?.threadId === threadId && current.requestId !== requestId ? current : { threadId, requestId: null }));
+    setAnswerChoice(current => (current?.requestId === requestId ? { threadId, requestId: null } : current));
   };
 
   return (
@@ -829,7 +833,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 {clientRequests.length > 0 && (
                   <div className="space-y-3 border-t border-neutral-200 p-4">
                     {clientRequests.map(request => (
-                      <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id}
+                      <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id} sending={sendingRequestIds.includes(request.id)}
+                        onSendingChange={sending => requestSending(selectedThread.id, request.id, sending)}
                         draftScope={draftScope} documentsApi={documentsApi} onOpen={() => chooseAnswer(request.id)} onClose={() => chooseAnswer(null)} onSent={() => closeSentAnswer(selectedThread.id, request.id)}
                         onChanged={() => refreshSelected(selectedThread.id)} />
                     ))}
