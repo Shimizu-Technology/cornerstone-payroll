@@ -103,6 +103,8 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
   // With every client shown, the card speaks for live clients only; a picked client speaks for itself.
   const covered = selectedClientId ? selected !== undefined : liveToolClients.length > 0;
   const rows = (board?.enabled ? board.data : []).filter(row => inClient(row.company_id) && (selectedDemo !== undefined || !row.is_demo));
+  // The server has the last word: the client list may still say a client has the tools after they were turned off.
+  const boardCovers = Boolean(board?.enabled) && (selectedDemo !== undefined || (board?.meta.live_company_count ?? 0) > 0);
   const due = duePayrolls(rows, guamBusinessDate());
   const overdue = rows.filter(row => row.overdue).length;
   const filesNow = clientsAwaitingFiles(rows, true);
@@ -144,11 +146,13 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
                 <button type="button" onClick={() => onOpenRuns(item.filters)} className={`min-h-11 text-left text-sm font-medium underline underline-offset-2 sm:min-h-0 ${item.tone}`}>{item.text}</button>
               </li>)}
             </ul>
+          ) : !boardCovers ? (
+            <p className="text-sm text-neutral-700">Payroll runs aren’t on for {selected ? selected.name : 'your clients'} right now, so paydays and missing files don’t show here.</p>
           ) : (
             <p className="text-sm text-neutral-700">{demo}{demo ? 'no' : 'No'} payroll is late or due in the next {PAYROLL_DUE_WINDOW_DAYS} days{filesLater ? `. ${plural(filesLater, 'client', 'clients')} still to send files for later paydays` : ''}.</p>
           ))}
           {board && !failed && payrollItems.length > 0 && filesLater > 0 && (
-            <p className="text-xs text-neutral-600">{plural(filesLater, 'client', 'clients')} still to send files for later paydays.</p>
+            <p className="text-xs text-neutral-600">{demo}{plural(filesLater, 'client', 'clients')} still to send files for later paydays.</p>
           )}
           <Button variant="outline" className="min-h-11" onClick={() => onOpenRuns({})}>Open Payroll runs</Button>
         </div>

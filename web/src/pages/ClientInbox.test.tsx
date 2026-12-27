@@ -613,8 +613,10 @@ describe('Payroll runs tab (C-03)', () => {
     mocks.runBoard.mockResolvedValue({
       enabled: true,
       data: [{ ...boardRow, key: 'pay_period:51', company_id: 5, company_name: 'Demo Bistro', is_demo: true, overdue: true,
-        blockers: [{ kind: 'pay_date_passed', label: 'Pay date passed', severity: 'danger', overdue: true, due_on: '2026-12-04' }] }],
-      summary: { total_active_runs: 1, overdue_count: 1, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 1,
+        blockers: [{ kind: 'pay_date_passed', label: 'Pay date passed', severity: 'danger', overdue: true, due_on: '2026-12-04' }] },
+      { ...boardRow, key: 'cycle:5:later', company_id: 5, company_name: 'Demo Bistro', is_demo: true, pay_period_id: null, stage: 'awaiting_files',
+        next_owner: 'client', files_open: false, pay_date: '2099-01-15' }],
+      summary: { total_active_runs: 2, overdue_count: 1, awaiting_files_count: 1, changes_requested_count: 0, draft_count: 1,
         awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 1, unassigned_count: 1 },
       meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 0, demo_run_count: 1 },
     });
@@ -627,8 +629,20 @@ describe('Payroll runs tab (C-03)', () => {
 
     fireEvent.change(screen.getByLabelText('Client'), { target: { value: '5' } });
     expect(await screen.findByRole('button', { name: 'Demo: 1 payroll run is late' })).toBeTruthy();
+    expect(screen.getByText('Demo: 1 client still to send files for later paydays.')).toBeTruthy();
     expect(screen.getByTestId('inbox-demo-note').textContent).toContain('Demo Bistro is a demo client, so these counts are sample data');
     expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
+  });
+
+  it('never says no payroll is due when the server reports no client with the tools', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    const none = { total_active_runs: 0, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 0,
+      awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 0 };
+    mocks.runBoard.mockResolvedValue({ enabled: false, data: [], summary: none,
+      meta: { as_of: '2026-12-07', enabled_company_count: 0, live_company_count: 0, demo_run_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText('Payroll runs aren’t on for your clients right now, so paydays and missing files don’t show here.')).toBeTruthy();
+    expect(screen.queryByText(/No payroll is late or due/)).toBeNull();
   });
 
   it('counts clients, not payrolls, still to send files, and leaves out clients who send files another way', async () => {
@@ -669,6 +683,8 @@ describe('Payroll runs tab (C-03)', () => {
     mocks.counts.mockRejectedValueOnce(new Error('Could not load counts'));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('W-4 forms waiting for review didn’t load. Use Refresh to try again.')).toBeTruthy();
+    expect(screen.getByText('Counts didn’t load')).toBeTruthy();
+    expect(screen.queryByText('Loading counts')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Off Client: 1' })).toBeNull();
   });
 
