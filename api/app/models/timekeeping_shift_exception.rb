@@ -13,7 +13,10 @@ class TimekeepingShiftException < ApplicationRecord
   KIOSK_TYPES = (REVIEW_TYPES + [ MEAL_INTERRUPTION_REPORT ]).freeze
   EXCEPTION_TYPES = (%w[meal_waiver split_shift_emergency] + REVIEW_TYPES + [ MEAL_INTERRUPTION_REPORT ]).freeze
   AUTHORITY_KINDS = %w[worker_report employer_attestation].freeze
-  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review kiosk].freeze
+  # "system": the 12-hour automatic close, for a long_break_review only, with
+  # no person, link, kiosk device or session (timekeeping_shift_exceptions_system_check).
+  SYSTEM_CHANNEL = "system"
+  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review kiosk system].freeze
   POSITIVE_ID = /\A[1-9][0-9]*\z/
 
   belongs_to :company
@@ -38,7 +41,7 @@ class TimekeepingShiftException < ApplicationRecord
   validates :reason, :evidence_summary, length: { maximum: 1000 }
   validates :client_action_key, length: { maximum: 128 }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
-  validates :actor_user, presence: true, unless: -> { capture_channel == "kiosk" }
+  validates :actor_user, presence: true, unless: -> { capture_channel == "kiosk" || system? }
   validates :kiosk_device, :kiosk_session, presence: true, if: -> { capture_channel == "kiosk" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
   validate :authority_and_exception_requirements_met
@@ -53,6 +56,10 @@ class TimekeepingShiftException < ApplicationRecord
     REVIEW_TYPES.include?(exception_type)
   end
 
+  def system?
+    capture_channel == SYSTEM_CHANNEL
+  end
+
   def self.kiosk_label(device)
     "Kiosk (#{device&.name.presence || 'Time clock'})"
   end
@@ -61,6 +68,7 @@ class TimekeepingShiftException < ApplicationRecord
   # actor user and reads as its tablet. Preload :kiosk_device and :actor_user.
   def actor_label
     return self.class.kiosk_label(kiosk_device) if capture_channel == "kiosk"
+    return "System" if system?
 
     actor_user&.name.presence || actor_user&.email.presence
   end
@@ -77,8 +85,8 @@ class TimekeepingShiftException < ApplicationRecord
 
   def authority_and_exception_requirements_met
     if worker_report?
-      unless %w[phone manual_recovery kiosk].include?(capture_channel)
-        errors.add(:capture_channel, "must be phone, manual_recovery or kiosk for a worker report")
+      unless %w[phone manual_recovery kiosk system].include?(capture_channel)
+        errors.add(:capture_channel, "must be phone, manual_recovery, kiosk or system for a worker report")
       end
       if employer_consented?
         errors.add(:employer_consented, "cannot be set by a worker report without employer attestation")
@@ -100,6 +108,8 @@ class TimekeepingShiftException < ApplicationRecord
       errors.add(:kiosk_device, "must be blank for non-kiosk exceptions") if kiosk_device_id.present?
       errors.add(:kiosk_session, "must be blank for non-kiosk exceptions") if kiosk_session_id.present?
     end
+
+    system_requirements_met if system?
 
     case exception_type
     when "meal_waiver"
@@ -134,6 +144,14 @@ class TimekeepingShiftException < ApplicationRecord
     end
     data = metadata.is_a?(Hash) ? metadata : {}
     errors.add(:metadata, "must name the break for a lunch report") unless data["break_id"].to_s.match?(POSITIVE_ID)
+  end
+
+  # Mirrors timekeeping_shift_exceptions_system_check: only the automatic
+  # close's long-break review, and nobody on record.
+  def system_requirements_met
+    errors.add(:exception_type, "must be long_break_review for a system exception") unless exception_type == "long_break_review"
+    errors.add(:actor_user, "must be blank for a system exception") if actor_user_id.present?
+    errors.add(:employee_account_link, "must be blank for a system exception") if employee_account_link_id.present?
   end
 
   # A review exception is never a consent or an emergency: one worker, one shift.

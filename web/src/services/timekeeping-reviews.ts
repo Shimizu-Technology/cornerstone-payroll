@@ -92,7 +92,8 @@ export interface TimekeepingShiftExceptionItem {
     /** The worker said they worked during an unpaid lunch (W-B1); the manager can mark it paid. */
     | 'meal_interruption_report';
   authority_kind: 'worker_report' | 'employer_attestation';
-  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk';
+  // 'system': the 12-hour automatic close's long-break review (actor_label "System").
+  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk' | 'system';
   work_date: string;
   related_shift_id: string | null;
   worker_consented: boolean;
