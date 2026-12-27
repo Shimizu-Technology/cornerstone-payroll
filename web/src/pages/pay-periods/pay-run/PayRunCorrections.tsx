@@ -1,8 +1,9 @@
-
+import { Link } from 'react-router';
 
 import { Card } from '@/components/ui/card';
 
 import { CorrectionPanel } from '@/components/payroll/CorrectionPanel';
+import { payRunPath } from '@/lib/routes';
 
 import type { PayRunSectionProps } from './usePayRunController';
 
@@ -20,13 +21,39 @@ export function PayRunCorrections({
   setPayPeriod,
   setPayrollItems
 }: PayRunSectionProps<'corrections'>) {
+  // One person's pay is fixed from their row in Results; this section only
+  // voids and redoes the whole payroll. Say only what can be done here.
+  const companyId = payPeriod.company_id;
+  const regularRun = payPeriod.cycle !== 'supplemental';
+  // Results offers Correct and Replace check on employees' rows, never on a contractor's.
+  const employeeItems = (payPeriod.payroll_items ?? []).filter(item => item.employment_type !== 'contractor');
+  const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
+  const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
+  const redoText = !isCommitted || isVoided || !regularRun ? null
+    : payPeriod.can_void ? 'To redo the whole payroll, void it below and start a correction run.'
+      : 'To redo the whole payroll, ask an admin to void it and start a correction run.';
+  const resultsPath = companyId ? `${payRunPath(companyId, payRunId, 'work', { returnTo })}#payroll-results` : '';
   return (<>
 {(isCommitted || isVoided || isCorrection) && (
           <Card>
-            <div className="p-4 border-b">
-              <h3 className="font-semibold text-neutral-900">Payroll Corrections</h3>
-              <p className="text-sm text-neutral-600 mt-0.5">
-                Void this period, create a correction re-run, or review correction history.
+            <div className="space-y-3 border-b p-4">
+              <h3 className="font-semibold text-neutral-900">Payroll corrections</h3>
+              {fixesOnePerson && (
+                <div className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
+                  <p className="font-semibold">Fix one person’s pay</p>
+                  <p className="mt-1">
+                    If someone was paid wrong, for example 10 hours short, go to Results and choose <strong>Correct</strong> for that person. It’s
+                    a button on their row when tax detail is shown, or in the <span aria-hidden="true">⋯</span> menu on their row (“More actions”)
+                    when it isn’t. That pays the difference on a separate check and leaves this payroll as it is.
+                  </p>
+                  {replacesCheck && <p className="mt-1">For an uncashed paper check, choose <strong>Replace check</strong> the same way.</p>}
+                  <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>
+                </div>
+              )}
+              <p className="text-sm text-neutral-600">
+                {redoText
+                  ? `${redoText} Earlier corrections are listed here too.`
+                  : 'Earlier corrections, and the correction run for this payroll, are listed here.'}
               </p>
             </div>
             <div className="p-4">

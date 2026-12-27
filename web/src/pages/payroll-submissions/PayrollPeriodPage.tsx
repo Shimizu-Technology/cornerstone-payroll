@@ -2,7 +2,7 @@ import { clientPeriodState } from '@/lib/clientPeriodState';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -18,10 +18,13 @@ import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submis
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { UnsavedPayrollChangesGuard, type AddressMove } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+
+const UNSAVED_PERIOD_MESSAGE = 'What you typed or chose on this pay period is not saved or sent yet. Leave without saving?';
 
 type Audience = 'client' | 'staff';
 
@@ -102,10 +105,17 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
+  const addressMove = useRef<AddressMove | null>(null);
   const accept = useCallback((detail: PeriodDetail) => {
     setPeriod(detail);
     // A saved period gets a stable id; keep the address on it so reloads land here.
-    if (detail.id && String(detail.id) !== ref) navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+    if (detail.id && String(detail.id) !== ref) {
+      // Still this page: anything typed in it stays, so the guard doesn't ask.
+      addressMove.current = { from: `${listPath}/${ref}`, to: `${listPath}/${detail.id}` };
+      void navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+      // The guard answers during navigate, so the exception ends with this move.
+      addressMove.current = null;
+    }
   }, [listPath, navigate, ref]);
   const load = useCallback(async () => {
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
@@ -136,6 +146,19 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     return () => { window.removeEventListener('focus', mark); document.removeEventListener('visibilitychange', mark); };
   }, [audience, period?.id, period?.latest_client_event_id]);
 
+  // One guard for the page (a router allows one): the import box, a message
+  // being written and changed firm dates each say when they hold unsaved input.
+  const [unsavedParts, setUnsavedParts] = useState<ReadonlySet<string>>(() => new Set());
+  const reportUnsaved = useMemo(() => {
+    const report = (part: string) => (unsaved: boolean) => setUnsavedParts(parts => {
+      if (parts.has(part) === unsaved) return parts;
+      const next = new Set(parts);
+      if (unsaved) next.add(part); else next.delete(part);
+      return next;
+    });
+    return { import: report('import'), message: report('message'), dates: report('dates') };
+  }, []);
+
   if (error && !period) return <div><Header title="Pay period" /><div className="p-4 sm:p-6 lg:p-8"><p role="alert" className="rounded-lg border border-danger-200 p-4">{error}</p><Button variant="outline" className="mt-3" onClick={() => void load()}>Try again</Button></div></div>;
   if (!period) return <div><Header title="Pay period" /><p role="status" className="p-6">Loading pay period…</p></div>;
 
@@ -155,6 +178,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
       : 'Pay date set by Cornerstone';
   return (
     <div>
+      <UnsavedPayrollChangesGuard dirty={unsavedParts.size > 0} message={UNSAVED_PERIOD_MESSAGE} addressMove={addressMove} />
       <Header title={`Payroll ${formatDateRange(period.start_date, period.end_date) || period.label}`} description={headerDescription} />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
@@ -182,7 +206,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {canSetFirmDates && <details className="rounded-lg border border-neutral-200 p-3">
             <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-800">Change dates for this period</summary>
             <div className="mt-3">
-              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date}
+              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date} onUnsavedChange={reportUnsaved.dates}
                 onSave={async dates => accept((await adminPayrollSubmissionsApi.firmDeadlines(period.id ? String(period.id) : period.ref, dates)).data)} />
             </div>
           </details>}
@@ -206,7 +230,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'staff' && <section aria-labelledby="next-step" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="next-step" className="text-base font-semibold">Next step</h2>
-          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} />
+          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} onUnsavedChange={reportUnsaved.import} />
             : <p className="text-sm text-neutral-700">{canSendFiles ? 'Client files are needed before import review.' : 'Open the payroll preview review or exchange a message below.'}</p>}
         </section>}
         <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
@@ -251,7 +275,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         )}
 
         {audience === 'staff' ? (
-          <PeriodConversation api={api} periodRef={period.id ? String(period.id) : period.ref} threadId={period.thread_id} onThreadCreated={() => void load()} />
+          <PeriodConversation api={api} periodRef={period.id ? String(period.id) : period.ref} threadId={period.thread_id} onThreadCreated={() => void load()} onUnsavedChange={reportUnsaved.message} />
         ) : (
           <section aria-labelledby="period-conversation-link" className="space-y-2 rounded-xl border border-neutral-200 bg-white p-4">
             <h2 id="period-conversation-link" className="text-base font-semibold text-neutral-950">Messages</h2>

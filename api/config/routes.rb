@@ -426,6 +426,7 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/lunch_paid", to: "timekeeping_reviews#mark_lunch_paid"
+        post "timekeeping_reviews/shifts/:shift_id/clock_out", to: "clock_outs#create", constraints: { shift_id: /\d+/ }
         get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
         post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
         post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"

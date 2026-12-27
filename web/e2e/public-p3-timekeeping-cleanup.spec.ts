@@ -78,7 +78,9 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('button', { name: "Approve Ben Santos's shift" })).toBeVisible();
       await expect(page.getByRole('button', { name: /Gia Mesa's shift/ })).toHaveCount(0);
       await expect(chip('All')).toHaveText('All10');
-      await expect(chip('Waiting')).toHaveText('Waiting2');
+      // Waiting lists the 3 people still clocked in too (their shifts wait for review), so it
+      // counts them: 2 finished shifts and 3 open ones are the 5 cards it shows.
+      await expect(chip('Waiting')).toHaveText('Waiting5');
       await expect(chip('Approved')).toHaveText('Approved5');
       await shot(page, '01-waiting-filter-keeps-every-count', viewport.width);
 
@@ -90,7 +92,7 @@ for (const viewport of VIEWPORTS) {
       // The reload is held, so these are the counts shown right after the approval.
       await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
       await expect(chip('Approved')).toHaveText('Approved6');
-      await expect(chip('Waiting')).toHaveText('Waiting1');
+      await expect(chip('Waiting')).toHaveText('Waiting4');
       await chips.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       await expect(page.getByText("Approved Ben Santos's shift (8.00 h).")).toBeVisible();
       await page.waitForTimeout(process.env.CAPTURE_EVIDENCE === '1' ? 600 : 0);
@@ -98,7 +100,7 @@ for (const viewport of VIEWPORTS) {
       mock.release();
       await expect(page.getByRole('button', { name: "Approve Ben Santos's shift" })).toHaveCount(0);
       await expect(chip('Approved')).toHaveText('Approved6');
-      await expect(chip('Waiting')).toHaveText('Waiting1');
+      await expect(chip('Waiting')).toHaveText('Waiting4');
       expect(mock.cutoffCalls).toEqual([]);
     });
 

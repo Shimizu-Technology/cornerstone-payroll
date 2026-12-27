@@ -54,8 +54,11 @@ import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSe
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
+import { allowsSingleDay, payRunDateError } from '@/lib/pay-run-dates';
 
 const PAY_PERIODS_POLL_MS = 60_000;
+/** Longest the list waits for the notices above it before showing rows. */
+const BANNER_WAIT_MS = 2_500;
 
 const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
@@ -203,6 +206,23 @@ export function PayPeriods() {
   const [historyAvailable, setHistoryAvailable] = useState(false);
   const [recordedHistoryCount, setRecordedHistoryCount] = useState<number | null>(null);
   const [unconfirmedChanges, setUnconfirmedChanges] = useState<number | null>(null);
+  // Notices above the list load on their own; see holdRows. Each visit to a
+  // client waits again, so coming back to a client holds the rows as well.
+  const [bannerVisit, setBannerVisit] = useState(() => ({ company: activeCompanyId, settled: new Set<string>() as ReadonlySet<string> }));
+  if (bannerVisit.company !== activeCompanyId) setBannerVisit({ company: activeCompanyId, settled: new Set() });
+  const markBannerSettled = useCallback((company: number | null, part: string) => {
+    setBannerVisit(visit => (visit.company !== company || visit.settled.has(part)
+      ? visit : { company, settled: new Set(visit.settled).add(part) }));
+  }, []);
+  useEffect(() => {
+    // A slow notice never holds the list for long.
+    const company = activeCompanyId;
+    const timer = window.setTimeout(() => {
+      markBannerSettled(company, 'tax');
+      markBannerSettled(company, 'readiness');
+    }, BANNER_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeCompanyId, markBannerSettled]);
   const confirmationPath = `/companies/${activeCompanyId}/contact-changes-to-confirm`;
   const [goLiveGate, setGoLiveGate] = useState<PayrollGoLiveGateState | null>(null);
   const requestedSort = searchParams.get('sort');
@@ -437,8 +457,9 @@ export function PayPeriods() {
     if (readOnlyWorkspace) return;
     const startingCheckNumber = formData.starting_check_number.trim();
 
-    if (formData.end_date <= formData.start_date) {
-      setCreateError('End date must be after start date');
+    const createDateError = payRunDateError(formData.run_purpose, formData.start_date, formData.end_date);
+    if (createDateError) {
+      setCreateError(createDateError);
       return;
     }
     if (formData.pay_date < formData.end_date) {
@@ -536,8 +557,11 @@ export function PayPeriods() {
     if (readOnlyWorkspace) return;
     if (!editingPayPeriod) return;
 
-    if (editFormData.end_date <= editFormData.start_date) {
-      setEditError('End date must be after start date');
+    // A corrective paycheck or correction run follows the run it corrects; the server checks those.
+    const editDateError = payRunDateError(editFormData.run_purpose, editFormData.start_date, editFormData.end_date,
+      editingPayPeriod.cycle === 'supplemental' || editingPayPeriod.correction_status === 'correction');
+    if (editDateError) {
+      setEditError(editDateError);
       return;
     }
     if (editFormData.pay_date < editFormData.end_date) {
@@ -989,6 +1013,11 @@ export function PayPeriods() {
   const visiblePayPeriods = companyPayPeriods;
   const refreshing = loading && visiblePayPeriods.length > 0;
   refreshingRef.current = refreshing;
+  // Rows wait for the notices above them, or they'd shift under a click.
+  const readinessShown = !readOnlyWorkspace && !trainingReplayWorkspace && Boolean(activeCompanyId);
+  const settledBanners = bannerVisit.company === activeCompanyId ? bannerVisit.settled : new Set<string>();
+  const bannersSettled = settledBanners.has('tax') && (!readinessShown || settledBanners.has('readiness'));
+  const holdRows = (loading && !refreshing) || !bannersSettled;
   const recordDestination = (period: PayrollHistoryRecord, tab: PayRunWorkspaceTab): string => {
     if (period.record_type === 'imported' && activeCompanyId) {
       return importedPayRunPath(activeCompanyId, period.id, { returnTo });
@@ -1011,12 +1040,13 @@ export function PayPeriods() {
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
-        <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} />
-        {!readOnlyWorkspace && !trainingReplayWorkspace && activeCompanyId && (
+        <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} onSettled={() => markBannerSettled(activeCompanyId, 'tax')} />
+        {readinessShown && (
           <NextPayPeriodReadiness
             className="mb-4"
             companyId={activeCompanyId}
             onNavigate={(_alert, path) => navigate(path)}
+            onSettled={() => markBannerSettled(activeCompanyId, 'readiness')}
           />
         )}
         {historyAvailable && recordedHistoryCount === null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryNotice companyId={activeCompanyId} />}
@@ -1161,7 +1191,7 @@ export function PayPeriods() {
         {/* Pay Period Table */}
         <div className="mb-2 flex min-h-6 justify-end"><UpdatingIndicator active={refreshing} /></div>
         <Card>
-          {loading && !refreshing ? (
+          {holdRows ? (
             <LoadingRegion label="Loading pay periods" className="px-4 py-1 sm:px-6">
               <ListRowsSkeleton rows={5} />
             </LoadingRegion>
@@ -1538,6 +1568,7 @@ export function PayPeriods() {
                     required
                   />
                 </div>
+                {allowsSingleDay(formData.run_purpose) && <p className="text-xs leading-5 text-neutral-600 sm:col-span-2">Paying it on one day? Use the same start and end date.</p>}
               </div>
               <div className="space-y-2">
                 <TaxYearWarning companyId={activeCompanyId} payDate={formData.pay_date} />
@@ -1678,6 +1709,7 @@ export function PayPeriods() {
                     required
                   />
                 </div>
+                {allowsSingleDay(editFormData.run_purpose) && <p className="text-xs leading-5 text-neutral-600 sm:col-span-2">Paying it on one day? Use the same start and end date.</p>}
               </div>
               <div className="space-y-2">
                 <TaxYearWarning companyId={activeCompanyId} payDate={editFormData.pay_date} />

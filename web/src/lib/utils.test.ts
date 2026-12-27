@@ -19,6 +19,7 @@ describe('date-only formatting', (): void => {
   it('keeps backend calendar dates stable west of UTC', (): void => {
     expect(formatDate('2026-01-02')).toBe('Jan 2, 2026');
     expect(formatDateRange('2026-01-02', '2026-01-15')).toBe('Jan 2 - 15, 2026');
+    expect(formatDateRange('2026-12-24', '2026-12-24')).toBe('Dec 24, 2026');
   });
 
   it('keeps ISO timestamps as instants instead of treating them as calendar dates', (): void => {

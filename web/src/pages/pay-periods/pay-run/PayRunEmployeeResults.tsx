@@ -575,7 +575,7 @@ export function PayRunEmployeeResults({
                                       className="text-xs text-orange-700 hover:text-orange-900 hover:underline font-medium"
                                       title="Void & reissue this check (use when the original is uncashed or never distributed)"
                                     >
-                                      Replace
+                                      Replace check
                                     </button>
                                   )}
                                 </div>

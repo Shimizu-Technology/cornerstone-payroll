@@ -1089,3 +1089,107 @@ describe('PayPeriods live refresh', () => {
     expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('PayPeriods usability 4a-ii', () => {
+  const livePeriod = { ...editablePeriod, parallel_run: false, test_workspace_role: null };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+  });
+
+  it('holds the rows until the notice above them has loaded, so a click never lands on a row that moved', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+    let resolveReadiness!: (value: unknown) => void;
+    apiMocks.readiness.mockImplementationOnce(() => new Promise(resolve => { resolveReadiness = resolve; }));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Loading pay periods')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: 'View' })).toHaveLength(0);
+
+    await act(async () => { resolveReadiness({ data: [], meta: { lead_days: 5 } }); });
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Loading pay periods')).toBeNull();
+  });
+
+  it('shows the rows when the notice above them fails to load', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+    apiMocks.readiness.mockRejectedValueOnce(new Error('Readiness unavailable'));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Loading pay periods')).toBeNull();
+  });
+
+  it('holds the rows at most 2.5 seconds for a notice that never answers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+      apiMocks.readiness.mockImplementationOnce(() => new Promise(() => {}));
+
+      render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+      await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalled());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(screen.getByText('Loading pay periods')).toBeTruthy();
+      expect(screen.queryAllByRole('button', { name: 'View' })).toHaveLength(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(screen.queryAllByRole('button', { name: 'View' }).length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the notices again when staff go to another client and come back', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+    const view = render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+
+    apiMocks.activeCompanyId = 12;
+    apiMocks.activeCompany = { id: 12 };
+    view.rerender(<MemoryRouter initialEntries={['/companies/12/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledWith({ company_id: 12 }));
+
+    let finishBack!: (value: unknown) => void;
+    apiMocks.readiness.mockImplementationOnce(() => new Promise(resolve => { finishBack = resolve; }));
+    apiMocks.activeCompanyId = 11;
+    apiMocks.activeCompany = { id: 11 };
+    view.rerender(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenLastCalledWith({ company_id: 11 }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryAllByRole('button', { name: 'View' })).toHaveLength(0);
+
+    await act(async () => { finishBack({ data: [], meta: { lead_days: 5 } }); });
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+  });
+
+  it('accepts a one-day bonus run and still refuses a one-day regular run', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.payPeriodCreate.mockReset();
+    apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
+
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-12-24_2026-12-24_2026-12-24']}>
+        <FeedbackProvider><PayPeriods /></FeedbackProvider>
+      </MemoryRouter>,
+    );
+    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+
+    expect((await screen.findAllByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).length).toBeGreaterThan(0);
+    expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
+
+    fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
+    expect(within(form).getByText('Paying it on one day? Use the same start and end date.')).toBeTruthy();
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+
+    await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ run_purpose: 'bonus', start_date: '2026-12-24', end_date: '2026-12-24' }), false,
+    ));
+  });
+});

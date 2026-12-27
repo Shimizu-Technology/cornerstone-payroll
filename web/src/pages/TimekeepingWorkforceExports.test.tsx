@@ -102,6 +102,31 @@ describe('TimekeepingWorkforceExports', () => {
     expect(vi.mocked(api.preview).mock.calls.length).toBe(calls);
   });
 
+  it('offers this and last pay period with their dates to a supervisor, and puts the rounding note beside the total', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      audience: 'supervisor',
+      pay_periods: [],
+      quick_pay_periods: { current: { start_date: '2026-12-16', end_date: '2026-12-31' }, last: { start_date: '2026-12-01', end_date: '2026-12-15' } },
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+    await screen.findByRole('table');
+
+    const thisPeriod = await screen.findByRole('button', { name: /This pay period/ });
+    expect(thisPeriod.textContent).toContain('Dec 16 – 31, 2026');
+    const lastPeriod = screen.getByRole('button', { name: /Last pay period/ });
+    expect(lastPeriod.textContent).toContain('Dec 1 – 15, 2026');
+    fireEvent.click(lastPeriod);
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ from_date: '2026-12-01', to_date: '2026-12-15' })));
+    expect(lastPeriod.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(thisPeriod);
+    // Hours exist only up to today, so this pay period runs to today.
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ from_date: '2026-12-16', to_date: '2026-12-19' })));
+
+    expect(screen.getByTestId('team-hours-rounding-note').textContent).toBe('Hours are rounded to two decimals per shift and per total.');
+    expect(screen.getAllByText('Hours are rounded to two decimals per shift and per total.')).toHaveLength(1);
+  });
+
   it('explains a switched-off phone clock and a missing review group', async () => {
     const api = fakeApi();
     vi.mocked(api.preview).mockRejectedValueOnce(new ApiError('off', 404, undefined, { code: 'module_switched_off' }));

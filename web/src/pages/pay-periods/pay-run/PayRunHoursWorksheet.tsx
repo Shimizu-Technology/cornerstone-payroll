@@ -91,6 +91,18 @@ export function PayRunHoursWorksheet({
   // takes no edits until that finishes; none can be lost to the reload.
   const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
+  // A bonus or commission run pays amounts, not hours: put the amount first and
+  // name the worksheet for what is typed into it (round 1, O2).
+  const amountRun = payPeriod.run_purpose === 'bonus' || payPeriod.run_purpose === 'commission';
+  const amountWord = payPeriod.run_purpose === 'commission' ? 'commission' : 'bonus';
+  const worksheetHeading = amountRun
+    ? `${isCalculated ? 'Change' : 'Enter'} ${amountWord} amounts`
+    : isCalculated ? 'Adjust Hours' : 'Enter Hours';
+  const bonusHead = <TableHead className={`w-[180px] min-w-[180px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Bonus this payroll</TableHead>;
+  const nobodyChosen = payPeriod.run_purpose !== 'regular' && !isCalculated && payrollItems.length === 0 && additionalEmployeeIds.size === 0;
+  const emptyWorksheetText = nobodyChosen
+    ? 'Nobody is on this run yet. Choose who gets it with Enter pay above.'
+    : 'No employees match these filters.';
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -134,7 +146,7 @@ export function PayRunHoursWorksheet({
                   </svg>
                   <div>
                     <h3 className="font-semibold text-neutral-900">
-                      {isCalculated ? 'Adjust Hours' : 'Enter Hours'}
+                      {worksheetHeading}
                       {payPeriod.hours_sources && <span className="mt-0.5 block text-xs font-normal text-neutral-600">
                         Primary hours source · {payPeriod.hours_sources.primary.label}
                       </span>}
@@ -238,6 +250,16 @@ export function PayRunHoursWorksheet({
               </div>
             </div>
             {worksheetDraftBar && <WorksheetDraftBar {...worksheetDraftBar} />}
+            {isDraft && amountRun && (
+              <div className="border-b border-primary-100 bg-primary-50 px-4 py-3 text-sm text-primary-950">
+                <p className="font-semibold">What comes next</p>
+                <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                  <li>Choose who gets it: select <strong>Enter pay</strong> next to each person under “Choose employees for this special run”.</li>
+                  <li>Type each person’s amount in <strong>Bonus this payroll</strong>.</li>
+                  <li>Select <strong>Calculate Payroll</strong>, then check the results.</li>
+                </ol>
+              </div>
+            )}
             {hoursTableOpen && (
             <div className="space-y-3 px-3 py-3 sm:hidden" aria-label="Employee payroll entry">
               {displayEmployeesForHours.map((emp) => {
@@ -259,11 +281,15 @@ export function PayRunHoursWorksheet({
                 const rateLabel = correctionHold ? 'Retained pay basis · review required' : sourceHoursLocked && activeRates.length ? 'Retained Source rates' : isVariableSalary ? 'Variable pay' : emp.employment_type === 'salary' && emp.salary_type !== 'per_period'
                   ? `${formatCurrency(payRate / periodsPerYear)}/period`
                   : `${formatCurrency(payRate)}${hasHours ? '/hr' : '/period'}`;
+                const bonusField = <label className="block text-xs font-medium text-neutral-600">Bonus this payroll
+                    <NumericInput className="mt-1 min-h-11 w-full" aria-label={`Bonus this payroll for ${name}`} value={bonusMap[String(emp.id)] ?? 0} onValueChange={(value) => { const amount = value ?? 0; if (amount === (bonusMap[String(emp.id)] ?? 0)) return; setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount })); setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount })); }} min={0} max={99999999.99} fixedDecimalsOnBlur={2} />
+                  </label>;
                 return <section key={emp.id} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4" aria-label={`Payroll entry for ${name}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0"><Link onClick={confirmEmployeeNavigation} className="font-semibold text-primary-800" to={employeePath(companyId, emp.id, 'overview', { returnTo: currentPath })}>{name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{isHourlyContractor ? '1099 hourly' : isFlatContractor ? '1099 flat fee' : emp.employment_type}{emp.department?.name ? ` · ${emp.department.name}` : ''}</p></div>
                     <span className="shrink-0 text-sm font-semibold tabular-nums text-neutral-700">{rateLabel}</span>
                   </div>
+                  {amountRun && bonusField}
                   <p className="text-sm font-semibold tabular-nums text-neutral-950">{isCalculated || correctionHold ? 'Saved gross' : 'Estimated gross'}: {estimateWorksheetGross(emp) == null ? 'Unavailable — review pay setup' : formatCurrency(estimateWorksheetGross(emp)!)}</p>
                   {correctionHold && <div role="note" className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950"><p className="font-semibold">Retained saved gross {formatCurrency(toNumber(savedItem?.gross_pay))}</p><p className="mt-1">{correctionHold.reason}</p></div>}
                   {!hasMultiRate && activeRates.map(({ rate, index }) => capturedSourceContext(rate) && <p key={rate.source_bucket_key || index} className="text-xs text-neutral-600">{capturedSourceContext(rate)}</p>)}
@@ -275,9 +301,7 @@ export function PayRunHoursWorksheet({
                   {correctionHold ? <p className="text-xs text-warning-800">Review retained source evidence and pay setup before entering new pay.</p> : isVariableSalary ? <label className="block text-xs font-medium text-neutral-600">Pay this period
                     <NumericInput className="mt-1 min-h-11 w-full" value={salaryOverrideMap[String(emp.id)] || null} onValueChange={(value) => updateSalaryOverride(emp.id, value ?? 0)} min={0} fixedDecimalsOnBlur={2} aria-label={`Pay this period for ${name}`} />
                   </label> : hasMultiRate ? <div className="space-y-3">{activeRates.map(({ rate, index }) => <div key={`${rate.label}-${index}`} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3"><p className="text-sm font-semibold text-neutral-800">{rate.label} · {formatCurrency(toNumber(rate.rate))}/hr</p>{capturedSourceContext(rate) && <p className="mt-1 text-xs text-neutral-600">{capturedSourceContext(rate)}</p>}<div className="mt-3 grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular', rate)} disabled={workedHoursLocked || Boolean(correctionHold)} value={toNumber(rate.regular_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'regular_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime', rate)} disabled={workedHoursLocked || Boolean(correctionHold)} value={toNumber(rate.overtime_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'overtime_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div></div>)}</div> : hasHours ? <div className="grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular')} disabled={workedHoursLocked || Boolean(correctionHold)} value={hours.regular} onValueChange={(value) => updateHours(emp.id, 'regular', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime')} disabled={workedHoursLocked || Boolean(correctionHold)} value={hours.overtime} onValueChange={(value) => updateHours(emp.id, 'overtime', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div> : <p className="text-xs text-neutral-600">Base pay is calculated from this employee’s pay setup.</p>}
-                  <label className="block text-xs font-medium text-neutral-600">Bonus this payroll
-                    <NumericInput className="mt-1 min-h-11 w-full" aria-label={`Bonus this payroll for ${name}`} value={bonusMap[String(emp.id)] ?? 0} onValueChange={(value) => { const amount = value ?? 0; if (amount === (bonusMap[String(emp.id)] ?? 0)) return; setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount })); setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount })); }} min={0} max={99999999.99} fixedDecimalsOnBlur={2} />
-                  </label>
+                  {!amountRun && bonusField}
                   {payrollItemByEmployeeId.get(emp.id)?.imported_bonus != null && <p className="text-xs text-neutral-600">Workbook bonus: {formatCurrency(toNumber(payrollItemByEmployeeId.get(emp.id)?.imported_bonus))}{bonusEdits[String(emp.id)] != null && ' · Manual amount retained'}</p>}
                   {(emp.default_payroll_adjustments || []).some((adjustment) => adjustment.active !== false && adjustment.treatment === 'taxable_addition' && /bonus/i.test(adjustment.label)) && <p className="text-xs text-warning-700">A recurring bonus is also configured. Review it before adding another bonus.</p>}
                   <NamedLoanInputs options={namedLoanOptions.filter(option => option.employee_id === emp.id)} drafts={namedLoanDrafts[String(emp.id)] || {}} includesRecurring={payPeriod.includes_recurring_items} onChange={(loanId, draft) => setNamedLoanDrafts(previous => ({ ...previous, [String(emp.id)]: { ...previous[String(emp.id)], [String(loanId)]: draft } }))} />
@@ -285,7 +309,7 @@ export function PayRunHoursWorksheet({
                   {showPayrollFields && worksheetPayrollFields.length > 0 && <div className="space-y-3 border-t border-neutral-100 pt-3"><p className="text-xs font-semibold text-neutral-600">Payroll fields</p>{worksheetPayrollFields.map((field) => { const key = `${emp.id}:${field.id}`; const assignment = payrollFieldAssignmentLookup.get(key); if (!assignment) return null; const draft = payrollFieldDrafts[key]; return <div key={key}><label className="block text-xs font-medium text-neutral-600">{field.name}<NumericInput className="mt-1 min-h-11 w-full" value={draft?.mode !== 'override' && payPeriod.includes_recurring_items === false ? null : draft?.amount ?? null} onValueChange={(value) => updatePayrollFieldDraft(emp.id, field.id, value)} emptyValue={null} notifyEmptyOnChange placeholder={field.amount_type === 'percentage' ? 'Auto' : '0.00'} min={0} fixedDecimalsOnBlur={2} disabled={!assignment.editable} aria-invalid={draft?.mode === 'override' && draft.amount == null} /></label><PayrollFieldAppliedNotice assignment={assignment} />{assignment.editable && draft?.mode === 'override' && <button type="button" className="mt-1 text-xs font-medium text-primary-700 underline" onClick={() => resetPayrollFieldDraft(emp.id, field.id)}>{payPeriod.includes_recurring_items === false ? 'Clear this payroll amount' : 'Use employee default'}</button>}{assignment.editable && draft?.mode !== 'override' && payPeriod.includes_recurring_items === false && <p className="mt-1 text-xs text-neutral-600">Recurring setup excluded</p>}{!assignment.editable && <p className="mt-1 text-xs text-warning-700">{assignment.skipped_reason}</p>}</div>; })}</div>}
                 </section>;
               })}
-              {displayEmployeesForHours.length === 0 && <p className="py-8 text-center text-sm text-neutral-600">No employees match these filters.</p>}
+              {displayEmployeesForHours.length === 0 && <p className="py-8 text-center text-sm text-neutral-600">{emptyWorksheetText}</p>}
             </div>
             )}
             {hoursTableOpen && (
@@ -298,10 +322,11 @@ export function PayRunHoursWorksheet({
                 <TableHeader>
                   <TableRow>
                     <TableHead stickyLeft className={`w-[260px] min-w-[260px] bg-neutral-50 ${TABLE_STICKY_TOP_CLASS}`}>Employee</TableHead>
+                    {amountRun && bonusHead}
                     <TableHead className={`w-[300px] bg-neutral-50 ${TABLE_STICKY_TOP_CLASS}`}>Rate</TableHead>
                     <TableHead className={`w-[300px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Regular Hours</TableHead>
                     <TableHead className={`w-[300px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Overtime Hours</TableHead>
-                    <TableHead className={`w-[180px] min-w-[180px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Bonus this payroll</TableHead>
+                    {!amountRun && bonusHead}
                     {showTipsLoans && <TableHead className={`w-[190px] min-w-[190px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Reported Tips</TableHead>}
                     {showTipsLoans && <TableHead className={`w-[150px] min-w-[150px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Tips Paid Out</TableHead>}
                     {showTipsLoans && <TableHead className={`w-[150px] min-w-[150px] bg-neutral-50 text-center ${TABLE_STICKY_TOP_CLASS}`}>Standalone deduction</TableHead>}
@@ -352,6 +377,34 @@ export function PayRunHoursWorksheet({
                       const periodsPerYear = ({ weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 } as Record<string, number>)[emp.pay_frequency] || 26;
                       const calculatedItem = savedItem;
                       const estGross = estimateWorksheetGross(emp);
+                      const bonusCell = (
+                        <TableCell className={`min-w-[180px] text-center align-top ${rowTone}`}>
+                          <NumericInput
+                            aria-label={`Bonus this payroll for ${emp.first_name} ${emp.last_name}`}
+                            value={bonusMap[String(emp.id)] ?? 0}
+                            onValueChange={(value) => {
+                              const amount = value ?? 0;
+                              if (amount === (bonusMap[String(emp.id)] ?? 0)) return;
+                              setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount }));
+                              setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount }));
+                            }}
+                            min={0}
+                            max={99999999.99}
+                            fixedDecimalsOnBlur={2}
+                            className="mx-auto w-28 text-center"
+                          />
+                          <p className="mt-1 text-xs text-neutral-600">Applies to this payroll only</p>
+                          {calculatedItem?.imported_bonus != null && (
+                            <p className="mt-1 text-xs text-neutral-600">
+                              Workbook: {formatCurrency(toNumber(calculatedItem.imported_bonus))}
+                              {(calculatedItem.bonus_source === 'manual' || bonusEdits[String(emp.id)] != null) && ' · Manual amount retained'}
+                            </p>
+                          )}
+                          {(emp.default_payroll_adjustments || []).some((adjustment) => adjustment.active !== false && adjustment.treatment === 'taxable_addition' && /bonus/i.test(adjustment.label)) && (
+                            <p className="mt-1 max-w-[180px] text-xs text-warning-700">A recurring bonus is also configured. Review it before adding another bonus.</p>
+                          )}
+                        </TableCell>
+                      );
                       return (
                       <Fragment key={emp.id}>
                       {showDivider && (() => {
@@ -382,6 +435,7 @@ export function PayRunHoursWorksheet({
                             </p>
                           </div>
                         </TableCell>
+                        {amountRun && bonusCell}
                         <TableCell className={`text-neutral-700 ${rowTone}`}>
                           {correctionHold ? (
                             <span className="text-xs font-medium text-warning-800">Retained pay basis · review required</span>
@@ -501,32 +555,7 @@ export function PayRunHoursWorksheet({
                           )}
                         </TableCell>
                         )}
-                        <TableCell className={`min-w-[180px] text-center align-top ${rowTone}`}>
-                          <NumericInput
-                            aria-label={`Bonus this payroll for ${emp.first_name} ${emp.last_name}`}
-                            value={bonusMap[String(emp.id)] ?? 0}
-                            onValueChange={(value) => {
-                              const amount = value ?? 0;
-                              if (amount === (bonusMap[String(emp.id)] ?? 0)) return;
-                              setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount }));
-                              setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount }));
-                            }}
-                            min={0}
-                            max={99999999.99}
-                            fixedDecimalsOnBlur={2}
-                            className="mx-auto w-28 text-center"
-                          />
-                          <p className="mt-1 text-xs text-neutral-600">Applies to this payroll only</p>
-                          {calculatedItem?.imported_bonus != null && (
-                            <p className="mt-1 text-xs text-neutral-600">
-                              Workbook: {formatCurrency(toNumber(calculatedItem.imported_bonus))}
-                              {(calculatedItem.bonus_source === 'manual' || bonusEdits[String(emp.id)] != null) && ' · Manual amount retained'}
-                            </p>
-                          )}
-                          {(emp.default_payroll_adjustments || []).some((adjustment) => adjustment.active !== false && adjustment.treatment === 'taxable_addition' && /bonus/i.test(adjustment.label)) && (
-                            <p className="mt-1 max-w-[180px] text-xs text-warning-700">A recurring bonus is also configured. Review it before adding another bonus.</p>
-                          )}
-                        </TableCell>
+                        {!amountRun && bonusCell}
                         {showTipsLoans && (
                         <TableCell className={`min-w-[190px] text-center align-top ${rowTone}`}>
                           <div className="flex min-w-[160px] items-center justify-center gap-2">
@@ -676,6 +705,7 @@ export function PayRunHoursWorksheet({
                   })()}
                 </TableBody>
               </Table>
+              {displayEmployeesForHours.length === 0 && <p className="py-8 text-center text-sm text-neutral-600">{emptyWorksheetText}</p>}
             </div>
             )}
           </Card>

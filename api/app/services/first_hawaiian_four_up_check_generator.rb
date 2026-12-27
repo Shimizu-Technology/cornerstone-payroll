@@ -268,7 +268,7 @@ class FirstHawaiianFourUpCheckGenerator
 
     period = item.pay_period
     template = company&.check_memo_template.presence
-    return "Payroll #{format_date(period.start_date)} - #{format_date(period.end_date)}" unless template
+    return "Payroll #{DateRangeLabel.join(format_date(period.start_date), format_date(period.end_date))}" unless template
 
     employee = item.employee
     template
