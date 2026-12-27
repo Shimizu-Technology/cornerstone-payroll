@@ -136,7 +136,7 @@ test('client reviews complex payroll and explicitly approves the exact calculati
   await approvalResponse;
 
   expect(approvalPayload).toEqual({ revision_id: 91, acknowledgement, notes: 'Looks correct.' });
-  await expect(page.getByText('Approved by MoSa Approver. Cornerstone is being sent an email about it.')).toBeVisible();
+  await expect(page.getByText('Approved by MoSa Approver. Recorded. Cornerstone has it.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Approve this payroll' })).toHaveCount(0);
 });
 

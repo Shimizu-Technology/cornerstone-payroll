@@ -17,7 +17,7 @@ const REVIEW_STATUS: Record<string, string> = {
   pending: 'Waiting for approval',
   approved: 'Approved',
   changes_requested: 'Change asked for',
-  superseded: 'Replaced by a newer draft',
+  superseded: 'No longer current',
 };
 
 /**
@@ -109,9 +109,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   if (payPeriod.client_payroll_approval_required === false || (!review?.published_at && !payPeriod.payroll_review_history?.length)) return null;
   const decisionNotificationCopy = review?.notification_status === 'sent'
     ? `${Firm} was notified by email.`
-    : review?.notification_status === 'queued' || (review?.notification_status == null && review?.notification_queued)
-      ? `${Firm} is being sent an email about it.`
-      : `Recorded. ${Firm} has it.`;
+    // A queued email can still be held back, so only the saved decision is promised.
+    : `Recorded. ${Firm} has it.`;
   return <Card className="border-primary-200">
     <CardContent className="space-y-4 pt-6 [&_button]:min-h-11">
       <div>

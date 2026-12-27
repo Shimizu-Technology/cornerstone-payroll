@@ -413,8 +413,10 @@ it('shows the server totals as they come, with tips paid in cash shown apart and
   expect(screen.queryByRole('button', { name: 'Download this payroll' })).toBeNull();
 });
 
-it('shows how each person is paid and their tips, sorts by pay, and opens a phone row on a tap', async () => {
-  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: reviewPeriod() });
+it('shows how each person is paid and their tips, sorts by name or pay, and opens a phone row on a tap', async () => {
+  // The server doesn't promise an order, so "Sort by name" has to sort.
+  const period = reviewPeriod();
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: { ...period, payroll_items: [...period.payroll_items].reverse() } });
   renderDetail();
 
   const row = await screen.findByRole('row', { name: /Ben Deposit/ });
@@ -433,6 +435,8 @@ it('shows how each person is paid and their tips, sorts by pay, and opens a phon
   expect(names()).toEqual(['Ana Check', 'Ben Deposit', 'Cy Leave']);
   fireEvent.change(screen.getByLabelText('Sort people'), { target: { value: 'net_desc' } });
   expect(names()).toEqual(['Ben Deposit', 'Ana Check', 'Cy Leave']);
+  fireEvent.change(screen.getByLabelText('Sort people'), { target: { value: 'name' } });
+  expect(names()).toEqual(['Ana Check', 'Ben Deposit', 'Cy Leave']);
 
   const mobile = screen.getByLabelText('Employee payroll details');
   const card = within(mobile).getByText('Cy Leave').closest('details')!;

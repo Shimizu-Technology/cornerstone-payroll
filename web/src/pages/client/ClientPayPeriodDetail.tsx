@@ -378,7 +378,7 @@ type SortKey = 'name' | 'net_desc' | 'gross_desc';
 
 // Sorting reorders the server's rows; it adds nothing up.
 function sortItems(items: PayrollItem[], sort: SortKey): PayrollItem[] {
-  if (sort === 'name') return items;
+  if (sort === 'name') return [...items].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
   const key = sort === 'net_desc' ? 'net_pay' : 'gross_pay';
   return [...items].sort((a, b) => numericAmount(b[key]) - numericAmount(a[key]));
 }

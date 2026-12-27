@@ -167,7 +167,7 @@ it('shows honest approval confirmation across queued, sent, and not_sent states'
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Your payroll firm is being sent an email about it.');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
   expect(screen.getByRole('status').textContent).not.toContain('was notified by email');
 
   rerender(
@@ -218,7 +218,7 @@ it('shows honest change-request confirmation across queued, sent, and not_sent s
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Your payroll firm is being sent an email about it.');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
 
   rerender(
     <ClientPayrollReview
@@ -286,4 +286,21 @@ it('never says revision to the client', () => {
   const { container } = render(<ClientPayrollReview payPeriod={{ ...period, payroll_review_history: [{ ...period.payroll_review!, id: 10, revision: 1, status: 'superseded' }] }} companyId={3} onDone={onDone} />);
   // The acknowledgement is the server's own wording; everything else is ours.
   expect((container.textContent ?? '').replace(period.payroll_review!.acknowledgement!, '')).not.toMatch(/revision/i);
+});
+
+it('does not promise a newer draft when staff took one back', () => {
+  render(
+    <ClientPayrollReview
+      payPeriod={{
+        ...period,
+        payroll_review: undefined,
+        can_decide_payroll_review: false,
+        payroll_review_history: [{ ...period.payroll_review!, status: 'superseded' }],
+      }}
+      companyId={3}
+      onDone={onDone}
+    />,
+  );
+  expect(screen.getByText(/No longer current/)).toBeTruthy();
+  expect(screen.queryByText(/newer draft/)).toBeNull();
 });
