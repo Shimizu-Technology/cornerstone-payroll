@@ -14,6 +14,8 @@ const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) =>
 type Callbacks = { onConnected: () => void; onUnavailable: () => void; onError: () => void; onThread: (value: { thread: ClientPortalThread }) => void };
 const mocks = vi.hoisted(() => ({ company: 2, firm: undefined as string | undefined, refresh: vi.fn(), subscribe: vi.fn(), callbacks: [] as Callbacks[] }));
 const auth = vi.hoisted(() => ({ user: { id: 5 }, isClientViewer: false }));
+const support = vi.hoisted(() => ({ token: null as string | null }));
+vi.mock('@/support/grant', async original => ({ ...await original<typeof import('@/support/grant')>(), get supportToken() { return support.token; } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalAuth: () => auth }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.company, activeOrganizationName: mocks.firm, refreshCompanies: mocks.refresh }) }));
 vi.mock('@/services/clientPortalCable', () => ({ subscribeToClientPortalThreads: mocks.subscribe }));
@@ -29,7 +31,7 @@ beforeEach(() => {
   mocks.subscribe.mockImplementation((_company: number, callbacks: Callbacks) => { mocks.callbacks.push(callbacks); return Promise.resolve(vi.fn()); });
   api = { unreadCount: vi.fn().mockResolvedValue({ data: { unread_count: 0 } }), activity: vi.fn().mockResolvedValue({ data: [], meta: {} }), markRead: vi.fn(), list: vi.fn<ThreadsApi['list']>().mockResolvedValue({ data: [] }), get: vi.fn<ThreadsApi['get']>(), create: vi.fn<ThreadsApi['create']>(), update: vi.fn<ThreadsApi['update']>(), createMessage: vi.fn<ThreadsApi['createMessage']>() };
 });
-afterEach(() => { cleanup(); auth.isClientViewer = false; mocks.firm = undefined; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.token = null; mocks.firm = undefined; });
 
 it('shows a client viewer conversations without starting or replying', async () => {
   auth.isClientViewer = true;
@@ -462,9 +464,18 @@ it('answers a file request outside the conversation, with one upload button and 
   send();
   expect(await screen.findByText('Attach the requested file first.')).toBeTruthy();
   fireEvent.change(answer.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
-  api.get.mockResolvedValue({ data: requestThread(responded) });
-  send();
+  let refreshed!: () => void;
+  api.get.mockReturnValue(new Promise(resolve => { refreshed = () => resolve({ data: requestThread(responded) }); }));
+  // A double tap in one render sends once.
+  const sendForm = answer.querySelector('form') as HTMLFormElement;
+  act(() => { sendForm.requestSubmit(); sendForm.requestSubmit(); });
   await waitFor(() => expect(respond).toHaveBeenCalledWith(3, expect.objectContaining({ document_ids: [90] })));
+  expect(files.upload).toHaveBeenCalledTimes(1);
+  // Until the conversation refreshes it still says Sending, never "Send the file" again.
+  expect(within(pane).getByRole('button', { name: 'Sending…' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  await act(async () => { refreshed(); });
+  expect(respond).toHaveBeenCalledTimes(1);
   const form = files.upload.mock.calls[0][0] as FormData;
   expect(form.get('category')).toBe('payroll_source');
   expect(form.get('employee_id')).toBe('8');
@@ -473,6 +484,7 @@ it('answers a file request outside the conversation, with one upload button and 
   const sent = await screen.findByRole('region', { name: 'Tasa Bookkeeping asked for: Riley timesheet' });
   expect(await screen.findByText('Sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
   expect(sent.textContent).not.toMatch(/opened/);
+  expect(document.body.textContent).not.toContain('You send the file below the messages.');
   expect(await screen.findByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Wrong file? Send a different one' }));
   expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
@@ -512,6 +524,14 @@ it('opens a linked request in view, and a view-only client sees it without a for
   expect(await screen.findByText(/view-only/i)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  cleanup();
+
+  // Staff looking through View As see the request, never a form.
+  auth.isClientViewer = false;
+  support.token = 'p'.repeat(43);
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('region', { name: 'File request: Riley timesheet' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
 });
 
 it('keeps the selected conversation in the URL on desktop without adding history', async () => {

@@ -6,7 +6,9 @@ require "rails_helper"
 # wanted, or by when. A file request email now says who asked (the firm, by
 # its own name), that it is a file request, its due date or none, and links
 # to that request. Never the title, which staff type and could be private.
-RSpec.describe PortalNotifications::Email do
+RSpec.describe PortalNotifications::Email, :portal_notifications do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization, name: "Tasa <b>Bookkeeping</b> & Co") }
   let(:company) { create(:company, organization: organization, name: "Harbor Finch Kitchen") }
   let(:staff) { create(:user, company: company, organization: organization, role: "accountant") }
@@ -70,5 +72,47 @@ RSpec.describe PortalNotifications::Email do
     reviewed = email_for(event_for(request, "file_request_reviewed"))
     expect(reviewed.subject).not_to include("asked for a file")
     expect(reviewed.link).to eq("https://payroll.example.test/companies/#{company.id}/messages")
+  end
+
+  describe "through the real alerts" do
+    def client_user!(level = "manager")
+      create(:user, company: company, organization: organization, role: "client", client_access_level: level).tap do |user|
+        create(:company_assignment, user: user, company: company)
+      end
+    end
+
+    def ask!(title)
+      message = create(:client_portal_message, client_portal_thread: thread, company: company, author: staff, body: "Please send it")
+      file_request!(title: title).tap { |request| PortalNotifications.file_request_step!("file_requested", request: request, message: message) }
+    end
+
+    def request_links
+      captured_portal_emails.select { |email| email[:subject].include?("asked for a file") }.map { |email| [ email[:to], email[:text][/request=(\d+)/, 1].to_i ] }
+    end
+
+    it "emails every request in one unread conversation, even after an unread message" do
+      manager = client_user!
+      with_portal_email do
+        PortalNotifications.message_created!(create(:client_portal_message, client_portal_thread: thread, company: company, author: staff, body: "Hello"))
+        first = ask!("Timesheet")
+        second = ask!("W-4")
+        travel_to(3.minutes.from_now) { PortalNotifications::Dispatcher.run! }
+
+        expect(request_links).to contain_exactly([ manager.email, first.id ], [ manager.email, second.id ])
+      end
+    end
+
+    it "emails only this company's people who can send the file" do
+      manager = client_user!
+      client_user!("viewer")
+      elsewhere = create(:company, organization: organization)
+      create(:company_assignment, user: create(:user, company: elsewhere, organization: organization, role: "client"), company: elsewhere)
+      with_portal_email do
+        request = ask!("Timesheet")
+        travel_to(3.minutes.from_now) { PortalNotifications::Dispatcher.run! }
+
+        expect(request_links).to eq([ [ manager.email, request.id ] ])
+      end
+    end
   end
 end

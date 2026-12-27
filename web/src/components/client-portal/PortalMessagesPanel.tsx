@@ -23,6 +23,7 @@ import { useFirmName } from '@/hooks/useFirmName';
 import { Badge } from '@/components/ui/badge';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { appScroller } from '@/lib/app-scroll';
+import { supportToken } from '@/support/grant';
 import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalFileRequest, PortalReadDisplay } from '@/services/api';
 
 type PortalThreadsApi = ResourceActivityApi & {
@@ -632,8 +633,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const openRequests = selectedThread?.open_file_request_count ?? 0;
   // The client answers each open request outside the scrolling conversation,
   // one form at a time: a request's form or the reply box, never both, so
-  // there is one upload button and Send stays in view.
-  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && selectedThread
+  // there is one upload button and Send stays in view. View As only looks.
+  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && !supportToken && selectedThread
     ? (selectedThread.messages || []).flatMap(message => (message.kind === 'file_request' && message.file_request
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];

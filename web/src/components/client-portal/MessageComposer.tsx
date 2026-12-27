@@ -55,6 +55,8 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
   const [draft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
   const keyRef = useRef(draftKey);
   const [sending, setSending] = useState(false);
+  // Set at once, so a double tap in one render cannot send twice.
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -132,12 +134,13 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (sending || disabled) return;
+    if (inFlight.current || disabled) return;
     const key = draftKey;
     const current = readDraft(key);
     const body = current.body.trim();
     if (requireAttachment && !current.attachments.length) { setError('Attach the requested file first.'); return; }
     if (!body && !current.attachments.length && !(withSubject && current.subject.trim())) { setError('Write a message or attach a file.'); return; }
+    inFlight.current = true;
     setSending(true);
     setError(null);
     try {
@@ -169,6 +172,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
       setStatus('');
       notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.` });
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   };

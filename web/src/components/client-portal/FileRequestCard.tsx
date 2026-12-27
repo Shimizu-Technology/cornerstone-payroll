@@ -117,7 +117,7 @@ export function FileRequestCard({ request, audience, onChanged }: {
       {error && <p role="alert" className="mt-2 text-sm text-danger-700">{error}</p>}
 
       {audience === 'client' && outstanding && viewOnly && <ViewOnlyNotice className="mt-4" />}
-      {client && outstanding && !viewOnly && <p className="mt-2 text-xs text-neutral-700">You send the file below the messages.</p>}
+      {client && request.status === 'requested' && !viewOnly && <p className="mt-2 text-xs text-neutral-700">You send the file below the messages.</p>}
 
       {audience === 'staff' && outstanding && (
         <div className="mt-4 space-y-2">
@@ -198,13 +198,15 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
             uploadFields={{ category: request.category, ...(request.employee_id ? { employee_id: String(request.employee_id) } : {}) }}
             onSend={async payload => {
               await clientPortalFileRequestsApi.respond(request.id, { body: payload.body || undefined, document_ids: payload.document_ids, idempotency_key: payload.idempotency_key });
-              onClose();
               window.dispatchEvent(new Event('portal-work-changed'));
               try {
                 await onChanged();
                 notify({ tone: 'success', message: `Sent to ${firm}.` });
               } catch {
                 notify({ tone: 'warning', message: `Sent to ${firm}. The conversation could not refresh. Reload to see the latest state.` });
+              } finally {
+                // Closing only now keeps "Sending…" up until the request reads Sent.
+                onClose();
               }
             }}
             actions={<Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>} />
