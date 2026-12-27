@@ -9,7 +9,10 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { organizatio
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/services/clientInbox', () => ({ clientInboxApi: { payPeriodReadiness: () => Promise.resolve({ data: [], meta: { lead_days: 5 } }) } }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 11, activeCompany: mocks.company }) }));
-vi.mock('@/services/api', () => ({ reportsApi: { dashboard: mocks.dashboard } }));
+vi.mock('@/services/api', () => ({
+  reportsApi: { dashboard: mocks.dashboard },
+  payScheduleSettingsApi: { get: () => Promise.resolve({ pay_schedule_settings: { pay_schedule: null, upcoming_pay_schedule: null } }) },
+}));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ actions }: { actions: React.ReactNode }) => <div>{actions}</div> }));
 beforeEach(() => {
   vi.clearAllMocks();

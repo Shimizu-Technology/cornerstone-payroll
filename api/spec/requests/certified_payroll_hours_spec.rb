@@ -186,7 +186,7 @@ RSpec.describe "Certified payroll hours", type: :request do
       expect(saved_rows).to eq(grid_rows)
       expect(CertifiedPayrollTimeEntry.where(pay_period: period).in_day_order.pluck(:id))
         .to eq(CertifiedPayrollTimeEntry.where(pay_period: period).order(:id).pluck(:id))
-      expect(AuditLog.where(action: "certified_payroll_time_entries#replace").pluck(Arel.sql("metadata->>'source_type'")))
+      expect(AuditLog.where(action: "certified_payroll_time_entries#replace").order(:id).pluck(Arel.sql("metadata->>'source_type'")))
         .to eq(%w[manual_entry manual_entry csv_import])
     end
 
