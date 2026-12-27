@@ -192,7 +192,9 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
         <div ref={form} className="mt-3 scroll-mb-4 rounded-lg border border-neutral-200 bg-white p-3">
           {sent && <p className="mb-2 text-neutral-700">The file you send now replaces the one you sent {sent}.</p>}
           <MessageComposer draftKey={`${draftScope}:request:${request.id}`} documentsApi={documentsApi} label={`Note for ${firm} (optional)`}
-            requireAttachment rows={2} uploadOnly uploadLabel="Choose the file" submitLabel="Send" sentMessage=""
+            requireAttachment rows={2} uploadOnly uploadLabel="Choose the file" submitLabel={sending ? 'Sending…' : 'Send'} sentMessage=""
+            // Still true after leaving and coming back while the file is on its way.
+            disabled={sending}
             uploadFields={{ category: request.category, ...(request.employee_id ? { employee_id: String(request.employee_id) } : {}) }}
             onSendingChange={onSendingChange}
             onSend={async payload => {

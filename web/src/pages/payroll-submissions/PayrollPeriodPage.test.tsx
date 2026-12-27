@@ -272,6 +272,21 @@ it('ticking Keep again takes a file back out of the replaced ones', async () => 
   expect(within(form).queryByText(/This replaces support.txt/)).toBeNull();
 });
 
+it('opens the form for someone who presses Replace the moment the page appears', async () => {
+  // Runs right after the page is drawn, before React runs its effects.
+  let pressed = false;
+  const watcher = new MutationObserver(() => {
+    const replace = screen.queryByRole('button', { name: 'Replace revel-2.pdf' });
+    if (!replace || pressed) return;
+    pressed = true;
+    replace.click();
+  });
+  watcher.observe(document.body, { childList: true, subtree: true });
+  renderAt('client');
+  expect(await screen.findByRole('form', { name: 'Replace revel-2.pdf' })).toBeTruthy();
+  watcher.disconnect();
+});
+
 it('closes an open form when the page moves to another payday', async () => {
   const NextPayday = () => { const navigate = useNavigate(); return <button type="button" onClick={() => navigate('/payroll-files/10')}>Next payday</button>; };
   mocks.get.mockImplementation((ref: string) => Promise.resolve({ data: ref === '10'

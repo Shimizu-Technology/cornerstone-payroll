@@ -261,6 +261,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     }
     const next = new URLSearchParams(searchParams);
     next.delete('thread_id');
+    next.delete('request');
     setSearchParams(next, { replace: true });
   }, [navigate, searchParams, setSearchParams]);
 
@@ -294,14 +295,16 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // or a request that is already closed).
   const followedRequest = useRef<number | null>(null);
   useEffect(() => {
-    if (!urlRequestId || followedRequest.current === urlRequestId) return;
+    if (!urlRequestId) { followedRequest.current = null; return; }
+    // On a phone the conversation may not be showing yet; wait until it is.
+    if (followedRequest.current === urlRequestId || (!desktop && !mobileConversationOpen)) return;
     const target = panelRef.current?.querySelector<HTMLElement>(`[data-file-request-answer="${urlRequestId}"]`)
       ?? panelRef.current?.querySelector<HTMLElement>(`[data-file-request="${urlRequestId}"]`);
     if (!target) return;
     followedRequest.current = urlRequestId;
     target.scrollIntoView?.({ block: 'center' });
     target.focus({ preventScroll: true });
-  }, [selectedThread, urlRequestId]);
+  }, [desktop, mobileConversationOpen, selectedThread, urlRequestId]);
 
   const fetchThread = useCallback(async (id: number): Promise<{ data: ClientPortalThread } | null> => {
     const version = (threadFetchVersions.current.get(id) ?? 0) + 1;
@@ -662,7 +665,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // Pressing Send makes that form the person's choice, so a live update can't
   // swap it for the next request while the file is on its way.
   const requestSending = (threadId: number, requestId: number, sending: boolean): void => {
-    setSendingRequestIds(current => (sending ? [...current, requestId] : current.filter(id => id !== requestId)));
+    setSendingRequestIds(current => [...current.filter(id => id !== requestId), ...(sending ? [requestId] : [])]);
     if (sending) setAnswerChoice({ threadId, requestId });
   };
   // A send can finish after the person opened another conversation or request:

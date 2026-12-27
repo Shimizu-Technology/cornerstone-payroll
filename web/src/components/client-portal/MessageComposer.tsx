@@ -205,7 +205,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
                 <span className="text-neutral-600"> · {formatFileSize(item.kind === 'document' ? item.document.file_size : item.file.size)}</span>
                 {item.kind === 'file' && <span className="block">{item.status === 'uploading' ? 'Uploading…' : item.status === 'failed' ? `Not uploaded: ${item.error}` : 'Uploads when you send'}</span>}
               </span>
-              <button type="button" onClick={() => remove(item)} disabled={sending} aria-label={`Remove ${item.kind === 'document' ? item.document.title : item.file.name}`}
+              <button type="button" onClick={() => remove(item)} disabled={busy} aria-label={`Remove ${item.kind === 'document' ? item.document.title : item.file.name}`}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:opacity-50">
                 <X className="h-3.5 w-3.5" aria-hidden />
               </button>

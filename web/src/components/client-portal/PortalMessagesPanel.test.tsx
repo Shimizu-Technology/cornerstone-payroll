@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { MemoryRouter, useLocation } from 'react-router';
+import { Link, MemoryRouter, useLocation } from 'react-router';
 import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
@@ -521,9 +521,13 @@ it('opens a linked request in view, and a view-only client sees it without a for
 
   // On a phone too, where opening a conversation focuses its subject first.
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /><Link to="/messages?thread_id=2&request=3">Same link</Link></MemoryRouter>);
   const phoneHeading = await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' });
   await waitFor(() => expect(document.activeElement).toBe(phoneHeading));
+  // Back to the list, then the same link again: the request comes into view again.
+  fireEvent.click(screen.getByRole('button', { name: 'Back to conversations' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Same link' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' })));
   cleanup();
 
   // An old email for a request that is now closed still lands on that request.
@@ -596,6 +600,17 @@ it('a send that finishes after leaving and coming back keeps the next request op
   // The file is on its way, so its form can't be cancelled as if it weren't.
   expect((within(first).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
 
+  // Coming back while it is still on its way: the same form, still locked, so it can't be sent twice.
+  fireEvent.click(screen.getByRole('button', { name: /Another topic/ }));
+  await screen.findByRole('region', { name: 'Your payroll firm asked for: Pat timesheet' });
+  fireEvent.click(screen.getByRole('button', { name: /Payroll Nov 2–15/ }));
+  const back = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  for (const name of ['Sending…', 'Choose the file', 'Cancel', /^Remove/]) {
+    expect((await within(back).findByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+  }
+  fireEvent.submit(back.querySelector('form') as HTMLFormElement);
+  expect(respond).toHaveBeenCalledTimes(1);
+
   api.get.mockImplementation(id => Promise.resolve({ data: id === 5 ? elsewhere : both(responded) }));
   fireEvent.click(screen.getByRole('button', { name: /Another topic/ }));
   await screen.findByRole('region', { name: 'Your payroll firm asked for: Pat timesheet' });
@@ -619,6 +634,7 @@ it('a failed send leaves the request waiting, with its form open and the uploade
   fireEvent.click(within(answer).getByRole('button', { name: 'Send' }));
   expect(await screen.findByText(/No connection\. Your text and files are kept/)).toBeTruthy();
   const again = await within(answer).findByRole('button', { name: 'Send' });
+  expect((within(answer).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
   expect(within(answer).getByRole('list', { name: 'Files to send' }).textContent).toContain('riley');
   expect(answer.textContent).toContain('Waiting for your file');
   fireEvent.click(again);
