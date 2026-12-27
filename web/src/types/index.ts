@@ -601,6 +601,28 @@ export interface PayrollAdjustment {
   employer_paid?: boolean;
 }
 
+/** What the person's page gets from the server (Client::EmployeesController#people_requests_context). */
+export interface PeopleRequestsContext {
+  available: boolean;
+  own_record: boolean;
+  today: string;
+  employee_lifecycle_mode?: string;
+  waiting_request?: PeopleWaitingRequest | null;
+  /** Set when the person has other rates besides the main one a raise changes. */
+  main_rate?: { label: string; other_rates: number } | null;
+  /** A W-9 intake or a new hire still waiting or turned down: no leaving or return. */
+  not_started?: boolean;
+}
+
+export interface PeopleWaitingRequest {
+  id: number;
+  kind: 'raise' | 'termination' | 'rehire' | 'address' | 'new_hire' | 'update';
+  from_employee_app: boolean;
+  requested_by_name: string;
+  created_at: string;
+  requested_effective_on?: string | null;
+}
+
 export interface Employee {
   /** Pre-engagement contractor waiting on a W-9 (onboarding slice 2); sent only while true. */
   w9_intake_pending?: boolean;
@@ -608,6 +630,8 @@ export interface Employee {
   readiness_gate_enforced?: boolean;
   readiness?: import('@/services/clientEmployeeLifecycle').EmployeeReadiness;
   lifecycle_edit_context?: import('@/services/clientEmployeeLifecycle').LifecycleEditContext | null;
+  /** Piece 2b: approval-first managers ask the firm for a raise, a leaving or a return. */
+  people_requests?: PeopleRequestsContext | null;
   intake_readiness?: import('@/services/employee-intake-api').EmployeeIntakeReadiness;
   id: number;
   company_id: number;
@@ -2442,6 +2466,8 @@ export interface PayrollItem {
   effective_check_date?: string | null;
   /** Client pay period page: how this person is paid this time ("none" when net pay is $0). */
   payment_method?: 'paper_check' | 'direct_deposit' | 'none' | 'correction';
+  /** Client pay lines: a paper check that was voided, or replaced by a new check. */
+  check_state?: 'voided' | 'replaced' | null;
   /** Client pay period page: tips already paid in cash, and the part paid in this check. */
   tips_paid_in_cash?: number | string;
   tips_in_check?: number | string;

@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactElement } from 'react';
 import { Header } from '@/components/layout/Header';
@@ -15,56 +15,90 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { auditLogsApi, usersApi } from '@/services/api';
-import type { AuditLogEntry } from '@/services/api';
+import { ApiError, auditLogsApi, usersApi } from '@/services/api';
+import type { AuditLogEntry, AuditWorkerChoice } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { ArrowDownUp, ChevronDown, ClipboardList, Download, RotateCcw, TriangleAlert } from 'lucide-react';
 import {
+  auditChangeSummary,
   displayAuditGroupAction,
   groupAuditEntries,
   humanizeAuditKey as humanizeKey,
 } from '@/lib/audit-display';
 import { formatGuamDateTime } from '@/lib/utils';
 
+type ActivityView = 'important' | 'documents' | 'all';
+const ACTIVITY_VIEWS: ActivityView[] = ['important', 'documents', 'all'];
+
 export function AuditLogs(): ReactElement {
   const { activeCompanyId } = useCompany();
-  const [searchParams] = useSearchParams();
 
-  // Record links carry their filters in the URL; remount when it changes so
-  // plain navigation back to Activity History drops them.
-  return <CompanyActivityHistory key={`${activeCompanyId ?? 'unselected'}:${searchParams.toString()}`} />;
+  // Every filter lives in the link (so it can be sent to a coworker), and
+  // plain navigation back to Activity history, with no query, drops them.
+  return <CompanyActivityHistory key={activeCompanyId ?? 'unselected'} />;
 }
 
 function CompanyActivityHistory(): ReactElement {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [recordIdFilter, setRecordIdFilter] = useState<number | undefined>(Number(searchParams.get("record_id")) || undefined);
-  const companyIdFilter = Number(searchParams.get("company_id")) || undefined;
   const { isAdmin } = useAuth();
-  const { activeCompany } = useCompany();
+  const { activeCompany, companies } = useCompany();
   const activeCompanyId = activeCompany?.id ?? null;
+  const recordIdFilter = Number(searchParams.get('record_id')) || undefined;
+  const companyIdFilter = Number(searchParams.get('company_id')) || undefined;
+  const workerFilter = Number(searchParams.get('employee_id')) || undefined;
+  const actionFilter = searchParams.get('action') || '';
+  const recordTypeFilter = searchParams.get('record_type') || '';
+  const userFilter = searchParams.get('user_id') || '';
+  const fromFilter = searchParams.get('from') || '';
+  const toFilter = searchParams.get('to') || '';
+  const sortDirection: 'asc' | 'desc' = searchParams.get('sort') === 'asc' ? 'asc' : 'desc';
+  const viewParam = searchParams.get('view') as ActivityView | null;
+  const activityView: ActivityView = viewParam && ACTIVITY_VIEWS.includes(viewParam) ? viewParam : 'important';
+  // The client whose history is shown: the one in the link, else (for people
+  // who see one client at a time) the selected client.
+  const effectiveCompanyId = companyIdFilter ?? (isAdmin ? undefined : activeCompanyId ?? undefined);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const [actionFilter, setActionFilter] = useState('');
-  const [recordTypeFilter, setRecordTypeFilter] = useState(searchParams.get('record_type') || '');
-  const [userFilter, setUserFilter] = useState<string>('');
-  const [fromFilter, setFromFilter] = useState<string>('');
-  const [toFilter, setToFilter] = useState<string>('');
   const [users, setUsers] = useState<User[]>([]);
+  const [workers, setWorkers] = useState<{ companyId: number; choices: AuditWorkerChoice[] } | null>(null);
+  const [workersError, setWorkersError] = useState(false);
+  const [loadedWorker, setLoadedWorker] = useState<{ companyId: number | undefined; employeeId: number; name: string } | null>(null);
   const [selectedLogId, setSelectedLogId] = useState<number | null>(null);
-  const [page, setPage] = useState(1);
+  // The page belongs to one visit of one link. When the link changes any way
+  // (a filter, Back, the menu link, a pasted link), the list starts again from
+  // page 1 instead of adding the new list's page 2 onto the old one.
+  const location = useLocation();
+  const filtersKey = `${location.key}?${searchParams.toString()}`;
+  const [paging, setPaging] = useState<{ filtersKey: string; page: number }>({ filtersKey, page: 1 });
+  if (paging.filtersKey !== filtersKey) setPaging({ filtersKey, page: 1 });
+  const page = paging.filtersKey === filtersKey ? paging.page : 1;
   const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  // The count belongs to the filters it was counted with, never to the next ones.
+  const countKey = [effectiveCompanyId, workerFilter, actionFilter, recordTypeFilter, recordIdFilter, activityView, userFilter, fromFilter, toFilter].join('|');
+  const [loadedTotal, setLoadedTotal] = useState<{ countKey: string; count: number } | null>(null);
+  const total = loadedTotal?.countKey === countKey ? loadedTotal.count : null;
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError, exportErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  const [activityView, setActivityView] = useState<'important' | 'documents' | 'all'>('important');
   const latestRequestId = useRef(0);
+
+  /** Change filters in the link; every change starts from the first page. */
+  const setFilters = useCallback((changes: Record<string, string | undefined>) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      Object.entries(changes).forEach(([key, value]) => {
+        if (value) next.set(key, value);
+        else next.delete(key);
+      });
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
 
   const fetchLogs = useCallback(async () => {
     const requestId = ++latestRequestId.current;
@@ -75,6 +109,7 @@ function CompanyActivityHistory(): ReactElement {
     } else {
       setIsLoading(true);
       setError(null);
+      setErrorCode(null);
       setLoadMoreError(null);
     }
     try {
@@ -90,9 +125,13 @@ function CompanyActivityHistory(): ReactElement {
         page,
         per_page: 50,
         sort_direction: sortDirection,
-        company_id: companyIdFilter ?? (isAdmin ? undefined : activeCompanyId ?? undefined),
+        company_id: effectiveCompanyId,
+        employee_id: workerFilter,
       });
       if (requestId !== latestRequestId.current) return;
+      setLoadedWorker(workerFilter && response.meta.worker
+        ? { companyId: effectiveCompanyId, employeeId: workerFilter, name: response.meta.worker.name }
+        : null);
 
       setLogs((current) => {
         if (!append) return response.data;
@@ -101,7 +140,7 @@ function CompanyActivityHistory(): ReactElement {
         return [...current, ...response.data.filter((log) => !seen.has(log.id))];
       });
       setTotalPages(response.meta.total_pages || 1);
-      setTotal(response.meta.total_count);
+      setLoadedTotal({ countKey, count: response.meta.total_count });
       if (!append) {
         setSelectedLogId((current) => response.data.find((log) => log.id === current)?.id || null);
       }
@@ -110,14 +149,18 @@ function CompanyActivityHistory(): ReactElement {
 
       const message = err instanceof Error ? err.message : 'Failed to load audit logs';
       if (append) setLoadMoreError(message);
-      else setError(message);
+      else {
+        setError(message);
+        const data = err instanceof ApiError && err.data && typeof err.data === 'object' ? err.data as { code?: unknown } : null;
+        setErrorCode(typeof data?.code === 'string' ? data.code : null);
+      }
     } finally {
       if (requestId === latestRequestId.current) {
         setIsLoading(false);
         setIsLoadingMore(false);
       }
     }
-  }, [actionFilter, activeCompanyId, companyIdFilter, recordIdFilter, activityView, isAdmin, recordTypeFilter, userFilter, fromFilter, toFilter, page, sortDirection]);
+  }, [actionFilter, effectiveCompanyId, workerFilter, recordIdFilter, activityView, isAdmin, recordTypeFilter, userFilter, fromFilter, toFilter, page, sortDirection, countKey]);
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -133,7 +176,8 @@ function CompanyActivityHistory(): ReactElement {
         from: fromFilter || undefined,
         to: toFilter || undefined,
         sort_direction: sortDirection,
-        company_id: companyIdFilter ?? (isAdmin ? undefined : activeCompanyId ?? undefined),
+        company_id: effectiveCompanyId,
+        employee_id: workerFilter,
       });
       const url = URL.createObjectURL(result.blob);
       const anchor = document.createElement('a');
@@ -172,20 +216,37 @@ function CompanyActivityHistory(): ReactElement {
     void fetchUsers();
   }, [fetchUsers]);
 
+  // The worker filter's choices: everyone on the chosen client, people who left included.
+  useEffect(() => {
+    if (!effectiveCompanyId) {
+      setWorkers(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setWorkersError(false);
+    auditLogsApi.workers(effectiveCompanyId)
+      .then((response) => { if (!cancelled) setWorkers({ companyId: effectiveCompanyId, choices: response.data }); })
+      .catch(() => { if (!cancelled) { setWorkers(null); setWorkersError(true); } });
+    return () => { cancelled = true; };
+  }, [effectiveCompanyId]);
+
+  const workerChoices = workers && workers.companyId === effectiveCompanyId ? workers.choices : [];
+  // A link may name an earlier linked record: show it as that person's choice.
+  const selectedWorkerChoice = workerFilter ? workerChoices.find((choice) => choice.record_ids.includes(workerFilter)) : undefined;
+  const workerName = selectedWorkerChoice?.name
+    ?? (loadedWorker && loadedWorker.companyId === effectiveCompanyId && loadedWorker.employeeId === workerFilter ? loadedWorker.name : null);
+  const clientChoices = useMemo(() => [...companies].sort((a, b) => a.name.localeCompare(b.name)), [companies]);
+  const shownClientName = effectiveCompanyId
+    ? clientChoices.find((company) => company.id === effectiveCompanyId)?.name || (effectiveCompanyId === activeCompanyId ? activeCompany?.name : null)
+    : null;
+
   const hasActiveFilters = Boolean(
-    actionFilter || recordTypeFilter || recordIdFilter || companyIdFilter || (isAdmin && userFilter) || fromFilter || toFilter || activityView !== 'important'
+    actionFilter || recordTypeFilter || recordIdFilter || companyIdFilter || workerFilter || (isAdmin && userFilter) || fromFilter || toFilter || activityView !== 'important'
   );
 
   const clearFilters = (): void => {
-    setActionFilter('');
-    setRecordTypeFilter('');
-    setRecordIdFilter(undefined);
     if (searchParams.toString()) setSearchParams({}, { replace: true });
-    setUserFilter('');
-    setFromFilter('');
-    setToFilter('');
-    setActivityView('important');
-    setPage(1);
+    setPaging({ filtersKey: '', page: 1 });
   };
 
   const groups = useMemo(() => groupAuditEntries(logs), [logs]);
@@ -203,18 +264,16 @@ function CompanyActivityHistory(): ReactElement {
         <Card className="mb-4 p-4">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="font-semibold text-neutral-950">{isAdmin ? 'Complete activity history' : 'Client activity history'}</p>
+              <p className="font-semibold text-neutral-950">{isAdmin && !effectiveCompanyId ? 'Complete activity history' : 'Client activity history'}</p>
               <p className="text-sm text-neutral-500">
-                {total.toLocaleString()} recorded actions {isAdmin ? 'across the organization' : `for ${activeCompany?.name || 'the selected client'}`}
+                {total === null ? 'Recorded actions' : `${total.toLocaleString()} recorded actions`} {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'across the organization'}
+                {workerFilter && ` · ${workerName || 'one worker'}`}
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 variant="outline"
-                onClick={() => {
-                  setSortDirection((value) => value === 'desc' ? 'asc' : 'desc');
-                  setPage(1);
-                }}
+                onClick={() => setFilters({ sort: sortDirection === 'desc' ? 'asc' : undefined })}
               >
                 <ArrowDownUp className="mr-2 h-4 w-4" />
                 {sortDirection === 'desc' ? 'Newest first' : 'Oldest first'}
@@ -241,54 +300,81 @@ function CompanyActivityHistory(): ReactElement {
                   key={value}
                   type="button"
                   aria-pressed={activityView === value}
-                  onClick={() => { setActivityView(value); setPage(1); }}
+                  onClick={() => setFilters({ view: value === 'important' ? undefined : value })}
                 >
                   {label}
                 </button>
               ))}
             </div>
           </fieldset>
-          <div className={`grid grid-cols-1 gap-4 ${isAdmin ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
-            <Input
-              id="audit-action-filter"
-              label="Action"
-              placeholder="Search actions"
-              value={actionFilter}
-              onChange={(e) => {
-                setActionFilter(e.target.value);
-                setPage(1);
-              }}
-            />
-            <Input
-              id="audit-record-filter"
-              label="Record"
-              placeholder="Search records"
-              value={recordTypeFilter}
-              onChange={(e) => {
-                setRecordTypeFilter(e.target.value);
-                setPage(1);
-              }}
-            />
-            <Input id="audit-record-id-filter" label="Record ID" inputMode="numeric" value={recordIdFilter ?? ''}
-              onChange={(event) => { setRecordIdFilter(Number(event.target.value) || undefined); setPage(1); }} />
-            {isAdmin && <label className="space-y-1.5 text-sm font-medium text-neutral-700">
-              <span>Person</span>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-client-filter">Client</label>
               <select
+                id="audit-client-filter"
+                className={controlClassName()}
+                value={effectiveCompanyId ? String(effectiveCompanyId) : ''}
+                onChange={(event) => setFilters({ company_id: event.target.value || undefined, employee_id: undefined })}
+              >
+                {isAdmin && <option value="">All clients</option>}
+                {effectiveCompanyId && !clientChoices.some((company) => company.id === effectiveCompanyId) && (
+                  <option value={effectiveCompanyId}>{shownClientName || 'Selected client'}</option>
+                )}
+                {clientChoices.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-worker-filter">Worker</label>
+              <select
+                id="audit-worker-filter"
+                className={controlClassName()}
+                value={workerFilter ? String(selectedWorkerChoice?.id ?? workerFilter) : ''}
+                disabled={!effectiveCompanyId}
+                aria-describedby="audit-worker-filter-help"
+                onChange={(event) => setFilters({ employee_id: event.target.value || undefined })}
+              >
+                <option value="">Everyone</option>
+                {workerFilter && !selectedWorkerChoice && <option value={workerFilter}>{workerName || 'Selected worker'}</option>}
+                {workerChoices.map((choice) => (
+                  <option key={choice.id} value={choice.id}>{choice.note ? `${choice.name} (${choice.note})` : choice.name}</option>
+                ))}
+              </select>
+              <span id="audit-worker-filter-help" className="block text-xs font-normal text-neutral-600">
+                {!effectiveCompanyId ? 'Choose a client first.' : workersError ? 'The worker list didn’t load. Reload the page to try again.' : 'Includes people who left.'}
+              </span>
+            </div>
+            {isAdmin && <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-person-filter">Changed by</label>
+              <select
+                id="audit-person-filter"
                 className={controlClassName()}
                 value={userFilter}
-                onChange={(e) => {
-                  setUserFilter(e.target.value);
-                  setPage(1);
-                }}
+                onChange={(e) => setFilters({ user_id: e.target.value || undefined })}
               >
-                <option value="">All users</option>
+                <option value="">Anyone</option>
                 {users.map((user) => (
                   <option key={user.id} value={user.id}>
                     {user.name} ({user.email})
                   </option>
                 ))}
               </select>
-            </label>}
+            </div>}
+            <Input
+              id="audit-action-filter"
+              label="Action"
+              placeholder="Search actions"
+              value={actionFilter}
+              onChange={(e) => setFilters({ action: e.target.value || undefined })}
+            />
+            <Input
+              id="audit-record-filter"
+              label="Record"
+              placeholder="Search records"
+              value={recordTypeFilter}
+              onChange={(e) => setFilters({ record_type: e.target.value || undefined })}
+            />
+            <Input id="audit-record-id-filter" label="Record ID" inputMode="numeric" value={recordIdFilter ?? ''}
+              onChange={(event) => setFilters({ record_id: String(Number(event.target.value) || '') || undefined })} />
           </div>
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
             <Input
@@ -296,21 +382,24 @@ function CompanyActivityHistory(): ReactElement {
               label="From"
               type="datetime-local"
               value={fromFilter}
-              onChange={(e) => {
-                setFromFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setFilters({ from: e.target.value || undefined })}
             />
             <Input
               id="audit-to-filter"
               label="To"
               type="datetime-local"
               value={toFilter}
-              onChange={(e) => {
-                setToFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setFilters({ to: e.target.value || undefined })}
             />
+          </div>
+          <div className="mt-3 flex min-h-11 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-neutral-600">The page’s link keeps these filters, so you can send it to a coworker.</p>
+            {hasActiveFilters && (
+              <Button variant="outline" onClick={clearFilters}>
+                <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+                Clear all filters
+              </Button>
+            )}
           </div>
         </Card>
 
@@ -321,10 +410,17 @@ function CompanyActivityHistory(): ReactElement {
             </div>
             <h2 className="mt-4 text-lg font-semibold text-neutral-950">Activity history could not be loaded</h2>
             <p className="mt-2 max-w-md text-sm text-neutral-500">{error}</p>
-            <Button className="mt-4" variant="outline" onClick={() => void fetchLogs()}>
-              <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
-              Try again
-            </Button>
+            {errorCode === 'worker_not_found' ? (
+              <Button className="mt-4" variant="outline" onClick={() => setFilters({ employee_id: undefined })}>
+                <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+                Show everyone
+              </Button>
+            ) : (
+              <Button className="mt-4" variant="outline" onClick={() => void fetchLogs()}>
+                <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
+                Try again
+              </Button>
+            )}
           </Card>
         ) : isLoading ? (
           <div className="flex items-center justify-center py-12">
@@ -364,6 +460,7 @@ function CompanyActivityHistory(): ReactElement {
                       onClick={() => setSelectedLogId((current) => current === group.primary.id ? null : group.primary.id)}
                     >
                       <p className="break-words font-semibold text-neutral-950">{displayAuditGroupAction(group)}</p>
+                      <ChangeSummary log={group.primary} />
                       <p className="mt-1 break-words text-sm text-neutral-500">
                         {group.primary.user_name || 'System'} • {formatGuamDateTime(group.primary.created_at)}
                       </p>
@@ -386,14 +483,13 @@ function CompanyActivityHistory(): ReactElement {
                 ))}
               </div>
               <div className="hidden xl:block">
-                <Table>
+                {/* Three columns, wrapping, so nothing is cut off beside the details panel at 1280. */}
+                <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Time</TableHead>
-                    <TableHead>User</TableHead>
-                    <TableHead>Activity</TableHead>
-                    <TableHead>Affected record</TableHead>
-                    <TableHead>Client</TableHead>
+                    <TableHead className="w-44">When and who</TableHead>
+                    <TableHead>What happened</TableHead>
+                    <TableHead className="w-36">Client</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -411,11 +507,16 @@ function CompanyActivityHistory(): ReactElement {
                         }
                       }}
                     >
-                      <TableCell>{formatGuamDateTime(group.primary.created_at)}</TableCell>
-                      <TableCell>{group.primary.user_name || 'System'}</TableCell>
-                      <TableCell className="whitespace-normal! break-words font-medium text-neutral-900">{displayAuditGroupAction(group)}</TableCell>
-                      <TableCell>{group.primary.display_subject || group.primary.subject_name || humanizeKey(group.primary.record_type || 'General')}</TableCell>
-                      <TableCell>{group.primary.company_name || 'Organization-wide'}</TableCell>
+                      <TableCell className="whitespace-normal! align-top">
+                        <span className="block text-sm text-neutral-900">{formatGuamDateTime(group.primary.created_at)}</span>
+                        <span className="mt-1 block break-words text-sm text-neutral-600">{group.primary.user_name || 'System'}</span>
+                      </TableCell>
+                      <TableCell className="whitespace-normal! break-words align-top">
+                        <span className="block font-medium text-neutral-900">{displayAuditGroupAction(group)}</span>
+                        <ChangeSummary log={group.primary} />
+                        <span className="mt-1 block text-sm text-neutral-600">{group.primary.display_subject || group.primary.subject_name || humanizeKey(group.primary.record_type || 'General')}</span>
+                      </TableCell>
+                      <TableCell className="whitespace-normal! break-words align-top text-sm">{group.primary.company_name || 'Organization-wide'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -427,7 +528,7 @@ function CompanyActivityHistory(): ReactElement {
                   <Button
                     className="min-h-11"
                     variant="outline"
-                    onClick={() => loadMoreError ? void fetchLogs() : setPage((value) => Math.min(totalPages, value + 1))}
+                    onClick={() => loadMoreError ? void fetchLogs() : setPaging({ filtersKey, page: Math.min(totalPages, page + 1) })}
                     disabled={isLoadingMore}
                   >
                     <ChevronDown className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -471,6 +572,11 @@ function CompanyActivityHistory(): ReactElement {
       </div>
     </div>
   );
+}
+
+function ChangeSummary({ log }: { log: AuditLogEntry }): ReactElement | null {
+  const summary = auditChangeSummary(log);
+  return summary ? <span className="mt-1 block break-words text-sm text-neutral-800">{summary}</span> : null;
 }
 
 function DetailList({ rows }: { rows: Array<[string, string]> }) {

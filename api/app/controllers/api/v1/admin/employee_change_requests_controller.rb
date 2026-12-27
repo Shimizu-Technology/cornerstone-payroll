@@ -34,7 +34,11 @@ module Api
           # The decision, its portal notification and this audit record commit
           # together, so an audit failure keeps none of them.
           EmployeeChangeRequest.transaction do
-            @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on])
+            # A raise, leaving or return is refused when a warning applies now
+            # that staff didn't see (seen_warnings: the keys of the ones on their screen).
+            seen = people_request?(@change_request) ? Array(params[:seen_warnings]).map(&:to_s) : nil
+            @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on],
+              seen_warnings: seen)
 
             AuditLog.record!(
               user: current_user,
@@ -42,17 +46,43 @@ module Api
               action: "employee_change_requests#approve",
               record_type: "employee_change_requests",
               record_id: @change_request.id,
-              metadata: { employee_id: @change_request.employee_id },
+              # The date a client's raise was put on payroll from, which the
+              # client's history shows when staff chose another date.
+              metadata: { employee_id: @change_request.employee_id,
+                          effective_on: @change_request.applied_compensation_effective_on&.iso8601 }.compact,
               ip_address: request.remote_ip,
               user_agent: request.user_agent
             )
           end
 
-          render json: { data: serialize_change_request(@change_request.reload, include_payloads: true) }
+          result = serialize_change_request(@change_request.reload, include_payloads: true)
+          result[:message] = approved_message(@change_request) if people_request?(@change_request)
+          render json: { data: result }
+        rescue EmployeeChangeRequest::WarningsChanged => e
+          render json: { error: "Nothing was changed. #{e.message}", code: "warnings_changed",
+                         approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
+        rescue EmployeeChangeRequest::NotYet => e
+          render json: { error: people_error(e), code: "not_yet", finish_on: e.finish_on }, status: :unprocessable_entity
+        rescue EmployeeChangeRequest::NoLongerApplies => e
+          code = e.is_a?(EmployeeChangeRequest::LifecycleChanged) ? "lifecycle_changed" : "raise_no_longer_applies"
+          render json: { error: people_error(e), code: code }, status: :conflict
+        rescue EmployeeStatusTransitionService::Forbidden => e
+          render json: { error: people_error(e), code: "forbidden" }, status: :forbidden
+        rescue EmployeeStatusTransitionService::Error => e
+          code = e.is_a?(EmployeeStatusTransitionService::ApprovedRunBlocked) ? "approved_run_blocked" : "status_change_refused"
+          render json: { error: people_error(e), code: code }, status: :unprocessable_entity
         rescue EmployeeCompensationChangeService::Error => e
-          render json: { error: e.message, details: { effective_on: [ e.message ] } }, status: :unprocessable_entity
+          message = people_request?(@change_request) ? people_error(e) : e.message
+          code = e.is_a?(EmployeeCompensationChangeService::LockedPeriodError) ? "compensation_locked_period" : "compensation_change_invalid"
+          render json: { error: message, code: code, details: { effective_on: [ message ] } }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
-          render json: { error: e.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          message = e.record.errors.full_messages.join(", ")
+          if people_request?(@change_request) && !EmployeeChangeRequest.where(id: @change_request.id, status: :pending).exists?
+            message = "Nothing was changed. Someone already decided this request. Refresh to see it."
+          elsif people_request?(@change_request)
+            message = "Nothing was changed. #{message}"
+          end
+          render json: { error: message }, status: :unprocessable_entity
         end
 
         def reject
@@ -80,6 +110,41 @@ module Api
 
         private
 
+        # Plain words for a refusal, using the Raise starts date staff typed.
+        def people_error(error)
+          EmployeeChangeRequestApprovalCheck.error_message(error, @change_request, effective_on: params[:effective_on])
+        end
+
+        # The date the warnings on the review page are for: the Raise starts
+        # date staff typed (show and approve take it as effective_on), or the
+        # date the client asked for.
+        def warnings_date(change_request)
+          return change_request.requested_effective_on unless change_request.raise_request?
+
+          EmployeeChangeRequestApprovalCheck.raise_date(change_request, params[:effective_on])
+        end
+
+        def people_request?(change_request)
+          change_request.lifecycle_request? || change_request.raise_request?
+        end
+
+        def people_request_kind(change_request)
+          return change_request.request_kind if change_request.lifecycle_request?
+
+          "raise" if change_request.raise_request?
+        end
+
+        def approved_message(change_request)
+          name = change_request.employee.full_name
+          if change_request.termination?
+            "#{name} is marked as left, with #{EmployeeChangeRequestApprovalCheck.day(change_request.requested_effective_on)} as their last day."
+          elsif change_request.rehire?
+            "#{name} is back on payroll from #{EmployeeChangeRequestApprovalCheck.day(change_request.requested_effective_on)}."
+          else
+            "#{name}'s raise is saved."
+          end
+        end
+
         def set_change_request
           @change_request = EmployeeChangeRequest.without_w4.find_by(id: params[:id], company_id: current_company_id)
           return if @change_request
@@ -103,7 +168,10 @@ module Api
             request_notes: change_request.request_notes,
             review_notes: change_request.review_notes,
             created_at: change_request.created_at,
-            reviewed_at: change_request.reviewed_at
+            reviewed_at: change_request.reviewed_at,
+            requested_effective_on: change_request.requested_effective_on,
+            people_request_kind: people_request_kind(change_request),
+            finish_on: change_request.finish_on
           }
 
           if include_payloads
@@ -112,8 +180,11 @@ module Api
               change_request.reviewable_by?(current_user)
             payload[:proposed_compensation_effective_on] = change_request.proposed_compensation_effective_on
             payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
-            payload[:original_values] = sanitize_payload(change_request.original_values)
+            payload[:original_values] = sanitize_payload(change_request.visible_original_values)
             payload[:direct_changes_applied] = sanitize_payload(change_request.direct_changes_applied)
+            payload[:approval_warnings] = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on]).warnings
+            payload[:approval_warnings_for] = warnings_date(change_request) if people_request?(change_request)
+            payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end
 
           payload

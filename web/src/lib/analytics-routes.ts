@@ -32,6 +32,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/team-access' },
   { path: '/client/team-access' },
   { path: '/messages' },
+  { path: '/missing-check' },
   { path: '/payroll-files' },
   { path: '/payroll-files/:ref' },
   { path: '/app/notifications' },

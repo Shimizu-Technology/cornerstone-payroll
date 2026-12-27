@@ -7,6 +7,8 @@ module Api
         include ClientBirthDatePrivacy
 
         SENSITIVE_PAYLOAD_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
+        # Hidden from view-only people, who see who asked, who decided and the dates.
+        PAY_KEYS = %w[pay_rate wage_rates].freeze
 
         before_action -> { response.headers["Cache-Control"] = "private, no-store" }
         before_action :set_change_request, only: [ :show, :approve, :reject ]
@@ -50,6 +52,49 @@ module Api
           render json: { data: changes.map(&:as_activity_json), meta: bounded_page_meta(changes) }
         end
 
+        # Piece 2b (approval-first only): ask for a raise, say someone left,
+        # or ask to bring someone back. View As and view-only people are
+        # refused before this runs (ClientPortalAccess, ViewAsReadOnly).
+        def create
+          employee = Employee.find_by(id: params[:employee_id], company_id: current_company_id)
+          return render json: { error: "Employee not found" }, status: :not_found unless employee
+
+          # A company due to switch to client-managed switches now, before
+          # anything is written, as Client::EmployeesController does.
+          if ClientOperatingProfiles::LifecycleModeActivationService.ensure_attempted!(current_company)&.activated?
+            return render json: {
+              error: "Your company now makes these changes itself. Reload the page and use the buttons on the person's page.",
+              code: "lifecycle_mode_changed", employee_lifecycle_mode: "client_managed"
+            }, status: :conflict
+          end
+
+          change_request = nil
+          ActiveRecord::Base.transaction do
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
+            revalidate_client_company_write_access!
+            change_request = ClientPeopleRequest.new(
+              employee: employee, actor: current_user, company: locked_company,
+              attributes: params.permit(:kind, :requested_effective_on, :pay_rate, :reason_category, :note).to_h,
+              expected_lifecycle_mode: params[:expected_lifecycle_mode]
+            ).create!
+            AuditLog.record!(
+              user: current_user, company_id: current_company_id, action: "employee_change_requests#create",
+              record_type: "employee_change_requests", record_id: change_request.id, subject_name: employee.full_name,
+              metadata: { employee_id: employee.id, request_kind: change_request.request_kind,
+                          requested_effective_on: change_request.requested_effective_on&.iso8601 },
+              ip_address: request.remote_ip, user_agent: request.user_agent
+            )
+          end
+          render json: { data: serialize_change_request(change_request.reload, include_payloads: true),
+                         message: created_message(change_request) }, status: :created
+        rescue ClientPeopleRequest::Refused => e
+          payload = { error: e.message, code: e.code }
+          payload[:details] = { e.field => [ e.message ] } if e.field
+          payload[:waiting_request] = e.waiting if e.waiting
+          render json: payload, status: e.status
+        end
+
         def approve
           decide(:apply!)
         end
@@ -76,6 +121,20 @@ module Api
           render json: { error: e.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
         end
 
+        def created_message(change_request)
+          firm = current_company.organization&.name.presence || "Your payroll firm"
+          name = change_request.employee.first_name
+          date = EmployeeChangeRequestApprovalCheck.day(change_request.requested_effective_on)
+          what = if change_request.termination?
+            "#{firm} now has #{name}'s last day (#{date}). They'll take #{name} off payroll after that day"
+          elsif change_request.rehire?
+            "#{firm} now has your request to bring #{name} back on #{date}. They'll put #{name} back on payroll"
+          else
+            "#{firm} now has #{name}'s raise, starting #{date}. They'll check it and put it on payroll"
+          end
+          "#{what}. You'll see it on #{name}'s page and in Change requests when it's done. There's nothing else you need to do."
+        end
+
         def profile_requests_enabled?
           return @profile_requests_enabled if defined?(@profile_requests_enabled)
 
@@ -85,7 +144,12 @@ module Api
         def visible_requests
           company_requests = EmployeeChangeRequest.for_company(current_company_id)
           own_requests = company_requests.without_w4.where(requested_by_id: current_user.id)
-          visible = own_requests
+          # Raises, leavings and returns asked from the person's page are shown to
+          # everyone at the company, so nobody asks twice; pay stays hidden from
+          # view-only people (serialize_change_request).
+          people_requests = company_requests.where(request_kind: EmployeeChangeRequest::LIFECYCLE_KINDS)
+            .or(company_requests.where(request_kind: "update").where.not(requested_effective_on: nil))
+          visible = own_requests.or(people_requests)
           if profile_requests_enabled?
             visible = visible.or(company_requests.where(id: company_requests.profile_addresses.select(:id)))
           end
@@ -134,10 +198,12 @@ module Api
             requested_by_name: change_request.requested_by&.name,
             reviewed_by_id: change_request.reviewed_by_id,
             reviewed_by_name: change_request.reviewed_by&.name,
-            request_notes: change_request.request_notes,
-            review_notes: change_request.review_notes,
+            request_notes: hide_people_note?(change_request) ? nil : change_request.request_notes,
+            review_notes: hide_people_note?(change_request) ? nil : change_request.review_notes,
             created_at: change_request.created_at,
-            reviewed_at: change_request.reviewed_at
+            reviewed_at: change_request.reviewed_at,
+            requested_effective_on: change_request.requested_effective_on,
+            people_request_kind: people_request_kind(change_request)
           }
 
           if include_payloads && change_request.profile_address?
@@ -148,12 +214,34 @@ module Api
             payload[:can_review] = profile_requests_enabled? && change_request.pending? && !current_user.client_viewer? &&
               !change_request.same_person_reviewer?(current_user)
           elsif include_payloads
-            payload[:proposed_changes] = hide_birth_dates(sanitize_payload(change_request.proposed_changes))
-            payload[:original_values] = hide_birth_dates(sanitize_payload(change_request.original_values))
-            payload[:direct_changes_applied] = hide_birth_dates(sanitize_payload(change_request.direct_changes_applied))
+            payload[:proposed_changes] = hide_pay(hide_birth_dates(sanitize_payload(change_request.proposed_changes)))
+            payload[:original_values] = hide_pay(hide_birth_dates(sanitize_payload(change_request.visible_original_values)))
+            payload[:direct_changes_applied] = hide_pay(hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
+            payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end
 
           payload
+        end
+
+        def people_request_kind(change_request)
+          return change_request.request_kind if change_request.lifecycle_request?
+
+          "raise" if change_request.raise_request?
+        end
+
+        # A note on any request that changes pay may name the amount, so a
+        # view-only person doesn't see it, including on a request they made
+        # back when they were a manager.
+        def hide_people_note?(change_request)
+          current_user.client_viewer? && change_request.compensation_requested?
+        end
+
+        # A view-only person never sees pay on a request: they see what was
+        # asked for and when, not the amount.
+        def hide_pay(values)
+          return values unless current_user.client_viewer? && values.is_a?(Hash)
+
+          values.reject { |key, _| PAY_KEYS.include?(key.to_s) }
         end
 
         def sanitize_payload(value)

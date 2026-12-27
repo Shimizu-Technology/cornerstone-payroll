@@ -298,6 +298,58 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
     expect(response.body).not_to include(error.message)
   end
 
+  describe "a paper check's state" do
+    let!(:voided) { create(:payroll_item, pay_period: committed_pay_period, company: company, gross_pay: 500, net_pay: 400) }
+    let!(:replaced) { create(:payroll_item, pay_period: committed_pay_period, company: company, gross_pay: 500, net_pay: 400) }
+    let!(:reissued) { create(:payroll_item, pay_period: committed_pay_period, company: company, gross_pay: 500, net_pay: 400) }
+    let!(:deposit) { create(:payroll_item, pay_period: committed_pay_period, company: company, gross_pay: 500, net_pay: 400) }
+
+    before do
+      voided.update_columns(payment_delivery_method: "paper_check", check_number: "77801", voided: true, voided_at: Time.current)
+      replaced.update_columns(payment_delivery_method: "paper_check", check_number: "77803", replaced_check_number: "77802")
+      reissued.update_columns(payment_delivery_method: "paper_check", check_number: "77805", reprint_of_check_number: "77804")
+      deposit.update_columns(payment_delivery_method: "direct_deposit")
+    end
+
+    def sign_in(user, for_company = company)
+      allow_any_instance_of(Api::V1::Client::PayPeriodsController).to receive(:current_user).and_return(user)
+      allow_any_instance_of(Api::V1::Client::PayPeriodsController).to receive(:current_company_id).and_return(for_company.id)
+    end
+
+    def lines
+      get "/api/v1/client/pay_periods/#{committed_pay_period.id}"
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.dig("pay_period", "payroll_items").index_by { |line| line["id"] }
+    end
+
+    it "says voided or replaced, and never shows a check number" do
+      shown = lines
+      expect(shown[voided.id]).to include("payment_method" => "paper_check", "check_state" => "voided", "effective_check_date" => "2026-04-18")
+      expect(shown[replaced.id]).to include("payment_method" => "paper_check", "check_state" => "replaced")
+      expect(shown[reissued.id]).to include("payment_method" => "paper_check", "check_state" => "replaced")
+      expect(shown[deposit.id]).to include("payment_method" => "direct_deposit", "check_state" => nil)
+      %w[77801 77802 77803 77804 77805].each { |number| expect(response.body).not_to include(number) }
+    end
+
+    it "shows the same to a view-only client" do
+      sign_in(create(:user, company: company, role: "client", client_access_level: "viewer", email: "check-state-viewer@example.com").tap do |viewer|
+        CompanyAssignment.create!(user: viewer, company: company)
+      end)
+      expect(lines[voided.id]).to include("check_state" => "voided")
+    end
+
+    it "refuses an employee and another company" do
+      sign_in(create(:user, company: company, role: "employee", email: "check-state-employee@example.com"))
+      get "/api/v1/client/pay_periods/#{committed_pay_period.id}"
+      expect(response).to have_http_status(:forbidden)
+
+      sign_in(client_user, create(:company))
+      get "/api/v1/client/pay_periods/#{committed_pay_period.id}"
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.body).not_to include("check_state")
+    end
+  end
+
   it "does not allow a client to open a draft pay period detail" do
     get "/api/v1/client/pay_periods/#{draft_pay_period.id}"
 

@@ -1441,8 +1441,9 @@ export const auditLogsApi = {
     per_page?: number;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
-  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta }> =>
-    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta }>('/admin/audit_logs', params, { companyId: params?.company_id }),
+    employee_id?: number;
+  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }> =>
+    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }>('/admin/audit_logs', params, { companyId: params?.company_id }),
   exportCsv: (params?: {
     user_id?: number;
     event_action?: string;
@@ -1455,8 +1456,28 @@ export const auditLogsApi = {
     to?: string;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
+    employee_id?: number;
   }): Promise<BlobDownload> => api.getBlobWithParams('/admin/audit_logs/export', params, { companyId: params?.company_id }),
+  /** Everyone on one client, people who left included; linked W-2/1099 records are one choice. */
+  workers: (companyId: number) =>
+    api.get<{ company_id: number; data: AuditWorkerChoice[] }>('/admin/audit_logs/workers', { company_id: companyId }, { companyId }),
 };
+
+export interface AuditWorkerChoice {
+  id: number;
+  name: string;
+  status: string;
+  left_on: string | null;
+  record_ids: number[];
+  note: string | null;
+}
+
+export interface AuditWorkerFilter {
+  id: number;
+  name: string;
+  company_id: number;
+  record_ids: number[];
+}
 
 export interface RecordCreatorInfo { name: string; role: string | null; created_at: string }
 
@@ -2549,7 +2570,7 @@ export const clientDashboardApi = {
 };
 
 export const clientPayPeriodsApi = {
-  list: (params?: { status?: string; year?: number; page?: number; per_page?: number }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
+  list: (params?: { status?: string; year?: number; page?: number; per_page?: number; sort?: string; direction?: 'asc' | 'desc'; source?: 'cornerstone'; register_eligible?: boolean }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
     api.get<ClientPayrollHistoryResponse>('/client/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/client/pay_periods/${id}`, undefined, { companyId }),
@@ -3316,6 +3337,8 @@ export interface DashboardResponse {
       payroll_count: number;
       imported_payroll_count: number;
       imported_opening_summary_count: number;
+      /** This year's payroll cost: the annual summary's row for this year (older servers leave it out). */
+      total_payroll_cost?: number;
     };
     recent_payrolls: {
       key?: string;
@@ -3850,6 +3873,8 @@ export interface AnnualPayrollSummaryRow {
   excluded_unlinked_paycheck_count: number;
   excluded_unlinked_gross_pay: number;
   excluded_unlinked_net_pay: number;
+  /** Paychecks whose employer contributions history can't settle; each possible copy counted once. */
+  unconfirmed_employer_paycheck_count?: number;
   hours: number;
   gross_pay: number;
   non_taxable_pay: number;
@@ -3876,6 +3901,8 @@ export interface AnnualPayrollSummaryReport {
     years: AnnualPayrollSummaryRow[];
     totals: Omit<AnnualPayrollSummaryRow, 'year'> & { year_count: number };
   };
+  /** "This year" by the payroll business clock, as the home page uses it. */
+  current_year?: number;
 }
 
 export interface OfficialFormTemplateStatus {
@@ -6039,7 +6066,20 @@ export interface EmployeeChangeRequest {
   proposed_compensation_effective_on?: string | null;
   id: number;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'superseded';
-  request_kind: 'create' | 'update' | 'w4';
+  request_kind: 'create' | 'update' | 'w4' | 'termination' | 'rehire';
+  /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
+  people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
+  requested_effective_on?: string | null;
+  /** A client's approved raise: the date staff put it on payroll from. */
+  applied_effective_on?: string | null;
+  /** A leaving or return asked for a later date: staff can finish it on this day. */
+  finish_on?: string | null;
+  /** key names the warning (kind, payroll, date); an approval sends back the keys staff saw. */
+  approval_warnings?: { code: string; key: string; message: string }[];
+  /** The date approval_warnings are for: the Raise starts date asked about, or the leaving or return date. */
+  approval_warnings_for?: string | null;
+  /** Set on a staff approval of a raise, leaving or return. */
+  message?: string;
   apply_by_pay_date?: string | null;
   can_attach_w4_scan?: boolean;
   company_id?: number;
@@ -6437,7 +6477,19 @@ export const clientEmployeeChangeRequestsApi = {
     api.patch<{ data: EmployeeChangeRequest }>(`/client/employee_change_requests/${id}/${decision}`, { review_notes: reviewNotes }),
   contactChanges: (page: number) =>
     api.get<EmployeeContactActivityResponse>('/client/employee_change_requests/contact_changes', { page, per_page: 25 }),
+  ask: (body: PeopleRequestInput) =>
+    api.post<{ data: EmployeeChangeRequest; message: string }>('/client/employee_change_requests', body),
 };
+
+export interface PeopleRequestInput {
+  employee_id: number;
+  kind: 'raise' | 'termination' | 'rehire';
+  requested_effective_on: string;
+  pay_rate?: string;
+  reason_category?: string;
+  note?: string;
+  expected_lifecycle_mode?: string;
+}
 
 export const staffEmployeeContactChangesApi = {
   list: (companyId: number, filters: ContactActivityFilters, page: number) =>
@@ -6453,10 +6505,12 @@ export const staffEmployeeContactChangesApi = {
 export const adminEmployeeChangeRequestsApi = {
   list: (params?: { status?: string }) =>
     api.get<{ data: EmployeeChangeRequest[] }>('/admin/employee_change_requests', params),
-  get: (id: number) =>
-    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`),
-  approve: (id: number, reviewNotes?: string, effectiveOn?: string) =>
-    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn }),
+  /** effectiveOn: a Raise starts date to get the approval warnings for. */
+  get: (id: number, effectiveOn?: string) =>
+    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`, effectiveOn ? { effective_on: effectiveOn } : undefined),
+  /** seenWarnings: for a raise, leaving or return, the keys of the warnings on screen when staff approved. */
+  approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[]) =>
+    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings }),
   reject: (id: number, reviewNotes?: string) =>
     api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/reject`, { review_notes: reviewNotes }),
 };

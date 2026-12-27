@@ -667,7 +667,7 @@ Rails.application.routes.draw do
         resources :portal_file_requests, only: [] do
           post :respond, on: :member
         end
-        resources :employee_change_requests, only: [ :index, :show ] do
+        resources :employee_change_requests, only: [ :index, :show, :create ] do
           get :contact_changes, on: :collection
           patch :approve, on: :member
           patch :reject, on: :member
@@ -883,6 +883,10 @@ Rails.application.routes.draw do
         delete "printer_profile_selections/:check_stock_type", to: "printer_profile_selections#destroy"
 
         resources :companies, only: [ :index, :show, :create, :update ] do
+          collection do
+            get :new_client
+            post :payday_preview
+          end
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
@@ -1018,6 +1022,7 @@ Rails.application.routes.draw do
         resources :audit_logs, only: [ :index ] do
           collection do
             get :export
+            get :workers
           end
         end
         get "activity", to: "activity#show"

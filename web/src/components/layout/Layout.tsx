@@ -22,6 +22,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
+import { useRouteScroll } from './useRouteScroll';
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -87,6 +88,7 @@ export function Layout() {
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
+  useRouteScroll();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
   const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
