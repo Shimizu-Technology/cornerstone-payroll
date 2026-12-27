@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClientInviteCard } from './ClientInviteCard';
 import { clientInviteAllowed } from '@/lib/client-invite';
-import { SUPPORT_SESSION_ACCESS_NOTE } from '@/lib/support-session';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 const ApiError = vi.hoisted(() => class ApiError extends Error {
@@ -207,8 +207,11 @@ describe('clientInviteAllowed', () => {
 });
 
 describe('ClientInviteCard during a support session', () => {
+  afterEach(() => setClerkImpersonating(false));
+
   it('shows no Invite button and says why once', () => {
-    render(<MemoryRouter><ClientInviteCard companyId={11} companyName="Harbor Finch Kitchen" approvalRequired supportSession /></MemoryRouter>);
+    setClerkImpersonating(true);
+    render(<MemoryRouter><ClientInviteCard companyId={11} companyName="Harbor Finch Kitchen" approvalRequired /></MemoryRouter>);
 
     expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
     expect(screen.getByRole('note').textContent).toBe(SUPPORT_SESSION_ACCESS_NOTE);

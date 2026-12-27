@@ -5,11 +5,8 @@ module Api
     module Admin
       class CompanyAssignmentsController < BaseController
         include Auditable
-        include SupportSessionRefusal
         audit_actions :bulk_update
         before_action :require_admin!
-        # Which clients someone can open is their access: never changed under Sign in as.
-        before_action :refuse_support_session!, only: %i[create update destroy bulk_update]
         ASSIGNABLE_USER_ROLES = %w[manager accountant client].freeze
 
         # GET /api/v1/admin/company_assignments

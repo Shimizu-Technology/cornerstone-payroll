@@ -4,6 +4,7 @@ import { CalendarClock, Lock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   KIOSK_LOCK_REASON_MAX,
@@ -59,6 +60,8 @@ function formatRevokedAt(iso: string, timeZone?: string): string {
 
 export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode, onDeviceMoved, onBusyChange }: KioskDevicesPanelProps) {
   const timekeepingKiosksApi = useKiosksApi();
+  // Sign in as or View As: no setup code is made or renewed (the server refuses it).
+  const supportSession = useSupportSession();
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
   const activeSites = workspace.sites.filter((site) => site.status === 'active');
@@ -420,7 +423,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
                           </Button>
                         )}
-                        {workspace.module_open && showRenew(device) && (
+                        {workspace.module_open && !supportSession && showRenew(device) && (
                           <Button
                             type="button"
                             size="sm"
@@ -462,7 +465,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                         >
                           {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                         </Button>
-                        {workspace.module_open && device.status === 'pending_pairing' && (
+                        {workspace.module_open && !supportSession && device.status === 'pending_pairing' && (
                           <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>

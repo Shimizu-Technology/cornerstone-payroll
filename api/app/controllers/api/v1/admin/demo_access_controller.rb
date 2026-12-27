@@ -7,11 +7,7 @@ module Api
       # demo company they can open, its approved addresses and its "Only
       # allow listed addresses" switch. Every change is audited.
       class DemoAccessController < BaseController
-        include SupportSessionRefusal
-
         before_action :require_admin!
-        # Who may sign in to a demo is access: never changed under Sign in as.
-        before_action :refuse_support_session!, only: %i[update create_email destroy_email]
         before_action :require_demo_company!, except: :index
         # DemoAccess records each change with the address and company.
         before_action :skip_default_audit_log!

@@ -70,8 +70,11 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
     expect(log.metadata).to include("signature_id" => signature.id, "pdf_sha256" => signature.pdf_sha256,
       "payload_sha256" => signature.payload_sha256)
     # A SHA-256 is 64 random hex characters, so the worker's random last four
-    # digits can turn up inside one by chance: leave the hashes out first.
-    logged = log.metadata.to_json.gsub(/\h{64}/, "")
+    # digits can turn up inside one by chance: leave out the known digest
+    # fields (each checked to be a digest) and look at everything else.
+    digest_fields = %w[pdf_sha256 payload_sha256 snapshot_sha256 ceremony_digest]
+    digest_fields.each { |field| expect(log.metadata.fetch(field)).to match(/\A\h{64}\z/) }
+    logged = log.metadata.except(*digest_fields).to_json
     [ official.phone, official.email, "Pat Example", worker.last_name, worker.ssn_last_four ].each { |value| expect(logged).not_to include(value) }
   end
 

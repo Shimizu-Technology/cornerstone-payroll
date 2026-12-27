@@ -178,6 +178,9 @@ export function ContractorW9Section({
     }
   }
 
+  // The send form shows only outside a support session, for an open intake.
+  const sendFormShown = Boolean(overview) && !readOnly && !overview?.read_only_reason && !overview?.onboarding?.w9_intake?.closed_at;
+
   return (
     <div className="mt-6 space-y-4 border-t border-neutral-200 pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -204,6 +207,8 @@ export function ContractorW9Section({
               audience={audience}
               onboarding={overview.onboarding}
               readOnly={readOnly}
+              // Only point at the send form below when it is actually there.
+              canSendW9={sendFormShown && !overview.ceremony_gate_blocked}
               onChanged={async () => {
                 await load();
                 onEmployeeChanged?.();
@@ -211,7 +216,7 @@ export function ContractorW9Section({
             />
           )}
           {overview.read_only_reason && !readOnly && <Alert tone="info">{overview.read_only_reason}</Alert>}
-          {!readOnly && !overview.read_only_reason && !overview.onboarding?.w9_intake?.closed_at && (
+          {sendFormShown && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Send className="h-4 w-4 text-primary-700" />

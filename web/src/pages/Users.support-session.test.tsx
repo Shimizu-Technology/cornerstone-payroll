@@ -4,7 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { User } from '@/types';
-import { SUPPORT_SESSION_ACCESS_NOTE } from '@/lib/support-session';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { Users } from './Users';
 
 const mocks = vi.hoisted(() => ({
@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
     activate: vi.fn(), deactivate: vi.fn(), resendInvitation: vi.fn(), movePracticeCopy: vi.fn(),
   },
   companies: { list: vi.fn() },
-  auth: { isClerkImpersonating: false },
 }));
 
 vi.mock('@/services/api', () => ({
@@ -25,7 +24,7 @@ vi.mock('@/services/api', () => ({
   ApiError: class ApiError extends Error {},
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 1, role: 'org_admin' }, isClerkImpersonating: mocks.auth.isClerkImpersonating }),
+  useAuth: () => ({ user: { id: 1, role: 'org_admin' } }),
 }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ actions }: { actions?: ReactNode }) => <header>{actions}</header>,
@@ -42,7 +41,10 @@ const people = [
   { ...base, id: 23, name: 'Kai Off', email: 'kai.off@example.test', active: false, invitation_status: 'accepted' },
 ] as User[];
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setClerkImpersonating(false);
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -61,7 +63,7 @@ const changeButtons = () => [
 
 describe('Users & access during Sign in as', () => {
   it('lists everyone but hides invite and login buttons, and says why once', async () => {
-    mocks.auth.isClerkImpersonating = true;
+    setClerkImpersonating(true);
     render(<Users />);
 
     expect((await screen.findAllByText('Sam Pending')).length).toBeGreaterThan(0);
@@ -72,7 +74,6 @@ describe('Users & access during Sign in as', () => {
   });
 
   it('hides nothing in a normal session', async () => {
-    mocks.auth.isClerkImpersonating = false;
     render(<Users />);
 
     expect((await screen.findAllByText('Sam Pending')).length).toBeGreaterThan(0);

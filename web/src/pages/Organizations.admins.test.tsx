@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { Organizations } from './Organizations';
 
 const api = vi.hoisted(() => ({
@@ -81,9 +82,18 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setClerkImpersonating(false);
 });
 
 describe('Organizations admin management', () => {
+  it('lists firms during Sign in as but offers no new firm or client move, and says why once', async () => {
+    setClerkImpersonating(true);
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
+    expect((await screen.findAllByText('Tax Practice Demo')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /New Organization|Move existing client/ })).toBeNull();
+  });
+
   it('shows Invite failed badge and resends a failed invite through step-up', async () => {
     api.resendAdminInvitationWithToken.mockResolvedValue(
       json(200, {

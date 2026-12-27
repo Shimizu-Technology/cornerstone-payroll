@@ -2,6 +2,7 @@ import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
 import {
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
@@ -57,6 +58,8 @@ const modes = (
 ];
 
 export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange, audience = 'staff' }: KioskSettingsCardProps) {
+  // Sign in as or View As: no PINs are given (the server refuses it).
+  const supportSession = useSupportSession();
   const canSetMinimum = audience === 'staff';
   const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
@@ -233,7 +236,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
               <p className="font-semibold">
                 {bulkAssignableCount} active {bulkAssignableCount === 1 ? 'worker still needs' : 'workers still need'} a PIN before this sign-in setup is ready.
               </p>
-              {moduleOpen && (
+              {moduleOpen && !supportSession && (
                 <Button type="button" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
                   <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
                 </Button>
@@ -350,7 +353,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
             ].filter(Boolean).join(', and ')}
             . Give them PINs, hand out the slips, then save again.
           </p>
-          {moduleOpen && bulkAssignableCount === 0 && (
+          {moduleOpen && !supportSession && bulkAssignableCount === 0 && (
             <Button type="button" className="mt-3" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
               <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
             </Button>

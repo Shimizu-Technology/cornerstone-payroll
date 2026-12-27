@@ -14,6 +14,7 @@ import {
 } from '@/services/timekeeping-kiosks';
 import { clientKioskPinHelpApi, staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from '../TimekeepingKiosks';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const DAY = 24 * 60 * 60 * 1000;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
@@ -176,6 +177,24 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
   afterEach(() => {
     cleanup();
+    setClerkImpersonating(false);
+  });
+
+  it('during Sign in as says once why there is no pairing, renewing or PIN giving', async () => {
+    setClerkImpersonating(true);
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+      devices: [{ ...device, id: '11', name: 'Back Door Tablet', status: 'pending_pairing' }],
+    }));
+    renderPage();
+    expect(await screen.findByText('Back Door Tablet')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByText('Pair a new kiosk')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Renew|New code)$/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
+    expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /PIN/ })).toBeNull();
   });
 
   it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {

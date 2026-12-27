@@ -251,7 +251,8 @@ module Timekeeping
         scope: scope == SUPERVISOR_SCOPE ? "review_groups" : "company",
         review_groups_assigned: group_ids.nil? || group_ids.any?,
         module_open: module_open,
-        can_reset: module_open,
+        # A support session (Sign in as) sets no PIN (SupportSessionRefusal).
+        can_reset: module_open && !Current.impersonated_session?,
         identification_mode: settings.identification_mode,
         locked_count: workers.count { |row| row[:locked_until] },
         kiosk_pauses: kiosk_pauses_for(company, settings, now),

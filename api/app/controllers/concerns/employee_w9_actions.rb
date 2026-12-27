@@ -2,7 +2,6 @@
 
 module EmployeeW9Actions
   extend ActiveSupport::Concern
-  include SupportSessionRefusal
 
   included do
     before_action :set_private_headers!
@@ -83,7 +82,6 @@ module EmployeeW9Actions
 
   def create_invite
     return if client_audience? && refuse_impersonated_client_form_write!
-    return if refuse_support_session!(message: OnboardingForms::Guard::IMPERSONATION_MESSAGE)
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to send Digital W-9 invites." }, status: :forbidden
     end
@@ -109,7 +107,6 @@ module EmployeeW9Actions
 
   def paper_upload
     return if client_audience? && refuse_impersonated_client_form_write!
-    return if refuse_support_session!(message: OnboardingForms::Guard::IMPERSONATION_MESSAGE)
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to upload signed paper W-9 forms." }, status: :forbidden
     end

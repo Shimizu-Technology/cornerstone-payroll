@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagementAudience } from '@/components/timekeeping/ManagementAudience';
 import { clientTimekeepingKiosksApi, timekeepingKiosksApi, type AdminKioskCredential, type AdminKioskWorkerRow, type KioskBulkPinsPreview, type TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
 import { ApiError } from '@/services/api';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { KioskWorkersPanel, type KioskWorkersApi } from './KioskWorkersPanel';
 
 const credential = (overrides: Partial<AdminKioskCredential> = {}): AdminKioskCredential => ({
@@ -120,6 +121,28 @@ describe('KioskWorkersPanel "needs a PIN" count', () => {
   it('says nothing about needing PINs when everyone eligible has one', () => {
     renderPanel(workspace([worker('21', 'Ana Cruz', credential())]));
     expect(screen.getByTestId('workers-pin-count').textContent).not.toMatch(/needs? a PIN/);
+  });
+});
+
+describe('KioskWorkersPanel during Sign in as', () => {
+  afterEach(() => setClerkImpersonating(false));
+
+  it('lists workers but offers no PIN, unlock or disable, and says why once', () => {
+    setClerkImpersonating(true);
+    renderPanel(workspace([
+      worker('21', 'Ana Cruz', null),
+      worker('22', 'Kai Reyes', credential({ id: '31', employee_id: '22', locked_until: '2099-01-01T00:00:00Z' })),
+    ]));
+    expect(screen.getAllByText('Ana Cruz').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /PIN|Unlock|Disable/ })).toBeNull();
+  });
+
+  it('leaves the note to the page when the page already says it', () => {
+    setClerkImpersonating(true);
+    renderPanel(workspace([worker('21', 'Ana Cruz', null)]), { supportSessionNote: false });
+    expect(screen.queryByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeNull();
+    expect(screen.queryByRole('button', { name: /PIN/ })).toBeNull();
   });
 });
 

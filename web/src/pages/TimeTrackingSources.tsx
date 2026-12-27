@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { timeTrackingSourcesApi } from '@/services/api';
 import type { AireAccountLink, TimeTrackingSource, TimeTrackingSourceCreatePayload, TimeTrackingSourceTestResponse, TimeTrackingSourceUpdatePayload } from '@/services/api';
 
@@ -88,6 +90,8 @@ export function TimeTrackingSources({
 function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTrackingSourcesProps>) {
   // The companies list tells the staff menu whether this client has AIRE (Review time history).
   const { activeCompany, activeCompanyId, refreshCompanies } = useCompany();
+  // Sign in as or View As: no connection secret is saved and no account is linked (the server refuses both).
+  const supportSession = useSupportSession();
   const [sources, setSources] = useState<TimeTrackingSource[]>([]);
   const [connectedPaused, setConnectedPaused] = useState(false);
   const pausedTitle = connectedPaused ? 'Connected payroll is paused' : undefined;
@@ -364,6 +368,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
             <p className="mt-1">You can enter manual hours and calculate payroll. Connecting, testing and saving time tracking sources are unavailable until it resumes.</p>
           </div>
         )}
+        {supportSession && <SupportSessionNote />}
 
         <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
           <div className="flex gap-2">
@@ -523,13 +528,13 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
                       </div>
                       <div className="mt-4 flex flex-wrap gap-2">
                         {!editing && <p className="text-xs text-neutral-600">Save this source first, then connect your time tracking administrator account.</p>}
-                        {editing && !accountLink?.connected && (
+                        {editing && !supportSession && !accountLink?.connected && (
                           <Button type="button" onClick={() => void connectAireAccount()} disabled={saving || accountLinkBusy || accountLinkLoading || connectedPaused} title={pausedTitle}>
                             <Link2 className="mr-2 h-4 w-4" />
                             {accountLinkBusy ? 'Opening time tracking…' : 'Connect my time tracking account'}
                           </Button>
                         )}
-                        {editing && accountLink?.connected && (
+                        {editing && !supportSession && accountLink?.connected && (
                           <Button type="button" variant="outline" onClick={() => void disconnectAireAccount()} disabled={saving || accountLinkBusy || connectedPaused} title={pausedTitle}>
                             <Unplug className="mr-2 h-4 w-4" />
                             {accountLinkBusy ? 'Disconnecting…' : 'Disconnect'}
@@ -553,10 +558,12 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
                 <span><span className="font-semibold text-neutral-900">Enable time tracking integration for this client</span><span className="mt-1 block text-neutral-600">Save the source to apply this setting. Disabling stops new imports and links; it keeps saved records and payment tracking for payroll already linked.</span></span>
               </label>
               <div className="flex justify-end lg:col-span-2">
-                <Button onClick={saveSource} disabled={saving || loading || !activeCompanyId || connectedPaused} title={pausedTitle}>
-                  <Save className="mr-2 h-4 w-4" />
-                  {saving ? 'Saving...' : editing ? 'Save source' : 'Create source'}
-                </Button>
+                {!supportSession && (
+                  <Button onClick={saveSource} disabled={saving || loading || !activeCompanyId || connectedPaused} title={pausedTitle}>
+                    <Save className="mr-2 h-4 w-4" />
+                    {saving ? 'Saving...' : editing ? 'Save source' : 'Create source'}
+                  </Button>
+                )}
               </div>
             </div>
           </CardContent>

@@ -5,10 +5,6 @@ module Api
     module Admin
       class TimekeepingAssignmentsController < BaseController
         include TimekeepingAssignmentsActions
-        include SupportSessionRefusal
-
-        # Making someone a reviewer of a group, or ending it, is their access.
-        before_action :refuse_support_session!, only: %i[assign_reviewer revoke_reviewer]
 
         def assign_reviewer
           skip_default_audit_log!

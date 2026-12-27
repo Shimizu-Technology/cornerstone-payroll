@@ -8,7 +8,6 @@ module Api
         include InvitationDeliveryOutcome
         include RecentVerification
         include StaffSeatLimitHandling
-        include SupportSessionRefusal
         include TaxStaffInviteWorkflow
         # "Can send files and approve" and "Can only look" on the invite form.
         CLIENT_INVITE_ACCESS = { "manager" => "manager", "viewer" => "viewer" }.freeze
@@ -37,14 +36,6 @@ module Api
 
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
-        # Sign in as only looks here: no invite, new login, or change to a
-        # login's sign-in or access goes out under the person being helped.
-        # (Two-step resets, sign out everywhere and phone lookups refuse it on
-        # their own, below.)
-        before_action :refuse_support_session!, only: %i[
-          create create_client_invite update destroy activate deactivate resend_invitation
-          lookup_clerk_id bind_clerk_id move_practice_copy
-        ]
         before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
         before_action :require_recovery_environment!, only: [ :lookup_clerk_id, :bind_clerk_id ]
 

@@ -10,9 +10,13 @@ import { Header } from '@/components/layout/Header';
 import { FinanceBookSelector, useFinanceBook } from '@/contexts/FinanceBookContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { financeApiTokensApi, getApiBaseUrl, type FinanceApiToken } from '@/services/api';
 
 export function FinanceAgentAccess() {
+  // Sign in as or View As: no key is made or revoked (the server refuses it).
+  const supportSession = useSupportSession();
   const { activeBook } = useFinanceBook();
   const { activeCompany } = useCompany();
   const financeReadOnly = isTestWorkspaceCompany(activeCompany);
@@ -100,13 +104,13 @@ export function FinanceAgentAccess() {
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary-700" /><h2 className="text-lg font-semibold">Create an agent key</h2></div>
         <p className="mt-2 text-sm leading-6 text-neutral-600">Every key can view this book’s invoices, expenses, and overview. You can also allow draft invoice editing. Keys cannot issue or send invoices, record payments, or access another book.</p>
-        <form onSubmit={createToken} className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end">
+        {supportSession ? <SupportSessionNote className="mt-5" /> : <form onSubmit={createToken} className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end">
           <label className="min-w-0 flex-1 text-sm font-medium text-neutral-800">Key name
             <Input className="mt-1" maxLength={80} required value={name} onChange={(event) => { setName(event.target.value); setError(null); }} placeholder="Shimizu invoice agent" />
           </label>
           <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800"><input type="checkbox" checked={draftWrite} onChange={(event) => setDraftWrite(event.target.checked)} disabled={busy} />Allow draft creation and editing</label>
           <Button type="submit" disabled={financeReadOnly || busy || loading || loadedBookId !== activeBook.id}>Create key</Button>
-        </form>
+        </form>}
         {issued?.bookId === activeBook.id && <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4">
           <p className="text-sm font-semibold text-amber-950">Copy this key now. It will not be shown again.</p>
           <div className="mt-2 flex flex-col gap-2 sm:flex-row">
@@ -122,7 +126,7 @@ export function FinanceAgentAccess() {
             : tokens.length === 0 ? <p className="mt-4 text-sm text-neutral-600">No agent keys yet.</p>
             : <ul className="mt-4 divide-y divide-neutral-100">{tokens.map((token) => <li key={token.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0"><p className="font-medium text-neutral-950">{token.name}</p><p className="text-xs text-neutral-600">{token.scopes.includes('draft_write') ? 'Draft editing' : 'Read only'} · {token.revoked_at ? 'Revoked' : new Date(token.expires_at) <= new Date() ? 'Expired' : 'Active'} · Expires {formatGuamDateTime(token.expires_at)} · Last used {token.last_used_at ? formatGuamDateTime(token.last_used_at) : 'never'}</p></div>
-              {!token.revoked_at && (confirmRevokeId === token.id
+              {!token.revoked_at && !supportSession && (confirmRevokeId === token.id
                 ? <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-rose-800">This agent will lose access immediately.</span><Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmRevokeId(null)}>Cancel</Button><Button type="button" disabled={busy || financeReadOnly} onClick={() => void revokeToken(token)}>Confirm revoke</Button></div>
                 : <Button type="button" variant="outline" disabled={busy || financeReadOnly} onClick={() => setConfirmRevokeId(token.id)}>Revoke</Button>)}
             </li>)}</ul>}

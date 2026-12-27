@@ -29,8 +29,8 @@ import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
 import type { CompanyListItem, InvitationDeliveryResponse, UserCreatePayload, UserUpdatePayload } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { Alert } from '@/components/ui/alert';
-import { SUPPORT_SESSION_ACCESS_NOTE, isSupportSession } from '@/lib/support-session';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
@@ -195,9 +195,9 @@ function emailErrorText(messages: string[]): string {
 }
 
 export function Users() {
-  const { user: currentUser, isClerkImpersonating } = useAuth();
+  const { user: currentUser } = useAuth();
   // Sign in as (or View As) only looks: no invite, login or access change.
-  const supportSession = isSupportSession(isClerkImpersonating);
+  const supportSession = useSupportSession();
   const inviteEmailId = useId();
   const inviteClientsId = useId();
   const inviteTaxUserIdId = useId();
@@ -976,7 +976,7 @@ export function Users() {
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
-        {supportSession && <Alert tone="info" className="mb-4">{SUPPORT_SESSION_ACCESS_NOTE}</Alert>}
+        {supportSession && <SupportSessionNote className="mb-4" />}
         <RoleGuide roles={roleGuideOptions} />
         {!supportSession && (currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
           <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />

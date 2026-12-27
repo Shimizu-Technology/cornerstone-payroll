@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 
 import { Clients } from './Clients';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { MigrationPromotionPreview } from '@/services/api';
 
@@ -143,7 +144,10 @@ const generalWorkspacePreview = {
   assignable_staff: [{ id: 4, name: 'Training Accountant', email: 'training@example.com', role: 'accountant' as const }],
 };
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  setClerkImpersonating(false);
+});
 
 describe('Clients migration promotion', () => {
   beforeEach(() => {
@@ -152,6 +156,15 @@ describe('Clients migration promotion', () => {
     apiMocks.list.mockResolvedValue({ companies: [target, rehearsal] });
     apiMocks.testWorkspacePreview.mockResolvedValue({ test_workspace: generalWorkspacePreview });
     refreshCompanies.mockResolvedValue(undefined);
+  });
+
+  it('offers no test workspace or archive during Sign in as, and says why once', async () => {
+    setClerkImpersonating(true);
+    render(<Clients />);
+    expect(await screen.findByRole('button', { name: /Add New Client/ })).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Create test workspace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Archive$|^Restore$|Extend 90 days/ })).toBeNull();
   });
 
   it('uses one guided entry point for test workspace creation', async () => {

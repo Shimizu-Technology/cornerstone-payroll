@@ -11,6 +11,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useCompany } from '@/contexts/CompanyContext';
 import { payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import { timeTrackingSourcesApi, type AireAccountLink, type TimeTrackingSource } from '@/services/api';
@@ -50,6 +52,8 @@ export function AireAccountConnection({ navigateToAuthorization = (url: string) 
   navigateToAuthorization?: (url: string) => void;
 }) {
   const { hasCapability } = useAuth();
+  // Sign in as or View As: no account is connected or disconnected as someone else (the server refuses it).
+  const supportSession = useSupportSession();
   const { companies, loading: companyLoading, activeCompanyId, activeCompany, switchCompany } = useCompany();
   const [params] = useSearchParams();
   const sourceId = positiveId(params.get('source_id'));
@@ -161,6 +165,7 @@ function ConnectionForCompany({ companyId, companyName, requestedSourceId, retur
           <p className="mt-2 text-sm leading-6 text-neutral-600">Sign in to your time tracking system with your own account that has payroll access and confirm the connection. This connects your identity for this company; it does not change your Payroll role. Managers still handle time approvals, employee mappings, settlement routing and calendar setup.</p>
           <p className="mt-2 text-sm leading-6 text-neutral-600">No tokens to copy. Access remains active until disconnected or your time tracking payroll access is disabled.</p>
         </div></div>
+        {supportSession && <SupportSessionNote />}
         {loading && <p role="status">Loading active time tracking sources…</p>}
         {error && <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-800">{error}</p>}
         {notice && <p role="status" className="rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">{notice}</p>}
@@ -173,9 +178,9 @@ function ConnectionForCompany({ companyId, companyName, requestedSourceId, retur
           <Badge variant={account.connected ? 'success' : 'warning'}>{account.connected ? 'Connected' : 'Not connected'}</Badge>
           {account.connected ? <><p className="mt-3 font-semibold text-neutral-900">Connected as {account.source_user_name || account.aire_user_name || account.source_user_email || account.aire_user_email || 'your time tracking account'}</p>
             {(account.source_user_email || account.aire_user_email) && <p className="mt-1 text-sm text-neutral-600">{account.source_user_email || account.aire_user_email}</p>}
-            <Button className="mt-4" variant="outline" disabled={busy} onClick={() => setDisconnectOpen(true)}><Unplug className="mr-2 h-4 w-4" />Disconnect my account</Button></>
+            {!supportSession && <Button className="mt-4" variant="outline" disabled={busy} onClick={() => setDisconnectOpen(true)}><Unplug className="mr-2 h-4 w-4" />Disconnect my account</Button>}</>
             : <><p className="mt-3 text-sm leading-6 text-neutral-600">Your time tracking system will ask you to sign in and approve this connection, then return here. A Payroll administrator cannot sign in on your behalf.</p>
-              <Button className="mt-4" disabled={busy} onClick={() => void connect()}><Link2 className="mr-2 h-4 w-4" />{busy ? 'Opening time tracking…' : 'Connect my time tracking account'}</Button></>}
+              {!supportSession && <Button className="mt-4" disabled={busy} onClick={() => void connect()}><Link2 className="mr-2 h-4 w-4" />{busy ? 'Opening time tracking…' : 'Connect my time tracking account'}</Button>}</>}
         </div>}
         <Button variant="outline" disabled={busy || loading || checking} onClick={() => sourceId ? void check() : void loadSources()}><RefreshCw className="mr-2 h-4 w-4" />Refresh connection status</Button>
       </CardContent></Card>

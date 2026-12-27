@@ -27,6 +27,8 @@ import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { taxSetupPath } from '@/lib/tax-practice';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { Card } from '@/components/ui/card';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
@@ -95,6 +97,8 @@ export function Organizations() {
   };
 
   const [isAdding, setIsAdding] = useState(false);
+  // Sign in as or View As: no firm or admin login is made and no client moves (the server refuses them).
+  const supportSession = useSupportSession();
   const [isSavingNew, setIsSavingNew] = useState(false);
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
@@ -841,7 +845,7 @@ export function Organizations() {
         title="Organizations"
         organizationWide
         description="Manage accounting firm workspaces and their administrators"
-        actions={
+        actions={supportSession ? undefined : (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => setIsTransferring(true)} disabled={isTransferring}>
               Move existing client
@@ -850,10 +854,11 @@ export function Organizations() {
               <Plus className="mr-2 h-4 w-4" />New Organization
             </Button>
           </div>
-        }
+        )}
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
+        {supportSession && <SupportSessionNote className="mb-6" />}
         <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
           <Card className="p-4">
             <div className="flex items-center gap-3">
