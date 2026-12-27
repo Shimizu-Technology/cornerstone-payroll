@@ -16,3 +16,13 @@ export const w4FieldHelp = {
   deductions: 'The amount on line 4(b). Enter 0 if it is blank, or if it is a 2019 or older W-4 (no line 4(b)).',
   extra_withholding: 'The amount on line 4(c), or line 6 on a 2019 or older W-4: extra tax they want taken out of each paycheck. Enter 0 if it is blank.',
 } as const;
+
+// The same help for a 2019 or older W-4, which numbers its lines (IRS Form W-4
+// (2019): line 3 marital status, line 5 allowances, line 6 additional amount,
+// signature at the bottom). It never points at Steps or line 4(c).
+export const legacyW4FieldHelp = {
+  ...w4FieldHelp,
+  filing_status: 'Copy the box they checked on line 3 of their W-4.',
+  signed_on: 'The date next to their signature at the bottom of their W-4.',
+  extra_withholding: 'The amount on line 6: extra tax they want taken out of each paycheck. Enter 0 if it is blank.',
+} as const;

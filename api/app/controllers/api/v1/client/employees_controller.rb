@@ -46,7 +46,8 @@ module Api
 
           page_employees = employees.to_a
           @listing = true
-          @new_hire_states = NewHireApprovalState.for(page_employees)
+          # Contact Details never shows new-hire states, so it skips their query (as the admin list does).
+          @new_hire_states = NewHireApprovalState.for(page_employees) unless EmployeeContactProjection.requested?(params)
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
           else

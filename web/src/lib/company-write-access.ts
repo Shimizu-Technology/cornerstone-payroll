@@ -22,6 +22,16 @@ export function canWriteClientEmployeeProfile(company: CompanyListItem | null | 
     && company.test_workspace_purpose !== 'backup_snapshot';
 }
 
+// Whether Edit employee opens as a form, not its read-only screen (EmployeeForm's
+// own check). Anything that links into the form, like "They gave me a paper W-4",
+// asks this first, in approval-first and client-managed companies alike.
+export function canOpenEmployeeForm(company: CompanyListItem | null | undefined, { isClient, clientManaged, isClientViewer }: {
+  isClient: boolean; clientManaged: boolean; isClientViewer: boolean;
+}): boolean {
+  if (clientManaged && (isClientViewer || company?.client_view_only)) return false;
+  return isClient ? canWriteClientEmployeeProfile(company) : canWriteCompany(company);
+}
+
 // A test workspace needs the server's effective permission, not a staff role.
 // Missing optional data for ordinary clients preserves the existing UI contract;
 // authoritative server guards still govern every write.

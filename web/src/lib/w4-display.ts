@@ -28,8 +28,22 @@ export function formatW4RunSummary(run: W4TimingRun): string {
   return `${range} · ${purposes[run.run_purpose] || 'Payroll'} · ${statuses[run.status] || 'Status unavailable'}`;
 }
 
-export function formatW4FilingStatus(status: FilingStatus, exempt?: boolean): string {
+// A 2019 or older W-4's line 3 has Single, Married, and "Married, but withhold
+// at higher Single rate". Payroll stores the last as single, so an older form's
+// choices read as the form does; Head of Household (not on that form) stays as stored.
+export const LEGACY_W4_FILING_LABELS: Partial<Record<FilingStatus, string>> = {
+  single: 'Single, or married but withhold at the higher single rate',
+  married: 'Married',
+};
+
+export function isLegacyW4Form(formYear: number | string | null | undefined): boolean {
+  const year = Number(formYear);
+  return Number.isFinite(year) && year > 0 && year < 2020;
+}
+
+export function formatW4FilingStatus(status: FilingStatus, exempt?: boolean, formYear?: number | null): string {
   if (exempt) return 'Blank (exempt; Single placeholder)';
+  if (isLegacyW4Form(formYear) && LEGACY_W4_FILING_LABELS[status]) return LEGACY_W4_FILING_LABELS[status];
 
   const label = filingStatusLabels[status] || status;
   return label.charAt(0) + label.slice(1).toLowerCase();

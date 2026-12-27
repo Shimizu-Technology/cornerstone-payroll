@@ -272,12 +272,21 @@ class UserInviteEmailService
       companies.any? && companies.all?(&:client_payroll_approval_required?)
     end
 
+    # Sign-in asks for a second step only where MfaPolicy requires one, and
+    # then a texted code or an authenticator app both work (Login's setup
+    # step and Clerk's account settings offer each), so the email names both.
     def client_info_body_html(user)
+      second_step = if MfaPolicy.required_for?(user: user)
+        " Then add a second step to keep payroll safe: your mobile number for a texted code, or an authenticator app. " \
+          "You'll enter a code from it each time you sign in."
+      else
+        ""
+      end
       <<~SNIPPET
         <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
           Tap the button below to set up your sign-in for
           <strong style="color: #111827;">#{h(user.email)}</strong>.
-          You'll choose a password, then add your mobile number. To keep payroll safe, we text you a code each time you sign in.
+          You'll choose a password.#{second_step}
         </p>
       SNIPPET
     end

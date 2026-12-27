@@ -307,6 +307,24 @@ RSpec.describe "Employee Contact Details API (Staff and Client)", type: :request
       EmployeeContactProjection::FIELDS + %w[contact_revision contact_details_status]
     end
 
+    # Contact details shows no new-hire state, so neither list looks it up (#1582).
+    it "skips the new-hire state lookup for the contact list on both endpoints" do
+      [ [ admin_user, "/api/v1/admin/employees" ], [ client_user, "/api/v1/client/employees" ] ].each do |user, path|
+        allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(user)
+        headers = { "X-Company-Id" => company.id.to_s }
+        calls = 0
+        allow(NewHireApprovalState).to receive(:for).and_wrap_original { |original, *args| calls += 1; original.call(*args) }
+
+        get path, headers: headers, params: { view: "contact" }
+        expect(response).to have_http_status(:ok), response.body
+        expect(calls).to eq(0), "#{path} looked up new-hire states for Contact details"
+
+        get path, headers: headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(calls).to eq(1)
+      end
+    end
+
     it "returns only contact fields from the list, save and conflict responses on both endpoints" do
       [ [ admin_user, "/api/v1/admin/employees" ], [ client_user, "/api/v1/client/employees" ] ].each_with_index do |(user, path), index|
         allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(user)

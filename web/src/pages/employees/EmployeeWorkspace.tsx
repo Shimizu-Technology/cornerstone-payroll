@@ -86,6 +86,7 @@ import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4Summary
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
+import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
 type ConfigurationReviewItem = NonNullable<Employee['configuration_review_items']>[number];
@@ -356,6 +357,9 @@ export function EmployeeWorkspace(): ReactElement {
             <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:text-primary-800" to={returnTo}>
               <ArrowLeft className="h-4 w-4" />Back
             </Link>
+            {!readOnly && employee.employment_type !== 'contractor' && activeCompany?.w4_digital_enabled === true && (
+              <PaperW4Entry companyId={companyId} employeeId={employeeId} canEnter returnTo={currentPath} />
+            )}
             {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white transition hover:bg-primary-800" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}>
               <Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}
             </Link>}
