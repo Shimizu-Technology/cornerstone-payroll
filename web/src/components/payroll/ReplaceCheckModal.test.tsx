@@ -60,6 +60,8 @@ it('adds hours up across earning entries, and still lets a tip be fixed on a pay
   await user.click(screen.getByDisplayValue('169'));
   await user.keyboard('172');
   expect(screen.getByText(/342 hours is too many for one paycheck/)).toBeTruthy();
+  await new Promise(resolve => { setTimeout(resolve, 500); });
+  expect(mocks.replaceCheckPreview).toHaveBeenCalledOnce();
 });
 
 it('never shows or submits a preview made for earlier inputs, even one that answers late', async () => {
