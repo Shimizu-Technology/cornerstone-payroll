@@ -9,6 +9,7 @@ import { MessageComposer } from './MessageComposer';
 import { CATEGORY_LABELS, type PortalDocumentsApi } from './portalFiles';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { supportToken } from '@/support/grant';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
@@ -117,7 +118,7 @@ export function FileRequestCard({ request, audience, onChanged }: {
       {error && <p role="alert" className="mt-2 text-sm text-danger-700">{error}</p>}
 
       {audience === 'client' && outstanding && viewOnly && <ViewOnlyNotice className="mt-4" />}
-      {client && request.status === 'requested' && !viewOnly && <p className="mt-2 text-xs text-neutral-700">You send the file below the messages.</p>}
+      {client && request.status === 'requested' && !viewOnly && !supportToken && <p className="mt-2 text-xs text-neutral-700">You send the file below the messages.</p>}
 
       {audience === 'staff' && outstanding && (
         <div className="mt-4 space-y-2">
@@ -152,7 +153,7 @@ export function FileRequestCard({ request, audience, onChanged }: {
 // The client's answer to one request, kept outside the scrolling conversation
 // so its Send button is always in view. One upload button; after a file is
 // sent: "Sent <date, time>" and "Wrong file? Send a different one".
-export function FileRequestAnswer({ request, active, focus = false, draftScope, documentsApi, onOpen, onClose, onChanged }: {
+export function FileRequestAnswer({ request, active, focus = false, draftScope, documentsApi, onOpen, onClose, onSent, onChanged }: {
   request: PortalFileRequest;
   /** The form for this request is open. */
   active: boolean;
@@ -162,6 +163,8 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
   documentsApi: PortalDocumentsApi;
   onOpen: () => void;
   onClose: () => void;
+  /** The file was sent and the conversation refreshed. */
+  onSent: () => void;
   onChanged: () => void | Promise<void>;
 }): ReactElement {
   const firm = useFirmName();
@@ -206,7 +209,7 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
                 notify({ tone: 'warning', message: `Sent to ${firm}. The conversation could not refresh. Reload to see the latest state.` });
               } finally {
                 // Closing only now keeps "Sending…" up until the request reads Sent.
-                onClose();
+                onSent();
               }
             }}
             actions={<Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>} />

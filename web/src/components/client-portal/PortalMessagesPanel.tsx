@@ -107,8 +107,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 }): ReactElement {
   const panelRef = useRef<HTMLDivElement>(null);
   const { user, isClientViewer } = useAuth();
-  // A Client viewer reads conversations but can't start or answer them.
-  const viewOnly = audience === 'client' && isClientViewer === true;
+  // A Client viewer, or staff in View As, reads conversations but can't start or answer them.
+  const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
   // Drafts belong to one person and one client.
   const draftScope = `${user?.id ?? 'anonymous'}:${companyId}`;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -141,6 +141,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialThreadId || urlThreadId);
+  const selectedIdRef = useRef(selectedId);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -633,8 +635,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const openRequests = selectedThread?.open_file_request_count ?? 0;
   // The client answers each open request outside the scrolling conversation,
   // one form at a time: a request's form or the reply box, never both, so
-  // there is one upload button and Send stays in view. View As only looks.
-  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && !supportToken && selectedThread
+  // there is one upload button and Send stays in view.
+  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && selectedThread
     ? (selectedThread.messages || []).flatMap(message => (message.kind === 'file_request' && message.file_request
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];
@@ -643,6 +645,12 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
   const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
   const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };
+  // A send can finish after the person opened another conversation or request:
+  // it closes only its own form.
+  const closeSentAnswer = (threadId: number, requestId: number): void => {
+    if (selectedIdRef.current !== threadId) return;
+    setAnswerChoice(current => (current?.threadId === threadId && current.requestId !== requestId ? current : { threadId, requestId: null }));
+  };
 
   return (
     <div ref={panelRef} className="scroll-mt-40"><Card>
@@ -807,7 +815,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   <div className="space-y-3 border-t border-neutral-200 p-4">
                     {clientRequests.map(request => (
                       <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id} focus={request.id === urlRequestId}
-                        draftScope={draftScope} documentsApi={documentsApi} onOpen={() => chooseAnswer(request.id)} onClose={() => chooseAnswer(null)}
+                        draftScope={draftScope} documentsApi={documentsApi} onOpen={() => chooseAnswer(request.id)} onClose={() => chooseAnswer(null)} onSent={() => closeSentAnswer(selectedThread.id, request.id)}
                         onChanged={() => refreshSelected(selectedThread.id)} />
                     ))}
                   </div>

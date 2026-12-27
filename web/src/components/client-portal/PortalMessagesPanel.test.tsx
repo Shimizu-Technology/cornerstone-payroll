@@ -531,7 +531,31 @@ it('opens a linked request in view, and a view-only client sees it without a for
   support.token = 'p'.repeat(43);
   render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
   expect(await screen.findByRole('region', { name: 'File request: Riley timesheet' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+  for (const name of ['Choose the file', 'Upload and attach', 'Send', 'Start Conversation']) expect(screen.queryByRole('button', { name })).toBeNull();
+  expect(document.body.textContent).not.toContain('You send the file below the messages.');
+});
+
+it('a send that finishes late closes only its own form', async () => {
+  const other = { ...riley, id: 4, title: 'Riley W-4' };
+  const both = (first: typeof riley): ClientPortalThread => { const base = requestThread(first); return { ...base, messages: [...(base.messages || []), { ...base.messages![0], id: 9, file_request: other }] }; };
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [both(riley)] }); api.get.mockResolvedValue({ data: both(riley) });
+  const responded = { ...riley, status: 'responded' as const, responded_at: '2026-11-12T00:33:00Z', last_response_message_id: 2 };
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: responded, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:33:00Z' } });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" />));
+  const first = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(first.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  let refreshed!: () => void;
+  api.get.mockReturnValue(new Promise(resolve => { refreshed = () => resolve({ data: both(responded) }); }));
+  fireEvent.click(within(first).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const second = screen.getByRole('region', { name: 'Your payroll firm asked for: Riley W-4' });
+  fireEvent.click(within(second).getByRole('button', { name: 'Send the file' }));
+  await act(async () => { refreshed(); });
+  await screen.findByText(/^Sent Nov 12/, { selector: 'p.font-medium' });
+  expect(within(second).getByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  respond.mockRestore();
 });
 
 it('keeps the selected conversation in the URL on desktop without adding history', async () => {
