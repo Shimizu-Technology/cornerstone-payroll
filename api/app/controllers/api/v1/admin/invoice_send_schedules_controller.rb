@@ -28,7 +28,13 @@ module Api
           content = email_content_params
           send_now = ActiveModel::Type::Boolean.new.cast(params[:send_now])
           send_at = send_now ? Time.current : Time.iso8601(params.require(:send_at))
-          schedule = InvoiceSendSchedule.transaction do
+          schedule = Invoice.transaction do
+            # The same lock the one-page "Save and send" takes, so two screens
+            # never email one invoice twice at the same time.
+            invoice.lock!
+            active = InvoiceSendSchedule.where(invoice_id: invoice.id, status: %w[pending queued sending]).order(:id).last
+            raise ArgumentError, active_send_message(invoice, active) if active
+
             row = InvoiceSendSchedule.create!(
               organization: invoice.organization,
               finance_book: current_finance_book,
@@ -117,11 +123,21 @@ module Api
           content
         end
 
+        def active_send_message(invoice, schedule)
+          to = schedule.recipients.join(", ")
+          if schedule.status == "pending" && schedule.send_at > Time.current
+            "Invoice #{invoice.display_number} already has an email waiting to go to #{to} on " \
+              "#{schedule.send_at.in_time_zone('Pacific/Guam').strftime('%b %-d at %-l:%M %p')}. Change or cancel that one instead."
+          else
+            "Invoice #{invoice.display_number} is already being emailed to #{to}. Wait for that email to finish before sending another."
+          end
+        end
+
         # subject/body are null until the send is claimed when the schedule
         # uses the invoice's email; after a send they are the text sent.
         def payload(row)
           row.as_json(only: %i[id organization_id invoice_id recipients send_at status attempts provider_reference
-                               last_error claimed_at sent_at created_at])
+                               last_error claimed_at first_claimed_at sent_at created_at])
              .merge("subject" => row.rendered_subject, "body" => row.rendered_body)
         end
       end

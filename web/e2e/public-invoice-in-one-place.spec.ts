@@ -25,19 +25,39 @@ function json(route: Route, body: unknown, status = 200): Promise<void> {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-type Options = { failIssueOnce?: boolean; failEmailOnce?: boolean; sendDelayMs?: number };
-type Schedule = { id: number; invoice_id: number; recipients: string[]; status: string; attempts: number; last_error: string | null; send_at: string; created_at: string; organization_id: number };
+type Options = {
+  failIssueOnce?: boolean;
+  /** The first email fails (just now, or two days ago). */
+  failEmailOnce?: boolean;
+  failEmailOld?: boolean;
+  /** Someone cancels the first email before it goes. */
+  cancelOnPoll?: boolean;
+  /** The invoice was deleted in Invoices. */
+  deleteOnSend?: boolean;
+  /** The page's first load fails. */
+  loadFailOnce?: boolean;
+  sendDelayMs?: number;
+  profile?: Record<string, unknown>;
+  clients?: Client[];
+};
+type Schedule = { id: number; invoice_id: number; recipients: string[]; status: string; attempts: number; last_error: string | null; send_at: string; created_at: string; organization_id: number; first_claimed_at?: string | null };
+type Client = { company_id: number; name: string; email: string | null; address: string | null; customer: Record<string, unknown> | null; customer_removed?: boolean };
 
 const FIRM = { name: 'Lagoon Ledger Co', email: 'office@lagoon-ledger.example', phone: null, address: '1 Example Way\nHagåtña, GU 96910' };
+const LIVE = ['pending', 'queued', 'sending', 'sent'];
+const sameEmails = (left: string[], right: string[]) => left.map((email) => email.toLowerCase()).sort().join(',') === right.map((email) => email.toLowerCase()).sort().join(',');
+const money = (value: number) => `$${value.toFixed(2)}`;
 
+// A mock API that keeps the server's rules for "Save and send": what was
+// confirmed (customer, email, total, amount due) is what goes out, once.
 async function fixture(page: Page, options: Options = {}) {
   const state = {
-    profiles: [] as Record<string, unknown>[],
+    profiles: (options.profile ? [options.profile] : []) as Record<string, unknown>[],
     recipients: [] as Record<string, unknown>[],
-    clients: [
-      { company_id: 11, name: 'Harbor Bakery Sample', email: 'books@harbor-bakery.example', address: '12 Sample Street\nHagåtña, GU 96910', customer: null as Record<string, unknown> | null },
-      { company_id: 12, name: 'Reef Diner Sample', email: null, address: null, customer: null as Record<string, unknown> | null },
-    ],
+    clients: options.clients ?? [
+      { company_id: 11, name: 'Harbor Bakery Sample', email: 'books@harbor-bakery.example', address: '12 Sample Street\nHagåtña, GU 96910', customer: null },
+      { company_id: 12, name: 'Reef Diner Sample', email: null, address: null, customer: null },
+    ] as Client[],
     invoices: new Map<string, Record<string, unknown>>(),
     schedules: [] as Schedule[],
     saveRequests: 0,
@@ -46,11 +66,20 @@ async function fixture(page: Page, options: Options = {}) {
     schedulesCreated: 0,
     customersCreated: 0,
     emailsSent: 0,
+    loadFailed: false,
     issueFailed: false,
     emailFailed: false,
+    cancelled: false,
+    /** Paid or credited on the invoice, set by a test to stand for a payment recorded elsewhere. */
+    paid: 0,
     confirmedTotals: [] as string[],
+    confirmedRecipients: [] as number[],
+    confirmedAmountsDue: [] as string[],
   };
+  for (const client of state.clients) if (client.customer) state.recipients.push(client.customer);
   const invoiceList = () => [...state.invoices.values()];
+  const withPayments = (invoice: Record<string, unknown>) => (invoice.base_status === 'draft' ? invoice
+    : { ...invoice, amount_paid: state.paid, balance_due: Math.max(0, (invoice.total_amount as number) - state.paid) });
 
   page.on('console', (message) => { if (message.type() === 'error') console.log(`console error: ${message.text()}`); });
   await page.route('**/api/v1/**', async (route) => {
@@ -76,7 +105,10 @@ async function fixture(page: Page, options: Options = {}) {
     if (path === '/admin/finance_books') {
       return json(route, { finance_books: [{ id: 1, organization_id: 1, company_id: null, name: FIRM.name, legal_name: FIRM.name, kind: 'organization', is_default: true, active: true }], effective_finance_book_id: 1 });
     }
-    if (path === '/admin/invoice_billing_profiles/firm_details') return json(route, { firm_details: FIRM });
+    if (path === '/admin/invoice_billing_profiles/firm_details') {
+      if (options.loadFailOnce && !state.loadFailed) { state.loadFailed = true; return json(route, { error: 'The server is busy. Try again in a moment.' }, 503); }
+      return json(route, { firm_details: FIRM });
+    }
     if (path === '/admin/invoice_billing_profiles' && method === 'GET') return json(route, { invoice_billing_profiles: state.profiles });
     if (path === '/admin/invoice_billing_profiles' && method === 'POST') {
       const saved = { id: 5, organization_id: 1, ...body.invoice_billing_profile, numbering_style: 'yearly', next_invoice_number_preview: 'INV-2026-0001', service_catalog: [], active: true, is_default: true };
@@ -86,15 +118,22 @@ async function fixture(page: Page, options: Options = {}) {
     if (path === '/admin/invoice_recipients/payroll_clients') return json(route, { payroll_clients: state.clients });
     if (path === '/admin/invoice_recipients/for_payroll_client') {
       const client = state.clients.find((row) => row.company_id === body.company_id)!;
-      const existing = state.recipients.find((row) => row.company_id === client.company_id);
-      const saved = existing ? { ...existing, ...body.invoice_recipient, email: body.invoice_recipient.email || existing.email } : {
+      // An existing customer comes back exactly as saved (an archived one, brought back).
+      if (client.customer) {
+        const restored = client.customer.active === false;
+        const saved = { ...client.customer, active: true };
+        state.recipients = [...state.recipients.filter((row) => row.id !== saved.id), saved];
+        Object.assign(client, { customer: saved, customer_removed: false });
+        return json(route, { invoice_recipient: saved, reused: true, restored, customer_choice: null, customer_count: 1 });
+      }
+      const saved = {
         id: 30 + state.customersCreated, organization_id: 1, company_id: client.company_id, template_type: 'standard', active: true,
         payment_terms: 'Net 15', default_rate: null, ...body.invoice_recipient,
       };
-      if (!existing) state.customersCreated += 1;
-      state.recipients = [...state.recipients.filter((row) => row.id !== saved.id), saved];
+      state.customersCreated += 1;
+      state.recipients.push(saved);
       client.customer = saved;
-      return json(route, { invoice_recipient: saved, reused: Boolean(existing) }, existing ? 200 : 201);
+      return json(route, { invoice_recipient: saved, reused: false, restored: false }, 201);
     }
     const recipientMatch = path.match(/^\/admin\/invoice_recipients\/(\d+)$/);
     if (recipientMatch && method === 'PATCH') {
@@ -103,61 +142,91 @@ async function fixture(page: Page, options: Options = {}) {
       state.recipients = state.recipients.map((row) => row.id === saved.id ? saved : row);
       return json(route, { invoice_recipient: saved });
     }
-    if (path === '/admin/invoice_recipients') return json(route, { invoice_recipients: state.recipients });
+    if (path === '/admin/invoice_recipients') return json(route, { invoice_recipients: state.recipients.filter((row) => row.active !== false) });
     if (path === '/admin/invoices/save_and_send') {
       state.saveRequests += 1;
       if (options.sendDelayMs) await new Promise((resolve) => setTimeout(resolve, options.sendDelayMs));
       const lines = (body.invoice.line_items as { quantity: number; rate: number }[]);
       const total = Math.round(lines.reduce((sum, line) => sum + line.quantity * line.rate, 0) * 100) / 100;
+      const customer = state.recipients.find((row) => row.id === body.invoice.invoice_recipient_id)!;
       let invoice = state.invoices.get(body.request_key);
       if (!invoice) {
         state.invoicesCreated += 1;
         state.numbersUsed += 1;
-        const recipient = state.recipients.find((row) => row.id === body.invoice.invoice_recipient_id)!;
-        invoice = { id: 70 + state.invoicesCreated, organization_id: 1, invoice_number: `INV-2026-000${state.numbersUsed}`, invoice_recipient_id: recipient.id,
-          recipient_name: recipient.name, invoice_billing_profile_id: 5, billing_profile_name: FIRM.name, invoice_date: body.invoice.invoice_date, due_date: body.invoice.due_date,
-          currency: 'USD', origin: 'native', discount_type: 'none', discount_value: 0, subtotal_amount: total, discount_amount: 0, total_amount: total, amount_paid: 0,
-          credit_total: 0, balance_due: total, status: 'draft', base_status: 'draft', archived: false, line_item_count: lines.length, created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T00:00:00Z' };
+        invoice = { id: 70 + state.invoicesCreated, organization_id: 1, invoice_number: `INV-2026-000${state.numbersUsed}`, invoice_billing_profile_id: 5,
+          billing_profile_name: FIRM.name, currency: 'USD', origin: 'native', discount_type: 'none', discount_value: 0, discount_amount: 0, amount_paid: 0,
+          credit_total: 0, status: 'draft', base_status: 'draft', archived: false, created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T00:00:00Z' };
         state.invoices.set(body.request_key, invoice);
-      } else if (invoice.base_status === 'draft') {
-        Object.assign(invoice, { total_amount: total, subtotal_amount: total, balance_due: total });
+      }
+      if (options.deleteOnSend) {
+        Object.assign(invoice, { archived: true });
+        return json(route, { saved: false, step: 'deleted', invoice, send_schedule: null, error: 'This invoice was deleted in Invoices, so nothing was saved or sent. Start another invoice to bill again.' }, 410);
+      }
+      if (invoice.base_status === 'draft') {
+        Object.assign(invoice, { invoice_recipient_id: customer.id, recipient_name: customer.name, invoice_date: body.invoice.invoice_date, due_date: body.invoice.due_date,
+          total_amount: total, subtotal_amount: total, balance_due: total, line_item_count: lines.length });
       }
       if (body.draft_only) return json(route, { saved: true, invoice, send_schedule: null });
+      const current = withPayments(invoice);
+      const latest = state.schedules.filter((row) => row.invoice_id === invoice!.id).sort((left, right) => right.id - left.id)[0] ?? null;
+      const answer = (extra: Record<string, unknown>, status = 200) => json(route, { saved: true, invoice: current, send_schedule: latest, ...extra }, status);
       state.confirmedTotals.push(body.confirmed_total);
+      state.confirmedRecipients.push(body.confirmed_recipient_id);
+      state.confirmedAmountsDue.push(body.confirmed_amount_due);
+      const confirmAgain = (error: string) => answer({ step: 'confirm', error }, 409);
+      if (body.confirmed_recipient_id !== current.invoice_recipient_id) return confirmAgain(`This invoice is now for ${current.recipient_name}, not the customer you confirmed. Nothing was sent. Check who it’s for and send again.`);
+      if (Number(body.confirmed_total) !== current.total_amount) return confirmAgain(`The total is now ${money(current.total_amount as number)}, not the ${money(Number(body.confirmed_total))} you confirmed. Nothing was sent. Check the invoice and send again.`);
       if (invoice.base_status === 'draft') {
-        if (Number(body.confirmed_total) !== invoice.total_amount) return json(route, { saved: true, invoice, send_schedule: null, step: 'confirm', error: 'The total changed.' }, 409);
+        if (!sameEmails([String(customer.email)], body.recipients)) return confirmAgain('The customer’s email changed. Nothing was sent. Check the email and send again.');
         if (options.failIssueOnce && !state.issueFailed) {
           state.issueFailed = true;
-          return json(route, { saved: true, invoice, send_schedule: null, step: 'issue', error: 'Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent. Send again to try once more.' }, 422);
+          return answer({ step: 'issue', error: 'Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent. Send again to try once more.' }, 422);
         }
         Object.assign(invoice, { base_status: 'open', status: 'open', issued_at: '2026-12-28T00:00:00Z', has_artifact: true });
+      } else if (Number(body.confirmed_amount_due) !== current.balance_due) {
+        return confirmAgain(`Invoice ${current.invoice_number} is ${money(current.total_amount as number)}, and ${money(state.paid)} is already paid or credited, so the email will say ${money(current.balance_due as number)} is due. Nothing was sent. Check the amounts and send again.`);
       }
-      let schedule = state.schedules.find((row) => row.invoice_id === invoice!.id && row.status !== 'failed');
-      const failed = state.schedules.find((row) => row.invoice_id === invoice!.id && row.status === 'failed');
-      if (!schedule && failed) { failed.status = 'pending'; failed.last_error = null; schedule = failed; }
-      if (!schedule) {
-        state.schedulesCreated += 1;
-        schedule = { id: 90 + state.schedulesCreated, organization_id: 1, invoice_id: invoice.id as number, recipients: body.recipients, status: 'pending', attempts: 0, last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z' };
-        state.schedules.push(schedule);
+      const issuedNow = withPayments(invoice);
+      if (latest && LIVE.includes(latest.status)) {
+        const notice = sameEmails(latest.recipients, body.recipients) ? undefined : `Invoice ${issuedNow.invoice_number}’s email is already going to ${latest.recipients.join(', ')}.`;
+        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, notice });
       }
-      return json(route, { saved: true, invoice, send_schedule: schedule });
+      if (latest && latest.id !== body.seen_send_id) {
+        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: `The email for invoice ${issuedNow.invoice_number} changed while you were away. Nothing was sent.` }, 409);
+      }
+      const retryable = (row: Schedule) => !row.first_claimed_at || Date.now() - new Date(row.first_claimed_at).getTime() < 24 * 3600 * 1000;
+      if (latest && latest.status === 'failed' && sameEmails(latest.recipients, body.recipients)) {
+        if (!retryable(latest)) return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: 'It failed more than a day ago, so it can’t be tried again from here.' }, 422);
+        Object.assign(latest, { status: 'pending', last_error: null });
+        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest });
+      }
+      state.schedulesCreated += 1;
+      const schedule: Schedule = { id: 90 + state.schedulesCreated, organization_id: 1, invoice_id: invoice.id as number, recipients: body.recipients, status: 'pending', attempts: 0, last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z', first_claimed_at: null };
+      state.schedules.push(schedule);
+      return json(route, { saved: true, invoice: issuedNow, send_schedule: schedule });
     }
     if (path === '/admin/invoice_send_schedules') {
       const invoiceId = Number(url.searchParams.get('invoice_id'));
-      // The job runs between polls: the first try fails when asked to.
+      // The job runs between polls: the first try fails or is cancelled when asked to.
       for (const row of state.schedules) {
         if (row.status !== 'pending') continue;
         row.attempts += 1;
-        if (options.failEmailOnce && !state.emailFailed) { state.emailFailed = true; row.status = 'failed'; row.last_error = 'RuntimeError: the email service is not answering.'; }
-        else { row.status = 'sent'; state.emailsSent += 1; }
+        if ((options.failEmailOnce || options.failEmailOld) && !state.emailFailed) {
+          state.emailFailed = true;
+          Object.assign(row, { status: 'failed', last_error: 'RuntimeError: the email service is not answering.',
+            first_claimed_at: new Date(Date.now() - (options.failEmailOld ? 2 * 24 * 3600 * 1000 : 0)).toISOString() });
+        } else if (options.cancelOnPoll && !state.cancelled) {
+          state.cancelled = true;
+          row.status = 'cancelled';
+        } else { row.status = 'sent'; state.emailsSent += 1; }
       }
       return json(route, { invoice_send_schedules: invoiceId ? state.schedules.filter((row) => row.invoice_id === invoiceId) : state.schedules });
     }
-    if (path === '/admin/invoices') return json(route, { invoices: invoiceList() });
+    if (path === '/admin/invoices') return json(route, { invoices: invoiceList().map(withPayments) });
     const invoiceMatch = path.match(/^\/admin\/invoices\/(\d+)$/);
     if (invoiceMatch) {
       const found = invoiceList().find((row) => row.id === Number(invoiceMatch[1]));
-      return found ? json(route, { invoice: { ...found, line_items: [], artifacts: [], payments: [], credit_notes: [], deliveries: [], events: [] } }) : json(route, { error: 'Invoice not found' }, 404);
+      return found ? json(route, { invoice: { ...withPayments(found), line_items: [], artifacts: [], payments: [], credit_notes: [], deliveries: [], events: [] } }) : json(route, { error: 'Invoice not found' }, 404);
     }
     if (path === '/admin/invoice_receivables') {
       return json(route, { as_of: '2026-12-28', totals: { outstanding: 0, overdue: 0, paid: 0, credits: 0, draft_count: 0, open_count: 0, overdue_count: 0 }, aging: { current: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_91_plus: 0 }, by_recipient: [] });
@@ -186,6 +255,24 @@ async function setUpFirm(page: Page) {
 
 async function pickClient(page: Page, name: string) {
   await page.getByLabel('Customer', { exact: true }).selectOption({ label: name });
+}
+
+// From no sender: the firm, Harbor Bakery as the customer, and $450 for December.
+async function fillBasics(page: Page) {
+  await startFromInvoices(page);
+  await setUpFirm(page);
+  await pickClient(page, 'Harbor Bakery Sample');
+  await page.getByRole('button', { name: 'Save customer' }).click();
+  await expect(page.getByText('Payroll client: Harbor Bakery Sample')).toBeVisible();
+  await page.getByLabel('Description').fill('Payroll services for December 2026');
+  await page.getByLabel('Price (USD)').fill('450');
+}
+
+async function confirmSend(page: Page) {
+  await page.getByRole('button', { name: 'Save and send' }).click();
+  await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
+  // The page takes typing again once the box has faded out.
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
 for (const viewport of VIEWPORTS) {
@@ -266,6 +353,7 @@ for (const viewport of VIEWPORTS) {
       await settle(page);
       await shot(page, 'confirm', width);
       await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
 
       await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to books@harbor-bakery.example with the PDF attached.')).toBeVisible({ timeout: 10_000 });
       await expect(page.getByTestId('invoice-total')).toHaveText('$450.00');
@@ -303,8 +391,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Add email' }).click();
       await page.getByLabel('Billing email').fill('pay@reef-diner.example');
       await page.getByRole('button', { name: 'Save customer' }).click();
-      await page.getByRole('button', { name: 'Save and send' }).click();
-      await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
+      await confirmSend(page);
       await expect(page.getByText(/was emailed to pay@reef-diner\.example/)).toBeVisible({ timeout: 10_000 });
       expect(state).toMatchObject({ invoicesCreated: 1, emailsSent: 1, customersCreated: 1 });
     });
@@ -317,9 +404,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Save customer' }).click();
       await page.getByLabel('Description').fill('Payroll services for December 2026');
       await page.getByLabel('Price (USD)').fill('450');
-      await page.getByRole('button', { name: 'Save and send' }).click();
-      await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
-      await expect(page.getByText('Invoice INV-2026-0001 is saved, but its email didn’t go: The email service is not answering.')).toBeVisible({ timeout: 10_000 });
+      await confirmSend(page);
+      await expect(page.getByText('Invoice INV-2026-0001 is saved, but its email to books@harbor-bakery.example didn’t go: The email service is not answering. Press Send again', { exact: false })).toBeVisible({ timeout: 10_000 });
       await shot(page, 'send-failed', width);
       await page.getByRole('button', { name: 'Send again' }).click();
       await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to books@harbor-bakery.example with the PDF attached.')).toBeVisible({ timeout: 10_000 });
@@ -334,8 +420,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Save customer' }).click();
       await page.getByLabel('Description').fill('Payroll services for December 2026');
       await page.getByLabel('Price (USD)').fill('450');
-      await page.getByRole('button', { name: 'Save and send' }).click();
-      await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
+      await confirmSend(page);
       await expect(page.getByText('Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent.', { exact: false })).toBeVisible();
       await page.getByRole('button', { name: 'Send again' }).click();
       await expect(page.getByText(/Invoice INV-2026-0001 for \$450\.00 was emailed/)).toBeVisible({ timeout: 10_000 });
@@ -369,6 +454,8 @@ for (const viewport of VIEWPORTS) {
       await page.reload();
       await expect(page.getByText(/Invoice INV-2026-0001/).first()).toBeVisible();
       expect(state).toMatchObject({ saveRequests: 2, invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
+      // Kept for this signed-in person only (user 1, organization 1, book 1).
+      expect(await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith('invoice-new:')))).toEqual(['invoice-new:1:1:1']);
 
       // Start another invoice begins a blank one.
       await page.getByRole('button', { name: 'Start another invoice' }).click();
@@ -396,6 +483,172 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
       await expect(page.getByText('Invoice INV-2026-0001 for $475.00 was emailed', { exact: false })).toBeVisible({ timeout: 10_000 });
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('a customer changed after a failed PDF is confirmed again, and the new customer’s invoice goes to them', async ({ page }) => {
+      const state = await fixture(page, { failIssueOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent.', { exact: false })).toBeVisible();
+
+      await pickClient(page, 'Reef Diner Sample');
+      await page.getByLabel('Billing email').fill('pay@reef-diner.example');
+      await page.getByRole('button', { name: 'Save customer' }).click();
+      await expect(page.getByText('Payroll client: Reef Diner Sample')).toBeVisible();
+      await expect(page.getByText('pay@reef-diner.example')).toBeVisible();
+      await page.getByRole('button', { name: 'Send again' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('Reef Diner Sample');
+      await expect(confirm).toContainText('pay@reef-diner.example');
+      await settle(page);
+      await shot(page, 'confirm-again', width);
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to pay@reef-diner.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.confirmedRecipients).toEqual([30, 31]);
+      expect(state.schedules.map((row) => row.recipients)).toEqual([['pay@reef-diner.example']]);
+      expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('while saving or sending, the form and Start another invoice are off', async ({ page }) => {
+      await fixture(page, { sendDelayMs: 1200, failEmailOnce: true });
+      await fillBasics(page);
+      await page.getByRole('button', { name: 'Save as draft' }).click();
+      await expect(page.getByLabel('Description')).toBeDisabled();
+      await expect(page.getByLabel('Price (USD)')).toBeDisabled();
+      await expect(page.getByLabel('Description')).toBeEnabled({ timeout: 5_000 });
+
+      await confirmSend(page);
+      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await page.getByRole('button', { name: 'Send again' }).click();
+      await expect(page.getByRole('button', { name: 'Start another invoice' })).toBeDisabled();
+      await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole('button', { name: 'Start another invoice' })).toBeEnabled();
+    });
+
+    test('a saved service uses the service month and keeps a typed price; the month follows the invoice date', async ({ page }) => {
+      await fixture(page, {
+        profile: {
+          id: 5, organization_id: 1, name: FIRM.name, legal_name: FIRM.name, email: FIRM.email, address: FIRM.address, numbering_style: 'continuing',
+          next_invoice_number_preview: '1001', invoice_prefix: '', active: true, is_default: true,
+          service_catalog: [{ name: 'Monthly payroll', description_template: 'Payroll services for {month}', line_kind: 'service_fee' }],
+        },
+      });
+      await startFromInvoices(page);
+      await page.getByLabel('Invoice date').fill('2027-01-05');
+      await page.getByText('More options: discount, payment terms, notes').click();
+      await expect(page.getByLabel('Service period start')).toHaveValue('2027-01-01');
+      await expect(page.getByLabel('Service period end')).toHaveValue('2027-01-31');
+
+      // A price typed before the description stays when a saved service fills the line.
+      await page.getByLabel('Price (USD)').fill('450');
+      await page.getByLabel('Add a saved service').selectOption({ label: 'Monthly payroll' });
+      await expect(page.getByLabel('Description')).toHaveValue('Payroll services for January 2027');
+      await expect(page.getByLabel('Price (USD)')).toHaveValue('450');
+      await expect(page.getByTestId('invoice-total')).toHaveText('$450.00');
+
+      await page.getByLabel('Invoice date').fill('2027-02-03');
+      await expect(page.getByLabel('Service period start')).toHaveValue('2027-02-01');
+      await expect(page.getByLabel('Description')).toHaveValue('Payroll services for February 2027');
+
+      // A period the person sets stays put, and the saved service's month follows it.
+      await page.getByLabel('Service period start').fill('2026-12-01');
+      await page.getByLabel('Service period end').fill('2026-12-31');
+      await expect(page.getByLabel('Description')).toHaveValue('Payroll services for December 2026');
+      await page.getByLabel('Invoice date').fill('2027-03-01');
+      await expect(page.getByLabel('Service period start')).toHaveValue('2026-12-01');
+      await expect(page.getByLabel('Description')).toHaveValue('Payroll services for December 2026');
+      await expect(page.getByLabel('Description')).not.toHaveValue(/Invalid Date/);
+    });
+
+    test('a day-old failure isn’t offered again; a corrected address is confirmed and sent', async ({ page }) => {
+      const state = await fixture(page, { failEmailOld: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('It failed more than a day ago, so it can’t be tried again from here.', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
+      await expect(page.getByText(/24|idempotency|unpaid open/)).toHaveCount(0);
+
+      await page.getByLabel('Send to').fill('accounts@harbor-bakery.example');
+      if (width === 1280) await toTop(page);
+      else await page.getByLabel('Send to').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await settle(page);
+      await shot(page, 'correct-email', width);
+      await page.getByRole('button', { name: 'Send to this address' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('accounts@harbor-bakery.example');
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to accounts@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 2, emailsSent: 1 });
+
+      // Coming back shows the newest email, not the first.
+      await page.reload();
+      await expect(page.getByText('was emailed to accounts@harbor-bakery.example', { exact: false })).toBeVisible();
+    });
+
+    test('a cancelled email goes again only after confirming, with the amount due when part is paid', async ({ page }) => {
+      const state = await fixture(page, { cancelOnPoll: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('The email for invoice INV-2026-0001 to books@harbor-bakery.example was cancelled, so it wasn’t sent.', { exact: false })).toBeVisible({ timeout: 10_000 });
+
+      state.paid = 200; // recorded on the Invoices page meanwhile
+      await page.reload();
+      await expect(page.getByTestId('invoice-amount-due')).toContainText('$250.00');
+      await page.getByRole('button', { name: 'Send again' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm.getByTestId('confirm-total')).toHaveText('$450.00');
+      await expect(confirm.getByTestId('confirm-amount-due')).toHaveText('$250.00');
+      await settle(page);
+      await shot(page, 'amount-due', width);
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.confirmedAmountsDue.at(-1)).toBe('250.00');
+      expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 2, emailsSent: 1 });
+    });
+
+    test('when the page can’t load it says so with Try again, never the empty setup form', async ({ page }) => {
+      await fixture(page, { loadFailOnce: true });
+      await startFromInvoices(page);
+      await expect(page.getByText('Your senders and customers didn’t load', { exact: false })).toBeVisible();
+      await expect(page.getByText('Your firm isn’t set up to send invoices yet.')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Save and send' })).toHaveCount(0);
+      await shot(page, 'load-error', width);
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await expect(page.getByText('Your firm isn’t set up to send invoices yet.')).toBeVisible();
+    });
+
+    test('a deleted invoice stays deleted and the page offers Start another invoice', async ({ page }) => {
+      const state = await fixture(page, { deleteOnSend: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('This invoice was deleted in Invoices, so nothing was saved or sent.', { exact: false })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Save and send' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Start another invoice' }).click();
+      await expect(page.getByLabel('Description')).toHaveValue('');
+      expect(state.schedulesCreated).toBe(0);
+    });
+
+    test('a client whose customer was removed comes back exactly as it was saved', async ({ page }) => {
+      const saved = { id: 40, organization_id: 1, company_id: 11, name: 'Harbor Bakery Saved Name', email: 'saved@harbor-bakery.example', address: '9 Saved Street', template_type: 'standard', active: false, payment_terms: 'Net 15', default_rate: null };
+      const state = await fixture(page, { clients: [
+        { company_id: 11, name: 'Harbor Bakery Sample', email: 'books@harbor-bakery.example', address: '12 Sample Street', customer: saved, customer_removed: true },
+      ] });
+      await startFromInvoices(page);
+      await setUpFirm(page);
+      await pickClient(page, 'Harbor Bakery Sample (removed before)');
+      await expect(page.getByText('You removed this customer before.', { exact: false })).toBeVisible();
+      await expect(page.getByLabel('Name on the invoice')).toHaveValue('Harbor Bakery Saved Name');
+      await expect(page.getByLabel('Billing email')).toHaveValue('saved@harbor-bakery.example');
+      if (width !== 1280) {
+        await page.getByText('You removed this customer before.', { exact: false }).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await settle(page);
+      }
+      await shot(page, 'removed-customer', width);
+      await page.getByRole('button', { name: 'Save customer' }).click();
+      await expect(page.getByText('Brought back the customer you removed before, as it was saved.')).toBeVisible();
+      await expect(page.getByText('saved@harbor-bakery.example')).toBeVisible();
+      expect(state.customersCreated).toBe(0);
     });
   });
 }

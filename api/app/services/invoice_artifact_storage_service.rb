@@ -11,12 +11,21 @@ class InvoiceArtifactStorageService
     @storage = storage
   end
 
-  def issue_native!(invoice:, actor:)
+  # The invoice no longer matches what the person confirmed before sending.
+  class ConfirmationChanged < StandardError; end
+
+  # confirmed: { total_amount:, invoice_recipient_id: } from a send the person
+  # confirmed (the one-page "Save and send"). It is compared under the row
+  # lock, before a number is taken, so an edit that lands after the
+  # confirmation is never numbered and emailed. Callers that pass nothing
+  # issue as before.
+  def issue_native!(invoice:, actor:, confirmed: nil)
     Invoice.transaction do
       # The official snapshot and artifact must be rendered from the same
       # row/line-item state that becomes immutable. Holding the invoice lock
       # prevents a concurrent draft edit from landing between render and issue.
       locked_invoice = Invoice.lock.find(invoice.id)
+      refuse_changed_confirmation!(locked_invoice, confirmed) if confirmed
       locked_invoice.line_items.load
       if locked_invoice.line_items.reject(&:marked_for_destruction?).empty?
         locked_invoice.errors.add(:line_items, "must include at least one line item")
@@ -81,6 +90,13 @@ class InvoiceArtifactStorageService
 
   # Checked before a number is allocated: an issued PDF must never contain
   # characters that print as empty boxes.
+  def refuse_changed_confirmation!(invoice, confirmed)
+    raise ConfirmationChanged, "deleted" if invoice.archived?
+    raise ConfirmationChanged, "issued" unless invoice.draft?
+    raise ConfirmationChanged, "customer" if invoice.invoice_recipient_id != Integer(confirmed.fetch(:invoice_recipient_id))
+    raise ConfirmationChanged, "total" if BigDecimal(invoice.total_amount.to_s).round(2) != BigDecimal(confirmed.fetch(:total_amount).to_s).round(2)
+  end
+
   def refuse_unprintable_text!(invoice)
     problems = InvoicePdf::GlyphCheck.problems(invoice.draft_snapshot)
     return if problems.empty?

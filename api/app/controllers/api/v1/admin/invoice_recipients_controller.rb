@@ -39,54 +39,69 @@ module Api
         end
 
         # The firm's payroll clients this person can open, with what is on
-        # file for billing and the customer record already made from each.
-        # Nothing is saved.
+        # file for billing and the customer record already made from each:
+        # the one last billed, else the newest active one (an archived one only
+        # when it's the client's only record, marked removed). Nothing is saved.
         def payroll_clients
           customers = payroll_client_customers.where(company_id: billable_payroll_clients.select(:id)).to_a
+          billed_at = last_billed_at(customers)
           by_company = customers.group_by(&:company_id)
           render json: {
             payroll_clients: billable_payroll_clients.map do |company|
-              customer = preferred_customer(by_company[company.id])
+              customer, choice, count = choose_customer(by_company[company.id], billed_at)
               {
                 company_id: company.id,
                 name: company.name,
                 email: company.email.presence,
                 address: InvoiceBillingProfile.company_address(company),
-                customer: customer && recipient_payload(customer)
+                customer: customer && recipient_payload(customer),
+                customer_removed: customer ? !customer.active? : false,
+                customer_choice: choice,
+                customer_count: count
               }
             end
           }
         end
 
-        # Adds the customer for one payroll client, or brings back the one
-        # already made from it; a client picked twice is one customer.
+        # Adds the customer for one payroll client. A client that already has
+        # one gets that customer back exactly as saved (an archived one is
+        # brought back unchanged), so a client picked twice is one customer and
+        # saved details never change quietly. New details are saved only
+        # through update, after the person has seen the saved ones.
         def for_payroll_client
           company = billable_payroll_clients.find_by(id: params.require(:company_id))
           return render json: { error: "Payroll client not found" }, status: :not_found unless company
 
           attributes = params.fetch(:invoice_recipient, {}).permit(:name, :email, :address)
-          email = attributes.key?(:email) ? attributes[:email].to_s.strip.presence : nil
-          if email && !email.match?(URI::MailTo::EMAIL_REGEXP)
-            return render json: { errors: [ "Email doesn't look like an email address" ] }, status: :unprocessable_entity
-          end
+          email = attributes[:email].to_s.strip.presence
 
-          status = :ok
-          recipient = InvoiceRecipient.transaction do
+          outcome = InvoiceRecipient.transaction do
             InvoiceRecipient.connection.execute(ApplicationRecord.sanitize_sql_array(
               [ "SELECT pg_advisory_xact_lock(hashtext(?))", "invoice_recipient:#{current_finance_book.id}:#{company.id}" ]
             ))
-            existing = preferred_customer(payroll_client_customers.where(company_id: company.id).to_a)
-            row = existing || InvoiceRecipient.new(organization_id: current_organization_id, finance_book: current_finance_book, company: company)
-            status = :created unless existing
-            row.name = attributes[:name].to_s.squish.presence || row.name.presence || company.name
-            row.email = email if attributes.key?(:email) && (email || row.new_record?)
-            row.address = attributes[:address].to_s.strip.presence || row.address if attributes.key?(:address)
-            row.active = true
-            row.save!
-            row
-          end
+            rows = payroll_client_customers.where(company_id: company.id).to_a
+            existing, choice, count = choose_customer(rows, last_billed_at(rows))
+            if existing
+              restored = !existing.active?
+              existing.update!(active: true) if restored
+              next { recipient: existing, status: :ok, reused: true, restored: restored, customer_choice: choice, customer_count: count }
+            end
 
-          render json: { invoice_recipient: recipient_payload(recipient), reused: status == :ok }, status: status
+            if email && !email.match?(URI::MailTo::EMAIL_REGEXP)
+              next { error: "Email doesn't look like an email address" }
+            end
+
+            row = InvoiceRecipient.create!(
+              organization_id: current_organization_id, finance_book: current_finance_book, company: company,
+              name: attributes[:name].to_s.squish.presence || company.name, email: email,
+              address: attributes[:address].to_s.strip.presence, active: true
+            )
+            { recipient: row, status: :created, reused: false, restored: false, customer_choice: nil, customer_count: 1 }
+          end
+          return render json: { errors: [ outcome[:error] ] }, status: :unprocessable_entity if outcome[:error]
+
+          render json: { invoice_recipient: recipient_payload(outcome[:recipient]) }
+            .merge(outcome.slice(:reused, :restored, :customer_choice, :customer_count)), status: outcome[:status]
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -120,9 +135,26 @@ module Api
           InvoiceRecipient.payroll_visible.where(finance_book_id: current_finance_book.id)
         end
 
-        # An active customer first, then the oldest.
-        def preferred_customer(rows)
-          Array(rows).min_by { |row| [ row.active? ? 0 : 1, row.id ] }
+        # The customer used for a payroll client: among its active records
+        # (or, with none active, all of them) the one last billed, else the
+        # newest. Returns [customer, why ("last_billed" or "newest") when
+        # there was a choice, how many there were].
+        def choose_customer(rows, billed_at)
+          rows = Array(rows)
+          return [ nil, nil, 0 ] if rows.empty?
+
+          pool = rows.select(&:active?).presence || rows
+          billed = pool.select { |row| billed_at[row.id] }
+          customer = billed.any? ? billed.max_by { |row| [ billed_at[row.id], row.id ] } : pool.max_by(&:id)
+          choice = (billed.any? ? "last_billed" : "newest") if pool.size > 1
+          [ customer, choice, pool.size ]
+        end
+
+        def last_billed_at(rows)
+          return {} if rows.blank?
+
+          Invoice.where(invoice_recipient_id: rows.map(&:id), archived: false).where.not(status: "draft")
+                 .group(:invoice_recipient_id).maximum(:issued_at).compact
         end
 
         def set_recipient

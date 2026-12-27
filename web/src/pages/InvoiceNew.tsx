@@ -10,10 +10,12 @@ import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { financeWriteBlockedMessage } from '@/components/finance/FinanceWriteNotice';
+import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useFinanceBook } from '@/contexts/FinanceBookContext';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { formatDate } from '@/lib/display-date';
+import { invoiceNewStorageKey } from '@/lib/invoice-new-storage';
 import { customerDefaults, invoiceBusinessDate, invoiceDraftDueDate } from '@/lib/invoice-defaults';
 import { invoiceLineAmount, invoicePercentDiscount, invoiceSubtotal, roundInvoiceCurrency } from '@/lib/invoice-money';
 import {
@@ -28,6 +30,7 @@ import {
   type InvoicePayload,
   type InvoicePayrollClient,
   type InvoiceRecipient,
+  type InvoiceSaveAndSendRequest,
   type InvoiceSaveAndSendResult,
   type InvoiceSendSchedule,
 } from '@/services/api';
@@ -70,15 +73,43 @@ interface FormState {
   line_items: Line[];
 }
 
+/** What the person saw and said yes to in "Send this invoice?". */
+interface Confirmation {
+  email: string;
+  recipientId: number;
+  total: string;
+  amountDue: string;
+  /** The form and email as confirmed; any change after that asks again. */
+  fingerprint: string | null;
+}
+
 interface StoredPage {
   key: string;
   form: FormState;
   result: InvoiceSaveAndSendResult | null;
-  confirmedTotal: string | null;
-  confirmedEmail: string | null;
+  /** The invoice's newest email, kept so coming back shows where it is. */
+  schedule: InvoiceSendSchedule | null;
+  confirmation: Confirmation | null;
+  /** The address typed to correct a failed or cancelled email, after the invoice has its number. */
+  correctedEmail: string | null;
 }
 
-type CustomerDraft = { mode: 'client'; companyId: number } | { mode: 'new' } | { mode: 'edit'; recipientId: number };
+/** The "Send this invoice?" question as shown. */
+interface Ask {
+  customer: string;
+  email: string;
+  recipientId: number;
+  total: number;
+  amountDue: number;
+  dueDate: string | null;
+  seenSendId: number | null;
+  fingerprint: string | null;
+}
+
+type CustomerDraft =
+  | { mode: 'client'; companyId: number; saved: InvoiceRecipient | null }
+  | { mode: 'new' }
+  | { mode: 'edit'; recipientId: number };
 
 const newLine = (): Line => ({ localId: crypto.randomUUID(), description: '', quantity: 1, rate: 0, customerDefaultRate: true, line_kind: 'service_fee' });
 const emptyForm = (): FormState => ({
@@ -86,17 +117,51 @@ const emptyForm = (): FormState => ({
   payment_terms: '', customerDefaultTerms: true, notes: '', customer_reference: '', service_period_start: '', service_period_end: '',
   discount_type: 'none', discount_value: '', line_items: [newLine()],
 });
-const freshPage = (): StoredPage => ({ key: crypto.randomUUID(), form: emptyForm(), result: null, confirmedTotal: null, confirmedEmail: null });
+const freshPage = (): StoredPage => ({ key: crypto.randomUUID(), form: emptyForm(), result: null, schedule: null, confirmation: null, correctedEmail: null });
 const money = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value || 0);
 const SENDING = new Set<InvoiceSendSchedule['status']>(['pending', 'queued', 'sending']);
+const LIVE = new Set<InvoiceSendSchedule['status']>(['pending', 'queued', 'sending', 'sent']);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** A failed send can be tried again under its own provider key for a day (as on the Invoices page). */
+const RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const sameEmails = (left: string, right: string) => {
+  const list = (value: string) => value.split(/[;,]/).map((email) => email.trim().toLowerCase()).filter(Boolean).sort().join(',');
+  return list(left) === list(right);
+};
+const retryable = (schedule: InvoiceSendSchedule | null) => Boolean(schedule && schedule.status === 'failed'
+  && (!schedule.first_claimed_at || Date.now() - new Date(schedule.first_claimed_at).getTime() < RETRY_WINDOW_MS));
+const newest = (rows: InvoiceSendSchedule[]) => rows.reduce<InvoiceSendSchedule | null>((latest, row) => (!latest || row.id > latest.id ? row : latest), null);
+
+// A continuing-number sender bills by month (as on the Invoices page).
+const serviceMonth = (date: string) => ({
+  start: `${date.slice(0, 7)}-01`,
+  end: new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0)).toISOString().slice(0, 10),
+});
+const monthLabel = (date: string) => {
+  const parsed = new Date(`${date}T12:00:00Z`);
+  return date && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'Pacific/Guam' }) : '';
+};
+/** "{month}" in a saved service: the service period's month, or the invoice date's when there is none. */
+const expandDescription = (template: string, form: Pick<FormState, 'service_period_start' | 'invoice_date'>) =>
+  template.replaceAll('{month}', monthLabel(form.service_period_start) || monthLabel(form.invoice_date) || monthLabel(invoiceBusinessDate()));
+/** A new service period; saved-service lines still showing the old month follow it. */
+const withPeriod = (form: FormState, start: string, end: string): FormState => ({
+  ...form, service_period_start: start, service_period_end: end,
+  line_items: form.line_items.map((line) => line.description_template && line.description === expandDescription(line.description_template, form)
+    ? { ...line, description: expandDescription(line.description_template, { service_period_start: start, invoice_date: form.invoice_date }) } : line),
+});
 
 function readStored(storageKey: string): StoredPage | null {
   try {
     const raw = window.sessionStorage.getItem(storageKey);
     if (!raw) return null;
-    const value = JSON.parse(raw) as StoredPage;
-    return value && typeof value.key === 'string' && value.form ? value : null;
+    const value = JSON.parse(raw) as Partial<StoredPage>;
+    if (!value || typeof value.key !== 'string' || !value.form) return null;
+    return {
+      key: value.key, form: value.form, result: value.result ?? null, schedule: value.schedule ?? value.result?.send_schedule ?? null,
+      confirmation: value.confirmation ?? null, correctedEmail: value.correctedEmail ?? null,
+    };
   } catch {
     return null;
   }
@@ -109,7 +174,10 @@ function errorMessage(error: unknown, fallback: string): string {
 /** The provider's reason without the code's error class ("ArgumentError: ..."). */
 function plainSendError(value?: string | null): string {
   const text = (value || '').replace(/^[A-Z][A-Za-z:]*(Error|Exception):\s*/, '').trim();
-  return text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}` : 'The email service didn’t say why.';
+  if (text === 'Invoice is no longer unpaid and open') return 'The invoice was no longer open with an amount due.';
+  if (!text) return 'The email service didn’t say why.';
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
 function Field({ label, hint, children, htmlFor }: { label: string; hint?: React.ReactNode; children: React.ReactNode; htmlFor: string }) {
@@ -140,10 +208,12 @@ function Section({ title, step, children, description }: { title: string; step: 
 export function InvoiceNew() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
   const { activeBook } = useFinanceBook();
   const { activeCompany, activeOrganizationId, activeOrganizationName } = useCompany();
   const readOnly = isTestWorkspaceCompany(activeCompany);
-  const storageKey = `invoice-new:${activeOrganizationId ?? 'own'}:${activeBook.id}`;
+  // One person's invoice: the signed-in user is in the key, and sign-out clears the prefix.
+  const storageKey = invoiceNewStorageKey(user?.id, activeOrganizationId, activeBook.id);
   const freshRequested = Boolean((location.state as { fresh?: boolean } | null)?.fresh);
   const [page, setPage] = useState<StoredPage>(() => {
     const stored = readStored(storageKey);
@@ -152,7 +222,7 @@ export function InvoiceNew() {
     if (stored && (!freshRequested || !stored.result)) return stored;
     return freshPage();
   });
-  const { form, result } = page;
+  const { form, result, schedule, confirmation } = page;
   const [profiles, setProfiles] = useState<InvoiceBillingProfile[]>([]);
   const [recipients, setRecipients] = useState<InvoiceRecipient[]>([]);
   const [payrollClients, setPayrollClients] = useState<InvoicePayrollClient[]>([]);
@@ -162,13 +232,18 @@ export function InvoiceNew() {
   const [busy, setBusy] = useState<null | 'send' | 'draft' | 'firm' | 'customer'>(null);
   const busyRef = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [schedule, setSchedule] = useState<InvoiceSendSchedule | null>(page.result?.send_schedule ?? null);
+  const [ask, setAskState] = useState<Ask | null>(null);
+  const askedAt = useRef(0);
+  const setAsk = useCallback((next: Ask | null) => {
+    if (next) askedAt.current = Date.now();
+    setAskState(next);
+  }, []);
   const [pollingStopped, setPollingStopped] = useState(false);
   const [firmForm, setFirmForm] = useState({ name: '', address: '', email: '' });
   const [customerDraft, setCustomerDraft] = useState<CustomerDraft | null>(null);
   const [customerForm, setCustomerForm] = useState({ name: '', email: '', address: '' });
   const [customerError, setCustomerError] = useState<string | null>(null);
+  const [customerNote, setCustomerNote] = useState<string | null>(null);
   const [firmError, setFirmError] = useState<string | null>(null);
   const formId = useId();
 
@@ -183,6 +258,19 @@ export function InvoiceNew() {
 
   const setForm = useCallback((update: (current: FormState) => FormState) => {
     setPage((current) => ({ ...current, form: update(current.form) }));
+  }, []);
+
+  /** A newer email status: what the last answer said about the old one no longer applies. */
+  const setSchedule = useCallback((next: InvoiceSendSchedule | null) => {
+    setPage((current) => {
+      const before = current.schedule;
+      if (before?.id === next?.id && before?.status === next?.status) return current;
+      const keepAnswer = !before || !next || (before.id === next.id && before.status === next.status);
+      return {
+        ...current, schedule: next,
+        result: current.result && !keepAnswer ? { ...current.result, error: undefined, step: undefined, notice: undefined } : current.result,
+      };
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -207,7 +295,7 @@ export function InvoiceNew() {
       setForm((current) => (current.profileId && active.some((profile) => String(profile.id) === current.profileId))
         ? current : { ...current, profileId: preferred ? String(preferred.id) : '' });
     } catch (error) {
-      setLoadError(errorMessage(error, 'This page didn’t load. Try again.'));
+      setLoadError(errorMessage(error, 'This page didn’t load.'));
     } finally {
       setLoading(false);
     }
@@ -215,13 +303,35 @@ export function InvoiceNew() {
 
   useEffect(() => { void load(); }, [load]);
 
+  // Coming back to a saved invoice: show where it and its newest email are now.
+  const savedInvoiceId = result?.invoice.id;
+  useEffect(() => {
+    if (!savedInvoiceId) return;
+    let active = true;
+    void (async () => {
+      try {
+        const [invoiceResponse, sendResponse] = await Promise.all([
+          invoicesApi.get(savedInvoiceId), invoiceSendSchedulesApi.list({ invoice_id: savedInvoiceId }),
+        ]);
+        if (!active) return;
+        setPage((current) => current.result?.invoice.id === savedInvoiceId
+          ? { ...current, result: { ...current.result, invoice: invoiceResponse.invoice } } : current);
+        setSchedule(newest(sendResponse.invoice_send_schedules));
+      } catch { /* keep what was stored; the page still works */ }
+    })();
+    return () => { active = false; };
+    // Once per saved invoice: later answers already carry the newest state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedInvoiceId]);
+
   const activeProfiles = useMemo(() => profiles.filter((profile) => profile.active), [profiles]);
   const profile = activeProfiles.find((row) => String(row.id) === form.profileId) || null;
   const recipient = recipients.find((row) => String(row.id) === form.recipientId) || null;
   const clientsWithoutCustomer = payrollClients.filter((client) => !client.customer || !recipients.some((row) => row.id === client.customer?.id));
   const clientName = (companyId?: number | null) => payrollClients.find((client) => client.company_id === companyId)?.name;
-  const issued = Boolean(result && result.invoice.base_status !== 'draft');
-  const locked = issued || readOnly;
+  const deleted = result?.step === 'deleted';
+  const issued = Boolean(result && !deleted && result.invoice.base_status !== 'draft');
+  const locked = issued || deleted || readOnly;
 
   const lines = form.line_items.filter((line) => line.description.trim() && Number(line.quantity) > 0);
   const subtotal = invoiceSubtotal(lines);
@@ -230,7 +340,15 @@ export function InvoiceNew() {
     ? 0 : form.discount_type === 'percent' ? invoicePercentDiscount(subtotal, discountInput) : discountInput;
   const total = Math.max(0, roundInvoiceCurrency(subtotal - discount));
   const shownTotal = issued && result ? result.invoice.total_amount : total;
+  const amountDue = issued && result ? result.invoice.balance_due : shownTotal;
   const sendTo = recipient?.email?.trim() || '';
+
+  // After the number: the address the email goes (or went) to, which the person may correct.
+  const sendable = issued && result ? result.invoice.base_status === 'open' && result.invoice.balance_due > 0 : false;
+  const lastEmail = schedule?.recipients.join(', ') || confirmation?.email || sendTo;
+  const canCorrectEmail = sendable && !readOnly && !(schedule && LIVE.has(schedule.status));
+  const emailField = page.correctedEmail ?? lastEmail;
+  const emailChanged = canCorrectEmail && Boolean(emailField.trim()) && !sameEmails(emailField, lastEmail);
 
   // A continuing-number sender bills by month, as in the Invoices form: start
   // with the invoice date's month as the service period.
@@ -239,37 +357,43 @@ export function InvoiceNew() {
     if (!continuingSender || issued) return;
     setForm((current) => {
       if (current.service_period_start || current.service_period_end || !current.invoice_date) return current;
-      const [year, month] = current.invoice_date.split('-').map(Number);
-      return { ...current, service_period_start: `${current.invoice_date.slice(0, 7)}-01`, service_period_end: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+      const month = serviceMonth(current.invoice_date);
+      return withPeriod(current, month.start, month.end);
     });
   }, [continuingSender, issued, setForm]);
 
-  // Poll the queued email until the provider answers (real-time is polling for now).
+  // Poll the invoice's newest email until the provider answers (real-time is polling for now).
+  const pollingId = schedule && SENDING.has(schedule.status) ? schedule.invoice_id : null;
   useEffect(() => {
-    if (!schedule || !SENDING.has(schedule.status)) return;
+    if (!pollingId) return;
     let tries = 0;
     let active = true;
     setPollingStopped(false);
     const timer = window.setInterval(async () => {
       tries += 1;
       try {
-        const response = await invoiceSendSchedulesApi.list({ invoice_id: schedule.invoice_id });
-        const latest = response.invoice_send_schedules.find((row) => row.id === schedule.id);
-        if (active && latest && latest.status !== schedule.status) setSchedule(latest);
+        const response = await invoiceSendSchedulesApi.list({ invoice_id: pollingId });
+        const latest = newest(response.invoice_send_schedules);
+        if (active && latest) setSchedule(latest);
       } catch { /* keep the last known state; the next try may work */ }
       if (tries >= 45 && active) { setPollingStopped(true); window.clearInterval(timer); }
     }, 2000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [schedule]);
+  }, [pollingId, setSchedule]);
 
   const chooseRecipient = (value: string) => {
     setCustomerError(null);
+    setCustomerNote(null);
     setProblem(null);
     if (value.startsWith('c:')) {
       const client = payrollClients.find((row) => String(row.company_id) === value.slice(2));
       if (!client) return;
-      setCustomerDraft({ mode: 'client', companyId: client.company_id });
-      setCustomerForm({ name: client.name, email: client.email || '', address: client.address || '' });
+      // A customer removed before comes back as it was saved.
+      const saved = client.customer && client.customer_removed ? client.customer : null;
+      setCustomerDraft({ mode: 'client', companyId: client.company_id, saved });
+      setCustomerForm(saved
+        ? { name: saved.name, email: saved.email || '', address: saved.address || '' }
+        : { name: client.name, email: client.email || '', address: client.address || '' });
       setForm((current) => ({ ...current, recipientId: '' }));
       return;
     }
@@ -325,18 +449,39 @@ export function InvoiceNew() {
     busyRef.current = true;
     setBusy('customer');
     setCustomerError(null);
+    setCustomerNote(null);
     try {
       const data = { name, email: email || null, address: customerForm.address.trim() || null };
-      const saved = customerDraft.mode === 'client'
-        ? (await invoiceRecipientsApi.forPayrollClient(customerDraft.companyId, data)).invoice_recipient
-        : customerDraft.mode === 'edit'
+      let saved: InvoiceRecipient;
+      let note: string | null = null;
+      if (customerDraft.mode === 'client') {
+        // An existing customer comes back exactly as saved. Changes are saved
+        // only when the person saw the saved details here and edited them.
+        const response = await invoiceRecipientsApi.forPayrollClient(customerDraft.companyId, customerDraft.saved ? {} : data);
+        saved = response.invoice_recipient;
+        if (response.reused) {
+          const edited = saved.name !== data.name || (saved.email || null) !== data.email || (saved.address || null) !== data.address;
+          if (customerDraft.saved && customerDraft.saved.id === saved.id && edited) {
+            saved = (await invoiceRecipientsApi.update(saved.id, data)).invoice_recipient;
+          }
+          note = response.restored
+            ? `Brought back the customer you removed before${customerDraft.saved && edited ? ', with your changes' : ', as it was saved'}.`
+            : 'This client already had a customer, so that one is used as it was saved. Use Change details to edit it.';
+          if (response.customer_choice && (response.customer_count ?? 0) > 1) {
+            note += ` This client has ${response.customer_count} customer records; this is the one ${response.customer_choice === 'last_billed' ? 'you billed last' : 'added most recently'}.`;
+          }
+        }
+      } else {
+        saved = customerDraft.mode === 'edit'
           ? (await invoiceRecipientsApi.update(customerDraft.recipientId, data)).invoice_recipient
           : (await invoiceRecipientsApi.create(data)).invoice_recipient;
+      }
       setRecipients((current) => [...current.filter((row) => row.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)));
       if (saved.company_id) {
-        setPayrollClients((current) => current.map((client) => client.company_id === saved.company_id ? { ...client, customer: saved } : client));
+        setPayrollClients((current) => current.map((client) => client.company_id === saved.company_id ? { ...client, customer: saved, customer_removed: false } : client));
       }
       setCustomerDraft(null);
+      setCustomerNote(note);
       applyRecipient(saved);
     } catch (error) {
       setCustomerError(errorMessage(error, 'The customer wasn’t saved. Try again.'));
@@ -368,6 +513,8 @@ export function InvoiceNew() {
       description_template: line.description_template ?? null, quantity: Number(line.quantity), rate: Number(line.rate), position,
     })),
   });
+  /** Everything a confirmation covers; any change after it asks again. */
+  const fingerprint = () => JSON.stringify({ invoice: payload(), email: sendTo });
 
   // What must be true before saving at all, and before sending.
   const checkDraft = (): string | null => {
@@ -391,23 +538,33 @@ export function InvoiceNew() {
     return null;
   };
 
-  const submit = async (mode: 'send' | 'draft', confirmed?: { total: string; email: string }) => {
+  const submit = async (mode: 'send' | 'draft', confirmed?: Ask) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(mode);
     setProblem(null);
-    const request = mode === 'draft'
+    const request: InvoiceSaveAndSendRequest = mode === 'draft' || !confirmed
       ? { request_key: page.key, invoice: payload(), draft_only: true }
-      : { request_key: page.key, invoice: payload(), recipients: [confirmed!.email], confirmed_total: confirmed!.total };
+      : {
+        request_key: page.key, invoice: payload(), recipients: [confirmed.email], confirmed_recipient_id: confirmed.recipientId,
+        confirmed_total: confirmed.total.toFixed(2), confirmed_amount_due: confirmed.amountDue.toFixed(2), seen_send_id: confirmed.seenSendId,
+      };
+    const remember = (answer: InvoiceSaveAndSendResult) => setPage((current) => ({
+      ...current,
+      result: answer,
+      schedule: answer.send_schedule ?? (answer.step === 'deleted' ? null : current.schedule),
+      correctedEmail: answer.send_schedule && LIVE.has(answer.send_schedule.status) ? null : current.correctedEmail,
+      confirmation: confirmed ? {
+        email: confirmed.email, recipientId: confirmed.recipientId, total: confirmed.total.toFixed(2),
+        amountDue: confirmed.amountDue.toFixed(2), fingerprint: confirmed.fingerprint,
+      } : current.confirmation,
+    }));
     try {
-      const response = await invoicesApi.saveAndSend(request);
-      setPage((current) => ({ ...current, result: response, ...(confirmed ? { confirmedTotal: confirmed.total, confirmedEmail: confirmed.email } : {}) }));
-      setSchedule(response.send_schedule);
+      remember(await invoicesApi.saveAndSend(request));
     } catch (error) {
       const body = error instanceof ApiError ? error.data as Partial<InvoiceSaveAndSendResult> | undefined : undefined;
-      if (body?.saved && body.invoice) {
-        setPage((current) => ({ ...current, result: body as InvoiceSaveAndSendResult, ...(confirmed ? { confirmedTotal: confirmed.total, confirmedEmail: confirmed.email } : {}) }));
-        setSchedule(body.send_schedule ?? null);
+      if (body?.invoice && (body.saved || body.step === 'deleted')) {
+        remember(body as InvoiceSaveAndSendResult);
       } else {
         setProblem(errorMessage(error, mode === 'draft' ? 'The draft wasn’t saved. Try again.' : 'Nothing was saved or sent. Try again.'));
       }
@@ -417,24 +574,50 @@ export function InvoiceNew() {
     }
   };
 
+  /** The question for a draft: what this page will number and email. */
   const askToSend = () => {
     const issue = checkSend();
     if (issue) { setProblem(issue); return; }
     setProblem(null);
-    setConfirming(true);
+    setAsk({
+      customer: recipient!.name, email: sendTo, recipientId: recipient!.id, total, amountDue: total, dueDate: form.due_date || null,
+      seenSendId: null, fingerprint: fingerprint(),
+    });
   };
 
+  /** After the number: what the saved invoice says, to the address shown. */
+  const issuedAsk = (email: string): Ask | null => result ? {
+    customer: result.invoice.recipient_name || recipient?.name || 'the customer', email, recipientId: result.invoice.invoice_recipient_id,
+    total: result.invoice.total_amount, amountDue: result.invoice.balance_due, dueDate: result.invoice.due_date || null,
+    seenSendId: schedule?.id ?? null, fingerprint: null,
+  } : null;
+
+  // Send again: the same confirmation when nothing changed since; otherwise ask again.
   const sendAgain = () => {
-    const email = page.confirmedEmail || schedule?.recipients[0] || sendTo;
-    const confirmedTotal = page.confirmedTotal || (result ? result.invoice.total_amount.toFixed(2) : total.toFixed(2));
-    void submit('send', { total: confirmedTotal, email });
+    if (!issued) {
+      if (confirmation && result?.step !== 'confirm' && confirmation.fingerprint === fingerprint()) {
+        void submit('send', {
+          customer: recipient?.name || '', email: confirmation.email, recipientId: confirmation.recipientId, total: Number(confirmation.total),
+          amountDue: Number(confirmation.amountDue), dueDate: form.due_date || null, seenSendId: schedule?.id ?? null, fingerprint: confirmation.fingerprint,
+        });
+      } else {
+        askToSend();
+      }
+      return;
+    }
+    const next = issuedAsk(emailChanged ? emailField.trim() : lastEmail);
+    if (!next) return;
+    // A cancelled send, a corrected address or a changed amount is a new choice: ask first.
+    if (emailChanged || schedule?.status === 'cancelled' || result?.step === 'confirm') setAsk(next);
+    else void submit('send', next);
   };
 
   const startAnother = () => {
+    if (busyRef.current) return;
     setPage({ ...freshPage(), form: { ...emptyForm(), profileId: form.profileId } });
-    setSchedule(null);
     setProblem(null);
     setCustomerDraft(null);
+    setCustomerNote(null);
   };
 
   const leave = () => {
@@ -462,12 +645,17 @@ export function InvoiceNew() {
       />
       <div className="px-4 pb-8 sm:px-6 lg:px-8">
         {readOnly && <Alert className="mb-6">{financeWriteBlockedMessage}</Alert>}
-        {loadError && <Alert tone="error" className="mb-6">{loadError} <Button size="sm" variant="outline" className="ml-2" onClick={() => void load()}>Try again</Button></Alert>}
-        {loading ? (
+        {loadError ? (
+          // Never the empty "isn't set up" form when the page simply didn't load.
+          <Alert tone="error">
+            <span className="block">Your senders and customers didn’t load, so this invoice can’t be filled in yet: {loadError} Anything you typed is kept.</span>
+            <Button size="sm" variant="outline" className="mt-2" onClick={() => void load()} loading={loading}>Try again</Button>
+          </Alert>
+        ) : loading ? (
           <p role="status" className="flex items-center gap-2 text-sm text-neutral-600"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />Loading your senders and customers…</p>
         ) : (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_19rem] xl:items-start">
-            <fieldset id={formId} disabled={locked} className="min-w-0 space-y-6">
+            <fieldset id={formId} disabled={locked || Boolean(busy)} aria-busy={Boolean(busy)} className="min-w-0 space-y-6">
               <legend className="sr-only">Invoice details</legend>
 
               <Section step={1} title="Who it’s from">
@@ -486,7 +674,17 @@ export function InvoiceNew() {
                   <div className="space-y-3">
                     {activeProfiles.length > 1 && (
                       <Field label="Send as" htmlFor="invoice-sender">
-                        <select id="invoice-sender" className={controlClassName()} value={form.profileId} onChange={(event) => setForm((current) => ({ ...current, profileId: event.target.value }))}>
+                        <select id="invoice-sender" className={controlClassName()} value={form.profileId} onChange={(event) => {
+                          const value = event.target.value;
+                          const continuing = activeProfiles.find((row) => String(row.id) === value)?.numbering_style === 'continuing';
+                          setForm((current) => {
+                            const next = { ...current, profileId: value };
+                            if (current.servicePeriodEdited) return next;
+                            if (!continuing || !current.invoice_date) return withPeriod(next, '', '');
+                            const month = serviceMonth(current.invoice_date);
+                            return withPeriod(next, month.start, month.end);
+                          });
+                        }}>
                           {activeProfiles.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                         </select>
                       </Field>
@@ -512,7 +710,7 @@ export function InvoiceNew() {
                         {recipients.map((row) => <option key={row.id} value={row.id}>{row.name}{row.company_id && clientName(row.company_id) ? ' (payroll client)' : ''}</option>)}
                       </optgroup>}
                       {clientsWithoutCustomer.length > 0 && <optgroup label="Payroll clients not billed yet">
-                        {clientsWithoutCustomer.map((client) => <option key={client.company_id} value={`c:${client.company_id}`}>{client.name}</option>)}
+                        {clientsWithoutCustomer.map((client) => <option key={client.company_id} value={`c:${client.company_id}`}>{client.name}{client.customer_removed ? ' (removed before)' : ''}</option>)}
                       </optgroup>}
                       <option value="new">Someone new (not a payroll client)</option>
                     </select>
@@ -521,13 +719,14 @@ export function InvoiceNew() {
                   {customerDraft && (
                     <div className="space-y-4 rounded-xl border border-primary-100 bg-primary-50/40 p-4">
                       <p className="text-sm text-neutral-700">
-                        {customerDraft.mode === 'client' ? 'Filled in from your payroll client’s record. Check it, change anything, then save.'
+                        {customerDraft.mode === 'client' && customerDraft.saved ? 'You removed this customer before. These are its saved details; saving brings it back. Change anything that’s wrong first.'
+                          : customerDraft.mode === 'client' ? 'Filled in from your payroll client’s record. Check it, change anything, then save.'
                           : customerDraft.mode === 'edit' ? 'Change the customer’s details, then save.' : 'Who should get this invoice?'}
                       </p>
                       <div className="grid gap-4 sm:grid-cols-2">
                         <Field label="Name on the invoice" htmlFor="customer-name"><Input id="customer-name" value={customerForm.name} onChange={(event) => setCustomerForm({ ...customerForm, name: event.target.value })} /></Field>
                         <Field label="Billing email" htmlFor="customer-email"
-                          hint={customerDraft.mode === 'client' && !payrollClients.find((client) => client.company_id === customerDraft.companyId)?.email
+                          hint={customerDraft.mode === 'client' && !(customerDraft.saved ? customerDraft.saved.email : payrollClients.find((client) => client.company_id === customerDraft.companyId)?.email)
                             ? <span className="font-medium text-warning-900">No email is on file for this client. Enter the address that should get invoices.</span> : 'The invoice is emailed here.'}>
                           <Input id="customer-email" type="email" inputMode="email" value={customerForm.email} onChange={(event) => setCustomerForm({ ...customerForm, email: event.target.value })} />
                         </Field>
@@ -549,7 +748,8 @@ export function InvoiceNew() {
                         ? <p className="flex min-w-0 items-center gap-1.5"><Mail aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" /><span className="break-all">{recipient.email}</span></p>
                         : <p className="font-medium text-warning-900">No email address on file. Add one to send this invoice.</p>}
                       {recipient.company_id && clientName(recipient.company_id) && <p className="text-neutral-600">Payroll client: {clientName(recipient.company_id)}</p>}
-                      <Button size="sm" variant="outline" className="mt-2" onClick={() => { setCustomerDraft({ mode: 'edit', recipientId: recipient.id }); setCustomerForm({ name: recipient.name, email: recipient.email || '', address: recipient.address || '' }); }}>
+                      {customerNote && <p className="mt-1 text-neutral-700" role="status">{customerNote}</p>}
+                      <Button size="sm" variant="outline" className="mt-2" onClick={() => { setCustomerNote(null); setCustomerDraft({ mode: 'edit', recipientId: recipient.id }); setCustomerForm({ name: recipient.name, email: recipient.email || '', address: recipient.address || '' }); }}>
                         {recipient.email ? 'Change details' : 'Add email'}
                       </Button>
                     </div>
@@ -592,10 +792,20 @@ export function InvoiceNew() {
                         onChange={(event) => {
                           const service = profile?.service_catalog?.[Number(event.target.value)];
                           if (!service) return;
-                          setForm((current) => ({ ...current, line_items: [...current.line_items.filter((item) => item.description.trim()), {
-                            ...newLine(), customerDefaultRate: false, item_name: service.name, line_kind: service.line_kind, description_template: service.description_template,
-                            description: service.description_template.replaceAll('{month}', new Date(`${current.invoice_date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'Pacific/Guam' })),
-                          }] }));
+                          setForm((current) => {
+                            const line: Line = {
+                              ...newLine(), customerDefaultRate: false, item_name: service.name, line_kind: service.line_kind, description_template: service.description_template,
+                              description: expandDescription(service.description_template, current),
+                            };
+                            // The service fills the first line with no description, keeping a
+                            // price typed there; only lines with nothing in them are dropped.
+                            const blank = current.line_items.find((item) => !item.description.trim());
+                            const filled = blank ? { ...line, localId: blank.localId, quantity: blank.quantity || 1, rate: blank.rate } : line;
+                            const kept = current.line_items
+                              .filter((item) => item.localId === blank?.localId || item.description.trim() || Number(item.rate) > 0)
+                              .map((item) => item.localId === blank?.localId ? filled : item);
+                            return { ...current, line_items: blank ? kept : [...kept, filled] };
+                          });
                         }}>
                         <option value="">Add a saved service</option>
                         {profile?.service_catalog?.map((service, serviceIndex) => <option key={serviceIndex} value={serviceIndex}>{service.name}</option>)}
@@ -608,7 +818,15 @@ export function InvoiceNew() {
               <Section step={4} title="Dates and number">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Invoice date" htmlFor="invoice-date" hint="The date printed on the invoice. Usually today.">
-                    <Input id="invoice-date" type="date" value={form.invoice_date} onChange={(event) => setForm((current) => invoiceDraftDueDate({ ...current, invoice_date: event.target.value }))} />
+                    <Input id="invoice-date" type="date" value={form.invoice_date} onChange={(event) => {
+                      const value = event.target.value;
+                      // The automatic month follows the invoice date until the person sets the period.
+                      setForm((current) => {
+                        const moved = continuingSender && !current.servicePeriodEdited && value
+                          ? withPeriod(current, serviceMonth(value).start, serviceMonth(value).end) : current;
+                        return invoiceDraftDueDate({ ...moved, invoice_date: value });
+                      });
+                    }} />
                   </Field>
                   <Field label="Due date" htmlFor="invoice-due-date" hint={form.payment_terms
                     ? `The day you want to be paid by. Filled in from the payment terms (${form.payment_terms}); you can change it.`
@@ -632,7 +850,7 @@ export function InvoiceNew() {
                       <Input id="invoice-reference" value={form.customer_reference} onChange={(event) => setForm((current) => ({ ...current, customer_reference: event.target.value }))} />
                     </Field>
                     <Field label="Service period start" htmlFor="invoice-period-start">
-                      <Input id="invoice-period-start" type="date" value={form.service_period_start} onChange={(event) => setForm((current) => ({ ...current, service_period_start: event.target.value, servicePeriodEdited: true }))} />
+                      <Input id="invoice-period-start" type="date" value={form.service_period_start} onChange={(event) => setForm((current) => ({ ...withPeriod(current, event.target.value, current.service_period_end), servicePeriodEdited: true }))} />
                     </Field>
                     <Field label="Service period end" htmlFor="invoice-period-end">
                       <Input id="invoice-period-end" type="date" value={form.service_period_end} onChange={(event) => setForm((current) => ({ ...current, service_period_end: event.target.value, servicePeriodEdited: true }))} />
@@ -662,12 +880,16 @@ export function InvoiceNew() {
               <p className="text-sm font-medium text-neutral-600">Total</p>
               <p className="mt-1 text-3xl font-semibold text-neutral-950" data-testid="invoice-total">{money(shownTotal)}</p>
               {(discount > 0 && !issued) && <p className="mt-1 text-sm text-neutral-600">{money(subtotal)} less {money(discount)} discount</p>}
+              {issued && amountDue !== shownTotal && (
+                <p className="mt-1 text-sm text-neutral-700" data-testid="invoice-amount-due">Amount due <span className="font-semibold text-neutral-950">{money(amountDue)}</span> ({money(shownTotal - amountDue)} already paid or credited)</p>
+              )}
               {recipient && <p className="mt-3 text-sm text-neutral-700">For <span className="font-medium text-neutral-950">{recipient.name}</span>{form.due_date ? <>, due {formatDate(form.due_date)}</> : null}</p>}
 
               <div className="mt-5 space-y-3" aria-live="polite">
                 {problem && <Alert tone="error">{problem}</Alert>}
                 {result?.error && <Alert tone="error">{result.error}</Alert>}
-                {result && !result.error && result.invoice.base_status === 'draft' && (
+                {result?.notice && <Alert tone="info">{result.notice}</Alert>}
+                {result && !deleted && !result.error && result.invoice.base_status === 'draft' && (
                   <Alert tone="success">Saved as a draft. It’s in your invoice list; nothing was sent. You can keep editing here and send it when you’re ready.</Alert>
                 )}
                 {issued && schedule && SENDING.has(schedule.status) && (
@@ -678,18 +900,30 @@ export function InvoiceNew() {
                   <Alert tone="success"><span className="flex items-center gap-2 font-semibold"><CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />Sent</span>
                     Invoice {invoiceNumber} for {money(result!.invoice.total_amount)} was emailed to {schedule.recipients.join(', ')} with the PDF attached.</Alert>
                 )}
-                {issued && schedule?.status === 'failed' && (
-                  <Alert tone="error">Invoice {invoiceNumber} is saved, but its email didn’t go: {plainSendError(schedule.last_error)} Send again to try once more; it won’t make a second invoice.</Alert>
+                {issued && !result?.error && schedule?.status === 'failed' && (
+                  <Alert tone="error">Invoice {invoiceNumber} is saved, but its email to {schedule.recipients.join(', ')} didn’t go: {plainSendError(schedule.last_error)}{' '}
+                    {retryable(schedule)
+                      ? 'Press Send again to try once more; it won’t make a second invoice.'
+                      : 'It failed more than a day ago, so it can’t be tried again from here. Check with the customer whether it arrived, or send it to a corrected address below.'}</Alert>
                 )}
-                {issued && schedule?.status === 'cancelled' && (
-                  <Alert tone="warning">Invoice {invoiceNumber} is saved, but its email was stopped: {plainSendError(schedule.last_error)}</Alert>
+                {issued && !result?.error && schedule?.status === 'cancelled' && (
+                  <Alert tone="warning">The email for invoice {invoiceNumber} to {schedule.recipients.join(', ')} was cancelled, so it wasn’t sent. To send it now, press Send again and confirm.</Alert>
                 )}
               </div>
 
+              {canCorrectEmail && (
+                <div className="mt-5">
+                  <Field label="Send to" htmlFor="invoice-send-to" hint="Only the email address can change now; the invoice itself is numbered and locked.">
+                    <Input id="invoice-send-to" type="email" inputMode="email" value={emailField} disabled={Boolean(busy)}
+                      onChange={(event) => setPage((current) => ({ ...current, correctedEmail: event.target.value }))} />
+                  </Field>
+                </div>
+              )}
+
               <div className="mt-5 flex flex-col gap-2">
-                {!issued && (
+                {!issued && !deleted && (
                   <>
-                    {result && (result.step === 'issue' || result.step === 'email') ? (
+                    {result && (result.step === 'issue' || result.step === 'email' || result.step === 'confirm') ? (
                       <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send again</Button>
                     ) : (
                       <Button onClick={askToSend} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Save and send</Button>
@@ -697,36 +931,48 @@ export function InvoiceNew() {
                     <Button variant="outline" onClick={() => { const issue = checkDraft(); if (issue) { setProblem(issue); return; } void submit('draft'); }} loading={busy === 'draft'} disabled={Boolean(busy) || readOnly}>Save as draft</Button>
                   </>
                 )}
-                {issued && schedule?.status === 'failed' && (
-                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy)}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send again</Button>
+                {issued && sendable && emailChanged && (
+                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly || !EMAIL_PATTERN.test(emailField.trim())}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send to this address</Button>
                 )}
-                {issued && !schedule && result?.step === 'email' && (
-                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy)}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send again</Button>
+                {issued && sendable && !emailChanged && (
+                  (schedule?.status === 'failed' && retryable(schedule)) || schedule?.status === 'cancelled' || (!schedule && result?.step === 'email') || (result?.step === 'confirm' && !(schedule && LIVE.has(schedule.status)))
+                ) && (
+                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send again</Button>
                 )}
-                {result && <ButtonLink to={`/tools/invoices?invoice=${result.invoice.id}`} variant="outline">Open it in Invoices</ButtonLink>}
-                {issued && <Button variant="ghost" onClick={startAnother}>Start another invoice</Button>}
-                {!result && <Button variant="ghost" onClick={leave}>Cancel</Button>}
+                {result && !deleted && <ButtonLink to={`/tools/invoices?invoice=${result.invoice.id}`} variant="outline">Open it in Invoices</ButtonLink>}
+                {(issued || deleted) && <Button variant="ghost" onClick={startAnother} disabled={Boolean(busy)}>Start another invoice</Button>}
+                {!result && <Button variant="ghost" onClick={leave} disabled={Boolean(busy)}>Cancel</Button>}
               </div>
             </aside>
           </div>
         )}
       </div>
 
-      <Dialog open={confirming} onOpenChange={setConfirming}>
+      <Dialog open={Boolean(ask)} onOpenChange={(open) => {
+        // The second click of a double click lands on the backdrop: keep the question open.
+        if (!open && Date.now() - askedAt.current > 400) setAsk(null);
+      }}>
         <DialogContent className="dialog-center-mobile mx-auto w-full max-w-md">
           <DialogHeader>
             <DialogTitle>Send this invoice?</DialogTitle>
-            <DialogDescription>It’s saved, numbered and emailed with the PDF attached. After that the amount can’t be changed.</DialogDescription>
+            <DialogDescription>{issued
+              ? 'It’s emailed with its PDF attached, exactly as numbered.'
+              : 'It’s saved, numbered and emailed with the PDF attached. After that the amount can’t be changed.'}</DialogDescription>
           </DialogHeader>
-          <dl className="mt-4 space-y-2 rounded-xl bg-neutral-50 p-4 text-sm">
-            <div className="flex justify-between gap-4"><dt className="text-neutral-600">To</dt><dd className="min-w-0 text-right font-medium text-neutral-950">{recipient?.name}</dd></div>
-            <div className="flex justify-between gap-4"><dt className="text-neutral-600">Email</dt><dd className="min-w-0 break-all text-right font-medium text-neutral-950">{sendTo}</dd></div>
-            <div className="flex justify-between gap-4"><dt className="text-neutral-600">Total</dt><dd className="text-right text-base font-semibold text-neutral-950" data-testid="confirm-total">{money(total)}</dd></div>
-            {form.due_date && <div className="flex justify-between gap-4"><dt className="text-neutral-600">Due</dt><dd className="text-right text-neutral-950">{formatDate(form.due_date)}</dd></div>}
-          </dl>
+          {ask && (
+            <dl className="mt-4 space-y-2 rounded-xl bg-neutral-50 p-4 text-sm">
+              <div className="flex justify-between gap-4"><dt className="text-neutral-600">To</dt><dd className="min-w-0 text-right font-medium text-neutral-950">{ask.customer}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-neutral-600">Email</dt><dd className="min-w-0 break-all text-right font-medium text-neutral-950">{ask.email}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-neutral-600">Total</dt><dd className="text-right text-base font-semibold text-neutral-950" data-testid="confirm-total">{money(ask.total)}</dd></div>
+              {ask.amountDue !== ask.total && (
+                <div className="flex justify-between gap-4"><dt className="text-neutral-600">Amount due</dt><dd className="text-right text-base font-semibold text-neutral-950" data-testid="confirm-amount-due">{money(ask.amountDue)}</dd></div>
+              )}
+              {ask.dueDate && <div className="flex justify-between gap-4"><dt className="text-neutral-600">Due</dt><dd className="text-right text-neutral-950">{formatDate(ask.dueDate)}</dd></div>}
+            </dl>
+          )}
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setConfirming(false)}>Go back</Button>
-            <Button onClick={() => { setConfirming(false); void submit('send', { total: total.toFixed(2), email: sendTo }); }}>Yes, send it</Button>
+            <Button variant="outline" onClick={() => setAsk(null)}>Go back</Button>
+            <Button onClick={() => { const confirmed = ask; setAsk(null); if (confirmed) void submit('send', confirmed); }}>Yes, send it</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

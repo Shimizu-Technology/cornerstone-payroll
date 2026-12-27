@@ -115,8 +115,8 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/invoice_chat_sessions" => %w[index show],
     "api/v1/admin/invoice_send_schedules" => %w[index],
     "api/v1/admin/invoice_recurrences" => %w[index],
-    "api/v1/admin/invoice_recipients" => %w[index show],
-    "api/v1/admin/invoice_billing_profiles" => %w[index show sample_pdf],
+    "api/v1/admin/invoice_recipients" => %w[index show payroll_clients],
+    "api/v1/admin/invoice_billing_profiles" => %w[index show sample_pdf firm_details],
     "api/v1/admin/expense_vendors" => %w[index]
   }.freeze
 

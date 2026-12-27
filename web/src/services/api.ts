@@ -6893,6 +6893,8 @@ export interface InvoiceSendSchedule {
   provider_reference?: string | null;
   last_error?: string | null;
   claimed_at?: string | null;
+  /** When the provider first got this send; a failed one can be tried again for a day after. */
+  first_claimed_at?: string | null;
   sent_at?: string | null;
   /** Text reviewed before sending; null sends the invoice's email as it stands when claimed. */
   subject?: string | null;
@@ -7037,8 +7039,24 @@ export interface InvoicePayrollClient {
   name: string;
   email: string | null;
   address: string | null;
-  /** The customer already made from this client, reused instead of a second one. */
+  /** The customer already made from this client, reused as saved instead of a second one. */
   customer: InvoiceRecipient | null;
+  /** That customer was archived; choosing the client brings it back unchanged. */
+  customer_removed?: boolean;
+  /** Why this one, when the client has several: the one last billed, else the newest. */
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
+}
+
+/** The answer when a payroll client's customer is added or brought back. */
+export interface InvoicePayrollClientCustomerResult {
+  invoice_recipient: InvoiceRecipient;
+  /** An existing customer, returned exactly as saved. */
+  reused: boolean;
+  /** It had been archived and is back, unchanged. */
+  restored?: boolean;
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
 }
 
 /** What the firm already saved about itself, to fill in its first sender. */
@@ -7049,23 +7067,42 @@ export interface InvoiceFirmDetails {
   address: string | null;
 }
 
-/** The answer to Save and send: always the saved invoice, and its email once queued. */
+/** The answer to Save and send: the saved invoice and its newest email, if any. */
 export interface InvoiceSaveAndSendResult {
+  /** False only when the invoice was deleted (step "deleted"). */
   saved: boolean;
   invoice: Invoice;
   send_schedule: InvoiceSendSchedule | null;
-  /** Which step stopped, when one did: confirm (the total changed), issue (no PDF) or email. */
-  step?: 'confirm' | 'issue' | 'email';
+  /**
+   * Which step stopped, when one did: confirm (something changed after it was
+   * confirmed), issue (no PDF), email, or deleted (deleted in Invoices).
+   */
+  step?: 'confirm' | 'issue' | 'email' | 'deleted';
   error?: string;
+  /** The email already went (or is going) somewhere other than the address asked for. */
+  notice?: string;
+}
+
+export interface InvoiceSaveAndSendRequest {
+  request_key: string;
+  invoice: InvoicePayload;
+  draft_only?: boolean;
+  /** What the person confirmed: the email it goes to, the customer, the total and the amount due. */
+  recipients?: string[];
+  confirmed_recipient_id?: number;
+  confirmed_total?: string;
+  confirmed_amount_due?: string;
+  /** The newest send the person saw when confirming; a newer failed or cancelled one isn't repeated. */
+  seen_send_id?: number | null;
 }
 
 export const invoiceRecipientsApi = {
   /** Payroll clients this person can open, checked on the server. */
-  payrollClients: () =>
+  payrollClients: (): Promise<{ payroll_clients: InvoicePayrollClient[] }> =>
     api.get<{ payroll_clients: InvoicePayrollClient[] }>('/admin/invoice_recipients/payroll_clients'),
-  /** The customer for a payroll client: made once, then reused. */
-  forPayrollClient: (companyId: number, data: { name?: string; email?: string | null; address?: string | null }) =>
-    api.post<{ invoice_recipient: InvoiceRecipient; reused: boolean }>('/admin/invoice_recipients/for_payroll_client', { company_id: companyId, invoice_recipient: data }),
+  /** The customer for a payroll client: made once, then returned exactly as saved. */
+  forPayrollClient: (companyId: number, data: { name?: string; email?: string | null; address?: string | null }): Promise<InvoicePayrollClientCustomerResult> =>
+    api.post<InvoicePayrollClientCustomerResult>('/admin/invoice_recipients/for_payroll_client', { company_id: companyId, invoice_recipient: data }),
   list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
     api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
@@ -7079,7 +7116,7 @@ export const invoiceRecipientsApi = {
 };
 
 export const invoiceBillingProfilesApi = {
-  firmDetails: () =>
+  firmDetails: (): Promise<{ firm_details: InvoiceFirmDetails }> =>
     api.get<{ firm_details: InvoiceFirmDetails }>('/admin/invoice_billing_profiles/firm_details'),
   list: (params?: { active?: boolean }) =>
     api.get<{ invoice_billing_profiles: InvoiceBillingProfile[] }>('/admin/invoice_billing_profiles', params),
@@ -7134,7 +7171,7 @@ export const invoicesApi = {
   issue: (id: number) =>
     api.post<{ invoice: Invoice; artifact_id: number }>(`/admin/invoices/${id}/issue`, {}),
   /** Save, issue and email in one step. The same requestKey never makes or sends a second invoice. */
-  saveAndSend: (data: { request_key: string; invoice: InvoicePayload; recipients?: string[]; confirmed_total?: string; draft_only?: boolean }) =>
+  saveAndSend: (data: InvoiceSaveAndSendRequest): Promise<InvoiceSaveAndSendResult> =>
     api.post<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send', data),
   import: (data: {
     file: File;
@@ -7187,7 +7224,7 @@ export const invoiceRecurrencesApi = {
 };
 
 export const invoiceSendSchedulesApi = {
-  list: (params?: { invoice_id?: number }) => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules', params),
+  list: (params?: { invoice_id?: number }): Promise<{ invoice_send_schedules: InvoiceSendSchedule[] }> => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules', params),
   create: (data: { invoice_id: number; recipients: string[]; send_at?: string; send_now?: boolean; subject?: string; body?: string }) =>
     api.post<{ invoice_send_schedule: InvoiceSendSchedule }>('/admin/invoice_send_schedules', data),
   update: (id: number, data: { recipients?: string[]; send_at?: string; cancel?: boolean; retry?: boolean; subject?: string; body?: string }) =>
@@ -8478,6 +8515,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'company-checklist-draft:',
   // Unsaved Website editor drafts (pages, brand and search details).
   'website-draft:',
+  // The one-page new invoice (signed-in person, organization and book in the key).
+  'invoice-new:',
 ] as const;
 
 // Auth
