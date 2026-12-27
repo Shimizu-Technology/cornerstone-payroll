@@ -197,8 +197,7 @@ describe('how the paper W-2GU comes', () => {
 
   it.each([true, false])('leaves a paperless answer out where forms come on paper only (paper continues: %s)', (paperContinues) => {
     session({ taxFormsDue: undefined, features: { stubs: true, taxForms: false, profileRequests: true, deliveryConsent: true } });
-    data({ consents: consent(paperContinues) });
-    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    render(<W2PaperLine only consents={{ state: { status: 'ready', data: consent(paperContinues) }, reload: vi.fn(), update: vi.fn() }} who="Ana Example" />);
     expect(screen.getByTestId('w2-paper-line').textContent).toBe('To find out how it reaches you, ask Ana Example.');
   });
 
