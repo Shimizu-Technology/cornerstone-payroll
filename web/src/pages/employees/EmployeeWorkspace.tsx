@@ -1,3 +1,4 @@
+import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
@@ -45,7 +46,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import {
-  employeeStatusConfig,
+  employeeStatusBadge,
   employmentTypeLabels,
   filingStatusLabels,
   formatCurrency,
@@ -335,7 +336,7 @@ export function EmployeeWorkspace(): ReactElement {
   }
 
   const employeeName = `${employee.first_name} ${employee.last_name}`;
-  const statusConfig = employeeStatusConfig[employee.status];
+  const statusBadge = employeeStatusBadge(employee);
   const history = payHistory?.history ?? [];
   const latestPay = history[0];
   const summary = payHistory?.summary ?? {};
@@ -364,15 +365,14 @@ export function EmployeeWorkspace(): ReactElement {
 
       <section ref={identityRef} tabIndex={-1} className="border-b border-neutral-200 bg-neutral-50/70 px-4 py-3 sm:px-6 lg:px-8" aria-label="Employee identity">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>
-            {statusConfig?.label || employee.status}
-          </Badge>
+          <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
           <Badge variant="default">{employee.tax_classification?.toUpperCase() || (employee.employment_type === 'contractor' ? '1099' : 'W-2')}</Badge>
           <Badge variant={employee.payment_delivery_method ? 'info' : 'warning'}>{employeePaymentDelivery(employee).label}</Badge>
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.configuration_source === 'quickbooks_history' && <Badge variant={employee.configuration_review_status === 'needs_review' ? 'warning' : 'success'}>{employee.configuration_review_status === 'needs_review' ? 'Imported setup review' : 'Imported setup reviewed'}</Badge>}
           <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
         </div>
+        <EmploymentEndedDates employee={employee} className="mt-2" />
       </section>
 
       <WorkspaceTabs

@@ -25,3 +25,11 @@ it('keeps fields it has no set place for after the known ones, in their original
     'Phone', 'ZIP code', 'W-4 filing status', 'Notes',
   ]);
 });
+
+it('names a new hire payment method in plain words', () => {
+  render(<ChangeComparison before={{ payment_delivery_method: null }} after={{ payment_delivery_method: 'direct_deposit' }} requested current />);
+
+  expect(screen.getByRole('rowheader').textContent).toBe('How they are paid');
+  expect(screen.getByRole('row', { name: /How they are paid/ }).textContent).toContain('Direct deposit');
+  expect(screen.queryByText('direct_deposit')).toBeNull();
+});

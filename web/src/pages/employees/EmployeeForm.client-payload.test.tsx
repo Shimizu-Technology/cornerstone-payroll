@@ -57,7 +57,8 @@ describe('Client employee form payload', () => {
   it('keeps approval-first entry fields and validation when the mode is locked', async () => {
     mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first' };
     view();
-    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(true);
+    // A new hire's payment method goes to the firm with the rest of the hire.
+    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(false);
     expect(screen.queryByText(/save with just a name/)).toBeNull();
     expect(screen.queryByLabelText('Record a received W-4')).toBeNull();
     expect(screen.getByRole('button', { name: 'Create Employee' })).toBeTruthy();
@@ -66,6 +67,16 @@ describe('Client employee form payload', () => {
     submit();
     expect(await screen.findByText('Social Security Number is required')).toBeTruthy();
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the payment method closed when an approval-first client edits existing staff', async () => {
+    mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+    mocks.get.mockResolvedValue({ data: { ...hourly, payment_delivery_method: 'paper_check' } });
+    view(7);
+    const method = await screen.findByLabelText('How this employee is paid') as HTMLSelectElement;
+    await waitFor(() => expect(method.value).toBe('paper_check'));
+    expect(method.disabled).toBe(true);
+    expect(screen.getByText('To change this, send Tasa Bookkeeping a message.')).toBeTruthy();
   });
 
   it('creates a partial client-managed hire without recording a default payment method or W-4', async () => {
