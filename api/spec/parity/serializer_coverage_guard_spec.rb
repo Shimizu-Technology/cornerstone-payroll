@@ -89,6 +89,9 @@ module Parity
       "app/controllers/api/v1/admin/checks_controller.rb#show" => "Parity::Extractors::CheckStubPdfExtractor",
       "app/controllers/api/v1/admin/employees_controller.rb#show" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/pay_periods_controller.rb#show" => "Parity::Extractors::StaffApiExtractor",
+      # Returns the calculated pay run with paychecks; figures tied to #show and the saved paycheck in
+      # spec/parity/add_usual_pay_parity_spec.rb.
+      "app/controllers/api/v1/admin/pay_periods_controller.rb#add_usual_pay" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#employee_pay_history" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#payroll_summary_by_employee_pdf" => "Parity::Extractors::PayrollSummaryByEmployeePdfExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#tax_summary" => "Parity::Extractors::StaffApiExtractor",

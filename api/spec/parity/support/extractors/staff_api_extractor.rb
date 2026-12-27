@@ -164,8 +164,22 @@ module Parity
         }
       end
 
+      # "Add their usual pay": the pay run as the response returns it, after
+      # the standard calculation with these people added.
+      def add_usual_pay(pay_period_id:, employee_ids:)
+        @ctx.post "/api/v1/admin/pay_periods/#{pay_period_id}/add_usual_pay", params: { employee_ids: employee_ids }, headers: @headers, as: :json
+        raise "POST add_usual_pay failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
+
+        @ctx.response.parsed_body
+      end
+
       def extract_pay_run_item(pay_period_id:, employee_id:)
-        period = pay_period_detail(pay_period_id)
+        pay_run_item_figures(pay_period_detail(pay_period_id), employee_id: employee_id)
+      end
+
+      # The canonical paycheck figures for one person in any pay run payload
+      # (#show, or a calculation response such as #add_usual_pay).
+      def pay_run_item_figures(period, employee_id:)
         item = period.fetch("payroll_items", []).find { |row| row["employee_id"].to_i == employee_id.to_i }
         return { status: { visible: false } } if item.nil?
 
