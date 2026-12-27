@@ -1,17 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { ImportModal } from '@/components/import/ImportModal';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
 import { useReportUnsaved } from '@/hooks/useReportUnsaved';
-import { payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
-import type { PeriodDetail } from '@/services/payrollSubmissions';
+import { ApiError, payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
+import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
+import { formatDate, formatDateRange } from '@/lib/utils';
+import type { PayPeriod, PayrollItem } from '@/types';
 
 type ReplacementPackage = { package_id: string; package_revision?: number };
 
-export function PortalImportAction({ period, companyId, onApplied, onUnsavedChange }: {
-  period: PeriodDetail; companyId: number; onApplied: () => void; onUnsavedChange?: (unsaved: boolean) => void;
-}) {
+/** The client's files for one period, made into its payroll: start the run when there is none, then use the files without picking them again. */
+// onApplied gets the run the import returned, when there is one, so the pay
+// run can show the imported rows instead of what was on screen before.
+export function PortalImportAction({ period, companyId, onApplied, onStarted, onReviewClosed, onUnsavedChange, autoOpen = false }: { period: PeriodDetail; companyId: number; onApplied: (payPeriod?: PayPeriod & { payroll_items?: PayrollItem[] }) => void; onStarted?: (detail: PeriodDetail) => void; onReviewClosed?: () => void; onUnsavedChange?: (unsaved: boolean) => void; autoOpen?: boolean }) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(companyId);
   const [selectedId, setSelectedId] = useState(period.submissions.find(row => row.current)?.id);
   const [supersededReason, setSupersededReason] = useState('');
@@ -26,22 +29,26 @@ export function PortalImportAction({ period, companyId, onApplied, onUnsavedChan
   const [tipsPaid, setTipsPaid] = useState(period.intake_descriptor?.tips_default === 'already_paid_out');
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
   const [savedImports, setSavedImports] = useState(0);
+  const [startedRunId, setStartedRunId] = useState<number | null>(null);
+  const [startError, setStartError] = useState<{ message: string; payDate: string | null } | null>(null);
+  const selected = period.submissions.find(row => row.id === selectedId);
+  const runId = period.pay_period_id || startedRunId;
   // Typed reasons and a chosen workbook live only here; switching clients or leaving asks first.
   // Only what is on screen counts: a reason whose box was closed isn't being written.
-  const selected = period.submissions.find(row => row.id === selectedId);
-  useReportUnsaved(Boolean(staffWorkbook || (!selected?.current && supersededReason.trim())
+  useReportUnsaved(Boolean(staffWorkbook || (selected && !selected.current && supersededReason.trim())
     || (replace && replaceReason.trim()) || (resolve && dispositionReason.trim())), onUnsavedChange);
-  if (!period.pay_period_id || !selected) return <p className="text-sm text-neutral-700">Create a matching pay run before opening these files in import review.</p>;
-  const runId = period.pay_period_id;
+  // A workbook sent as a link has to be attached by staff before review.
+  const needsWorkbook = Boolean(selected?.changes_link_url && !selected.documents.some(doc => doc.role === 'changes_workbook'));
   const resetReplacement = (offer: ReplacementPackage | null = null) => {
     setReplacement(offer);
     setReplace(false);
     setReplaceReason('');
   };
-  const open = async () => {
+  const open = async (targetRunId: number | null = runId) => {
+    if (!targetRunId || !selected) return;
     setBusy(true);
     try {
-      const result = await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
+      const result = await payPeriodsApi.previewPortalSubmission(targetRunId, selected.id, {
         offer_replacement: replace ? undefined : true,
         superseded_reason: !selected.current ? supersededReason.trim() : undefined,
         supersedes_package_id: replace ? replacement?.package_id : undefined,
@@ -65,22 +72,68 @@ export function PortalImportAction({ period, companyId, onApplied, onUnsavedChan
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not open import review' });
     } finally { setBusy(false); }
   };
+  // A confirmed payday sends back the exact date the person saw; the server
+  // refuses, showing the new date, if the payday has since changed.
+  const start = async (confirmedPayDate?: string) => {
+    setBusy(true);
+    setStartError(null);
+    try {
+      const result = await adminPayrollSubmissionsApi.startPayroll(period.id ? String(period.id) : period.ref, confirmedPayDate);
+      setStartedRunId(result.pay_period_id);
+      onStarted?.(result.data);
+      if (selected?.current && !needsWorkbook) await open(result.pay_period_id);
+    } catch (err) {
+      const data = err instanceof ApiError ? (err.data as { code?: string; pay_date?: string } | undefined) : undefined;
+      setStartError({ message: err instanceof Error ? err.message : 'Could not start this payroll',
+        payDate: data?.code === 'pay_date_confirmation_required' && data.pay_date ? data.pay_date : null });
+    } finally { setBusy(false); }
+  };
+  // Opened from the pay run: go straight to the review when nothing else is needed first.
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (!autoOpen || autoOpened.current || !runId || !selected?.current || needsWorkbook) return;
+    autoOpened.current = true;
+    void open();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+  }, []);
   const disposition = async () => {
     const current = period.submissions.find(row => row.current);
-    if (!current) return;
+    if (!current || !runId) return;
     setBusy(true);
-    try { await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim()); setResolve(false); setDispositionReason(''); notify({ tone: 'success', message: 'Reason recorded. This submission is marked as not used.' }); onApplied(); }
+    try {
+      await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim());
+      setResolve(false); setDispositionReason('');
+      notify({ tone: 'success', message: 'Reason recorded. This submission is marked as not used.' });
+      // Saved on the server by now: the Inbox drops these files from waiting right away.
+      window.dispatchEvent(new Event('portal-work-changed'));
+      onApplied();
+    }
     catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not record why this submission is not being used' }); }
     finally { setBusy(false); }
   };
   // A finished import saved the workbook and reasons; a failed one keeps them here to try again.
-  const importSaved = () => {
+  const importSaved: typeof onApplied = payPeriod => {
     setStaffWorkbook(null);
     setSupersededReason('');
     setReplaceReason('');
     setSavedImports(count => count + 1);
-    onApplied();
+    onApplied(payPeriod);
   };
+  if (!selected) return <p className="text-sm text-neutral-700">No files from the client yet.</p>;
+  if (!runId) {
+    const dates = period.start_date && period.end_date ? formatDateRange(period.start_date, period.end_date) : period.label;
+    return <section aria-label="Start this payroll" className="space-y-3">
+      {/* A voided or ambiguous link: starting here would add a run beside the right one. */}
+      {period.pay_period_link_error ? <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p> : <>
+        <p className="text-sm text-neutral-700">No payroll exists for these dates yet. Start it here, then the client’s files open for review. You won’t need to pick them again.</p>
+        <Button disabled={busy} loading={busy} loadingLabel="Starting…" onClick={() => void start()}>Start the {dates} payroll</Button>
+      </>}
+      {startError && <div role="alert" className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
+        <p className="break-words">{startError.message}</p>
+        {startError.payDate && <Button variant="outline" disabled={busy} onClick={() => void start(startError.payDate!)}>Use {formatDate(startError.payDate)} and start</Button>}
+      </div>}
+    </section>;
+  }
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
@@ -104,10 +157,10 @@ export function PortalImportAction({ period, companyId, onApplied, onUnsavedChan
       {replace && <label className="block text-sm">What changed?<textarea className="mt-1 block w-full rounded-md border border-neutral-300 p-2" value={replaceReason} onChange={e => setReplaceReason(e.target.value)} /></label>}
     </div>}
     <div className="flex flex-col gap-2 sm:flex-row">
-      <Button disabled={busy || (!selected.current && !supersededReason.trim()) || (replace && !replaceReason.trim())} onClick={() => void open()}>{busy ? 'Opening…' : replace ? 'Use corrected files' : 'Review these submitted files'}</Button>
+      <Button disabled={busy || (!selected.current && !supersededReason.trim()) || (replace && !replaceReason.trim())} onClick={() => void open()}>{busy ? 'Opening…' : replace ? 'Use corrected files' : 'Use the client’s files'}</Button>
       <Button variant="outline" disabled={busy} onClick={() => setResolve(!resolve)}>Don’t use this submission — record why</Button>
     </div>
     {resolve && <Button variant="outline" disabled={busy || !dispositionReason.trim()} onClick={() => void disposition()}>Save: don’t use the latest revision</Button>}
-    {preview && <ImportModal key={`${preview.import_id}-${preview.portal_source?.selection_id}`} open initialPreview={preview} payPeriodId={runId} companyId={companyId} onOpenChange={open => { if (!open) setPreview(null); }} onImportComplete={importSaved} canReactivateWorkers={workerStatusAccess.canReactivate} canRehireWorkers={workerStatusAccess.canRehire} />}
+    {preview && <ImportModal key={`${preview.import_id}-${preview.portal_source?.selection_id}`} open initialPreview={preview} payPeriodId={runId} companyId={companyId} onOpenChange={open => { if (!open) { setPreview(null); onReviewClosed?.(); } }} onImportComplete={importSaved} canReactivateWorkers={workerStatusAccess.canReactivate} canRehireWorkers={workerStatusAccess.canRehire} />}
   </section>;
 }

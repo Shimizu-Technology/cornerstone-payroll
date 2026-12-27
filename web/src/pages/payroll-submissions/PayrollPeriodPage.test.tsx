@@ -328,7 +328,17 @@ it('warns staff, and only staff, when the linked pay run is voided or ambiguous'
   const warning = 'The linked pay run was voided. Link the replacement run before review.';
   mocks.get.mockResolvedValue({ data: period({ pay_period_link_error: warning }) });
   renderAt('staff');
+  // Once, in Next step where Start would be, and Start isn't offered beside the right run.
   expect((await screen.findByRole('alert')).textContent).toBe(warning);
+  expect(screen.getAllByText(warning)).toHaveLength(1);
+  expect(within(screen.getByRole('region', { name: 'Next step' })).getByRole('alert').textContent).toBe(warning);
+  expect(screen.queryByRole('button', { name: /^Start the/ })).toBeNull();
+  cleanup();
+  // With a run linked, the warning stays in the preview review section.
+  mocks.get.mockResolvedValue({ data: period({ pay_period_id: 12, pay_period_link_error: warning }) });
+  renderAt('staff');
+  expect((await screen.findByRole('alert')).textContent).toBe(warning);
+  expect(within(screen.getByRole('region', { name: 'Payroll preview review' })).getByRole('alert').textContent).toBe(warning);
   cleanup();
   renderAt('client');
   await screen.findByRole('heading', { name: 'Payroll Nov 2 – 15, 2026' });
