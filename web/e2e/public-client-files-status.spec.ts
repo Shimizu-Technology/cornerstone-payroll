@@ -163,5 +163,45 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'question', viewport.width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     });
+
+    test('Replace two files, one after the other, and send exactly those', async ({ page }) => {
+      test.skip(!after, 'Replace on each file is new in this change.');
+      await mockClient(page, []);
+      // The update the client sends, and the payday as it stands after it.
+      let body = '';
+      await page.route('**/api/v1/client/payroll_submission_periods/9/submissions', route => {
+        body = route.request().postDataBuffer()?.toString('latin1') ?? '';
+        return json(route, { outcome: 'created', data: {
+          ...sentPeriod, current_revision: 3, last_submitted_at: '2026-12-14T01:05:00Z',
+          submissions: [sent(3, '2026-12-14T01:05:00Z', true), sent(2, '2026-12-14T00:33:00Z', false), sent(1, '2026-12-13T23:10:00Z', false)],
+        } });
+      });
+      await page.goto('/payroll-files/9');
+      const current = page.getByRole('region', { name: 'What you sent on Dec 14, 10:33 AM ChST' });
+      await current.getByRole('button', { name: 'Replace hours-report-2.pdf' }).click();
+      const first = page.getByRole('form', { name: 'Replace hours-report-2.pdf' });
+      await first.getByLabel('Revel hours report (PDF)', { exact: true })
+        .setInputFiles({ name: 'hours-report-dec.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 synthetic') });
+
+      // A second Replace adds to the same form; the report chosen above stays.
+      await current.getByRole('button', { name: 'Replace tips-and-loans-2.xlsx' }).click();
+      const both = page.getByRole('form', { name: 'Replace files' });
+      await expect(both).toBeVisible();
+      await expect(both.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).toContainText('hours-report-dec.pdf');
+      const workbook = both.getByLabel('Tips & loans workbook (Excel)', { exact: true });
+      await expect(workbook).toBeFocused();
+      await expect(both).toContainText('tips-and-loans-2.xlsx won’t be used once you send this. Choose the file to use instead.');
+      await workbook.setInputFiles({ name: 'tips-and-loans-dec.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('PK synthetic') });
+      await expect(both).not.toContainText('won’t be used');
+      await both.scrollIntoViewIfNeeded();
+      await shot(page, 'replace-two', viewport.width);
+
+      await both.getByRole('button', { name: 'Send update' }).click();
+      await expect(page.getByText(`${FIRM} will confirm here when they have your files.`, { exact: false })).toBeVisible();
+      expect(body).toContain('name="revel_payroll"; filename="hours-report-dec.pdf"');
+      expect(body).toContain('name="changes_workbook"; filename="tips-and-loans-dec.xlsx"');
+      expect(body).not.toContain('name="keep_document_ids[]"');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
   });
 }
