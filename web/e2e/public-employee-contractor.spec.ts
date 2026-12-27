@@ -86,7 +86,7 @@ for (const width of [390, 1280]) {
       await asContractor(page);
       await page.goto(`/taxes?${tenantQuery}`);
       await expect(page.getByRole('heading', { level: 1, name: 'Tax forms' })).toBeVisible();
-      await expect(page.getByText("Your 1099-NEC will appear here after it's issued")).toBeVisible();
+      await expect(page.getByText("Your 1099-NEC will be posted here when it's ready")).toBeVisible();
       await expect(page.getByText(/W-2GU|W-4/)).toHaveCount(0);
       await shot(page, 'contractor-03-tax-forms', width);
     });
@@ -99,9 +99,9 @@ for (const width of [390, 1280]) {
       await page.goto(`/taxes?${tenantQuery}`);
       const current = page.getByRole('region', { name: '2026 1099-NEC' });
       await expect(current).toContainText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.');
-      await expect(current).toContainText("You'll also get a paper copy.");
+      await expect(current).toContainText('A paper copy comes too.');
       await expect(page.getByRole('region', { name: '2025 1099-NEC' })).toContainText('A corrected form is being prepared');
-      await expect(page.getByText("Your 1099-NEC will appear here after it's issued")).toHaveCount(0);
+      await expect(page.getByText("Your 1099-NEC will be posted here when it's ready")).toHaveCount(0);
       await expect(page.getByText(/W-2GU|W-4/)).toHaveCount(0);
       await shot(page, 'contractor-04-tax-forms-1099-nec', width);
 

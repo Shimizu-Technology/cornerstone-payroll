@@ -108,8 +108,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       const tabs = [
         { label: 'Home', path: '/', heading: 'Welcome', text: 'Your latest pay will show here' },
         { label: 'Pay', path: '/pay', heading: 'Pay stubs', text: 'Your pay stubs will show here' },
-        { label: 'Tax forms', path: '/taxes', heading: 'Tax forms', text: 'Your tax forms will show here' },
-        { label: 'My info', path: '/my-info', heading: 'My info', text: 'Your contact details will show here' },
+        { label: 'Tax forms', path: '/taxes', heading: 'Tax forms', text: 'Your W-2GU comes on paper' },
+        { label: 'My info', path: '/my-info', heading: 'My info', text: "Your address, phone and email can't be changed in this app." },
         { label: 'Help', path: '/help', heading: 'Help', text: 'Questions about your pay or this app?' },
       ];
       for (const [index, tab] of tabs.entries()) {
