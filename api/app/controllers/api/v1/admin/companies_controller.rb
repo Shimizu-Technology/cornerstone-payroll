@@ -172,11 +172,12 @@ module Api
           request_key = new_client_request_key
           organization = company.organization
           repeated = nil
+          repeated_as_sent = nil
           # The firm's lock serializes a repeated Create (a double click, a
           # retry) behind the first: it then finds the first client's history
           # row by its request key and answers with that client.
           OrganizationLock.with_lock(organization.id, mode: "FOR NO KEY UPDATE") do
-            repeated = repeated_new_client(organization, request_key)
+            repeated, repeated_as_sent = repeated_new_client(organization, request_key)
             next if repeated
 
             organization.save_company_within_client_limit!(company) do |locked_org, saved_company|
@@ -191,6 +192,17 @@ module Api
             end
           end
           @skip_default_audit_log = true
+          # The first try was saved but its answer never arrived, and the form
+          # was changed before the next try: those changes aren't saved, so say so.
+          if repeated && !repeated_as_sent
+            return render json: {
+              error: "“#{repeated.name}” was already added on your first try, but what you changed after that wasn't saved. " \
+                "Press Cancel, then open #{repeated.name} from the list to make those changes.",
+              code: "client_already_added",
+              company_id: repeated.id
+            }, status: :conflict
+          end
+
           created = repeated || company
           @created_company_for_audit = created
           render json: {
@@ -499,6 +511,23 @@ module Api
           key.match?(NEW_CLIENT_REQUEST_KEY) ? key : nil
         end
 
+        # A keyed fingerprint of what the form sent, so a repeat with changes is
+        # told apart from the same form sent twice. No form value is kept in it.
+        def new_client_form_digest
+          sent = request.request_parameters.except("request_key", :request_key)
+          key = Rails.application.key_generator.generate_key("companies/new_client_form", 32)
+          OpenSSL::HMAC.hexdigest("SHA256", key, JSON.generate(sorted_form_values(sent)))
+        end
+
+        def sorted_form_values(value)
+          case value
+          when Hash then value.to_h { |key, item| [ key.to_s, sorted_form_values(item) ] }.sort.to_h
+          when Array then value.map { |item| sorted_form_values(item) }
+          else value
+          end
+        end
+
+        # The first client this form made, and whether it was sent the same way.
         def repeated_new_client(organization, request_key)
           return unless request_key
 
@@ -506,7 +535,8 @@ module Api
             .where("created_at >= ?", NEW_CLIENT_REPEAT_WINDOW.ago)
             .where("metadata ->> 'request_key' = ?", request_key)
             .order(id: :desc).first
-          log && organization.companies.find_by(id: log.record_id)
+          client = log && organization.companies.find_by(id: log.record_id)
+          client && [ client, log.metadata["form_digest"] == new_client_form_digest ]
         end
 
         # One "client created" row, written in the same transaction as the
@@ -526,7 +556,8 @@ module Api
               path: request.path,
               changed_fields: safe_changed_fields - %w[request_key],
               response_status: 201,
-              request_key: request_key
+              request_key: request_key,
+              form_digest: (new_client_form_digest if request_key)
             }.compact,
             ip_address: request.remote_ip,
             user_agent: request.user_agent,

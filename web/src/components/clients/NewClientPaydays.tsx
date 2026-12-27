@@ -45,7 +45,11 @@ export function NewClientPaydays({ value, onChange, onPreviewChange, disabled = 
     setPreview({ status: 'loading' });
     const timer = window.setTimeout(() => {
       newClientApi.paydayPreview({ frequency, first_pay_date: firstPayDate, pay_date_offset_days: offset }, { signal: controller.signal })
-        .then((response) => setPreview({ status: 'ready', preview: response.payday_preview }))
+        .then((response) => {
+          // The choices changed as this answer arrived: it is for the old ones.
+          if (controller.signal.aborted) return;
+          setPreview({ status: 'ready', preview: response.payday_preview });
+        })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
           // The rules refused the schedule: say why. Anything else is the

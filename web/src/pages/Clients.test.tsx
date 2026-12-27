@@ -775,6 +775,25 @@ describe('Client create/edit field labels', () => {
     expect(newClientMocks.create.mock.calls[2][2]).not.toBe(newClientMocks.create.mock.calls[0][2]);
   });
 
+  it('keeps the form and shows the added client in the list when an earlier try already saved it', async () => {
+    const { ApiError } = await import('@/services/api');
+    const already = '“Synthetic first try” was already added on your first try, but what you changed after that wasn\'t saved.';
+    newClientMocks.create.mockRejectedValueOnce(new (ApiError as unknown as new (message: string, data: unknown) => Error)(already, { code: 'client_already_added', company_id: 44 }));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-already-added"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic second try');
+    const listsBefore = apiMocks.list.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+
+    expect(await screen.findByText(already)).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /^Client Name/ }) as HTMLInputElement).value).toBe('Synthetic second try');
+    await waitFor(() => expect(apiMocks.list.mock.calls.length).toBeGreaterThan(listsBefore));
+    expect(screen.queryByText(/ added$/)).toBeNull();
+  });
+
   it('enables Open only once the new client can be selected, and stays put if switching fails', async () => {
     apiMocks.switchable = [{ id: 6 }];
     const user = userEvent.setup();

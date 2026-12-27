@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { NewClientPaydays } from './NewClientPaydays';
@@ -79,5 +79,20 @@ describe('NewClientPaydays preview', () => {
 
     expect(await screen.findByText(/a pay period ends on the 15th/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show the paydays again' })).toBeNull();
+  });
+
+  it('ignores an answer that arrives as the choices change', async () => {
+    let answer!: (value: unknown) => void;
+    mocks.paydayPreview.mockReset();
+    mocks.paydayPreview.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const onPreviewChange = vi.fn();
+    const value = { mode: 'now' as const, frequency: 'weekly' as const, first_pay_date: '2027-01-15', pay_date_offset_days: 5 };
+    const { rerender } = render(<NewClientPaydays value={value} onChange={() => {}} onPreviewChange={onPreviewChange} />);
+    await waitFor(() => expect(mocks.paydayPreview).toHaveBeenCalledTimes(1));
+
+    rerender(<NewClientPaydays value={{ ...value, mode: 'later' }} onChange={() => {}} onPreviewChange={onPreviewChange} />);
+    await act(async () => { answer({ payday_preview: { summary: 'Every week.', first_period_start: '2027-01-04', paydays: [payday('2027-01-15')] } }); });
+    expect(onPreviewChange).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'ready' }));
+    expect(onPreviewChange).toHaveBeenLastCalledWith({ status: 'idle' });
   });
 });

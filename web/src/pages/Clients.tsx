@@ -827,6 +827,10 @@ export function Clients() {
           return;
         }
         setFormError(err.message);
+        // An earlier try did add the client: show it in the list behind the form.
+        if ((err.data as { code?: unknown } | null | undefined)?.code === 'client_already_added') {
+          void Promise.all([load(true), refreshCompanies()]);
+        }
       } else {
         setFormError(err instanceof Error ? err.message : 'Failed to save');
       }

@@ -69,7 +69,7 @@ function CompanyActivityHistory(): ReactElement {
   const [users, setUsers] = useState<User[]>([]);
   const [workers, setWorkers] = useState<{ companyId: number; choices: AuditWorkerChoice[] } | null>(null);
   const [workersError, setWorkersError] = useState(false);
-  const [workerName, setWorkerName] = useState<string | null>(null);
+  const [loadedWorker, setLoadedWorker] = useState<{ companyId: number | undefined; employeeId: number; name: string } | null>(null);
   const [selectedLogId, setSelectedLogId] = useState<number | null>(null);
   // The page belongs to one visit of one link. When the link changes any way
   // (a filter, Back, the menu link, a pasted link), the list starts again from
@@ -80,7 +80,10 @@ function CompanyActivityHistory(): ReactElement {
   if (paging.filtersKey !== filtersKey) setPaging({ filtersKey, page: 1 });
   const page = paging.filtersKey === filtersKey ? paging.page : 1;
   const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
+  // The count belongs to the filters it was counted with, never to the next ones.
+  const countKey = [effectiveCompanyId, workerFilter, actionFilter, recordTypeFilter, recordIdFilter, activityView, userFilter, fromFilter, toFilter].join('|');
+  const [loadedTotal, setLoadedTotal] = useState<{ countKey: string; count: number } | null>(null);
+  const total = loadedTotal?.countKey === countKey ? loadedTotal.count : null;
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError, exportErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const latestRequestId = useRef(0);
@@ -126,7 +129,9 @@ function CompanyActivityHistory(): ReactElement {
         employee_id: workerFilter,
       });
       if (requestId !== latestRequestId.current) return;
-      setWorkerName(response.meta.worker?.name ?? null);
+      setLoadedWorker(workerFilter && response.meta.worker
+        ? { companyId: effectiveCompanyId, employeeId: workerFilter, name: response.meta.worker.name }
+        : null);
 
       setLogs((current) => {
         if (!append) return response.data;
@@ -135,7 +140,7 @@ function CompanyActivityHistory(): ReactElement {
         return [...current, ...response.data.filter((log) => !seen.has(log.id))];
       });
       setTotalPages(response.meta.total_pages || 1);
-      setTotal(response.meta.total_count);
+      setLoadedTotal({ countKey, count: response.meta.total_count });
       if (!append) {
         setSelectedLogId((current) => response.data.find((log) => log.id === current)?.id || null);
       }
@@ -155,7 +160,7 @@ function CompanyActivityHistory(): ReactElement {
         setIsLoadingMore(false);
       }
     }
-  }, [actionFilter, effectiveCompanyId, workerFilter, recordIdFilter, activityView, isAdmin, recordTypeFilter, userFilter, fromFilter, toFilter, page, sortDirection]);
+  }, [actionFilter, effectiveCompanyId, workerFilter, recordIdFilter, activityView, isAdmin, recordTypeFilter, userFilter, fromFilter, toFilter, page, sortDirection, countKey]);
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -228,6 +233,8 @@ function CompanyActivityHistory(): ReactElement {
   const workerChoices = workers && workers.companyId === effectiveCompanyId ? workers.choices : [];
   // A link may name an earlier linked record: show it as that person's choice.
   const selectedWorkerChoice = workerFilter ? workerChoices.find((choice) => choice.record_ids.includes(workerFilter)) : undefined;
+  const workerName = selectedWorkerChoice?.name
+    ?? (loadedWorker && loadedWorker.companyId === effectiveCompanyId && loadedWorker.employeeId === workerFilter ? loadedWorker.name : null);
   const clientChoices = useMemo(() => [...companies].sort((a, b) => a.name.localeCompare(b.name)), [companies]);
   const shownClientName = effectiveCompanyId
     ? clientChoices.find((company) => company.id === effectiveCompanyId)?.name || (effectiveCompanyId === activeCompanyId ? activeCompany?.name : null)
@@ -259,8 +266,8 @@ function CompanyActivityHistory(): ReactElement {
             <div>
               <p className="font-semibold text-neutral-950">{isAdmin && !effectiveCompanyId ? 'Complete activity history' : 'Client activity history'}</p>
               <p className="text-sm text-neutral-500">
-                {total.toLocaleString()} recorded actions {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'across the organization'}
-                {workerFilter && ` · ${workerName || selectedWorkerChoice?.name || 'one worker'}`}
+                {total === null ? 'Recorded actions' : `${total.toLocaleString()} recorded actions`} {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'across the organization'}
+                {workerFilter && ` · ${workerName || 'one worker'}`}
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">

@@ -292,6 +292,34 @@ RSpec.describe "Api::V1::Admin::Companies new client", type: :request do
       expect(response.parsed_body.dig("pay_schedule", "paydays").pluck("pay_date")).to eq(%w[2027-01-15 2027-01-29 2027-02-12])
     end
 
+    it "a repeat with changes says the client is already there and the changes weren't saved" do
+      key = "form-key-edited"
+      sent = { company: { name: "Dropped Answer Cafe", email: "old@harbor.test" }, pay_schedule: biweekly, request_key: key }
+      post "/api/v1/admin/companies", params: sent
+      expect(response).to have_http_status(:created)
+      first = Company.find(response.parsed_body.dig("company", "id"))
+
+      [
+        sent.deep_merge(company: { email: "payroll@harbor.test" }),
+        sent.deep_merge(company: { name: "Renamed Cafe" }),
+        sent.deep_merge(pay_schedule: { first_pay_date: "2027-01-22" }),
+        sent.except(:pay_schedule)
+      ].each do |changed|
+        expect { post "/api/v1/admin/companies", params: changed }
+          .not_to change { [ Company.count, CompanyPaySchedule.count, AuditLog.count ] }
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "client_already_added", "company_id" => first.id)
+        expect(response.parsed_body.fetch("error")).to include("“Dropped Answer Cafe” was already added", "wasn't saved")
+      end
+      expect(first.reload).to have_attributes(name: "Dropped Answer Cafe", email: "old@harbor.test")
+
+      post "/api/v1/admin/companies", params: sent
+      expect(response).to have_http_status(:ok)
+
+      history = AuditLog.find_by!(action: "companies#create", record_id: first.id)
+      expect(history.metadata.fetch("form_digest")).to match(/\A\h{64}\z/)
+    end
+
     it "the repeat answers with the first client even when that client filled the firm's last spot" do
       organization.update!(client_limit: Company.where(organization: organization).count + 1)
       key = "form-key-limit"

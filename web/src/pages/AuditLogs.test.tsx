@@ -295,4 +295,40 @@ describe('AuditLogs client and worker filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show everyone' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ company_id: 7, employee_id: undefined })));
   });
+
+  it('never shows one worker’s name or count for another worker or client', async () => {
+    const { ApiError } = await import('@/services/api');
+    apiMocks.workers.mockImplementation((companyId: number) => Promise.resolve({
+      company_id: companyId,
+      data: companyId === 7 ? [
+        { id: 12, name: 'Ada Payroll', record_ids: [12] },
+        { id: 13, name: 'Lev Ostrander', record_ids: [13] },
+      ] : [],
+    }));
+    const pending = deferred<ReturnType<typeof response>>();
+    apiMocks.list.mockImplementation((params: { company_id?: number; employee_id?: number }) => {
+      if (params.company_id === 8) {
+        return Promise.reject(new (ApiError as unknown as new (message: string, data: unknown) => Error)('We couldn’t find that worker.', { code: 'worker_not_found' }));
+      }
+      if (params.employee_id === 13) return pending.promise;
+      const ada = response([change], 1, 1);
+      return Promise.resolve({ ...ada, meta: { ...ada.meta, total_count: 12, worker: { id: 12, name: 'Ada Payroll' } } });
+    });
+    function Navigation() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/settings/audit-logs?company_id=8&employee_id=999')}>Other client</button>;
+    }
+    render(<MemoryRouter initialEntries={['/settings/audit-logs?company_id=7&employee_id=12']}><Navigation /><AuditLogs /></MemoryRouter>);
+    expect(await screen.findByText('12 recorded actions for Activity Client · Ada Payroll')).toBeTruthy();
+
+    await screen.findByRole('option', { name: 'Lev Ostrander' });
+    fireEvent.change(screen.getByLabelText('Worker'), { target: { value: '13' } });
+    expect(await screen.findByText('Recorded actions for Activity Client · Lev Ostrander')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other client' }));
+    expect(await screen.findByText('We couldn’t find that worker.')).toBeTruthy();
+    expect(screen.getByText('Recorded actions for Second Kitchen · one worker')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Selected worker' })).toBeTruthy());
+    expect(screen.queryByText(/Ada Payroll/)).toBeNull();
+  });
 });
