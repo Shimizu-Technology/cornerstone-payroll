@@ -22,7 +22,9 @@
 class ClientDashboardSummary
   TIME_ZONE = PayrollSubmissions::Catalog::TIME_ZONE
   TIME_ZONE_LABEL = "ChST"
-  SEND_FILES_STATUSES = %w[waiting_for_files changes_requested].freeze
+  # After the client asks for a change, the firm is working on it: the home
+  # page never asks for files again (payroll usability Lane 5).
+  SEND_FILES_STATUSES = %w[waiting_for_files].freeze
 
   def initialize(company:, user:, catalog: nil)
     @company = company
@@ -170,7 +172,7 @@ class ClientDashboardSummary
 
     open_pairs, upcoming_pairs = pairs.partition { |_, row| row[:open_for_files] }
     if files_enabled?
-      waiting = open_pairs.find { |_, row| SEND_FILES_STATUSES.include?(row[:status]) && row[:client_payroll_status] != "changes_requested" }
+      waiting = open_pairs.find { |_, row| SEND_FILES_STATUSES.include?(row[:status]) && row[:client_state] != "changes_requested" }
       return send_files(waiting.last) if waiting
     end
     return waiting_on_cornerstone(open_pairs.first.last) if open_pairs.any?
@@ -234,19 +236,19 @@ class ClientDashboardSummary
   end
 
   def send_files(row)
-    updated = row[:status] == "changes_requested"
     {
       kind: "send_files", status: row[:status],
-      status_label: updated ? "Updated files needed" : "Nothing sent yet",
+      status_label: "Nothing sent yet",
       can_act: can_act?,
       **period_fields(row), period_ref: row[:ref]
     }
   end
 
   def waiting_on_cornerstone(row)
-    status, label = case row[:client_payroll_status]
-    when "approved" then [ "approved", "Payroll approved" ]
-    when "changes_requested" then [ "changes_requested", "Changes requested" ]
+    status, label = if row[:client_payroll_status] == "approved"
+      [ "approved", "Payroll approved" ]
+    elsif row[:client_payroll_status] == "changes_requested" || row[:client_state] == "changes_requested"
+      [ "changes_requested", "Changes requested" ]
     else
       row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
     end

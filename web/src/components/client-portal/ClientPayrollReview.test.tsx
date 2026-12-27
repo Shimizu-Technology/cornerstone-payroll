@@ -5,7 +5,10 @@ import { ClientPayrollReview } from './ClientPayrollReview';
 import { clientPayPeriodsApi } from '@/services/api';
 import type { PayPeriod } from '@/types';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
+import { MemoryRouter } from 'react-router';
+import type { ReactNode } from 'react';
+const Wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter><FeedbackProvider>{children}</FeedbackProvider></MemoryRouter>;
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: Wrapper, ...options });
 vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn(), requestChanges: vi.fn(), previewPdf: vi.fn() } }));
 vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
@@ -20,42 +23,42 @@ it('hides the decision from a client viewer even when the period says decisions 
   auth.isClientViewer = true;
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   expect(period.can_decide_payroll_review).toBe(true);
-  expect(screen.queryByRole('button', { name: 'Approve this revision' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
-  expect(screen.queryByLabelText('Note for Cornerstone (required to request changes)')).toBeNull();
+  expect(screen.queryByLabelText('Note for your payroll firm (needed to request changes)')).toBeNull();
   expect(screen.queryByText(/Your access is view-only/)).toBeNull();
 });
 it('lets a client viewer open the preview but not approve or request changes', () => {
   auth.isClientViewer = true;
   render(<ClientPayrollReview payPeriod={{ ...period, can_decide_payroll_review: false }} companyId={3} onDone={onDone} />);
-  expect(screen.getByRole('button', { name: 'View preview' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'View draft' })).toBeTruthy();
   expect(screen.queryByText(/Your access is view-only/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Approve this revision' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
 });
 it('requires acknowledgement for approval and binds it to the displayed revision', async () => {
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
-  const approve = screen.getByRole('button', { name: 'Approve this revision' }) as HTMLButtonElement;
+  const approve = screen.getByRole('button', { name: 'Approve this payroll' }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(approve);
   await waitFor(() => expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledWith(5, 3, { revision_id: 11, acknowledgement: period.payroll_review!.acknowledgement, notes: undefined }));
   expect(onDone).toHaveBeenCalled();
-  expect((await screen.findByRole('status')).textContent).toContain(`Payroll approved. Cornerstone has your approval of revision ${period.payroll_review!.revision}.`);
+  expect((await screen.findByRole('status')).textContent).toContain('Payroll approved. Your payroll firm has your approval.');
 });
 it('confirms a sent change request', async () => {
   vi.mocked(clientPayPeriodsApi.requestChanges).mockResolvedValueOnce(undefined as never);
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
-  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Add two hours' } });
+  fireEvent.change(screen.getByLabelText('Note for your payroll firm (needed to request changes)'), { target: { value: 'Add two hours' } });
   fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
-  expect((await screen.findByRole('status')).textContent).toContain('Change request sent to Cornerstone.');
+  expect((await screen.findByRole('status')).textContent).toContain('Sent. Your payroll firm is working on your change.');
 });
 it('requires a change note and preserves it after a failed request', async () => {
   vi.mocked(clientPayPeriodsApi.requestChanges).mockRejectedValueOnce(new Error('Connection lost'));
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   const request = screen.getByRole('button', { name: 'Request changes' }) as HTMLButtonElement;
   expect(request.disabled).toBe(true);
-  const note = screen.getByLabelText('Note for Cornerstone (required to request changes)');
+  const note = screen.getByLabelText('Note for your payroll firm (needed to request changes)');
   fireEvent.change(note, { target: { value: 'Add two hours' } });
   fireEvent.click(request);
   expect(await screen.findByText('Connection lost')).toBeTruthy();
@@ -65,7 +68,7 @@ it('requires a change note and preserves it after a failed request', async () =>
 it('offers the audited current preview and keeps a prior request visible in history', async () => {
   vi.mocked(clientPayPeriodsApi.previewPdf).mockResolvedValue({ blob: new Blob(), filename: 'preview.pdf' });
   render(<ClientPayrollReview payPeriod={{ ...period, payroll_review_history: [{ ...period.payroll_review!, id: 10, revision: 1, status: 'superseded', change_request_note: 'Earlier request' }] }} companyId={3} onDone={onDone} />);
-  fireEvent.click(screen.getByRole('button', { name: 'View preview' }));
+  fireEvent.click(screen.getByRole('button', { name: 'View draft' }));
   await waitFor(() => expect(clientPayPeriodsApi.previewPdf).toHaveBeenCalledWith(5, 3, 11));
   expect(screen.getByText('Earlier request')).toBeTruthy();
 });
@@ -76,13 +79,13 @@ it.each(['approve', 'changes', 'preview'])('reloads stale %s and asks for a fres
   vi.mocked(clientPayPeriodsApi.requestChanges).mockRejectedValueOnce(stale);
   vi.mocked(clientPayPeriodsApi.previewPdf).mockRejectedValueOnce(stale);
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
-  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Add two hours' } });
+  fireEvent.change(screen.getByLabelText('Note for your payroll firm (needed to request changes)'), { target: { value: 'Add two hours' } });
   fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.click(screen.getByRole('button', { name: action === 'approve' ? 'Approve this revision' : action === 'changes' ? 'Request changes' : 'View preview' }));
-  expect(await screen.findByText('This payroll was updated. Review the latest preview.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: action === 'approve' ? 'Approve this payroll' : action === 'changes' ? 'Request changes' : 'View draft' }));
+  expect(await screen.findByText('This payroll was updated. Look over the latest draft.')).toBeTruthy();
   await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
   expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
-  expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Add two hours');
+  expect(screen.getByLabelText('Note for your payroll firm (needed to request changes)')).toHaveProperty('value', 'Add two hours');
 });
 
 it('explains changed employee time in plain words without reloading or asking the client to fix it', async () => {
@@ -91,17 +94,17 @@ it('explains changed employee time in plain words without reloading or asking th
     Object.assign(new Error(message), { status: 409, data: { code: 'payroll_time_changed', error: message } }),
   );
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
-  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Looks right' } });
+  fireEvent.change(screen.getByLabelText('Note for your payroll firm (needed to request changes)'), { target: { value: 'Looks right' } });
   fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve this revision' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve this payroll' }));
 
   expect(await screen.findByText(message)).toBeTruthy();
-  expect(screen.queryByText('This payroll was updated. Review the latest preview.')).toBeNull();
+  expect(screen.queryByText('This payroll was updated. Look over the latest draft.')).toBeNull();
   expect(screen.queryByText(/recalculate|late-correction/i)).toBeNull();
   expect(onDone).not.toHaveBeenCalled();
   expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledOnce();
   expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
-  expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Looks right');
+  expect(screen.getByLabelText('Note for your payroll firm (needed to request changes)')).toHaveProperty('value', 'Looks right');
 });
 
 it('shows no review card for an unpublished internal revision after setting-off payroll commits', () => {
@@ -114,7 +117,7 @@ it.each([422, 409])('shows an ordinary %s error without reloading or resetting a
   vi.mocked(clientPayPeriodsApi.approveReview).mockRejectedValueOnce(Object.assign(new Error('Select an active client portal user.'), { status, data: { code: 'invalid_approver' } }));
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve this revision' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve this payroll' }));
   expect(await screen.findByText('Select an active client portal user.')).toBeTruthy();
   expect(onDone).not.toHaveBeenCalled();
   expect(screen.getByRole('checkbox')).toHaveProperty('checked', true);
@@ -135,8 +138,8 @@ it('offers all pay stubs explicitly and preserves a failed download for retry', 
 
 it('shows the published preview without decision controls when access is read-only', () => {
   render(<ClientPayrollReview payPeriod={{ ...period, can_decide_payroll_review: false }} companyId={3} onDone={onDone} />);
-  expect(screen.getByRole('button', { name: 'View preview' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Approve this revision' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'View draft' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
 });
 
@@ -147,9 +150,9 @@ it('identifies an override and displays its reason in the client portal', () => 
     approval_method: 'cornerstone_override',
     override_reason: 'Client requested staff approval.',
   } }} companyId={3} onDone={onDone} />);
-  expect(screen.getByRole('status').textContent).toContain('Approved by Cornerstone on your behalf');
+  expect(screen.getByRole('status').textContent).toContain('Approved by your payroll firm on your behalf');
   expect(screen.getByText('Client requested staff approval.')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Approve this revision' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
 });
 
 it('shows honest approval confirmation across queued, sent, and not_sent states', () => {
@@ -164,7 +167,7 @@ it('shows honest approval confirmation across queued, sent, and not_sent states'
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Notification requested for your Cornerstone account team.');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
   expect(screen.getByRole('status').textContent).not.toContain('was notified by email');
 
   rerender(
@@ -178,8 +181,8 @@ it('shows honest approval confirmation across queued, sent, and not_sent states'
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Your Cornerstone account team was notified by email.');
-  expect(screen.getByRole('status').textContent).not.toContain('Notification requested');
+  expect(screen.getByRole('status').textContent).toContain('Your payroll firm was notified by email.');
+  expect(screen.getByRole('status').textContent).not.toContain('being sent an email');
 
   rerender(
     <ClientPayrollReview
@@ -192,8 +195,8 @@ it('shows honest approval confirmation across queued, sent, and not_sent states'
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Recorded. Your Cornerstone payroll team has it.');
-  expect(screen.getByRole('status').textContent).not.toContain('Notification requested');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
+  expect(screen.getByRole('status').textContent).not.toContain('being sent an email');
 });
 
 it('shows honest change-request confirmation across queued, sent, and not_sent states', () => {
@@ -215,7 +218,7 @@ it('shows honest change-request confirmation across queued, sent, and not_sent s
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Notification requested for your Cornerstone account team.');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
 
   rerender(
     <ClientPayrollReview
@@ -235,7 +238,7 @@ it('shows honest change-request confirmation across queued, sent, and not_sent s
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Your Cornerstone account team was notified by email.');
+  expect(screen.getByRole('status').textContent).toContain('Your payroll firm was notified by email.');
 
   rerender(
     <ClientPayrollReview
@@ -255,6 +258,49 @@ it('shows honest change-request confirmation across queued, sent, and not_sent s
       onDone={onDone}
     />,
   );
-  expect(screen.getByRole('status').textContent).toContain('Recorded. Your Cornerstone payroll team has it.');
-  expect(screen.getByRole('status').textContent).not.toContain('Notification requested');
+  expect(screen.getByRole('status').textContent).toContain('Recorded. Your payroll firm has it.');
+  expect(screen.getByRole('status').textContent).not.toContain('being sent an email');
+});
+
+it('says the firm is working on a requested change and never asks for files again', () => {
+  render(<ClientPayrollReview payPeriod={{ ...period, can_decide_payroll_review: false, payroll_review: {
+    ...period.payroll_review!, status: 'changes_requested', changes_requested_by_name: 'Casey Manager', change_request_note: 'Add two hours for Mia',
+  } }} companyId={3} onDone={onDone} />);
+  const status = screen.getByRole('status').textContent ?? '';
+  expect(status).toContain('You asked for a change. Your payroll firm is working on it. This payroll isn’t approved yet.');
+  expect(status).toContain('Add two hours for Mia');
+  expect(status).toContain('You don’t need to send your files again.');
+  expect(screen.queryByText(/send (updated|payroll) files/i)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
+});
+
+it('offers a question next to Request changes and keeps approval open', () => {
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} questionHref="/messages?thread_id=55" />);
+  const link = screen.getByRole('link', { name: 'Send a message' });
+  expect(link.getAttribute('href')).toBe('/messages?thread_id=55');
+  expect(link.parentElement?.textContent).toBe('Just have a question? Send a message. You can still approve.');
+  expect(screen.getByRole('button', { name: 'Approve this payroll' })).toBeTruthy();
+});
+
+it('never says revision to the client', () => {
+  const { container } = render(<ClientPayrollReview payPeriod={{ ...period, payroll_review_history: [{ ...period.payroll_review!, id: 10, revision: 1, status: 'superseded' }] }} companyId={3} onDone={onDone} />);
+  // The acknowledgement is the server's own wording; everything else is ours.
+  expect((container.textContent ?? '').replace(period.payroll_review!.acknowledgement!, '')).not.toMatch(/revision/i);
+});
+
+it('does not promise a newer draft when staff took one back', () => {
+  render(
+    <ClientPayrollReview
+      payPeriod={{
+        ...period,
+        payroll_review: undefined,
+        can_decide_payroll_review: false,
+        payroll_review_history: [{ ...period.payroll_review!, status: 'superseded' }],
+      }}
+      companyId={3}
+      onDone={onDone}
+    />,
+  );
+  expect(screen.getByText(/No longer current/)).toBeTruthy();
+  expect(screen.queryByText(/newer draft/)).toBeNull();
 });

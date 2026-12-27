@@ -14,7 +14,7 @@ const PRIMARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespac
 const SECONDARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
 const TEXT_LINK = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline';
 
-const NOTHING_TO_DO = new Set(['files_sent', 'files_received', 'files_in_review', 'not_started', 'preparing']);
+const NOTHING_TO_DO = new Set(['files_sent', 'files_received', 'files_in_review', 'not_started', 'preparing', 'changes_requested']);
 
 // Before the period ends and before anyone starts on it, the card says when it opens or gets prepared.
 const NOTHING_YET = new Set(['not_open', 'not_started']);
@@ -71,10 +71,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         eyebrow: 'Next step',
         title: canAct ? 'Send payroll files' : 'Payroll files are due',
         body: canAct
-          ? action.status === 'changes_requested'
-            // Same words as the payday page: the client asked for changes to the draft.
-            ? `${state.sentence} If anything else changed, you can send updated files.`
-            : `This pay period is open. Send your payroll files so ${firm} can prepare payroll.`
+          ? `This pay period is open. Send your payroll files so ${firm} can prepare payroll.`
           : 'This pay period is open for files. A client manager sends them; you can view the period.',
         link: action.period_ref
           ? { to: filesPath(action.period_ref), label: canAct ? 'Send payroll files' : 'View pay period files', primary: canAct }
@@ -87,7 +84,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
         : undefined;
       const link = action.pay_period_id
-        ? { to: payRunPath(companyId, action.pay_period_id), label: 'View payroll preview', primary: false }
+        ? { to: payRunPath(companyId, action.pay_period_id), label: state.key === 'changes_requested' ? 'View the draft' : 'View payroll preview', primary: false }
         : filesLink;
       return { eyebrow: 'Payroll status', title: `Waiting on ${firm}`, body, link };
     }

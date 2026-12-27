@@ -259,7 +259,10 @@ export function ClientDashboard(): ReactElement {
                     );
                   })}
                 </ul>
-              ) : <p>No payroll needs your approval right now.</p>
+              ) : open?.client_state === 'changes_requested'
+                // The Next payroll line below says the firm is working on the change.
+                ? null
+                : <p>No payroll needs your approval right now.</p>
             )}
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">
