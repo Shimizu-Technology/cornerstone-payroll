@@ -169,6 +169,11 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
   const heading = useRef<HTMLHeadingElement>(null);
   const headingId = `file-request-answer-${request.id}`;
   const sent = request.status === 'responded' && request.responded_at ? formatGuam(request.responded_at) : null;
+  // An opened form comes fully into view, so Send is on screen with the file.
+  const form = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active) form.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [active]);
   useEffect(() => {
     if (!focus) return;
     heading.current?.scrollIntoView?.({ block: 'center' });
@@ -186,10 +191,10 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
       <p className="mt-1 break-words text-xs text-neutral-700">{[...requestDetails(request).filter(detail => !detail.startsWith('Needed by')), request.due_on ? `Needed by ${formatDate(request.due_on)}` : 'No due date'].join(' · ')}</p>
       {sent && <p className="mt-2 font-medium text-neutral-900">Sent {sent}.</p>}
       {active ? (
-        <div className="mt-3 rounded-lg border border-neutral-200 bg-white p-3">
+        <div ref={form} className="mt-3 scroll-mb-4 rounded-lg border border-neutral-200 bg-white p-3">
           {sent && <p className="mb-2 text-neutral-700">The file you send now replaces the one you sent {sent}.</p>}
           <MessageComposer draftKey={`${draftScope}:request:${request.id}`} documentsApi={documentsApi} label={`Note for ${firm} (optional)`}
-            requireAttachment rows={2} uploadOnly stickyActions uploadLabel="Choose the file" submitLabel="Send" sentMessage=""
+            requireAttachment rows={2} uploadOnly uploadLabel="Choose the file" submitLabel="Send" sentMessage=""
             uploadFields={{ category: request.category, ...(request.employee_id ? { employee_id: String(request.employee_id) } : {}) }}
             onSend={async payload => {
               await clientPortalFileRequestsApi.respond(request.id, { body: payload.body || undefined, document_ids: payload.document_ids, idempotency_key: payload.idempotency_key });
