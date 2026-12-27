@@ -139,7 +139,7 @@ function FieldError({ messages }: { messages?: string[] }): ReactElement | null 
 // The field names it in aria-describedby, so it is read out when Replace moves focus there.
 function ReplacedNote({ id, name, chosen = false }: { id: string; name: string; chosen?: boolean }): ReactElement {
   return <p id={id} className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950 [overflow-wrap:anywhere]">
-    {name} won’t be used once you send this.{chosen ? '' : ' Choose the file to use instead.'}
+    This replaces {name} once you send it.{chosen ? '' : ' Choose the new file.'}
   </p>;
 }
 
@@ -177,7 +177,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   // Sent files the client pressed Replace on, oldest first.
   const [replacedIds, setReplacedIds] = useState<number[]>([]);
   const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
-  // Ticking Keep again takes a file back out of the replaced ones.
+  // Ticking Keep takes a file out of the replaced ones for good: unticking it
+  // later doesn't bring back "Replace <file>".
   const replacedDocs = replacedIds.flatMap(id => keep.includes(id) ? [] : carryable.filter(d => d.document?.id === id));
   const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
   const replacedAttachments = replacedDocs.filter(d => d.role === 'attachment');
@@ -536,7 +537,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       // Replaces this form's last error toast, if any.
       notify(response.outcome === 'duplicate'
         ? { tone: 'info', message: 'Nothing changed, so nothing new was sent.' }
-        : { tone: 'success', message: current ? `Update sent. ${Firm} will use these files instead of the ones you sent ${sentAt}.` : `Payroll files sent to ${firm}.` });
+        : { tone: 'success', message: current ? `Update sent to ${firm}. It replaces what you sent ${sentAt}.` : `Payroll files sent to ${firm}.` });
       onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
@@ -554,7 +555,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
-      {current && <p className="text-sm text-neutral-700">{Firm} will use what you send now instead of what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
+      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
 
       {portalSlots.map((slot, index) => {
         const label = slot.portal_label || slot.label;
@@ -681,7 +682,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-semibold text-neutral-900">Other files <span className="font-normal text-neutral-600">(optional: new-hire documents, timesheets)</span></legend>
         {carryable.filter(d => d.role === 'attachment').map(d => (
-          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
+          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => { const id = d.document!.id; const checked = e.target.checked; setKeep(list => checked ? [...list, id] : list.filter(item => item !== id)); if (checked) setReplacedIds(list => list.filter(item => item !== id)); }} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
         ))}
         {replacedAttachments.map(d => <ReplacedNote key={d.document!.id} id={`replaced-file-${d.document!.id}`} name={d.file_name} chosen={attachments.length > 0} />)}
         <input aria-label="Other files" aria-describedby={replacedAttachments.map(d => `replaced-file-${d.document!.id}`).join(' ') || undefined} type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />

@@ -129,7 +129,7 @@ for (const viewport of VIEWPORTS) {
         const form = page.getByRole('form', { name: 'Replace hours-report-2.pdf' });
         await expect(form).toBeVisible();
         await expect(form.getByLabel('Revel hours report (PDF)')).toBeFocused();
-        await expect(form).toContainText('hours-report-2.pdf won’t be used once you send this.');
+        await expect(form).toContainText('This replaces hours-report-2.pdf once you send it.');
         await expect(form).toBeInViewport();
       } else {
         await page.getByRole('button', { name: 'Send an update or replace a file' }).click();
@@ -190,9 +190,9 @@ for (const viewport of VIEWPORTS) {
       await expect(both.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).toContainText('hours-report-dec.pdf');
       const workbook = both.getByLabel('Tips & loans workbook (Excel)', { exact: true });
       await expect(workbook).toBeFocused();
-      await expect(both).toContainText('tips-and-loans-2.xlsx won’t be used once you send this. Choose the file to use instead.');
+      await expect(both).toContainText('This replaces tips-and-loans-2.xlsx once you send it. Choose the new file.');
       await workbook.setInputFiles({ name: 'tips-and-loans-dec.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('PK synthetic') });
-      await expect(both).not.toContainText('won’t be used');
+      await expect(both).not.toContainText('This replaces');
       await both.scrollIntoViewIfNeeded();
       await shot(page, 'replace-two', viewport.width);
 
