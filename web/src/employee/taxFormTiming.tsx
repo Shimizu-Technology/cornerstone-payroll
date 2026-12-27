@@ -61,6 +61,8 @@ function W2DeliveryLine({ who, only }: { who: string; only: boolean }): ReactEle
  */
 export function W2PaperLine({ consents: { state: consents }, who, only = false }: { consents: DeliveryConsents; who: string; only?: boolean }): ReactElement | null {
   const { state } = useReadySession();
+  // Forms on paper only: a paperless answer changes nothing until forms are in the app.
+  if (only) return <div data-testid="w2-paper-line"><W2DeliveryLine who={who} only /></div>;
   // Say nothing about paper until the worker's own answer is in.
   if (state.info.features.deliveryConsent && consents.status === 'loading') return null;
   const item = state.info.features.deliveryConsent && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
@@ -75,7 +77,7 @@ export function W2PaperLine({ consents: { state: consents }, who, only = false }
   return (
     <div className="space-y-1" data-testid="w2-paper-line">
       {item?.answer === 'paperless' && <p className="text-neutral-700">You chose to get your W-2GU in this app. A paper copy still comes for now:</p>}
-      <W2DeliveryLine who={who} only={only} />
+      <W2DeliveryLine who={who} only={false} />
     </div>
   );
 }
