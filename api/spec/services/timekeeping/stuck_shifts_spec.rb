@@ -31,7 +31,7 @@ RSpec.describe Timekeeping::StuckShifts do
     end
   end
 
-  def open_shift!(target_company, target_employee, clocked_in_at, status: "working")
+  def open_shift!(target_company, target_employee, clocked_in_at, status: "working", break_type: "unpaid_meal", break_started_at: nil)
     TenantScope.with_company(target_company.id) do
       subject = TimekeepingClockSubject.find_or_create_by!(company: target_company, employee: target_employee, subject_kind: "employee")
       work_date = PayrollBusinessClock.date_for(clocked_in_at)
@@ -45,8 +45,8 @@ RSpec.describe Timekeeping::StuckShifts do
         shift.update!(status: "on_break")
         TimekeepingBreak.create!(
           company: target_company, clock_subject: subject, employee: target_employee, shift: shift, module_switch: shift.module_switch,
-          actor_user: admin, break_type: "unpaid_meal", capture_channel: "manual_recovery", status: "active",
-          started_at: clocked_in_at + 13.hours, start_work_date: work_date, workweek_started_on: work_date - work_date.wday,
+          actor_user: admin, break_type: break_type, capture_channel: "manual_recovery", status: "active",
+          started_at: break_started_at || (clocked_in_at + 13.hours), start_work_date: work_date, workweek_started_on: work_date - work_date.wday,
           timezone: "Pacific/Guam", start_action_key: "brk-#{SecureRandom.hex(4)}"
         )
       end
@@ -101,7 +101,7 @@ RSpec.describe Timekeeping::StuckShifts do
     end
   end
 
-  it "ends a break still open after the 12-hour mark at its start, counted as paid, and never claims time after now" do
+  it "ends a break still open after the 12-hour mark at its start, and never claims time after now" do
     shift = open_shift!(company, employee, guam.local(2026, 12, 7, 6, 0, 0), status: "on_break")
 
     closure = described_class.new.close_overdue!(company: company, shift_id: shift.id)
@@ -112,8 +112,53 @@ RSpec.describe Timekeeping::StuckShifts do
       expect(closure.prior_status).to eq("on_break")
       expect(closure.closed_break_id).to eq(brk.id)
       expect(shift.clocked_out_at).to eq(guam.local(2026, 12, 7, 19, 0, 0))
-      expect(brk).to have_attributes(status: "completed", ended_at: shift.clocked_out_at, paid: true, fully_relieved: nil)
+      # A lunch of no length: unpaid like any lunch, and it changes nothing.
+      expect(brk).to have_attributes(status: "completed", ended_at: shift.clocked_out_at, paid: false, fully_relieved: true)
       expect(shift.worked_seconds).to eq(13 * 3600)
+    end
+  end
+
+  # Lunches are unpaid at any length; short breaks are paid. The close follows the worker's own
+  # clock-out (MealReliefPolicy, then LongBreakRule), with the company's limits (90 and 30 minutes).
+  describe "a break left open when the shift closes itself" do
+    it "closes a lunch under the company's limit unpaid" do
+      shift = open_shift!(company, employee, guam.local(2026, 12, 7, 6, 0, 0), status: "on_break", break_started_at: guam.local(2026, 12, 7, 17, 0, 0))
+      described_class.new.close_overdue!(company: company, shift_id: shift.id)
+
+      TenantScope.with_company(company.id) do
+        shift.reload
+        expect(shift.clocked_out_at).to eq(guam.local(2026, 12, 7, 18, 0, 0))
+        expect(shift.breaks.sole).to have_attributes(paid: false, fully_relieved: true, meal_relief_source: "company_policy", duration_seconds: 3600)
+        expect(shift.worked_seconds).to eq(11 * 3600)
+        expect(shift.shift_exceptions).to be_empty
+      end
+    end
+
+    it "keeps a lunch over the limit paid until reviewed, with the shift held as closed automatically" do
+      shift = open_shift!(company, employee, guam.local(2026, 12, 7, 6, 0, 0), status: "on_break", break_started_at: guam.local(2026, 12, 7, 15, 0, 0))
+      closure = described_class.new.close_overdue!(company: company, shift_id: shift.id)
+
+      TenantScope.with_company(company.id) do
+        shift.reload
+        expect(shift.breaks.sole).to have_attributes(paid: true, fully_relieved: nil, meal_relief_source: nil, duration_seconds: 3 * 3600)
+        expect(shift.worked_seconds).to eq(12 * 3600)
+        # Nobody is on record for a long_break_review (the table requires a person), so the close
+        # record is what holds the shift: bulk approval refuses an uncorrected automatic close.
+        expect(shift.shift_exceptions).to be_empty
+        expect(closure).to be_persisted
+      end
+    end
+
+    it "keeps a short break paid" do
+      shift = open_shift!(company, employee, guam.local(2026, 12, 7, 6, 0, 0), status: "on_break", break_type: "paid_rest",
+        break_started_at: guam.local(2026, 12, 7, 17, 50, 0))
+      described_class.new.close_overdue!(company: company, shift_id: shift.id)
+
+      TenantScope.with_company(company.id) do
+        shift.reload
+        expect(shift.breaks.sole).to have_attributes(paid: true, duration_seconds: 600)
+        expect(shift.worked_seconds).to eq(12 * 3600)
+      end
     end
   end
 

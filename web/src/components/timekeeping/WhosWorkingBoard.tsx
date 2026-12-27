@@ -69,14 +69,32 @@ function BoardGroup({ label, emptyText, rows }: BoardGroupProps) {
   );
 }
 
+interface ClockedInRowProps {
+  row: WhosWorkingShiftRow;
+  asOf: string;
+  receivedAtMs: number;
+  onClockOut?: (row: WhosWorkingShiftRow) => void;
+}
+
 /** One row; `receivedAtMs` is when the answer (made at `asOf`) arrived, so its times count on from there. */
-function ClockedInRow({ row, asOf, receivedAtMs }: { row: WhosWorkingShiftRow; asOf: string; receivedAtMs: number }) {
+function ClockedInRow({ row, asOf, receivedAtMs, onClockOut }: ClockedInRowProps) {
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
   const onBreak = row.status === 'on_break';
   return (
     <li className="space-y-0.5 py-2 text-sm">
       <div className="flex items-start justify-between gap-2">
-        <span className="min-w-0 break-words font-semibold text-neutral-900">{row.full_name}</span>
+        {onClockOut ? (
+          <button
+            type="button"
+            className="-my-2 min-h-11 min-w-0 break-words text-left font-semibold text-primary-800 underline decoration-primary-300 underline-offset-4 hover:decoration-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0 sm:my-0"
+            aria-label={`${row.full_name}: clock out`}
+            onClick={() => onClockOut(row)}
+          >
+            {row.full_name}
+          </button>
+        ) : (
+          <span className="min-w-0 break-words font-semibold text-neutral-900">{row.full_name}</span>
+        )}
         <span className="shrink-0 font-medium tabular-nums text-neutral-800">
           <span className="sr-only">{onBreak ? 'Break so far ' : 'In for '}</span>
           <LiveDuration
@@ -98,6 +116,13 @@ function ClockedInRow({ row, asOf, receivedAtMs }: { row: WhosWorkingShiftRow; a
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {row.stale && <Badge variant="danger">{formatStaleReason(row.stale_reason)}</Badge>}
           <AttendanceBadge attendance={row.attendance} />
+        </div>
+      )}
+      {onClockOut && (
+        <div className="pt-1">
+          <Button type="button" variant="outline" size="sm" onClick={() => onClockOut(row)}>
+            Clock out
+          </Button>
         </div>
       )}
     </li>
@@ -124,10 +149,12 @@ interface WhosWorkingBoardProps {
   /** A short line under the title when the last refresh failed and the names may be behind. */
   staleNote?: ReactNode;
   id?: string;
+  /** Offered to a reviewer who may clock people out here (a time supervisor): the name and a button open it. */
+  onClockOut?: (row: WhosWorkingShiftRow) => void;
 }
 
 /** Who's clocked in right now: three counts that read at a glance, then the names behind each one. */
-export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id = 'whos-working' }: WhosWorkingBoardProps) {
+export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id = 'whos-working', onClockOut }: WhosWorkingBoardProps) {
   const working = data.working.filter((row) => row.status !== 'on_break');
   const onBreak = data.working.filter((row) => row.status === 'on_break');
   const notInYet = data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming');
@@ -151,6 +178,9 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
           Updated {formatGuamTime(data.as_of)}, Guam time. Refreshes by itself.
         </p>
         {staleNote}
+        {onClockOut && data.working.length > 0 && (
+          <p className="mt-1 text-sm text-neutral-600">Someone forgot to clock out? Tap their name to clock them out at the time they stopped.</p>
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         {data.review_groups_assigned === false ? (
@@ -174,12 +204,12 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
               <BoardGroup
                 label="Working now"
                 emptyText="Nobody is working right now."
-                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} />)}
+                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} />)}
               />
               <BoardGroup
                 label="On break"
                 emptyText="Nobody is on break."
-                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} />)}
+                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} />)}
               />
               <BoardGroup
                 label="Late or not in"

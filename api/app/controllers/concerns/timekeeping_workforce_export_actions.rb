@@ -16,7 +16,8 @@ module TimekeepingWorkforceExportActions
         { "key" => key, "label" => Timekeeping::WorkforceHoursExport::FORMAT_LABELS.fetch(key) }
       end,
       "review_group_options" => access.available_groups.map { |group| { "id" => group.id, "name" => group.name } },
-      "pay_periods" => workforce_pay_periods
+      "pay_periods" => workforce_pay_periods,
+      "quick_pay_periods" => Timekeeping::WorkSummary.quick_pay_periods(current_company)
     )
   end
 

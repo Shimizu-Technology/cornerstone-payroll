@@ -119,7 +119,8 @@ module Timekeeping
         return nil
       end
 
-      closed = Timekeeping::ShiftClosure.close!(shift: shift, clocked_out_at: closed_at, break_end_key: "auto-close/break/#{shift.id}")
+      closed = Timekeeping::ShiftClosure.close!(shift: shift, clocked_out_at: closed_at, break_end_key: "auto-close/break/#{shift.id}",
+        policy: Timekeeping::PolicySettings.for(company))
       missing = missing_details(company, shift)
       lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: shift.clock_in_work_date, to: shift.clock_out_work_date)
 

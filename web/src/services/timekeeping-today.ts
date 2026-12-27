@@ -66,6 +66,10 @@ export interface WhosWorkingBoardData {
   as_of: string;
   work_date: string;
   review_groups_assigned?: boolean;
+  /** The company's long-break limits in seconds, by break type. */
+  long_break_limits?: Record<string, number>;
+  /** The company asks workers whether they worked through lunch. */
+  meal_relief_question?: boolean;
   working: WhosWorkingShiftRow[];
   scheduled_not_clocked_in: WhosWorkingScheduledRow[];
   summary: {
