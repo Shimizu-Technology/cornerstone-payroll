@@ -6,6 +6,9 @@ import { HideAmountsContext } from './contexts';
 import { parseStatementDetail, type StatementDetail } from './contracts';
 import { StubDetailView } from './pay';
 
+// Help contacts need a signed-in session; payProblem.test.tsx covers that section.
+vi.mock('./payProblem', () => ({ SomethingLooksWrong: () => null }));
+
 const unhiddenAmounts = {
   hidden: false,
   setHidden: vi.fn(),

@@ -106,6 +106,8 @@ export interface EmployeeContextInfo {
   w4Request?: { state: 'open' | 'submitted'; wording: W4RequestWording };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
+  /** The next W-2GU or 1099-NEC: its tax year and the day it's due to the worker (Jan 31, or the next weekday). */
+  taxFormsDue?: { taxYear: number; dueOn: string };
   /** True only for a demo company (D-3). */
   demo?: boolean;
   /** The company's employee_portal.features switches. A missing switch counts as off. */
@@ -145,6 +147,9 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
     ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
+  const due = record(body.tax_forms_due);
+  const dueOn = isoDate(due?.due_on);
+  const taxFormsDue = dueOn && typeof due?.tax_year === 'number' && Number.isInteger(due.tax_year) ? { taxYear: due.tax_year, dueOn } : null;
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
@@ -155,6 +160,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     ...(w4RequestState ? { w4Request: { state: w4RequestState, wording: w4RequestWording } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
+    ...(taxFormsDue ? { taxFormsDue } : {}),
     demo: bool(body.demo),
     features: {
       stubs: bool(features.stubs),
@@ -693,7 +699,7 @@ export function parseHelpContacts(data: unknown): HelpContact[] {
 //   address: { address_line1, address_line2, city, state, zip },
 //   payment_method, emergency_contacts: [{ id, name, relationship, phone }],
 //   address_request: { id, status, requested: {...}, submitted_at, decided_at, decision_note } | null,
-//   other_request_pending }
+//   other_request_pending, other_request: { from, address, sent_at } | null }
 
 export interface Address {
   line1: string;
@@ -734,6 +740,8 @@ export interface EmployeeProfile {
   addressRequest: AddressRequest | null;
   /** A client user's change request for this employee is open, so a new one can't start yet (M4-7). */
   otherRequestPending: boolean;
+  /** Who asked for that change (a role, never a name) and the day; none of the change itself. */
+  otherRequest: { from: 'you' | 'manager' | 'payroll'; address: boolean; sentOn: string | null } | null;
 }
 
 function parseAddress(value: unknown): Address | null {
@@ -779,7 +787,14 @@ export function parseProfile(data: unknown): EmployeeProfile {
       decisionNote: text(request.decision_note),
     } : null,
     otherRequestPending: bool(body.other_request_pending),
+    otherRequest: parseOtherRequest(body.other_request),
   };
+}
+
+function parseOtherRequest(value: unknown): EmployeeProfile['otherRequest'] {
+  const other = record(value);
+  const from = oneOf(other?.from, ['you', 'manager', 'payroll'] as const);
+  return other && from ? { from, address: bool(other.address), sentOn: accessDay(other.sent_at) } : null;
 }
 
 /** The address fields the API takes, named as on the employees table. */

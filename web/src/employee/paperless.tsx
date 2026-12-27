@@ -8,6 +8,7 @@
 import { useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
 import { Mail, ShieldCheck, X } from 'lucide-react';
+import { formatDate } from '@/lib/display-date';
 import { DisclosureBody } from './consent';
 import { consentErrorMessage, KIND_COPY } from './consentCopy';
 import { EmployeeApiError } from './api';
@@ -346,7 +347,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           to="/taxes"
           linkLabel="Choose for W-2GU"
         >
-          Your {upcomingW2GuYear(at)} Form W-2GU comes by January 31. You can choose to get it in this app. Paper copies keep coming for now.
+          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. Paper copies keep coming for now.
         </AskCard>
       )}
     </div>

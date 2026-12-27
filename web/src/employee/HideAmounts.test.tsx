@@ -361,6 +361,8 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const stub = await screen.findByRole('article');
     expect(within(stub).getByText('Includes recorded payroll adjustments.')).toBeTruthy();
     expect(within(stub).getByRole('button', { name: 'View original stub PDF (shows amounts)' })).toBeTruthy();
+    // "Something looks wrong?" loads the Help contacts after the stub.
+    await within(stub).findByText('Rina Calvo');
     expectMaskedDomClean(first.container);
     first.unmount();
 

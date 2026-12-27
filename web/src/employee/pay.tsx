@@ -723,7 +723,7 @@ function StubScreen({ id }: { id: string }): ReactElement {
     const filename = pdfParam === '1'
       ? (detail ? stubPdfFilename(detail) : `pay-stub-${id}.pdf`)
       : (detail ? earlierPdfFilename(detail.earlierVersions, pdfId, detail.payDate) : null) ?? `pay-stub-${pdfId}.pdf`;
-    return <StubPdfScreen key={pdfId} id={pdfId} back={`/pay/${id}${suffix}`} filename={filename} />;
+    return <StubPdfScreen key={pdfId} id={pdfId} back={`/pay/${id}${suffix}`} filename={filename} payDate={detail?.payDate ?? null} />;
   }
   const siblings = list.state.status === 'ready' ? inListOrder(list.state.data.statements) : [];
   const hasAmounts = statement.state.status === 'ready' && statement.state.data !== null && !statement.state.data.withdrawn;
@@ -735,6 +735,9 @@ function StubScreen({ id }: { id: string }): ReactElement {
     </Page>
   );
 }
+
+// "Something looks wrong?" loads with the stub, not with Home: it brings the phone-number formatter.
+const SomethingLooksWrong = lazy(() => import('./payProblem').then((m) => ({ default: m.SomethingLooksWrong })));
 
 // The PDF viewer is pdf.js: loaded only when someone opens a stub's PDF on a phone.
 const PdfDocumentView = lazy(() => import('@/components/documents/PdfPreview').then((m) => ({ default: m.PdfDocumentView })));
@@ -768,7 +771,7 @@ function earlierPdfFilename(versions: EarlierVersion[], versionId: string, payDa
  * A phone opens the stub's PDF here, the page as wide as the screen, with Zoom in and a Back
  * link, instead of a download the phone shows too small to read (round 1, I2 and R1).
  */
-function StubPdfScreen({ id, back, filename }: { id: string; back: string; filename: string }): ReactElement {
+function StubPdfScreen({ id, back, filename, payDate }: { id: string; back: string; filename: string; payDate: string | null }): ReactElement {
   const { api, state: session, reportError } = useReadySession();
   const linkId = session.link.id;
   const [attempt, setAttempt] = useState(0);
@@ -811,6 +814,7 @@ function StubPdfScreen({ id, back, filename }: { id: string; back: string; filen
           </EmpButton>
         </>
       )}
+      <Card><Suspense fallback={null}><SomethingLooksWrong payDate={payDate} /></Suspense></Card>
     </Page>
   );
 }
@@ -1173,6 +1177,7 @@ export function StubDetailView({
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>
         )}
       </>}
+      <Suspense fallback={null}><SomethingLooksWrong payDate={stub.payDate} /></Suspense>
       <PrevNext siblings={siblings} id={stub.id} linkSuffix={linkSuffix} className="emp-prevnext-bottom" newScreen={newScreen} />
     </article>
   );

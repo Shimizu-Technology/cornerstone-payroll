@@ -1356,6 +1356,20 @@ html:has(.emp-shell) {
   gap: 8px;
 }
 
+/* A contact's phone and email, printed so they can be read or copied without the buttons. */
+.emp-contact-text {
+  margin-top: 2px;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+/* "Something looks wrong?" at the end of a pay stub. */
+.emp-stub-problem {
+  border-top: 1px solid #eef2f6;
+  padding-top: 16px;
+}
+
 .emp-details {
   border-radius: 12px;
 }

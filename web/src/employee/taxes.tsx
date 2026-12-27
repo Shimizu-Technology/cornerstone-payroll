@@ -1,9 +1,7 @@
 import { useCallback, type ReactElement } from 'react';
-import { Download, FileText, Mail, MapPin, TriangleAlert } from 'lucide-react';
-import { Link } from 'react-router';
-import { askManager } from './brand';
+import { Download, FileText, TriangleAlert } from 'lucide-react';
 import type { TaxForm } from './contracts';
-import { useBrand, useHideAmounts, useReadySession } from './contexts';
+import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
@@ -12,39 +10,8 @@ import { pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
 import { WITHHOLDING_PATH } from './withholding';
-
-/**
- * How the paper copy reaches the employee, in plain words (§8a). Former
- * employees always get theirs by mail, at the last address on file.
- */
-function PaperCopyLine(): ReactElement {
-  const { state, isFormer } = useReadySession();
-  const brand = useBrand();
-  const delivery = isFormer ? 'mailed_last' : state.info.w2Delivery;
-  if (delivery === 'mailed_last') {
-    return (
-      <p className="emp-inline-icon"><Mail aria-hidden="true" className="size-5 shrink-0" />Your paper copy is mailed to your last address on file.</p>
-    );
-  }
-  if (delivery === 'mailed') {
-    return (
-      <p className="emp-inline-icon">
-        <Mail aria-hidden="true" className="size-5 shrink-0" />
-        <span>Your paper copy is mailed to your home address. <Link to="/my-info" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Check your address</Link></span>
-      </p>
-    );
-  }
-  if (delivery === 'handed_out') {
-    return <p className="emp-inline-icon"><MapPin aria-hidden="true" className="size-5 shrink-0" />Your paper copy is handed out at work.</p>;
-  }
-  return <p className="text-neutral-700">You'll also get a paper copy. {askManager(brand, 'To find out how, ask your manager')}</p>;
-}
-
-/** The paper line under a contractor's 1099-NEC: paper still goes out. A contractor has no manager. */
-function ContractorPaperLine(): ReactElement {
-  const brand = useBrand();
-  return <p className="text-neutral-700">You'll also get a paper copy. {askManager(brand, 'To find out how, ask your manager', true)}</p>;
-}
+import { ContractorPaperLine, TaxFormDue, W2PaperLine } from './taxFormTiming';
+import { PaperW4 } from './w4Paper';
 
 const FORM_TEXT = {
   w2gu: {
@@ -93,7 +60,7 @@ function TaxFormCard({ form }: { form: TaxForm }): ReactElement {
             {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
           </>
         )}
-        {form.kind === 'w2gu' ? <PaperCopyLine /> : <ContractorPaperLine />}
+        {form.kind === 'w2gu' ? <W2PaperLine /> : <ContractorPaperLine />}
       </div>
     </Card>
   );
@@ -106,7 +73,8 @@ function W2Placeholder(): ReactElement {
         <Placeholder icon={FileText} title="Your W-2GU will be posted here when it's ready">
           <p>Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.</p>
         </Placeholder>
-        <PaperCopyLine />
+        <TaxFormDue kind="w2gu" />
+        <W2PaperLine />
       </div>
     </Card>
   );
@@ -116,13 +84,14 @@ function W2Placeholder(): ReactElement {
  * A 1099 contractor's form before it's issued: where their 1099-NEC
  * (Copy B) will appear once staff post it.
  */
-function ContractorPlaceholder(): ReactElement {
+function ContractorPlaceholder({ inApp = true }: { inApp?: boolean }): ReactElement {
   return (
     <Card title="1099-NEC">
       <div className="space-y-4" data-testid="contractor-tax-forms">
-        <Placeholder icon={FileText} title="Your 1099-NEC will appear here after it's issued">
+        <Placeholder icon={FileText} title={inApp ? "Your 1099-NEC will be posted here when it's ready" : 'Your 1099-NEC comes on paper'}>
           <p>It shows what you were paid as a contractor for the year, and any tax withheld.</p>
         </Placeholder>
+        <TaxFormDue kind="form_1099_nec" />
         <ContractorPaperLine />
       </div>
     </Card>
@@ -147,13 +116,36 @@ function TaxFormsList({ contractor }: { contractor: boolean }): ReactElement {
   return <>{placeholder}{forms.map((form) => <TaxFormCard key={form.id} form={form} />)}</>;
 }
 
+/**
+ * The W-4 card for employees. With online signing on, the button changes it;
+ * otherwise the W-4 on file (when shown here) and a paper W-4 with who to give it to.
+ */
+function W4Card(): ReactElement {
+  const { state, readOnly } = useReadySession();
+  const { withholding, w4Drafts } = state.info.features;
+  const canSign = w4Drafts === true && !readOnly;
+  return (
+    <Card title="Tax taken from your pay (W-4)">
+      <div className="space-y-4">
+        {withholding && (
+          <EmpButtonLink to={WITHHOLDING_PATH} variant={canSign ? 'primary' : 'secondary'} onClick={focusHeadingOnNextScreen}>
+            {canSign ? 'Change your W-4' : 'See your W-4'}
+          </EmpButtonLink>
+        )}
+        {!canSign && !readOnly && <PaperW4 />}
+        {!withholding && readOnly && <p className="text-neutral-700">Your W-4 isn't shown in this app.</p>}
+      </div>
+    </Card>
+  );
+}
+
 export function TaxesTab(): ReactElement {
   const { state } = useReadySession();
   if (state.info.workerType === '1099') {
     return (
       <Page title="Tax forms">
         <div className="emp-cards-grid">
-          {state.info.features.taxForms ? <TaxFormsList contractor /> : <ContractorPlaceholder />}
+          {state.info.features.taxForms ? <TaxFormsList contractor /> : <ContractorPlaceholder inApp={false} />}
         </div>
       </Page>
     );
@@ -162,15 +154,17 @@ export function TaxesTab(): ReactElement {
     <Page title="Tax forms">
       <div className="emp-cards-grid">
         {state.info.features.taxForms ? <TaxFormsList contractor={false} /> : (
-          <Card>
-            <Placeholder icon={FileText} title="Your tax forms will show here">
-              <p>Your W-2GU will be here when it's ready. You'll still get a paper copy, the same way as other years.</p>
-            </Placeholder>
+          <Card title="W-2GU">
+            <div className="space-y-4">
+              <Placeholder icon={FileText} title="Your W-2GU comes on paper">
+                <p>Your Wage and Tax Statement for the year. Tax forms aren't posted in this app.</p>
+              </Placeholder>
+              <TaxFormDue kind="w2gu" />
+              <W2PaperLine />
+            </div>
           </Card>
         )}
-        {state.info.features.withholding && <Card title="Withholding (W-4)">
-          <EmpButtonLink to={WITHHOLDING_PATH} variant="secondary" onClick={focusHeadingOnNextScreen}>View withholding and W-4 copies</EmpButtonLink>
-        </Card>}
+        <W4Card />
         {state.info.features.deliveryConsent && (
           <DeliveryConsentSection kinds={['w2gu']} />
         )}

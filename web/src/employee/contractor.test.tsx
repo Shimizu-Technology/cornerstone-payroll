@@ -152,7 +152,7 @@ describe('a contractor in the employee app', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
-    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(await screen.findByText("Your 1099-NEC will be posted here when it's ready")).toBeTruthy();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
     expect(screen.queryByText(/W-4/)).toBeNull();
     // The list is read, so a posted 1099-NEC shows once it's issued.
@@ -176,7 +176,7 @@ describe('a contractor in the employee app', () => {
     // A withdrawn 1099-NEC isn't reposted in the app; the corrected one comes on paper.
     expect(screen.getByText('Your corrected 1099-NEC will be sent to you on paper. It replaces the earlier one.')).toBeTruthy();
     expect(screen.queryByText(/post it here/)).toBeNull();
-    expect(screen.queryByText("Your 1099-NEC will appear here after it's issued")).toBeNull();
+    expect(screen.queryByText("Your 1099-NEC will be posted here when it's ready")).toBeNull();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
   });
 
@@ -212,8 +212,8 @@ describe('a contractor in the employee app', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
-    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
-    expect(screen.getByText(/You'll also get a paper copy\./)).toBeTruthy();
+    expect(await screen.findByText('Your 1099-NEC comes on paper')).toBeTruthy();
+    expect(screen.getByText(/A paper copy comes too\./)).toBeTruthy();
     expect(screen.queryByText(/No taxes are withheld/)).toBeNull();
     expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
   });
@@ -364,7 +364,7 @@ describe('a contractor reads one year total and no manager (round 1, I1, I2 and 
     await user.click(screen.getByText('Something on my pay stub looks wrong'));
     await user.click(screen.getByText('Why is my pay different this time?'));
     const main = document.querySelector('main')?.textContent ?? '';
-    expect(main).toContain('Ask Harbor Finch Kitchen. They can check it with payroll.');
+    expect(main).toContain('Under Something looks wrong? it shows who to call, text or email, and what to have ready.');
     expect(main).not.toMatch(/manager|hours/i);
   });
 });
