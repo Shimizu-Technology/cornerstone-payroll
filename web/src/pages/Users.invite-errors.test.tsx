@@ -138,6 +138,43 @@ describe('Invite User field errors', () => {
     await waitFor(() => expect(document.activeElement?.id).toMatch(/^user-(row|card)-41$/));
   });
 
+  it('moves to the person once per press, and a list refresh leaves focus alone', async () => {
+    const existing = { id: 41, name: 'Mina Cruz', email: 'mina@example.test', role: 'client', active: true };
+    // A fresh list each time, as the server sends.
+    apiMocks.users.list.mockImplementation(() => Promise.resolve({ data: [{ ...existing }] }));
+    const clash = () => new ApiError('Mina Cruz already has a login with this email.', 422, undefined, {
+      error: 'Mina Cruz already has a login with this email.', code: 'email_in_use',
+      existing_user: { id: 41, name: 'Mina Cruz', email: 'mina@example.test' },
+    });
+    apiMocks.users.create
+      .mockRejectedValueOnce(clash())
+      .mockRejectedValueOnce(clash())
+      .mockResolvedValueOnce({ data: { id: 60, name: 'New Person', email: 'new@example.test', role: 'accountant', active: true }, invitation_delivery_status: 'queued', invitation_sent: false });
+    const user = await openInvite();
+    const email = screen.getByLabelText('Email address');
+    await user.type(email, 'mina@example.test');
+    const isRow = (): boolean => /^user-(row|card)-41$/.test(document.activeElement?.id ?? '');
+
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
+    await waitFor(() => expect(isRow()).toBe(true));
+
+    // Pressed again after another answer: it moves again.
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await waitFor(() => expect(document.activeElement).toBe(email));
+    await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
+    await waitFor(() => expect(isRow()).toBe(true));
+
+    // A successful invite refreshes the list; focus isn't pulled back to Mina.
+    await user.clear(email);
+    await user.type(email, 'new@example.test');
+    const listCalls = apiMocks.users.list.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await waitFor(() => expect(apiMocks.users.list.mock.calls.length).toBeGreaterThan(listCalls));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(isRow()).toBe(false);
+  });
+
   it('gives the same neutral answer for an email used in another firm', async () => {
     apiMocks.users.create.mockRejectedValueOnce(new ApiError('x', 422, undefined, {
       error: 'This email can’t be invited right now. Try another email or contact support.', code: 'email_unavailable',

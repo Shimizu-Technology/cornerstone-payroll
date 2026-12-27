@@ -259,7 +259,17 @@ class UserInviteEmailService
     end
 
     def client_can_do(user)
-      user.client_viewer? ? "You can look at payroll, but you can't change anything." : "You can send payroll files and approve payroll."
+      return "You can look at payroll, but you can't change anything." if user.client_viewer?
+
+      client_approves_payroll?(user) ? "You can send payroll files and approve payroll." : "You can send payroll files and messages."
+    end
+
+    # Approving is mentioned only when every business this login is for asks
+    # its clients to approve each payroll.
+    def client_approves_payroll?(user)
+      companies = user.company_assignments.active_access.includes(:company).filter_map(&:company)
+      companies = [ user.company ].compact if companies.empty?
+      companies.any? && companies.all?(&:client_payroll_approval_required?)
     end
 
     def client_info_body_html(user)

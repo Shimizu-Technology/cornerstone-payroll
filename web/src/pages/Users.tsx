@@ -246,11 +246,17 @@ export function Users() {
   // named them), or the person an invite here found under the same email.
   const [personInView, setPersonInView] = useState<number | null>(() => Number(new URLSearchParams(window.location.search).get('person')) || null);
   const [personScrollRequest, setPersonScrollRequest] = useState(0);
+  // Each request (person and request number) scrolls and focuses once, when
+  // the row is there; a later list refresh leaves the page where it is.
+  const handledPersonRequest = useRef<string | null>(null);
   useEffect(() => {
     if (!personInView || isLoading) return;
+    const request = `${personInView}:${personScrollRequest}`;
+    if (handledPersonRequest.current === request) return;
     const wide = window.matchMedia?.('(min-width: 640px)').matches ?? true;
     const target = document.getElementById(`${wide ? 'user-row' : 'user-card'}-${personInView}`);
     if (!target) return;
+    handledPersonRequest.current = request;
     target.scrollIntoView?.({ block: 'center' });
     target.focus({ preventScroll: true });
   }, [personInView, personScrollRequest, isLoading, users]);

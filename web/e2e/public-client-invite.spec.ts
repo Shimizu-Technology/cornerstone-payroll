@@ -29,6 +29,8 @@ async function mockApi(page: Page, invites: InviteCall[]): Promise<void> {
     id: 14 + index, organization_id: 1, organization_name: 'Tasa Bookkeeping', name, active: true, demo: false,
     pay_frequency: 'biweekly', active_employees: 6 + index, total_employees: 6 + index, payroll_environment: 'live',
     client_capabilities: ['manage_client_configuration', 'manage_client_administration'],
+    // Harbor Finch doesn't ask its clients to approve payroll, like the first real client to get an invite.
+    client_payroll_approval_required: index !== 0,
   }));
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -103,7 +105,9 @@ for (const viewport of VIEWPORTS) {
       // An address someone in this firm already has: named, with a link to them.
       await card.getByLabel('Their name').fill('Noah Santos');
       await card.getByLabel('Their email').fill('noah@harborfinch.example');
-      await card.getByRole('radio', { name: /^Can send files and approve/ }).check();
+      // This client doesn't approve payroll, so approving isn't offered.
+      await expect(card.getByText(/approve/i)).toHaveCount(0);
+      await card.getByRole('radio', { name: /^Can send files/ }).check();
       await card.getByRole('button', { name: 'Send invitation' }).click();
       await expect(card.getByText('Noah Santos already has a login with this email.')).toBeVisible();
       await expect(card.getByLabel('Their email')).toBeFocused();

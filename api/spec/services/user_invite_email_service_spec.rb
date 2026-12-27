@@ -148,7 +148,7 @@ RSpec.describe UserInviteEmailService do
     sent = []
     allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_client" } }
     firm = create(:organization, name: "Tasa <b>Bookkeeping</b>")
-    business = create(:company, organization: firm, name: "Harbor & Finch <Kitchen>")
+    business = create(:company, organization: firm, name: "Harbor & Finch <Kitchen>", client_payroll_approval_required: true)
     inviter = create(:user, role: "admin", organization: firm, company: business, name: "Ana <i>Admin</i>")
     manager = create(:user, :with_client_assignment, role: "client", client_access_level: "manager", organization: firm, company: business,
       email: "cm@client.example")
@@ -170,6 +170,28 @@ RSpec.describe UserInviteEmailService do
     sent.clear
     expect(described_class.send_invite(user: viewer, invited_by: inviter, invitation_url: invitation_url)).to be(true)
     expect(sent.sole[:html]).to include("You can look at payroll, but you can&#39;t change anything.")
+  end
+
+  it "mentions approving only where every business asks clients to approve payroll" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_approval" } }
+    firm = create(:organization, name: "Tasa Bookkeeping")
+    approves = create(:company, organization: firm, name: "Harbor Finch Kitchen", client_payroll_approval_required: true)
+    no_approval = create(:company, organization: firm, name: "Coral Path Bakery", client_payroll_approval_required: false)
+
+    off = create(:user, :with_client_assignment, role: "client", organization: firm, company: no_approval, email: "off@client.example")
+    expect(described_class.send_invite(user: off, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).to include("You can send payroll files and messages.")
+    expect(sent.last[:html]).not_to include("approve")
+
+    mixed = create(:user, :with_client_assignment, role: "client", organization: firm, company: approves, email: "mixed@client.example")
+    CompanyAssignment.create!(user: mixed, company: no_approval)
+    expect(described_class.send_invite(user: mixed, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).not_to include("approve")
+
+    no_approval.update!(client_payroll_approval_required: true)
+    expect(described_class.send_invite(user: mixed.reload, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).to include("You can send payroll files and approve payroll.")
   end
 
   it "names only the firm when a client login is for more than one business" do

@@ -7,6 +7,7 @@ require "rails_helper"
 # the caller sends, and only for firm admins who can invite today.
 RSpec.describe "POST /api/v1/admin/client_invites", type: :request do
   include EmployeeLinkHelpers
+  include DemoCompanyHelpers
 
   let(:organization) { create(:organization, name: "Tasa Bookkeeping") }
   let!(:company) { create(:company, organization: organization, name: "Harbor Finch Kitchen") }
@@ -146,5 +147,164 @@ RSpec.describe "POST /api/v1/admin/client_invites", type: :request do
       "field_errors" => { "email" => "This email can't be invited right now. Try another email or contact support." }
     )
     expect(response.body).not_to include("Hidden Person")
+  end
+
+  describe "email clashes the database index wouldn't catch" do
+    let(:neutral) { "This email can't be invited right now. Try another email or contact support." }
+
+    def staff_invite!(email, role: "accountant", company_ids: [ company.id ])
+      post "/api/v1/admin/users", params: { user: { email: email, name: "Same Person", role: role, company_ids: company_ids } }.to_json,
+        headers: headers_for(admin)
+    end
+
+    it "refuses a capital-letter copy of a login in this firm through both actions, naming them" do
+      existing = create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+        email: "mina@harborfinch.example", name: "Mina Cruz")
+
+      expect { staff_invite!("MINA@HarborFinch.example") }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use", "existing_user" => include("id" => existing.id))
+
+      expect { invite!(email: "Mina@HARBORFINCH.example") }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use", "existing_user" => include("id" => existing.id))
+    end
+
+    it "leaves no demo approval behind when a capital-letter copy is refused" do
+      demo = create_demo_company(organization: organization, name: "Harbor Finch Demo")
+      create(:user, role: :admin, organization: other_firm, company: other_firm_company, email: "maren@demo-mail.example")
+
+      expect {
+        invite!(company_id: demo.id, email: "MAREN@demo-mail.example")
+        staff_invite!("Maren@Demo-Mail.example", role: "client", company_ids: [ demo.id ])
+      }.not_to change { [ User.count, DemoEmailApproval.count ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_unavailable", "error" => neutral)
+    end
+
+    it "checks again under the firm lock, before the demo approval and the save" do
+      demo = create_demo_company(organization: organization, name: "Harbor Finch Demo")
+      checks = 0
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:login_with_email).and_wrap_original do |original, email|
+        checks += 1
+        # The first check passes; someone else saves the address before the second.
+        if checks == 2
+          create(:user, role: :admin, organization: other_firm, company: other_firm_company, email: email.upcase)
+        end
+        original.call(email)
+      end
+
+      expect { invite!(company_id: demo.id, email: "late@demo-mail.example") }.not_to change(DemoEmailApproval, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_unavailable", "error" => neutral)
+      # The competing login was made inside this request's transaction, so the
+      # refusal rolled it back too; what matters is that the second check ran.
+      expect(checks).to be >= 2
+    end
+
+    it "answers a unique-index race with 422 through both actions, naming a person in this firm" do
+      existing = create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+        email: "race@harborfinch.example", name: "Race Person")
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:login_with_email).and_wrap_original do |original, email|
+        caller_locations.any? { |location| location.label.include?("render_email_taken") } ? original.call(email) : nil
+      end
+      allow_any_instance_of(User).to receive(:save!).and_wrap_original do |original, *args|
+        raise ActiveRecord::RecordNotUnique, 'PG::UniqueViolation: duplicate key value violates unique constraint "index_users_on_email"' if original.receiver.new_record?
+
+        original.call(*args)
+      end
+
+      expect { staff_invite!("race@harborfinch.example") }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use", "existing_user" => include("id" => existing.id))
+
+      expect { invite!(email: "race@harborfinch.example") }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use")
+    end
+
+    it "falls back to the neutral 422 when the login behind a unique-index race can't be found" do
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:login_with_email).and_return(nil)
+      allow_any_instance_of(User).to receive(:save!).and_raise(
+        ActiveRecord::RecordNotUnique, 'PG::UniqueViolation: duplicate key value violates unique constraint "index_users_on_email"'
+      )
+
+      invite!
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq("error" => neutral, "code" => "email_unavailable", "field_errors" => { "email" => neutral })
+
+      staff_invite!("someone@harborfinch.example")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_unavailable", "error" => neutral)
+    end
+
+    it "does not swallow a different unique violation" do
+      allow_any_instance_of(User).to receive(:save!).and_raise(
+        ActiveRecord::RecordNotUnique, 'PG::UniqueViolation: duplicate key value violates unique constraint "index_users_on_clerk_id"'
+      )
+
+      expect { invite! }.to raise_error(ActiveRecord::RecordNotUnique, /index_users_on_clerk_id/)
+    end
+
+    it "gives the neutral answer for a same-firm super admin or tax client" do
+      create(:user, role: :super_admin, organization: organization, company: company, email: "owner@harborfinch.example", name: "Platform Owner")
+      create(:user, role: :tax_client, organization: organization, company: company, email: "taxpayer@harborfinch.example", name: "Tax Person")
+
+      %w[owner@harborfinch.example TAXPAYER@harborfinch.example].each do |email|
+        expect { invite!(email: email) }.not_to change(User, :count)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to eq("error" => neutral, "code" => "email_unavailable", "field_errors" => { "email" => neutral })
+        expect(response.body).not_to include("Platform Owner", "Tax Person")
+      end
+    end
+
+    it "names a deactivated client in this firm" do
+      gone = create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+        email: "former@harborfinch.example", name: "Former Manager", active: false)
+
+      invite!(email: "former@harborfinch.example")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use", "existing_user" => include("id" => gone.id, "name" => "Former Manager"))
+    end
+  end
+
+  it "refuses a super admin on another firm's client" do
+    super_admin = create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_ci_super")
+
+    expect { invite!(as: super_admin, company_id: other_firm_company.id) }.not_to change(User, :count)
+    expect(response).to have_http_status(:forbidden), response.body
+  end
+
+  describe "demo and practice copies" do
+    it "invites to a demo at its approved address, keeping the login on the demo" do
+      demo = create_demo_company(organization: organization, name: "Harbor Finch Demo")
+
+      invite!(company_id: demo.id, email: "maren@demo-mail.example")
+      expect(response).to have_http_status(:created), response.body
+      user = User.find(response.parsed_body.dig("data", "id"))
+      expect(user).to have_attributes(role: "client", company_id: demo.id)
+      expect(user.accessible_company_ids).to eq([ demo.id ])
+      expect(DemoEmailApproval.where(company_id: demo.id).pluck(:email)).to include("maren@demo-mail.example")
+    end
+
+    it "makes a practice-only login for a sandbox copy" do
+      sandbox = create(:company, organization: organization, payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now)
+
+      invite!(company_id: sandbox.id, email: "practice@harborfinch.example")
+      expect(response).to have_http_status(:created), response.body
+      user = User.find(response.parsed_body.dig("data", "id"))
+      expect(user).to have_attributes(company_id: sandbox.id, practice_company_id: sandbox.id)
+    end
+
+    it "refuses a test workspace that isn't a sandbox copy" do
+      rehearsal = create(:company, organization: organization, payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now)
+      # A rehearsal copy needs a locked import to build; only its purpose matters here.
+      rehearsal.update_columns(test_workspace_purpose: "training_replay")
+
+      expect { invite!(company_id: rehearsal.id, email: "rehearsal@harborfinch.example") }.not_to change(User, :count)
+      expect(response.status).to be_in([ 403, 422 ]), response.body
+    end
   end
 end

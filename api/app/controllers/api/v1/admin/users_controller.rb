@@ -12,6 +12,26 @@ module Api
         # "Can send files and approve" and "Can only look" on the invite form.
         CLIENT_INVITE_ACCESS = { "manager" => "manager", "viewer" => "viewer" }.freeze
         EMAIL_UNAVAILABLE_MESSAGE = "This email can't be invited right now. Try another email or contact support."
+        # The unique index on users.email. It compares exact text, so the
+        # case-insensitive check in create_invited_user runs before it.
+        USERS_EMAIL_INDEX = "index_users_on_email"
+
+        # An invite's address already has a login, found by the check in
+        # create_invited_user (before any write, or again under the firm lock).
+        class EmailTaken < StandardError
+          attr_reader :email
+
+          def initialize(email)
+            @email = email
+            super("email taken")
+          end
+        end
+
+        # What create and create_client_invite answer the same way.
+        INVITE_ERRORS = [
+          EmailTaken, ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid,
+          PlatformEntitlements::StaffSeatEnforcer::LimitReached
+        ].freeze
 
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
@@ -84,12 +104,10 @@ module Api
 
           create_invited_user(permitted: permitted, requested_role: requested_role,
             company_ids: company_ids, company_ids_provided: company_ids_provided)
-        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
-          render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
           render_tax_staff_grant_error(e)
-        rescue ActiveRecord::RecordInvalid => e
-          render_invite_invalid(e)
+        rescue *INVITE_ERRORS => e
+          render_invite_error(e)
         end
 
         # POST /api/v1/admin/client_invites
@@ -127,8 +145,6 @@ module Api
             return render json: { error: field_errors.values.first, code: "invalid_invite", field_errors: field_errors },
               status: :unprocessable_entity
           end
-          return if render_email_taken(email)
-
           create_invited_user(
             permitted: ActionController::Parameters.new(name: name, email: email, client_access_level: access).permit!,
             requested_role: "client",
@@ -136,10 +152,8 @@ module Api
             company_ids_provided: true,
             audit_metadata: { source: "client_overview_invite" }
           )
-        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
-          render_staff_seat_limit_reached(e)
-        rescue ActiveRecord::RecordInvalid => e
-          render_invite_invalid(e)
+        rescue *INVITE_ERRORS => e
+          render_invite_error(e)
         end
 
         # PATCH /api/v1/admin/users/:id
@@ -996,40 +1010,56 @@ module Api
           company
         end
 
+        # The login that already has this address, compared without regard to
+        # capital letters (the users.email index and validation compare exact
+        # text, so MINA@ and mina@ would otherwise both get in).
+        def login_with_email(email)
+          return if email.blank?
+
+          User.where("LOWER(email) = ?", email.to_s.downcase).order(:id).first
+        end
+
         # An address that already has a login. When it's someone this admin
         # can manage, the answer names them so the form can link to them;
-        # anyone else's gets the same neutral answer as an address that
-        # can't be used, so it says nothing about other firms.
-        # Returns true when it rendered.
+        # anyone else's, and an address whose login can't be found any more,
+        # gets the same neutral answer, so it says nothing about other firms.
         def render_email_taken(email)
-          return false if email.blank?
-
-          existing = User.where("LOWER(email) = ?", email.downcase).first
-          return false unless existing
-
-          if manageable_users.exists?(id: existing.id)
+          existing = login_with_email(email)
+          if existing && manageable_users.exists?(id: existing.id)
+            message = "#{existing.name.presence || existing.email} already has a login with this email."
             render json: {
-              error: "#{existing.name.presence || existing.email} already has a login with this email.",
+              error: message,
               code: "email_in_use",
-              field_errors: { email: "#{existing.name.presence || existing.email} already has a login with this email." },
+              field_errors: { email: message },
               existing_user: { id: existing.id, name: existing.name, email: existing.email }
             }, status: :unprocessable_entity
           else
             render json: { error: EMAIL_UNAVAILABLE_MESSAGE, code: "email_unavailable", field_errors: { email: EMAIL_UNAVAILABLE_MESSAGE } },
               status: :unprocessable_entity
           end
-          true
         end
 
-        # A save the database refused. A taken address (two invites at once)
-        # gets the same answer as the check before the save.
-        def render_invite_invalid(error)
-          record = error.record
-          if record.is_a?(User) && record.errors.of_kind?(:email, :taken)
-            return if render_email_taken(record.email)
-          end
+        # One answer for both invite actions.
+        def render_invite_error(error)
+          case error
+          when EmailTaken
+            render_email_taken(error.email)
+          when ActiveRecord::RecordNotUnique
+            raise error unless error.message.include?(USERS_EMAIL_INDEX)
 
-          render json: { error: record.errors.full_messages }, status: :unprocessable_entity
+            render_email_taken(@invite_email.presence || EmailInput.clean(params.dig(:user, :email) || params.dig(:invite, :email)))
+          when ActiveRecord::RecordInvalid
+            record = error.record
+            if record.is_a?(User) && record.errors.of_kind?(:email, :taken)
+              render_email_taken(record.email)
+            else
+              render json: { error: record.errors.full_messages }, status: :unprocessable_entity
+            end
+          when PlatformEntitlements::StaffSeatEnforcer::LimitReached
+            render_staff_seat_limit_reached(error)
+          else
+            raise error
+          end
         end
 
         # Saves a new login, assigns its companies and sends its invitation:
@@ -1038,6 +1068,9 @@ module Api
         def create_invited_user(permitted:, requested_role:, company_ids:, company_ids_provided:, audit_metadata: {})
           user = User.new(permitted)
           user.email = EmailInput.clean(user.email)
+          @invite_email = user.email
+          # Before anything is written, a demo approval included.
+          raise EmailTaken, user.email if login_with_email(user.email)
           user.role = requested_role
           user.company_id = current_user.company_id
           user.organization = current_user.organization
@@ -1102,6 +1135,8 @@ module Api
                 will_be_role: user.role
               )
             end
+            # Again under the firm's lock: another invite may have saved it since.
+            raise EmailTaken, user.email if login_with_email(user.email)
             authorize_demo_access!(user, demo_targets)
             authorize_demo_organization_access!(user)
             user.save!

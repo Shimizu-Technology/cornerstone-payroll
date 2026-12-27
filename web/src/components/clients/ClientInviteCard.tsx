@@ -13,10 +13,15 @@ import { ApiError, clientInvitesApi, type ClientInviteAccess } from '@/services/
 type Field = 'name' | 'email' | 'access';
 type FieldErrors = Partial<Record<Field, string>>;
 
-const ACCESS_OPTIONS: { value: ClientInviteAccess; label: string; hint: string }[] = [
-  { value: 'manager', label: 'Can send files and approve', hint: 'Sends payroll files and messages, asks for staff changes, and approves payroll.' },
-  { value: 'viewer', label: 'Can only look', hint: 'Sees payroll, staff and reports. Can’t change anything.' },
-];
+/** Approving is named only where this client approves each payroll. */
+function accessOptions(approvalRequired: boolean): { value: ClientInviteAccess; label: string; hint: string }[] {
+  return [
+    approvalRequired
+      ? { value: 'manager', label: 'Can send files and approve', hint: 'Sends payroll files and messages, asks for staff changes, and approves payroll.' }
+      : { value: 'manager', label: 'Can send files', hint: 'Sends payroll files and messages, and asks for staff changes.' },
+    { value: 'viewer', label: 'Can only look', hint: 'Sees payroll, staff and reports. Can’t change anything.' },
+  ];
+}
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -48,7 +53,8 @@ interface SentInvite { name: string; email: string; personId: number; notSent: s
  * email and what they can do. The server decides the rest: a client login
  * for this one client.
  */
-export function ClientInviteCard({ companyId, companyName }: { companyId: number; companyName: string }): ReactElement {
+export function ClientInviteCard({ companyId, companyName, approvalRequired }: { companyId: number; companyName: string; approvalRequired: boolean }): ReactElement {
+  const accessChoices = accessOptions(approvalRequired);
   const headingId = useId();
   const nameId = useId();
   const emailId = useId();
@@ -82,6 +88,13 @@ export function ClientInviteCard({ companyId, companyName }: { companyId: number
     else focusFirst(focusAfterSend);
     setFocusAfterSend(null);
   }, [saving, focusAfterSend]);
+
+  // A different address drops the answer about the old one, and its link.
+  const changeEmail = (value: string): void => {
+    setEmail(value);
+    setExisting(null);
+    setErrors((current) => (current.email ? { ...current, email: undefined } : current));
+  };
 
   const reset = (): void => {
     setName('');
@@ -200,8 +213,8 @@ export function ClientInviteCard({ companyId, companyName }: { companyId: number
                   autoCapitalize="none"
                   spellCheck={false}
                   value={email}
-                  onChange={(event) => { setEmail(event.target.value); setExisting(null); }}
-                  onPaste={(event) => pasteCleanEmail(event, setEmail)}
+                  onChange={(event) => changeEmail(event.target.value)}
+                  onPaste={(event) => pasteCleanEmail(event, changeEmail)}
                   error={errors.email}
                   disabled={saving}
                 />
@@ -213,10 +226,10 @@ export function ClientInviteCard({ companyId, companyName }: { companyId: number
               </div>
             </div>
 
-            <fieldset aria-describedby={errors.access ? accessErrorId : undefined} aria-invalid={errors.access ? 'true' : undefined}>
+            <fieldset aria-describedby={errors.access ? accessErrorId : undefined}>
               <legend className={FIELD_LABEL}>What can they do?</legend>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                {ACCESS_OPTIONS.map((option, index) => (
+                {accessChoices.map((option, index) => (
                   <label
                     key={option.value}
                     className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-600 ${
@@ -229,6 +242,8 @@ export function ClientInviteCard({ companyId, companyName }: { companyId: number
                       name={accessId}
                       value={option.value}
                       checked={access === option.value}
+                      aria-describedby={errors.access ? accessErrorId : undefined}
+                      aria-invalid={errors.access ? 'true' : undefined}
                       onChange={() => { setAccess(option.value); setErrors((current) => ({ ...current, access: undefined })); }}
                       disabled={saving}
                       className="mt-0.5 h-4 w-4 shrink-0 accent-primary-600"
