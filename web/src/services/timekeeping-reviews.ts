@@ -136,6 +136,8 @@ export interface TimekeepingShiftCorrectionItem {
   corrected_unpaid_break_seconds: number;
   corrected_worked_seconds: number;
   unpaid_meal_intervals?: TimekeepingUnpaidMealInterval[];
+  /** Every lunch marked paid because the worker worked through it, up to this correction. */
+  worked_meal_break_ids?: string[];
   reason: string;
   recorded_at: string;
   metadata: Record<string, unknown>;
