@@ -157,6 +157,35 @@ it('goes Back to the top after a section link on a page that was never scrolled'
   expect(scroll.el.scrollTop).toBe(0);
 });
 
+it('goes to the section again when the same link is pressed after scrolling away', async () => {
+  const router = makeRouter({ initialEntries: ['/', '/reports'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(screen.getByRole('link', { name: 'See every year' }));
+  expect(scroll.el.scrollTop).toBe(700);
+  fireEvent.wheel(window);
+  scrollTo(0);
+  scrolledInto.mockReset();
+  fireEvent.click(screen.getByRole('link', { name: 'See every year' }));
+  expect(scrolledInto).toHaveBeenCalledWith('cost');
+  expect(scroll.el.scrollTop).toBe(700);
+
+  // A filter keeps the place, with the section still in the address.
+  fireEvent.wheel(window);
+  scrollTo(120);
+  await act(() => router.navigate('/reports?year=2026#cost'));
+  expect(scroll.el.scrollTop).toBe(120);
+});
+
+it('goes Back to the top of the first page opened, when a filter was chosen before any scrolling', async () => {
+  const router = makeRouter({ initialEntries: ['/payday/9?first=1'] });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(screen.getByRole('link', { name: 'Only Mia' }));
+  scrollTo(500);
+  await act(() => router.navigate(-1));
+  expect(router.state.location.search).toBe('?first=1');
+  expect(scroll.el.scrollTop).toBe(0);
+});
+
 const pause = (ms: number) => act(() => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
 
 it('keeps trying while a page that fits the screen is still loading', async () => {
@@ -224,10 +253,38 @@ it('goes Back to where the page was after a plain #link, like the browser does w
   expect(scroll.el.scrollTop).toBe(0);
 
   // Scrolled to 300 first: Back to 300.
+  fireEvent.wheel(window);
   scrollTo(300);
   await plainLink();
   await back();
   expect(scroll.el.scrollTop).toBe(300);
+  router.dispose();
+  window.history.replaceState(null, '', '/');
+});
+
+it('goes to a plain #link section again after the person scrolled away from it', async () => {
+  window.history.replaceState(null, '', '/reports');
+  const router = createBrowserRouter(routes);
+  render(<><a href="#cost">Address</a><RouterProvider router={router} /></>);
+  await screen.findByRole('heading', { name: 'Reports' });
+  // What a browser does with a plain #link, to one section and then another.
+  const press = async (hash: string): Promise<void> => {
+    await act(async () => {
+      if (hash === '#cost') fireEvent.click(screen.getByRole('link', { name: 'Address' }));
+      window.history.pushState(null, '', `/reports${hash}`);
+      if (hash === '#cost') scrollTo(700);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+  };
+  await press('#cost');
+  expect(scroll.el.scrollTop).toBe(700);
+  fireEvent.wheel(window);
+  scrollTo(0);
+  await press('#other');
+  fireEvent.wheel(window);
+  scrollTo(40);
+  await press('#cost');
+  expect(scroll.el.scrollTop).toBe(700);
   router.dispose();
   window.history.replaceState(null, '', '/');
 });

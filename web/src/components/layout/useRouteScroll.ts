@@ -16,7 +16,7 @@ const positions = new Map<string, number>();
 const slotOf = (location: { key: string; pathname: string; search: string; hash: string }): string =>
   `${location.key} ${location.pathname}${location.search}${location.hash}`;
 
-type Seen = { slot: string; pathname: string; hash: string };
+type Seen = { slot: string; pathname: string; search: string; hash: string };
 
 function hashTarget(hash: string): HTMLElement | null {
   try {
@@ -35,7 +35,7 @@ function hashTarget(hash: string): HTMLElement | null {
  *   (preventScrollReset, as the workspace tabs do).
  * - Back and Forward return to where that page was left, or its top when
  *   nothing was saved for it (it was never scrolled, or the tab reloaded).
- * - A link to a section (#id) goes to it once it has rendered.
+ * - A link to a section (#id) goes to it once it has rendered, however often it's pressed.
  * - A change to the query string alone (filters, a chosen row) keeps the place.
  */
 export function useRouteScroll(): void {
@@ -60,6 +60,17 @@ export function useRouteScroll(): void {
     positions.set(seen.current.slot, appScroller().scrollTop);
   }), []);
 
+  // Every plain #link entry to one section shares a slot. Pressing the link
+  // means going to the section, not to where an earlier visit was left.
+  useEffect(() => {
+    const forget = (event: MouseEvent): void => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href^="#"]') : null;
+      if (link) positions.delete(slotOf({ key: 'default', pathname: window.location.pathname, search: window.location.search, hash: link.hash }));
+    };
+    document.addEventListener('click', forget, true);
+    return () => document.removeEventListener('click', forget, true);
+  }, []);
+
   useEffect(() => () => settling.current?.(false), []);
 
   useLayoutEffect(() => {
@@ -69,7 +80,7 @@ export function useRouteScroll(): void {
     if (previous?.slot === slot) return;
     // Another entry: a restore still running stops, and its page keeps the place saved for it.
     settling.current?.(false);
-    seen.current = { slot, pathname: location.pathname, hash: location.hash };
+    seen.current = { slot, pathname: location.pathname, search: location.search, hash: location.hash };
 
     // Tries `step` now and each frame after, until it has held while the page's
     // height stayed the same (a page still loading can grow past the place and
@@ -128,11 +139,14 @@ export function useRouteScroll(): void {
         // Nothing saved for this entry (never scrolled, or the tab was reloaded): its top.
         // Back from a section link on the same page counts too.
         appScroller().scrollTop = 0;
+        positions.set(slot, 0);
       }
       return;
     }
 
-    if (location.hash && (!previous || previous.hash !== location.hash || previous.pathname !== location.pathname)) {
+    // Not when only the query changed: that keeps the place.
+    if (location.hash && (!previous || previous.hash !== location.hash || previous.pathname !== location.pathname ||
+        previous.search === location.search)) {
       settle(toHash);
       return;
     }
