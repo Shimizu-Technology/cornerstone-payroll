@@ -5,10 +5,10 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
 import { mergeInboxRows, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), payPeriodReadiness: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+const mocks = vi.hoisted(() => ({ user: { id: 1, organization_id: 1 } as { id: number; organization_id: number; organization_name?: string }, activeOrganizationName: undefined as string | undefined, list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), payPeriodReadiness: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
 vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard, payPeriodReadiness: mocks.payPeriodReadiness } }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany, activeOrganizationName: mocks.activeOrganizationName }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 const row = (kind: InboxRow['kind'], id = 1): InboxRow => ({ id, key: `${kind}:${id}`, kind, company_id: 2, company_name: 'Second client', title: `${kind} item ${id}`, activity_at: '2026-11-12T00:00:00Z', unread: true, waiting: true });
 function Destination() {
@@ -17,6 +17,8 @@ function Destination() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.user = { id: 1, organization_id: 1 };
+  mocks.activeOrganizationName = undefined;
   mocks.companies = [{ id: 2, organization_id: 1, name: 'Second client', active: true, payroll_environment: 'live' } as CompanyListItem];
   HTMLElement.prototype.scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number, y?: number) { this.scrollTop = typeof options === 'number' ? y || 0 : options?.top || 0; });
   mocks.list.mockResolvedValue({ data: [row('message')], meta: { next_cursor: null } });
@@ -368,6 +370,29 @@ it('shows the grouped HR task queue with separate counts, filters, pagination me
   expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?kind=hr_task&owner=client');
 });
 
+it('names the signed-in person’s own firm as the HR task owner, in the filter and on each row, while another firm’s client is selected', async () => {
+  mocks.user = { id: 1, organization_id: 1, organization_name: 'Tasa Bookkeeping' };
+  mocks.activeOrganizationName = 'Other Firm';
+  mocks.companies = [{ id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem];
+  const task = {
+    id: 102, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 56, employee_name: 'David Borja',
+    task_key: 'client_portal_access', label: 'Review client portal access', lifecycle_kind: 'offboarding' as const,
+    owner_party: 'cornerstone' as const, owner_label: 'Cornerstone', due_on: '2026-12-06',
+    due_basis: null, due_date_label: 'Due', due_bucket: 'due_this_week' as const, due_label: 'Due in the next 7 days',
+    updated_at: '2026-12-01T12:00:00Z',
+  };
+  mocks.hrTasks.mockResolvedValue({
+    data: [task], groups: [{ company_id: 2, company_name: 'Alpha Pacific Foods', overdue_count: 0, due_this_week_count: 1, waiting_on_client_count: 0, tasks: [task] }],
+    counts: { overdue: 0, due_this_week: 1, waiting_on_client: 0 }, meta: { next_cursor: null, per_page: 25, as_of: '2026-12-04' },
+  });
+  render(<MemoryRouter initialEntries={['/app/client-inbox?kind=hr_task']}><ClientInbox /></MemoryRouter>);
+  const row = (await screen.findByText('Review client portal access')).closest('button') as HTMLElement;
+  expect(within(row).getByText('Tasa Bookkeeping')).toBeTruthy();
+  const owner = screen.getByLabelText('Owner') as HTMLSelectElement;
+  expect([...owner.options].find(option => option.value === 'cornerstone')?.text).toBe('Tasa Bookkeeping');
+  expect(screen.queryByText(/Cornerstone|Other Firm/)).toBeNull();
+});
+
 it('shows HR counts and opens hr_task rows from the mixed All inbox view', async () => {
   mocks.companies = [{ id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem];
   mocks.list.mockResolvedValue({
@@ -643,6 +668,37 @@ describe('Payroll runs tab (C-03)', () => {
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     expect(await screen.findByText('Payroll runs aren’t on for your clients right now, so paydays and missing files don’t show here.')).toBeTruthy();
     expect(screen.queryByText(/No payroll is late or due/)).toBeNull();
+  });
+
+  it('opens exactly the payrolls it counts as due, and Open Payroll runs stays unfiltered', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [
+        { ...boardRow, key: 'pay_period:11', pay_date: '2026-12-10' },
+        { ...boardRow, key: 'pay_period:12', pay_period_id: 12, start_date: '2026-12-13', end_date: '2026-12-26', period_label: 'Dec 13 – Dec 26, 2026', pay_date: '2027-01-01' },
+        { ...boardRow, key: 'pay_period:13', pay_period_id: 13, start_date: '2026-11-01', end_date: '2026-11-14', period_label: 'Nov 1 – Nov 14, 2026', pay_date: '2026-12-09',
+          stage: 'payroll_checks_pending', fulfillment: { progress: { done: 1, applicable: 3, label: '1 of 3', complete: false, open_step_count: 2, open_item_count: 0 }, active_step: null, earliest_due_on: null } },
+      ],
+      summary: { total_active_runs: 3, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 2,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 2, fulfillment_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '1 payroll is due by Dec 14, 2026' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=due_soon'));
+    const table = await screen.findByRole('table');
+    expect(within(table).getAllByTestId('run-board-row')).toHaveLength(1);
+    expect(within(table).getByText(/Nov 15 – Nov 28, 2026/)).toBeTruthy();
+    expect((screen.getByLabelText('Stage') as HTMLSelectElement).value).toBe('due_soon');
+  });
+
+  it('opens Payroll runs with no filter from its own button', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
   });
 
   it('counts clients, not payrolls, still to send files, and leaves out clients who send files another way', async () => {

@@ -981,7 +981,13 @@ export function PayScheduleSettings() {
     || form.pay_date_rule !== savedSchedule.pay_date_rule
     || ((form.period_rule === 'weekly' || form.period_rule === 'biweekly') && form.period_start_weekday !== (savedSchedule.period_start_weekday ?? 0))
     || (form.period_rule === 'biweekly' && form.period_anchor_date !== (savedSchedule.period_anchor_date || ''))
-    || (form.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days !== (savedSchedule.pay_date_offset_days ?? 0));
+    || (form.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days !== (savedSchedule.pay_date_offset_days ?? 0))
+    || (form.period_rule === 'semimonthly_nth_weekdays' && (form.semimonthly_weekday !== savedSchedule.semimonthly_weekday
+      || form.semimonthly_first_ordinal !== savedSchedule.semimonthly_first_ordinal
+      || form.semimonthly_second_ordinal !== savedSchedule.semimonthly_second_ordinal))
+    // The holiday rule a save would send, compared as the save compares it.
+    || (form.pay_date_rule !== 'manual' && form.payday_non_business_day_rule !== (
+      effectiveDateRuleBaseline?.effectiveOn === form.effective_on ? effectiveDateRuleBaseline.rule : (current.payday_rule?.rule ?? 'keep_in_calendar_year')));
   const savedPaydayShape: PaydayShape = {
     period_rule: current.pay_schedule.period_rule,
     period_start_weekday: current.pay_schedule.period_start_weekday ?? 0,
@@ -1017,7 +1023,8 @@ export function PayScheduleSettings() {
   const comingPaydays = activeCompanyId != null && (
     <ComingPaydaysCard
       companyId={activeCompanyId}
-      refreshKey={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.pay_schedule.client_files_due_days_before_payday}-${current.pay_schedule.client_approval_due_days_before_payday}-${current.payday_rule?.rule}`}
+      // Any reload, including a future schedule or holiday calendar from a conflict reload.
+      refreshKey={response}
     />
   );
 

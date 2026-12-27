@@ -4,10 +4,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { clientInboxApi, type InboxCounts, type RunBoardResponse, type RunBoardRow } from '@/services/clientInbox';
-
-/** Paydays this close count as due on the Inbox's first tab. */
-export const PAYROLL_DUE_WINDOW_DAYS = 7;
+import { clientInboxApi, isPayrollDueSoon, PAYROLL_DUE_SOON_FILTER, PAYROLL_DUE_WINDOW_DAYS, payrollDueLimit, type InboxCounts, type RunBoardResponse, type RunBoardRow } from '@/services/clientInbox';
 
 type Client = { id: number; name: string };
 
@@ -27,12 +24,6 @@ interface InboxPayrollWorkProps {
   onOpenW4Reviews: (companyId: number) => void;
 }
 
-function addDays(isoDate: string, days: number): string {
-  const date = new Date(`${isoDate}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -45,8 +36,7 @@ function nameList(clients: Client[]): string {
 
 /** Payroll runs not yet committed whose payday is past or within the due window. */
 function duePayrolls(rows: RunBoardRow[], today: string): RunBoardRow[] {
-  const limit = addDays(today, PAYROLL_DUE_WINDOW_DAYS);
-  return rows.filter(row => !row.fulfillment && row.pay_date !== null && row.pay_date <= limit);
+  return rows.filter(row => isPayrollDueSoon(row, today));
 }
 
 /** Clients, not payrolls, still to send files through the portal. */
@@ -105,7 +95,9 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
   const rows = (board?.enabled ? board.data : []).filter(row => inClient(row.company_id) && (selectedDemo !== undefined || !row.is_demo));
   // The server has the last word: the client list may still say a client has the tools after they were turned off.
   const boardCovers = Boolean(board?.enabled) && (selectedDemo !== undefined || (board?.meta.live_company_count ?? 0) > 0);
-  const due = duePayrolls(rows, guamBusinessDate());
+  // The board's own Guam date, so the Payroll runs filter lists the same payrolls.
+  const today = board?.meta.as_of ?? guamBusinessDate();
+  const due = duePayrolls(rows, today);
   const overdue = rows.filter(row => row.overdue).length;
   const filesNow = clientsAwaitingFiles(rows, true);
   const filesLater = clientsAwaitingFiles(rows, false);
@@ -124,7 +116,7 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
   const named = Boolean(selectedClientId) || liveToolClients.length > 0;
   const payrollItems: { key: string; text: string; filters: Record<string, string>; tone: string }[] = [];
   if (overdue) payrollItems.push({ key: 'overdue', text: `${demo}${plural(overdue, 'payroll run is', 'payroll runs are')} late`, filters: { blocker: 'overdue' }, tone: 'text-danger-800' });
-  if (due.length) payrollItems.push({ key: 'due', text: `${demo}${plural(due.length, 'payroll is', 'payrolls are')} due by ${formatDate(addDays(guamBusinessDate(), PAYROLL_DUE_WINDOW_DAYS))}`, filters: {}, tone: 'text-neutral-950' });
+  if (due.length) payrollItems.push({ key: 'due', text: `${demo}${plural(due.length, 'payroll is', 'payrolls are')} due by ${formatDate(payrollDueLimit(today))}`, filters: { stage: PAYROLL_DUE_SOON_FILTER }, tone: 'text-neutral-950' });
   if (filesNow) payrollItems.push({ key: 'files', text: `${demo}${plural(filesNow, 'client hasn’t', 'clients haven’t')} sent files for this payday`, filters: { stage: 'awaiting_files_now' }, tone: 'text-warning-800' });
   if (approval) payrollItems.push({ key: 'approval', text: `${demo}${plural(approval, 'payroll waits', 'payrolls wait')} for approval`, filters: { stage: 'awaiting_approval' }, tone: 'text-primary-800' });
 

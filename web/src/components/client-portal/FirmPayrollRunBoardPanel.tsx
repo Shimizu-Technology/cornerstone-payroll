@@ -9,8 +9,12 @@ import { FulfillmentDrawer, type FulfillmentDrawerTarget } from '@/components/pa
 import { formatDate } from '@/lib/display-date';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import {
   clientInboxApi,
+  isPayrollDueSoon,
+  PAYROLL_DUE_SOON_FILTER,
+  PAYROLL_DUE_WINDOW_DAYS,
   type RunBoardBlocker,
   type RunBoardOwner,
   type RunBoardResponse,
@@ -87,9 +91,12 @@ interface FirmPayrollRunBoardPanelProps {
   onOpenLink: (row: RunBoardRow, path: string) => void;
 }
 
-function matches(row: RunBoardRow, filters: Filters): boolean {
+function matches(row: RunBoardRow, filters: Filters, today: string): boolean {
   if (filters.client && String(row.company_id) !== filters.client) return false;
-  if (filters.stage === FULFILLMENT_FILTER) {
+  if (filters.stage === PAYROLL_DUE_SOON_FILTER) {
+    // The payrolls the Inbox counts as due: live ones, or a demo's once that demo is picked.
+    if (!isPayrollDueSoon(row, today) || (row.is_demo && !filters.client)) return false;
+  } else if (filters.stage === FULFILLMENT_FILTER) {
     if (!row.fulfillment) return false;
   } else if (filters.stage === FILES_NOW_FILTER || filters.stage === FILES_LATER_FILTER) {
     if (row.stage !== 'awaiting_files' || row.files_open !== (filters.stage === FILES_NOW_FILTER)) return false;
@@ -258,7 +265,8 @@ export function FirmPayrollRunBoardPanel({
     return [...kinds.entries()];
   }, [rows]);
   const filters: Filters = { client: selectedClientId, stage: selectedStage, owner: selectedOwner, blocker: selectedBlocker };
-  const visible = rows.filter(row => matches(row, filters));
+  const today = board?.meta.as_of ?? guamBusinessDate();
+  const visible = rows.filter(row => matches(row, filters, today));
   const hasFilters = Boolean(selectedClientId || selectedStage || selectedOwner || selectedBlocker);
   const summary = board?.summary;
   const demoRuns = board?.meta.demo_run_count ?? 0;
@@ -326,6 +334,7 @@ export function FirmPayrollRunBoardPanel({
           Stage
           <Select value={selectedStage} onChange={e => onFilterChange({ stage: e.target.value })} className="min-h-11">
             <option value="">All stages</option>
+            <option value={PAYROLL_DUE_SOON_FILTER}>Payday in the next {PAYROLL_DUE_WINDOW_DAYS} days, not committed</option>
             {(Object.keys(STAGE_LABELS) as RunBoardStage[]).map(stage => stage === 'awaiting_files' ? [
               <option key={stage} value={stage}>Awaiting files, any payday</option>,
               <option key={FILES_NOW_FILTER} value={FILES_NOW_FILTER}>Awaiting files, this payday</option>,

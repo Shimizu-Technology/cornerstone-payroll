@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Header } from '@/components/layout/Header';
+import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import api from '@/services/api';
@@ -8,10 +9,15 @@ interface SupportEvent { id: string; description: string; viewed_at: string }
 
 export function SupportAccessLogs() {
   const { activeCompanyId } = useCompany();
+  const { isClientViewer } = useAuth();
   const firm = useFirmName();
+  // View-only people can't send messages, so they go through their company's manager.
+  const howToAdd = isClientViewer
+    ? `ask your company’s manager to contact ${firm}`
+    : `ask ${firm} in Messages`;
   return (
     <>
-      <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone: to give a coworker access, ask ${firm} in Messages.`} />
+      <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone: to give a coworker access, ${howToAdd}.`} />
       {activeCompanyId && <SupportEvents key={activeCompanyId} companyId={activeCompanyId} firm={firm} />}
     </>
   );

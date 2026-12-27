@@ -159,6 +159,9 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
 
   useEffect(() => {
     if (!firmOps) return;
+    // Dates for the last choices never stand in for the new ones while these load.
+    setPreview(null);
+    setPreviewError(null);
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       payScheduleSettingsApi.upcomingPaydays({
@@ -220,7 +223,8 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
 }
 
 /** The next paydays from the saved schedule, with Files due and Approve by while the firm tools are on. */
-export function ComingPaydaysCard({ companyId, refreshKey }: { companyId: number; refreshKey: string }): ReactElement {
+/** refreshKey changes whenever the saved settings load again (a save or a conflict reload), so the list refetches. */
+export function ComingPaydaysCard({ companyId, refreshKey }: { companyId: number; refreshKey: unknown }): ReactElement {
   const [rows, setRows] = useState<UpcomingPayday[] | null>(null);
   const [deadlines, setDeadlines] = useState(false);
   const [message, setMessage] = useState<string | null>(null);

@@ -65,6 +65,45 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/upcoming_paydays", type:
     expect(next_cycle.slice("files_due_on", "approval_due_on", "pay_date")).to eq(list.first.slice("files_due_on", "approval_due_on", "pay_date"))
   end
 
+  describe "a period that has ended but isn't paid yet" do
+    let(:guam) { Time.find_zone!("Pacific/Guam") }
+
+    # These examples set their own Guam time in place of the file's Dec 7.
+    def at_guam(*args)
+      travel_back
+      travel_to(guam.local(*args))
+    end
+
+    it "lists its payday first, with its Files due and Approve by, here and in the schedule's next firm dates" do
+      firm_ops_on!
+      biweekly!(files: 3, approval: 1)
+      at_guam(2026, 12, 14, 9)
+      list = rows
+      expect(list.size).to eq(6)
+      expect(list.first).to include("start_date" => "2026-11-29", "end_date" => "2026-12-12", "pay_date" => "2026-12-18",
+        "files_due_on" => "2026-12-15", "approval_due_on" => "2026-12-17")
+      expect(list.second).to include("start_date" => "2026-12-13", "end_date" => "2026-12-26")
+
+      get "/api/v1/admin/pay_schedule_settings", headers: headers_for(admin)
+      expect(response.parsed_body.dig("pay_schedule_settings", "next_firm_schedule"))
+        .to include("start_date" => "2026-11-29", "files_due_on" => "2026-12-15", "approval_due_on" => "2026-12-17", "pay_date" => "2026-12-18")
+    end
+
+    it "keeps the payday through its own date and drops it the next day, in Guam time" do
+      firm_ops_on!
+      biweekly!(files: 3, approval: 1)
+      # 11:30 pm on payday in Guam is still Dec 18 there (1:30 pm UTC).
+      at_guam(2026, 12, 18, 23, 30)
+      expect(rows.first).to include("start_date" => "2026-11-29", "pay_date" => "2026-12-18")
+      # 12:30 am on Dec 19 in Guam is still Dec 18 in UTC.
+      at_guam(2026, 12, 19, 0, 30)
+      expect(Time.now.utc.to_date).to eq(Date.new(2026, 12, 18))
+      list = rows
+      expect(list.first).to include("start_date" => "2026-12-13", "end_date" => "2026-12-26")
+      expect(list.size).to eq(6)
+    end
+  end
+
   it "previews unsaved days only from the date the change would take effect, and saves nothing" do
     firm_ops_on!
     schedule = biweekly!(files: 3, approval: 1)

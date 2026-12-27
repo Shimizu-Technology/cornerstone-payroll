@@ -91,12 +91,8 @@ module Api
           firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
           catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
           entries = upcoming_entries(catalog, count)
-          catalog.preload_live_pay_periods(entries)
-          saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
-            .index_by { |record| [ record.start_date, record.end_date ] }
 
           rows = entries.filter_map do |entry|
-            entry.record ||= saved[[ entry.start_date, entry.end_date ]]
             pay_date = catalog.pay_date_for(entry)
             next unless pay_date
 
@@ -118,6 +114,9 @@ module Api
 
         UPCOMING_PAYDAY_COUNT = 6
         UPCOMING_PAYDAY_MAX = 12
+        # Back far enough that a cycle paid up to a month after it ends is still found.
+        UPCOMING_PAYDAY_LOOKBACK = 62.days
+        UPCOMING_PAYDAY_CYCLE_LIMIT = 60
         DeadlinePreview = Struct.new(:client_files_due_days_before_payday, :client_approval_due_days_before_payday)
 
         # Unsaved Files due / Approve by offsets, or nil when neither is sent.
@@ -145,13 +144,16 @@ module Api
           "The pay date is set by hand on each pay period, so coming paydays show here once their pay periods have a pay date."
         end
 
-        # The next count scheduled cycles from today, each with its own
-        # effective schedule. Where one schedule ends, the list goes on with
-        # the next one that is saved.
+        # The next count scheduled cycles whose payday hasn't passed, each with
+        # its own effective schedule, saved portal period and live pay run. A
+        # payday stays listed through its own pay date (Guam days), so a
+        # period that has ended still shows until it is paid. Where one
+        # schedule ends, the list goes on with the next one that is saved.
         def upcoming_entries(catalog, count)
+          today = configuration_date
           entries = []
-          reference = configuration_date
-          while entries.size < count
+          reference = today - UPCOMING_PAYDAY_LOOKBACK
+          while entries.count { |entry| entry.end_date >= today } < count && entries.size < UPCOMING_PAYDAY_CYCLE_LIMIT
             entry = catalog.next_scheduled_entry(on_or_after: reference)
             unless entry
               later = current_company.company_pay_schedules.where("effective_on > ?", reference).order(:effective_on).first
@@ -164,7 +166,16 @@ module Api
             entries << entry
             reference = entry.end_date.next_day
           end
-          entries
+
+          catalog.preload_live_pay_periods(entries)
+          saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
+            .index_by { |record| [ record.start_date, record.end_date ] }
+          entries.each { |entry| entry.record ||= saved[[ entry.start_date, entry.end_date ]] }
+          entries.select do |entry|
+            pay_date = catalog.pay_date_for(entry)
+            # A pay date set by hand and not set yet: the period is current until it ends.
+            pay_date ? pay_date >= today : entry.end_date >= today
+          end.first(count)
         end
 
         def automatic?(schedule)
@@ -267,11 +278,11 @@ module Api
         # date). Manual schedules have no derived next cycle, so none is shown.
         def next_firm_schedule
           catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
-          entry = catalog.next_scheduled_entry(on_or_after: configuration_date)
+          # The nearest payday not yet passed, as on Coming paydays.
+          entry = upcoming_entries(catalog, 1).first
           return unless entry
 
-          saved = PayrollSubmissionPeriod.find_by(company_id: current_company.id, start_date: entry.start_date, end_date: entry.end_date)
-          entry.record ||= saved
+          saved = entry.record
           pay_date = catalog.pay_date_for(entry)
           return unless pay_date
 

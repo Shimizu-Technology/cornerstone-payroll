@@ -6,13 +6,25 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { SupportAccessLogs } from './SupportAccessLogs';
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
+const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/services/api', () => ({ default: api }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClientViewer: auth.isClientViewer }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: { id: 3, name: 'Example Bakery' }, activeOrganizationName: 'Example Payroll Firm' }) }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
 }));
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; });
+
+it('tells a view-only person to ask their company’s manager, since they can’t send messages', async () => {
+  auth.isClientViewer = true;
+  api.get.mockResolvedValue({ events: [] });
+  render(<SupportAccessLogs />);
+
+  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone: to give a coworker access, ask your company’s manager to contact Example Payroll Firm.')).toBeTruthy();
+  expect(screen.queryByText(/in Messages/)).toBeNull();
+  await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");
+});
 
 it('explains what the page is for when nobody has opened the portal', async () => {
   api.get.mockResolvedValue({ events: [] });

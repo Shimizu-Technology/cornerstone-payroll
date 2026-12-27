@@ -195,6 +195,23 @@ export type RunBoardSummary = {
   fulfillment_count?: number;
   fulfillment_overdue_count?: number;
 };
+/** Paydays this close count as due on the Inbox's first tab. */
+export const PAYROLL_DUE_WINDOW_DAYS = 7;
+/** The Payroll runs filter that lists exactly the payrolls the Inbox counts as due. */
+export const PAYROLL_DUE_SOON_FILTER = 'due_soon';
+
+/** The last payday (YYYY-MM-DD) that counts as due, from the board's own Guam date. */
+export function payrollDueLimit(today: string): string {
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + PAYROLL_DUE_WINDOW_DAYS);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Not yet committed, and paid on or before the due limit (a passed payday included). */
+export function isPayrollDueSoon(row: RunBoardRow, today: string): boolean {
+  return !row.fulfillment && row.pay_date !== null && row.pay_date <= payrollDueLimit(today);
+}
+
 export type RunBoardResponse = {
   enabled: boolean;
   data: RunBoardRow[];
