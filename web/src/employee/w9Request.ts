@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import type { W9RequestInfo } from './contracts';
 import { useReadySession } from './contexts';
 import { isSessionError } from './useEmployeeData';
-import { w9RequestKey, w9SignedKey, w9StoredRequest } from './w9-contracts';
+import { w9RequestKey, w9StoredRequest } from './w9-contracts';
 
 /**
  * The contractor's W-9 from the context. A screen opened again reads the
@@ -15,7 +15,6 @@ export function useW9Request(): W9RequestInfo | undefined {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
   const info = session.info;
-  const signedOn = memory.get(w9SignedKey(linkId));
   const [request, setRequest] = useState<W9RequestInfo | undefined>(() => w9StoredRequest(memory, linkId, info));
 
   useEffect(() => {
@@ -36,6 +35,5 @@ export function useW9Request(): W9RequestInfo | undefined {
     return () => controller.abort();
   }, [api, linkId, reportError, memory, info]);
 
-  if (typeof signedOn === 'string' && request?.state !== 'signed') return { state: 'signed', signedOn };
   return request;
 }

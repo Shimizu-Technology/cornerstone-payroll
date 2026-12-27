@@ -49,6 +49,7 @@ function record(value: unknown): Record<string, unknown> {
 
 /** Like W9Controller in the app: the form only when asked, check_tin with its plain reason, preview and sign behind step-up. */
 async function mockW9(page: Page, log: EmployeeMockLog): Promise<void> {
+  let signedOn: string | null = null;
   const answer = async (route: Route): Promise<void> => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^.*\/api\/v1/, '');
@@ -76,12 +77,17 @@ async function mockW9(page: Page, log: EmployeeMockLog): Promise<void> {
       } });
     }
     if (path === '/employee/w9/sign') {
+      signedOn = '2026-12-27';
       return json(route, { data: { submission_id: 1, received_on: '2026-12-27', tin_type: 'ssn', masked_tin: '***-**-1010',
-        backup_withholding_item2_struck: false, applied_for: false, status: 'pending' } }, 201);
+        backup_withholding_item2_struck: false, applied_for: false, status: 'pending', receipt_emailed: true } }, 201);
     }
     return route.fulfill({ status: 404 });
   };
-  // Registered after the shared mock, so these answer first.
+  // Registered after the shared mock, so these answer first. Once signed, the
+  // context says so, as ContextController does while the W-9 waits for review.
+  await page.route('**/api/v1/employee/context', (route) => (signedOn
+    ? json(route, { ...contractor, ...context, w9_request: { state: 'signed', signed_on: signedOn } })
+    : route.fallback()));
   await page.route('**/api/v1/employee/w9', answer);
   await page.route('**/api/v1/employee/w9/**', answer);
 }
@@ -221,7 +227,11 @@ for (const width of [390, 1280]) {
       await press('Tab');
       const number = page.getByLabel('Social Security number', { exact: true });
       await expect(number).toBeFocused();
-      await expect(number).toHaveAttribute('type', 'password');
+      // Drawn as dots without type="password", so no password manager offers a saved password or to save the number.
+      await expect(number).toHaveAttribute('type', 'text');
+      await expect(number).toHaveAttribute('autocomplete', 'off');
+      await expect(page.locator('input[type="password"]')).toHaveCount(0);
+      expect(await number.evaluate((element) => getComputedStyle(element).getPropertyValue('-webkit-text-security'))).toBe('disc');
       await page.keyboard.type('899-00-1010');
       await press('Enter');
 

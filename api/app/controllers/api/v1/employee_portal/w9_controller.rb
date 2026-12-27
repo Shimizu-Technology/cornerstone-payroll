@@ -96,6 +96,8 @@ module Api
         # Preview and sign check the number again.
         def check_tin
           response.headers["Cache-Control"] = "no-store"
+          # Refused for the same people preview and sign refuse (W9SigningService#with_signing_context).
+          raise W9SigningService::MissingPortalAccess, "Contractor not found." if current_employee.status == "terminated" || current_employee.w9_intake_closed?
           unless W9CeremonyVersion.usable_now_for?(current_company)
             raise W9SigningService::GateBlocked.new("Electronic Form W-9 signing isn't available. Paper Form W-9 still works.",
               code: "w9_ceremony_not_approved")
@@ -126,7 +128,8 @@ module Api
               masked_tin: result.submission.masked_tin,
               backup_withholding_item2_struck: result.submission.backup_withholding_item2_struck?,
               applied_for: result.submission.applied_for?,
-              status: result.review_request.status
+              status: result.review_request.status,
+              receipt_emailed: result.receipt_emailed
             }
           }, status: :created
         end
@@ -154,6 +157,12 @@ module Api
             portal_claims: @clerk_token_payload, origin: request_origin, auth_method: "portal_step_up",
             ip_address: request.remote_ip, user_agent: request.user_agent
           )
+        end
+
+        # A number check is not a record of anything: it writes no audit row.
+        # Preview and sign are audited as before.
+        def audit_worthy_request?
+          action_name == "check_tin" ? false : super
         end
 
         def tin_problem

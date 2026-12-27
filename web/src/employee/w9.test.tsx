@@ -3,7 +3,7 @@
 // it in the app with the tax number on its own step. Fictional people only.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +25,16 @@ const NOTICE = 'When you select Sign Form W-9, you are making the Part II certif
 
 interface Call { request: string; body: unknown }
 
-function api(context: Record<string, unknown>, options: { checkTin?: (body: Record<string, unknown>) => Response; preview?: () => Response } = {}) {
+interface ApiOptions {
+  checkTin?: (body: Record<string, unknown>) => Response;
+  preview?: () => Response | Promise<Response>;
+  sign?: () => Response | Promise<Response>;
+  /** Context reads after the first; a never-settling promise holds them. */
+  laterContext?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
+}
+
+function api(context: Record<string, unknown>, options: ApiOptions = {}) {
+  let contextReads = 0;
   const calls: Call[] = [];
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), 'http://localhost');
@@ -34,7 +43,9 @@ function api(context: Record<string, unknown>, options: { checkTin?: (body: Reco
     calls.push({ request, body });
     if (request === 'GET /employee/links') return Response.json({ links: [{ id: 42, company_name: 'Coral Kitchen', status: 'active' }] });
     if (request === 'GET /employee/context') {
-      return Response.json({ first_name: 'Elliot', worker_type: '1099', features: { stubs: true, tax_forms: true }, terms, ...context });
+      contextReads += 1;
+      const answer = contextReads > 1 && options.laterContext ? await options.laterContext() : context;
+      return Response.json({ first_name: 'Elliot', worker_type: '1099', features: { stubs: true, tax_forms: true }, terms, ...answer });
     }
     if (request === 'GET /employee/statements') return Response.json({ statements: [], years: [], next_page: null });
     if (request === 'GET /employee/tax_forms') return Response.json({ tax_forms: [] });
@@ -56,13 +67,17 @@ function api(context: Record<string, unknown>, options: { checkTin?: (body: Reco
       } });
     }
     if (request === 'POST /employee/w9/sign') {
-      return Response.json({ data: { submission_id: 1, received_on: '2026-12-29', tin_type: 'ssn', masked_tin: '***-**-1010',
-        backup_withholding_item2_struck: false, applied_for: false, status: 'pending' } }, { status: 201 });
+      return options.sign?.() ?? signed();
     }
     if (request.startsWith('GET /employee/')) return Response.json({});
     return new Response(null, { status: 404 });
   }));
   return calls;
+}
+
+function signed(receiptEmailed = true): Response {
+  return Response.json({ data: { submission_id: 1, received_on: '2026-12-29', tin_type: 'ssn', masked_tin: '***-**-1010',
+    backup_withholding_item2_struck: false, applied_for: false, status: 'pending', receipt_emailed: receiptEmailed } }, { status: 201 });
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -196,11 +211,40 @@ async function fillToNumberStep(user: ReturnType<typeof userEvent.setup>): Promi
   expect(await screen.findByRole('heading', { level: 1, name: 'Your taxpayer number' })).toBeTruthy();
 }
 
+/** From the number step: a good SSN, then the statements. */
+async function numberToCertify(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
+  await user.type(screen.getByLabelText('Social Security number'), NUMBER);
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+}
+
+/** From the statements: say yes, review, and stop on the sign step. */
+async function certifyToSign(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('radio', { name: "Yes, I'm a U.S. citizen or other U.S. person" }));
+  await user.click(screen.getByRole('button', { name: 'Confirm it’s you and review' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Check and sign your W-9' })).toBeTruthy();
+}
+
+/** Signs from Tax forms and lands on the receipt. */
+async function signFromTaxForms(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  window.history.pushState({}, '', '/taxes');
+  render(<EmployeeApp />);
+  await user.click(await screen.findByRole('link', { name: 'Fill out your W-9' }));
+  await fillToNumberStep(user);
+  await numberToCertify(user);
+  await certifyToSign(user);
+  await user.type(screen.getByRole('textbox', { name: 'Type your full legal name to sign' }), 'Elliot Fictional');
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('heading', { level: 1, name: 'W-9 signed' })).toBeTruthy();
+}
+
 function everythingStored(): string {
   return JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, url: window.location.href, history: window.history.state });
 }
 
-describe('signing the W-9 in the app', () => {
+// Whole form flows: well under a second alone, longer when the suite runs in parallel.
+describe('signing the W-9 in the app', { timeout: 20_000 }, () => {
   const openOnline = { w9_request: { state: 'open', requested_on: '2026-12-28', can_sign_online: true } };
 
   it('explains line 2 and FATCA in plain words, and never picks a tax classification', async () => {
@@ -218,6 +262,8 @@ describe('signing the W-9 in the app', () => {
   it('checks the number on its own step with the server, shows its plain reason, and finishes by keyboard', async () => {
     const reason = 'The 4th and 5th digits of a Social Security number are never 00. Check them.';
     const calls = api(openOnline, {
+      // What the server says once the W-9 waits for review.
+      laterContext: () => ({ w9_request: { state: 'signed', signed_on: '2026-12-29' } }),
       checkTin: (body) => (String(body.tin).includes('-00-')
         ? Response.json({ error: reason, code: 'w9_ssn_group_zero', details: { tin: [reason] } }, { status: 422 })
         : Response.json({ data: { ok: true } })),
@@ -229,8 +275,13 @@ describe('signing the W-9 in the app', () => {
 
     await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
     const number = screen.getByLabelText('Social Security number') as HTMLInputElement;
-    expect(number.type).toBe('password');
+    // Drawn as dots without type="password", so no password manager offers or saves anything.
+    expect(number.type).toBe('text');
     expect(number.autocomplete).toBe('off');
+    expect(number.closest('.emp-field')?.classList.contains('emp-field-masked')).toBe(true);
+    expect(number.getAttribute('data-1p-ignore')).toBe('true');
+    expect(number.getAttribute('data-lpignore')).toBe('true');
+    expect(document.querySelector('input[type="password"]')).toBeNull();
     await user.type(number, '899-00-1010');
     await user.keyboard('{Enter}');
 
@@ -261,6 +312,7 @@ describe('signing the W-9 in the app', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'W-9 signed' })).toBeTruthy();
     expect(screen.getByTestId('w9-receipt').textContent).toContain('Signed on Dec 29, 2026.');
     expect(screen.getByText("Coral Kitchen checks your W-9 next. You don't need to do anything else.")).toBeTruthy();
+    expect(screen.getByText('A receipt is on its way to your email.')).toBeTruthy();
     expect(screen.queryByText(NUMBER)).toBeNull();
 
     // The number went only in request bodies: checked, then checked again on the last two steps.
@@ -337,5 +389,306 @@ describe('signing the W-9 in the app', () => {
       cleanup();
       vi.unstubAllGlobals();
     }
+  });
+
+  describe('after signing, the cards follow the server', () => {
+    const signedNow = { w9_request: { state: 'signed', signed_on: '2026-12-29' } };
+
+    it('shows signed until the next answer, and nothing once the W-9 is applied', async () => {
+      let later: Record<string, unknown> = openOnline;
+      api(openOnline, { laterContext: () => later });
+      const user = userEvent.setup();
+      await signFromTaxForms(user);
+      later = {};
+      await user.click(screen.getByRole('link', { name: 'Back to Tax forms' }));
+      expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Your W-9 for Coral Kitchen' })).toBeNull());
+      expect(screen.queryByRole('region', { name: 'Coral Kitchen asked you for a W-9' })).toBeNull();
+    });
+
+    it('asks again when the server sends a new request', async () => {
+      let later: Record<string, unknown> = openOnline;
+      api(openOnline, { laterContext: () => later });
+      const user = userEvent.setup();
+      await signFromTaxForms(user);
+      later = { w9_request: { state: 'open', requested_on: '2027-01-05', can_sign_online: true } };
+      await user.click(screen.getByRole('link', { name: 'Back to Tax forms' }));
+      const card = await screen.findByRole('region', { name: 'Coral Kitchen asked you for a W-9' });
+      expect(within(card).getByText('Asked on Jan 5, 2027.')).toBeTruthy();
+      expect(within(card).getByRole('link', { name: 'Fill out your W-9' })).toBeTruthy();
+    });
+
+    it('never opens a second form on browser Back and Forward right after signing', async () => {
+      let later: Record<string, unknown> | null = openOnline;
+      // After signing, the next context read hasn't answered yet.
+      const calls = api(openOnline, { laterContext: () => (later ? later : new Promise(() => {})) });
+      const user = userEvent.setup();
+      await signFromTaxForms(user);
+      later = null;
+      const travel = async (go: () => void): Promise<void> => {
+        const landed = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+        await act(async () => { go(); await landed; await new Promise((resolve) => setTimeout(resolve, 50)); });
+      };
+      await travel(() => window.history.back());
+      expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: 'Your W-9 for Coral Kitchen' })).getByText('Signed on Dec 29, 2026.')).toBeTruthy();
+      await travel(() => window.history.forward());
+      await waitFor(() => expect(window.location.pathname).toBe('/taxes'));
+      expect(screen.getByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+      expect(screen.queryByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeNull();
+      // The form was opened once, to sign; coming back never opened it again.
+      expect(calls.filter((call) => call.request === 'GET /employee/w9')).toHaveLength(1);
+    });
+
+    it('says where a copy is when the receipt email did not go out', async () => {
+      api(openOnline, { laterContext: () => signedNow, sign: () => signed(false) });
+      const user = userEvent.setup();
+      await signFromTaxForms(user);
+      const receipt = screen.getByTestId('w9-receipt');
+      expect(receipt.textContent).not.toContain('on its way to your email');
+      expect(receipt.textContent).toContain("This app doesn't keep a copy to download. If you need one, ask Rina Calvo (Office manager).");
+    });
+  });
+
+  it('sends one review and one signature when Review or Sign is tapped twice quickly', async () => {
+    let release: (() => void) | undefined;
+    const calls = api(openOnline, {
+      sign: () => new Promise<Response>((resolve) => { release = () => resolve(signed()); }),
+    });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await fillToNumberStep(user);
+    await numberToCertify(user);
+    await user.click(screen.getByRole('radio', { name: "Yes, I'm a U.S. citizen or other U.S. person" }));
+    const review = screen.getByRole('button', { name: 'Confirm it’s you and review' });
+    act(() => { fireEvent.click(review); fireEvent.click(review); });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Check and sign your W-9' })).toBeTruthy();
+    expect(calls.filter((call) => call.request === 'POST /employee/w9/preview')).toHaveLength(1);
+
+    await user.type(screen.getByRole('textbox', { name: 'Type your full legal name to sign' }), 'Elliot Fictional');
+    const sign = screen.getByRole('button', { name: 'Sign W-9' });
+    act(() => { fireEvent.click(sign); fireEvent.click(sign); });
+    await waitFor(() => expect(release).toBeDefined());
+    await act(async () => { release?.(); });
+    expect(await screen.findByRole('heading', { level: 1, name: 'W-9 signed' })).toBeTruthy();
+    expect(calls.filter((call) => call.request === 'POST /employee/w9/sign')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps a pasted number whole, spaces and all, and hides it again after the step', async () => {
+    const calls = api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await fillToNumberStep(user);
+    await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
+    const number = screen.getByLabelText('Social Security number') as HTMLInputElement;
+    await user.click(number);
+    await user.paste('  899 43 1010  ');
+    expect(number.value).toBe('899431010');
+
+    const toggle = screen.getByRole('button', { name: 'Show number' });
+    await user.click(toggle);
+    expect(screen.getByRole('button', { name: 'Hide number' }).getAttribute('aria-pressed')).toBe('true');
+    expect(number.closest('.emp-field')?.classList.contains('emp-field-masked')).toBe(false);
+    expect(screen.getByLabelText('Social Security number')).toBe(number);
+    expect(number.getAttribute('aria-describedby')).toContain('w9-tin-hint');
+    expect(document.getElementById('w9-tin-hint')?.textContent).toContain('Shown as you type.');
+
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    expect(record(record(calls.find((call) => call.request === 'POST /employee/w9/check_tin')?.body).w9).tin).toBe('899431010');
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    const again = await screen.findByLabelText('Social Security number');
+    expect(again.closest('.emp-field')?.classList.contains('emp-field-masked')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Show number' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('clears the number when the tax classification changes or the person says they are not a U.S. person', async () => {
+    const calls = api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: /Line 1 · Name/ }), 'Fictional Corp');
+    await user.click(screen.getByRole('radio', { name: 'C corporation' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByRole('textbox', { name: /Line 5 · Street address/ }), '100 Marine Corps Dr');
+    await user.type(screen.getByRole('textbox', { name: /Line 6 · City or town/ }), 'Hagatna');
+    await user.type(screen.getByRole('textbox', { name: /ZIP code/ }), '96910');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('radio', { name: 'Employer identification number (EIN)' }));
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await user.click(await screen.findByRole('button', { name: 'Back' }));
+    // Still an EIN either way, but the number goes with the old classification.
+    await user.click(await screen.findByRole('radio', { name: 'S corporation' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your taxpayer number' })).toBeTruthy();
+    expect((screen.getByRole('radio', { name: 'Employer identification number (EIN)' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('EIN') as HTMLInputElement).value).toBe('');
+
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: "No, I'm a foreign person or a foreign business" }));
+    await user.click(screen.getByRole('radio', { name: "Yes, I'm a U.S. citizen or other U.S. person" }));
+    await user.click(screen.getByRole('button', { name: 'Confirm it’s you and review' }));
+    await waitFor(() => expect(calls.some((call) => call.request === 'POST /employee/w9/preview')).toBe(true));
+    const preview = calls.filter((call) => call.request === 'POST /employee/w9/preview');
+    expect(preview.every((call) => record(record(call.body).w9).tin === '')).toBe(true);
+  });
+
+  it('says line 3b from the side that has the foreign partners, for a partnership, an LLC taxed as one, and a trust', async () => {
+    api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    const tail = "has foreign partners, owners or beneficiaries, and I'm giving this form to another partnership, trust or estate it owns part of.";
+    await user.click(screen.getByRole('radio', { name: 'Partnership' }));
+    expect(screen.getByRole('checkbox', { name: `Line 3b · My partnership ${tail}` })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Trust/estate' }));
+    expect(screen.getByRole('checkbox', { name: `Line 3b · My trust or estate ${tail}` })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Limited liability company (LLC)' }));
+    await user.selectOptions(screen.getByLabelText('LLC tax classification'), 'P');
+    expect(screen.getByRole('checkbox', { name: `Line 3b · My LLC (taxed as a partnership) ${tail}` })).toBeTruthy();
+    expect(screen.queryByText(/I own part of, and it has foreign/)).toBeNull();
+  });
+
+  it('uses the March 2024 wording in its hints', async () => {
+    api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    expect(screen.getByText(/The codes apply only to certain entities, not individuals/)).toBeTruthy();
+    expect(screen.getByTestId('w9-fatca-help').textContent).toContain('apply only to certain entities with such accounts, not individuals');
+    expect(screen.queryByText(/certain organizations/)).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Trust/estate' }));
+    await user.type(screen.getByRole('textbox', { name: /Line 1 · Name/ }), 'Fictional Family Trust');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByRole('textbox', { name: /Line 5 · Street address/ }), '100 Marine Corps Dr');
+    await user.type(screen.getByRole('textbox', { name: /Line 6 · City or town/ }), 'Hagatna');
+    await user.type(screen.getByRole('textbox', { name: /ZIP code/ }), '96910');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByText('With the classification you chose on line 3a, the number is an EIN.')).toBeTruthy();
+    expect(screen.queryByText(/is a business/)).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Employer identification number (EIN)' }));
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    expect(screen.getByText(/U\.S\. persons include U\.S\. citizens and resident aliens, partnerships, corporations, companies and associations created or organized in the United States/)).toBeTruthy();
+    expect(screen.getByText(/because I failed to report all interest or dividends on my tax return/)).toBeTruthy();
+  });
+
+  it('lets a screen reader hear that item 2 is crossed out, and says so on the certify and sign steps', async () => {
+    api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await fillToNumberStep(user);
+    await numberToCertify(user);
+    expect(screen.queryByTestId('w9-item2-note')).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: /currently subject to backup withholding/ }));
+    const struck = screen.getByTestId('w9-certification').querySelector('s');
+    expect(struck?.textContent).toMatch(/^Crossed out: I am not subject to backup withholding/);
+    expect(struck?.querySelector('.sr-only')?.textContent).toBe('Crossed out: ');
+    expect(screen.getByTestId('w9-item2-note').textContent).toBe('Item 2 above is crossed out on your signed Form W-9.');
+    await certifyToSign(user);
+    expect(screen.getByTestId('w9-certification').querySelector('s .sr-only')?.textContent).toBe('Crossed out: ');
+    expect(screen.getByTestId('w9-item2-note')).toBeTruthy();
+  });
+
+  it('shows everything entered on the review, and ties a step 1 refusal to its field', async () => {
+    let refuseClassification = true;
+    api(openOnline, {
+      preview: () => {
+        if (refuseClassification) {
+          refuseClassification = false;
+          const message = 'Describe the classification.';
+          return Response.json({ error: message, code: 'invalid', details: { line3a_tax_classification: [message] } }, { status: 422 });
+        }
+        return Response.json({ data: {
+          canonical_payload: {
+            line1_name: 'Fictional Partners', line3a_tax_classification: 'partnership', line3b_foreign_partners: true,
+            line4_exempt_payee_code: '5', line4_fatca_exemption_code: 'C', line5_address: '100 Marine Corps Dr', line6_city: 'Hagatna',
+            line6_state: 'GU', line6_zip: '96910', line7_account_numbers: 'Vendor 0042', tin_type: 'ein', tin_last4: '4567',
+          },
+          payload_sha256: 'b'.repeat(64), preview_token: 'p'.repeat(43), masked_tin: '**-***4567',
+          ceremony: { id: 7, certification_text: CERTIFICATION, program_notice: NOTICE, digest: 'a'.repeat(64), status: 'approved' },
+        } });
+      },
+    });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: /Line 1 · Name/ }), 'Fictional Partners');
+    await user.click(screen.getByRole('radio', { name: 'Partnership' }));
+    await user.click(screen.getByRole('checkbox', { name: /Line 3b/ }));
+    await user.type(screen.getByRole('textbox', { name: /Exempt payee code/ }), '5');
+    await user.type(screen.getByRole('textbox', { name: /FATCA exemption code/ }), 'C');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByRole('textbox', { name: /Line 5 · Street address/ }), '100 Marine Corps Dr');
+    await user.type(screen.getByRole('textbox', { name: /Line 6 · City or town/ }), 'Hagatna');
+    await user.type(screen.getByRole('textbox', { name: /ZIP code/ }), '96910');
+    await user.type(screen.getByRole('textbox', { name: /Line 7 · Account numbers/ }), 'Vendor 0042');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('radio', { name: 'Employer identification number (EIN)' }));
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: "Yes, I'm a U.S. citizen or other U.S. person" }));
+    await user.click(screen.getByRole('button', { name: 'Confirm it’s you and review' }));
+
+    // Refused on step 1: the reason is read with the classification choices.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    const group = document.querySelector('[data-w9-field="line3a_tax_classification"]') as HTMLElement;
+    await waitFor(() => expect(group.getAttribute('aria-describedby')).toContain('w9-line3a-error'));
+    expect(document.getElementById('w9-line3a-error')?.textContent).toBe('Describe the classification.');
+
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.clear(await screen.findByLabelText('EIN'));
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.keyboard('{Enter}');
+    await certifyToSign(user);
+    const review = within(screen.getByTestId('w9-review'));
+    expect(review.getByText('Line 3b foreign partners, owners or beneficiaries').nextElementSibling?.textContent).toBe('Yes, checked');
+    expect(review.getByText('Line 4 exempt payee code').nextElementSibling?.textContent).toBe('5');
+    expect(review.getByText('Line 4 FATCA exemption code').nextElementSibling?.textContent).toBe('C');
+    expect(review.getByText('Line 7 account numbers').nextElementSibling?.textContent).toBe('Vendor 0042');
+  });
+
+  it('shows the Other description on the review', async () => {
+    api(openOnline, {
+      preview: () => Response.json({ data: {
+        canonical_payload: { line1_name: 'Fictional Club', line3a_tax_classification: 'other', line3a_other_description: 'Unincorporated club',
+          line5_address: '1 Example St', line6_city: 'Hagatna', line6_state: 'GU', line6_zip: '96910', tin_type: 'ein', tin_last4: '4567' },
+        payload_sha256: 'b'.repeat(64), preview_token: 'p'.repeat(43), masked_tin: '**-***4567',
+        ceremony: { id: 7, certification_text: CERTIFICATION, program_notice: NOTICE, digest: 'a'.repeat(64), status: 'approved' },
+      } }),
+    });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: /Line 1 · Name/ }), 'Fictional Club');
+    await user.click(screen.getByRole('radio', { name: 'Other' }));
+    await user.type(screen.getByRole('textbox', { name: /Describe the other classification/ }), 'Unincorporated club');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByRole('textbox', { name: /Line 5 · Street address/ }), '1 Example St');
+    await user.type(screen.getByRole('textbox', { name: /Line 6 · City or town/ }), 'Hagatna');
+    await user.type(screen.getByRole('textbox', { name: /ZIP code/ }), '96910');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('radio', { name: 'Employer identification number (EIN)' }));
+    await user.type(screen.getByLabelText('EIN'), '99-1234567');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    await certifyToSign(user);
+    expect(screen.getByTestId('w9-review').textContent).toContain('Other: Unincorporated club');
   });
 });

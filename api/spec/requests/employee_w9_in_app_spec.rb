@@ -230,6 +230,11 @@ RSpec.describe "W-9 in the employee app", type: :request do
         params: { w9: { tin_type: tin_type, tin: tin, line3a_tax_classification: classification } }
     end
 
+    # A check writes nothing at all: not even an audit row.
+    def every_row
+      w9_rows + [ AuditLog.count, TaxAuditLog.count ]
+    end
+
     # One number for every rule W9PayloadBuilder has for the number (W9TinCheck::REASONS).
     rules = {
       "w9_classification_missing" => [ "ssn", "899-43-1010", "" ],
@@ -257,7 +262,7 @@ RSpec.describe "W-9 in the employee app", type: :request do
 
     rules.each do |code, (tin_type, tin, classification)|
       it "gives the plain reason for #{code}, and never the number" do
-        expect { check(tin_type, tin, classification || "individual_sole_proprietor") }.not_to change { w9_rows }
+        expect { check(tin_type, tin, classification || "individual_sole_proprietor") }.not_to change { every_row }
         expect(response).to have_http_status(:unprocessable_entity)
         reason = W9TinCheck::REASONS.fetch(code.delete_prefix("w9_"))
         expect(response.parsed_body).to include("code" => code, "error" => reason)
@@ -279,7 +284,24 @@ RSpec.describe "W-9 in the employee app", type: :request do
         expect(response).to have_http_status(:ok)
         check("applied_for", "", "partnership")
         expect(response).to have_http_status(:ok)
-      end.not_to change { w9_rows }
+      end.not_to change { every_row }
+    end
+
+    it "is refused, like preview and sign, for someone no longer working there or whose W-9 intake closed" do
+      contractor.update_columns(status: "terminated")
+      expect { check("ssn", "899-43-1010") }.not_to change { every_row }
+      expect(response).to have_http_status(:not_found)
+
+      # A W-9 intake contractor (employees_w9_intake_pending_check): checks while intake is open, refused once it closes.
+      contractor.update_columns(status: "inactive", pay_rate: 0, portal_pending_approval: false, readiness_gate_enforced: false,
+        intake_exception: {}, w9_intake_pending: true, w9_intake_closed_at: nil)
+      check("ssn", "899-43-1010")
+      expect(response).to have_http_status(:ok)
+      contractor.update_columns(w9_intake_closed_at: Time.current)
+      expect { check("ssn", "899-43-1010") }.not_to change { every_row }
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/w9/preview", params: { w9: synthetic_w9_entries }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
     end
 
     it "is closed when signing online isn't on, and to someone who isn't a contractor" do
@@ -314,6 +336,22 @@ RSpec.describe "W-9 in the employee app", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body).to include("code" => "w9_ssn_group_zero")
       expect(EmployeeW9Submission.count).to eq(0)
+    end
+  end
+
+  describe "the receipt email on signing" do
+    before { online_on! }
+
+    it "says it was emailed only when the email went out" do
+      allow(W9Notifications::InviteEmail).to receive(:deliver_receipt).and_return(:sent)
+      expect(sign_in_app!).to include("receipt_emailed" => true)
+    end
+
+    %i[skipped captured failed].each do |status|
+      it "says it wasn't emailed when delivery was #{status}" do
+        allow(W9Notifications::InviteEmail).to receive(:deliver_receipt).and_return(status)
+        expect(sign_in_app!).to include("receipt_emailed" => false)
+      end
     end
   end
 end

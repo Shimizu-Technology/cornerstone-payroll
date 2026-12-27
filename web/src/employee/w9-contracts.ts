@@ -120,6 +120,8 @@ export interface W9Receipt {
   maskedTin: string | null;
   appliedFor: boolean;
   item2Struck: boolean;
+  /** The server sent the receipt email (not skipped, captured or failed). */
+  receiptEmailed: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -173,6 +175,7 @@ export function parseW9Receipt(data: unknown): W9Receipt | null {
   return {
     receivedOn, maskedTin: text(body.masked_tin), appliedFor: body.applied_for === true,
     item2Struck: body.backup_withholding_item2_struck === true,
+    receiptEmailed: body.receipt_emailed === true,
   };
 }
 
@@ -220,12 +223,11 @@ export function w9ProblemFrom(status: number, body: unknown): W9ApiProblem | nul
 
 export const W9_FORM_PATH = '/taxes/w9';
 
-/** Session memory: the day a W-9 was just signed in the app, so the cards say so before the next context read. */
-export function w9SignedKey(linkId: string): string {
-  return `${linkId}:w9-signed`;
-}
-
-/** Session memory: the newest W-9 a context read gave. */
+/**
+ * Session memory: the newest W-9 a context read gave. Signing in the app puts
+ * the signed W-9 here, and the next context read replaces it (approved, or a
+ * new request).
+ */
 export function w9RequestKey(linkId: string): string {
   return `${linkId}:w9-request`;
 }

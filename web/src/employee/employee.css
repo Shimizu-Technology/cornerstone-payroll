@@ -1481,6 +1481,12 @@ select.emp-input {
   box-shadow: 0 0 0 1px #b91c1c;
 }
 
+/* The W-9 taxpayer number: drawn as dots without type="password", so no
+   password manager offers a saved password or to save the number. */
+.emp-field-masked .emp-input {
+  -webkit-text-security: disc;
+}
+
 .emp-field-error {
   color: #b91c1c;
   font-size: 0.95rem;
