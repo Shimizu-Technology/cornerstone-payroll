@@ -122,6 +122,9 @@ module Api
           final_pay_rehearsal_enabled: Timekeeping::FinalPayRehearsal.demo_gate?(company),
           # A client viewer reads everything and writes nothing (ClientPortalAccess).
           client_view_only: current_user.client_viewer?,
+          # Whether clients approve each payroll here; the invite form names
+          # approving only where they do.
+          client_payroll_approval_required: company.client_payroll_approval_required?,
           workspace_can_write: company_write_allowed?(company),
           workspace_write_permissions: workspace_write_permissions(company)
         }

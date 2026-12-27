@@ -1000,6 +1000,8 @@ Rails.application.routes.draw do
             post :sign_out_everywhere
           end
         end
+        # "Invite someone" on a client's overview page: a client login for the selected client.
+        post "client_invites", to: "users#create_client_invite"
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
           collection do
             post :invite

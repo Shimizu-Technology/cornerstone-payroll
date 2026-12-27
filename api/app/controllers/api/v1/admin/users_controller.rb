@@ -9,6 +9,30 @@ module Api
         include RecentVerification
         include StaffSeatLimitHandling
         include TaxStaffInviteWorkflow
+        # "Can send files and approve" and "Can only look" on the invite form.
+        CLIENT_INVITE_ACCESS = { "manager" => "manager", "viewer" => "viewer" }.freeze
+        EMAIL_UNAVAILABLE_MESSAGE = "This email can't be invited right now. Try another email or contact support."
+        # The unique index on users.email. It compares exact text, so the
+        # case-insensitive check in create_invited_user runs before it.
+        USERS_EMAIL_INDEX = "index_users_on_email"
+
+        # An invite's address already has a login, found by the check in
+        # create_invited_user (before any write, or again under the firm lock).
+        class EmailTaken < StandardError
+          attr_reader :email
+
+          def initialize(email)
+            @email = email
+            super("email taken")
+          end
+        end
+
+        # What create and create_client_invite answer the same way.
+        INVITE_ERRORS = [
+          EmailTaken, ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid,
+          PlatformEntitlements::StaffSeatEnforcer::LimitReached
+        ].freeze
+
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
         before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
@@ -78,97 +102,58 @@ module Api
             end
           end
 
-          user = User.new(permitted)
-          user.email = EmailInput.clean(user.email)
-          user.role = requested_role
-          user.company_id = current_user.company_id
-          user.organization = current_user.organization
-          user.clerk_id = "pending_#{SecureRandom.uuid}"
-          user.invitation_status = "pending"
-          user.invited_by = current_user
-          user.invited_at = Time.current
-          # A blank address leaves the name blank too; validation names both.
-          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
-
-          demo_targets = []
-          if user.time_supervisor? || user.website_editor?
-            normalized_ids = normalize_company_ids(company_ids)
-            selected = Company.where(id: normalized_ids).to_a
-            unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
-                selected.map(&:demo?).uniq.size == 1
-              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one login")
-              raise ActiveRecord::RecordInvalid, user
-            end
-            user.company = selected.min_by(&:id)
-            demo_targets = selected if user.company&.demo?
-          end
-
-          if user.client? && company_ids_provided
-            normalized_ids = normalize_company_ids(company_ids)
-            selected_by_id = Company.where(id: normalized_ids).index_by(&:id)
-            selected = normalized_ids.filter_map { |id| selected_by_id[id] }
-            if selected.any?(&:demo?)
-              # A demo client login belongs to its demo companies only.
-              unless selected.all?(&:demo?) && (normalized_ids - assignable_company_ids).empty?
-                user.errors.add(:base, "These clients can't share one login. Create a separate login for each.")
-                raise ActiveRecord::RecordInvalid, user
-              end
-              user.company = selected.first
-              demo_targets = selected
-            elsif selected.any?(&:test_workspace?)
-              unless selected.one? && assignable_company_ids.include?(selected.first.id) && selected.first.sandbox?
-                user.errors.add(:base, "Choose one practice copy for a separate practice-only login")
-                raise ActiveRecord::RecordInvalid, user
-              end
-              user.practice_company = selected.first
-              user.company = selected.first
-            elsif selected.any? && (normalized_ids - assignable_company_ids).empty? &&
-                selected.first.organization_id == user.organization_id
-              user.company = selected.first
-            end
-          end
-
-          seat_result = nil
-          ActiveRecord::Base.transaction do
-            if user.organization_id.present?
-              locked_org = OrganizationLock.acquire!(user.organization_id, mode: "FOR NO KEY UPDATE")
-              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
-                organization: locked_org,
-                actor: current_user,
-                override_seat_limit: seat_limit_override_requested?,
-                override_reason: seat_limit_override_reason
-              ).check!(
-                was_active: false,
-                was_role: nil,
-                will_be_active: user.active?,
-                will_be_role: user.role
-              )
-            end
-            authorize_demo_access!(user, demo_targets)
-            authorize_demo_organization_access!(user)
-            user.save!
-            sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
-            user.association(:company_assignments).reset
-            record_user_audit!("created", user, before_values: {}, after_values: user_audit_snapshot(user))
-            seat_result&.record_override_audit!(target_user: user, action_source: "users#create")
-          end
-
-          clerk_result = create_clerk_invitation(user)
-          invitation_delivery = invitation_delivery_response(user, clerk_result)
-
-          user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(user.id)
-          payload = {
-            data: user_json(user),
-            **invitation_delivery
-          }
-          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
-          render json: payload, status: :created
-        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
-          render_staff_seat_limit_reached(e)
+          create_invited_user(permitted: permitted, requested_role: requested_role,
+            company_ids: company_ids, company_ids_provided: company_ids_provided)
         rescue TaxStaffAccess::GrantService::Error => e
           render_tax_staff_grant_error(e)
-        rescue ActiveRecord::RecordInvalid => e
-          render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
+        rescue *INVITE_ERRORS => e
+          render_invite_error(e)
+        end
+
+        # POST /api/v1/admin/client_invites
+        # "Invite someone" on a client's overview page. The caller names only
+        # the person and how much they may do; the server makes it a client
+        # login for the one client selected for this request (X-Company-Id,
+        # already checked by the base controller), through the same path,
+        # checks, seat rules and audit as create.
+        def create_client_invite
+          unless role_manageable?("client")
+            return render json: { error: "Cannot assign that role" }, status: :forbidden
+          end
+
+          company = client_invite_company
+          unless company
+            return render json: {
+              error: "Open the client you're inviting this person to, then try again.",
+              code: "client_invite_company_mismatch"
+            }, status: :forbidden
+          end
+
+          invite = params.require(:invite).permit(:name, :email, :access)
+          name = invite[:name].to_s.squish
+          email = EmailInput.clean(invite[:email])
+          access = CLIENT_INVITE_ACCESS[invite[:access].to_s]
+          field_errors = {}
+          field_errors[:name] = "Enter their name." if name.blank?
+          if email.blank?
+            field_errors[:email] = "Enter their email address."
+          elsif !email.match?(URI::MailTo::EMAIL_REGEXP)
+            field_errors[:email] = "Enter an email address like name@example.com."
+          end
+          field_errors[:access] = "Choose what they can do." unless access
+          if field_errors.any?
+            return render json: { error: field_errors.values.first, code: "invalid_invite", field_errors: field_errors },
+              status: :unprocessable_entity
+          end
+          create_invited_user(
+            permitted: ActionController::Parameters.new(name: name, email: email, client_access_level: access).permit!,
+            requested_role: "client",
+            company_ids: [ company.id ],
+            company_ids_provided: true,
+            audit_metadata: { source: "client_overview_invite" }
+          )
+        rescue *INVITE_ERRORS => e
+          render_invite_error(e)
         end
 
         # PATCH /api/v1/admin/users/:id
@@ -1009,6 +994,167 @@ module Api
             **invitation_delivery
           }
           payload[:warnings] = result.warnings if result.warnings.any?
+          render json: payload, status: :created
+        end
+
+        # The client selected for this request, when the invite names that
+        # same client, it is in the caller's firm and the caller may assign it.
+        def client_invite_company
+          requested_id = params[:company_id].to_s
+          return unless requested_id.match?(/\A[1-9]\d{0,18}\z/) && requested_id.to_i == current_company_id
+
+          company = Company.find_by(id: requested_id.to_i)
+          return unless company && company.organization_id == current_user.organization_id
+          return unless assignable_company_ids.include?(company.id) && current_user.can_access_company?(company.id)
+
+          company
+        end
+
+        # The login that already has this address, compared without regard to
+        # capital letters (the users.email index and validation compare exact
+        # text, so MINA@ and mina@ would otherwise both get in).
+        def login_with_email(email)
+          return if email.blank?
+
+          User.where("LOWER(email) = ?", email.to_s.downcase).order(:id).first
+        end
+
+        # An address that already has a login. When it's someone this admin
+        # can manage, the answer names them so the form can link to them;
+        # anyone else's, and an address whose login can't be found any more,
+        # gets the same neutral answer, so it says nothing about other firms.
+        def render_email_taken(email)
+          existing = login_with_email(email)
+          if existing && manageable_users.exists?(id: existing.id)
+            message = "#{existing.name.presence || existing.email} already has a login with this email."
+            render json: {
+              error: message,
+              code: "email_in_use",
+              field_errors: { email: message },
+              existing_user: { id: existing.id, name: existing.name, email: existing.email }
+            }, status: :unprocessable_entity
+          else
+            render json: { error: EMAIL_UNAVAILABLE_MESSAGE, code: "email_unavailable", field_errors: { email: EMAIL_UNAVAILABLE_MESSAGE } },
+              status: :unprocessable_entity
+          end
+        end
+
+        # One answer for both invite actions.
+        def render_invite_error(error)
+          case error
+          when EmailTaken
+            render_email_taken(error.email)
+          when ActiveRecord::RecordNotUnique
+            raise error unless error.message.include?(USERS_EMAIL_INDEX)
+
+            render_email_taken(@invite_email.presence || EmailInput.clean(params.dig(:user, :email) || params.dig(:invite, :email)))
+          when ActiveRecord::RecordInvalid
+            record = error.record
+            if record.is_a?(User) && record.errors.of_kind?(:email, :taken)
+              render_email_taken(record.email)
+            else
+              render json: { error: record.errors.full_messages }, status: :unprocessable_entity
+            end
+          when PlatformEntitlements::StaffSeatEnforcer::LimitReached
+            render_staff_seat_limit_reached(error)
+          else
+            raise error
+          end
+        end
+
+        # Saves a new login, assigns its companies and sends its invitation:
+        # the shared end of create and create_client_invite, which have
+        # already decided the role and the companies.
+        def create_invited_user(permitted:, requested_role:, company_ids:, company_ids_provided:, audit_metadata: {})
+          user = User.new(permitted)
+          user.email = EmailInput.clean(user.email)
+          @invite_email = user.email
+          # Before anything is written, a demo approval included.
+          raise EmailTaken, user.email if login_with_email(user.email)
+          user.role = requested_role
+          user.company_id = current_user.company_id
+          user.organization = current_user.organization
+          user.clerk_id = "pending_#{SecureRandom.uuid}"
+          user.invitation_status = "pending"
+          user.invited_by = current_user
+          user.invited_at = Time.current
+          # A blank address leaves the name blank too; validation names both.
+          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
+
+          demo_targets = []
+          if user.time_supervisor? || user.website_editor?
+            normalized_ids = normalize_company_ids(company_ids)
+            selected = Company.where(id: normalized_ids).to_a
+            unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
+                selected.map(&:demo?).uniq.size == 1
+              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one login")
+              raise ActiveRecord::RecordInvalid, user
+            end
+            user.company = selected.min_by(&:id)
+            demo_targets = selected if user.company&.demo?
+          end
+
+          if user.client? && company_ids_provided
+            normalized_ids = normalize_company_ids(company_ids)
+            selected_by_id = Company.where(id: normalized_ids).index_by(&:id)
+            selected = normalized_ids.filter_map { |id| selected_by_id[id] }
+            if selected.any?(&:demo?)
+              # A demo client login belongs to its demo companies only.
+              unless selected.all?(&:demo?) && (normalized_ids - assignable_company_ids).empty?
+                user.errors.add(:base, "These clients can't share one login. Create a separate login for each.")
+                raise ActiveRecord::RecordInvalid, user
+              end
+              user.company = selected.first
+              demo_targets = selected
+            elsif selected.any?(&:test_workspace?)
+              unless selected.one? && assignable_company_ids.include?(selected.first.id) && selected.first.sandbox?
+                user.errors.add(:base, "Choose one practice copy for a separate practice-only login")
+                raise ActiveRecord::RecordInvalid, user
+              end
+              user.practice_company = selected.first
+              user.company = selected.first
+            elsif selected.any? && (normalized_ids - assignable_company_ids).empty? &&
+                selected.first.organization_id == user.organization_id
+              user.company = selected.first
+            end
+          end
+
+          seat_result = nil
+          ActiveRecord::Base.transaction do
+            if user.organization_id.present?
+              locked_org = OrganizationLock.acquire!(user.organization_id, mode: "FOR NO KEY UPDATE")
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: locked_org,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: false,
+                was_role: nil,
+                will_be_active: user.active?,
+                will_be_role: user.role
+              )
+            end
+            # Again under the firm's lock: another invite may have saved it since.
+            raise EmailTaken, user.email if login_with_email(user.email)
+            authorize_demo_access!(user, demo_targets)
+            authorize_demo_organization_access!(user)
+            user.save!
+            sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
+            user.association(:company_assignments).reset
+            record_user_audit!("created", user, before_values: {}, after_values: user_audit_snapshot(user), extra_metadata: audit_metadata)
+            seat_result&.record_override_audit!(target_user: user, action_source: "users#create")
+          end
+
+          clerk_result = create_clerk_invitation(user)
+          invitation_delivery = invitation_delivery_response(user, clerk_result)
+
+          user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(user.id)
+          payload = {
+            data: user_json(user),
+            **invitation_delivery
+          }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
           render json: payload, status: :created
         end
 

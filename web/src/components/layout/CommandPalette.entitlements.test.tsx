@@ -56,7 +56,7 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     expect(screen.getByText(/Used to be called “Company package”/)).toBeTruthy();
     expect(await offers('Employee app switch', 'Turn employee app on or off')).toBe(true);
     expect(await offers('Invoice Center', 'Invoices')).toBe(true);
-    expect(await offers('Transmittal Builder', 'Payroll transmittals')).toBe(true);
+    expect(await offers('Transmittal Builder', 'Payroll summaries for clients')).toBe(true);
   });
 
   it('drops Employee App shortcuts on an enforced plan without Portals & HR', async () => {
@@ -70,7 +70,7 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
   it('drops Firm Operations shortcuts only for the organization the summary describes', async () => {
     renderPalette(staff({ organization_enforcement_mode: 'enforced' }));
     expect(await offers('Invoice Center', 'Invoices')).toBe(false);
-    expect(await offers('Transmittal Builder', 'Payroll transmittals')).toBe(false);
+    expect(await offers('Transmittal Builder', 'Payroll summaries for clients')).toBe(false);
     cleanup();
     actor.organizationId = 2;
     renderPalette(staff({ organization_enforcement_mode: 'enforced' }));
@@ -96,15 +96,15 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     renderPalette(staff());
     const input = screen.getByRole('textbox', { name: 'Find a page or client' });
     await userEvent.setup().type(input, 'close-out checklist');
-    expect(screen.getByRole('button', { name: /^Pay-run checklist(?! \(all clients\))/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Payday checklist \(this client\)/ })).toBeTruthy();
     cleanup();
     actor.clientConfiguration = false;
     renderPalette(staff());
     await userEvent.setup().type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'close-out checklist');
-    expect(screen.queryByRole('button', { name: /^Pay-run checklist(?! \(all clients\))/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Payday checklist \(this client\)/ })).toBeNull();
   });
 
-  it('finds Firm defaults (search only) and Pay-run checklist (all clients) for those who manage organization modules', async () => {
+  it('finds Firm defaults (search only) and Payday checklist (all clients) for those who manage organization modules', async () => {
     actor.capabilities = ['manage_organization_modules'];
     renderPalette(staff());
     const user = userEvent.setup();
@@ -119,7 +119,7 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     expect(screen.getByRole('button', { name: /^Firm defaults/ })).toBeTruthy();
     await user.clear(input);
     await user.type(input, 'close-out checklists');
-    expect(screen.getByRole('button', { name: /^Pay-run checklist \(all clients\)/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Payday checklist \(all clients\)/ })).toBeTruthy();
   });
 
   it('never offers Client plan & features to a client login', async () => {

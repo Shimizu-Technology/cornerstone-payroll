@@ -1221,6 +1221,13 @@ function sendUserWriteWithToken(
   });
 }
 
+/** "Invite someone" on a client's overview: the server makes it a client login for this one client. */
+export type ClientInviteAccess = 'manager' | 'viewer';
+export const clientInvitesApi = {
+  create: (companyId: number, invite: { name: string; email: string; access: ClientInviteAccess }) =>
+    api.post<UserCreateResponse>('/admin/client_invites', { company_id: companyId, invite }),
+};
+
 export const usersApi = {
   list: (params?: { search?: string }) =>
     api.get<{ data: User[] }>('/admin/users', params),
