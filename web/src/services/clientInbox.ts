@@ -53,6 +53,9 @@ export type InboxCounts = {
   hr_tasks_overdue?: number;
   hr_tasks_due_this_week?: number;
   hr_tasks_waiting_on_client?: number;
+  /** W-4 forms waiting for staff review (listed on each client's W-4 reviews page, not as rows). */
+  w4_forms_waiting?: number;
+  w4_forms_waiting_by_company?: { company_id: number; company_name: string; count: number }[];
 };
 
 export type HrTaskQueueItem = {
@@ -179,6 +182,9 @@ export type RunBoardSummary = {
   total_active_runs: number;
   overdue_count: number;
   awaiting_files_count: number;
+  /** Awaiting files whose period has ended (this payday), apart from later paydays still open. */
+  awaiting_files_now_count?: number;
+  awaiting_files_later_count?: number;
   changes_requested_count: number;
   draft_count: number;
   awaiting_approval_count: number;
@@ -189,6 +195,23 @@ export type RunBoardSummary = {
   fulfillment_count?: number;
   fulfillment_overdue_count?: number;
 };
+/** Paydays this close count as due on the Inbox's first tab. */
+export const PAYROLL_DUE_WINDOW_DAYS = 7;
+/** The Payroll runs filter that lists exactly the payrolls the Inbox counts as due. */
+export const PAYROLL_DUE_SOON_FILTER = 'due_soon';
+
+/** The last payday (YYYY-MM-DD) that counts as due, from the board's own Guam date. */
+export function payrollDueLimit(today: string): string {
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + PAYROLL_DUE_WINDOW_DAYS);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Not yet committed, and paid on or before the due limit (a passed payday included). */
+export function isPayrollDueSoon(row: RunBoardRow, today: string): boolean {
+  return !row.fulfillment && row.pay_date !== null && row.pay_date <= payrollDueLimit(today);
+}
+
 export type RunBoardResponse = {
   enabled: boolean;
   data: RunBoardRow[];
@@ -242,7 +265,7 @@ export const clientInboxApi = {
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),
   counts: (params: InboxFilters = {}) =>
-    api.get<{ data: InboxCounts }>('/admin/client_inbox/counts', params, { companyId: null }),
+    api.get<{ data: InboxCounts; w4_forms_waiting_by_company?: InboxCounts['w4_forms_waiting_by_company'] }>('/admin/client_inbox/counts', params, { companyId: null }),
   hrTasks: (params: HrTaskQueueFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<HrTaskQueueResponse>('/admin/client_inbox/hr_tasks', params, { companyId: null }),
   runBoard: () =>

@@ -127,7 +127,7 @@ it('explains what change requests are and how to ask for one when there are none
   open('/change-requests');
 
   expect(await screen.findByText('No change requests yet.')).toBeTruthy();
-  expect(screen.getByText(/Cornerstone reviews the change before payroll uses it/)).toBeTruthy();
+  expect(screen.getByText(/your payroll firm reviews the change before payroll uses it/)).toBeTruthy();
   expect(screen.queryByText(/Address changes employees ask for/)).toBeNull();
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('href')).toBe('/employees');
   expect(screen.queryByText('No change requests found.')).toBeNull();

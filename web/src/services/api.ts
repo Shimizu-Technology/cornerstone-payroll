@@ -5820,7 +5820,26 @@ export const payScheduleSettingsApi = {
     ),
   paydayCalendar: (year: number) =>
     api.get<{ payday_calendar: PaydayYearCalendar | null; reason?: string }>('/admin/pay_schedule_settings/payday_calendar', { year }),
+  /** The next paydays from the saved schedule; the day counts preview unsaved Files due / Approve by. */
+  upcomingPaydays: (params: UpcomingPaydaysParams = {}, options?: { signal?: AbortSignal }) =>
+    api.get<UpcomingPaydaysResponse>('/admin/pay_schedule_settings/upcoming_paydays', params, options),
 };
+
+export type UpcomingPaydaysParams = {
+  count?: number;
+  effective_on?: string;
+  /** '' (blank) uses the default; omit both to show the saved values. */
+  files_due_days?: number | '';
+  approval_due_days?: number | '';
+};
+
+export type UpcomingPayday = { start_date: string; end_date: string; pay_date: string } & Partial<Omit<FirmScheduleDates, 'pay_date'>>;
+
+export interface UpcomingPaydaysResponse {
+  upcoming_paydays: UpcomingPayday[];
+  firm_ops_enabled: boolean;
+  reason: string | null;
+}
 
 // Initialize from localStorage on module load
 companiesApi.initFromStorage();
