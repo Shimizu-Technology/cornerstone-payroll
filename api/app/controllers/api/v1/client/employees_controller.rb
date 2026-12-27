@@ -45,6 +45,8 @@ module Api
           employees = employees.page(params[:page]).per(bounded_per_page(default: DEFAULT_PER_PAGE, max: MAX_PER_PAGE))
 
           page_employees = employees.to_a
+          @listing = true
+          @new_hire_states = NewHireApprovalState.for(page_employees)
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
           else
@@ -125,7 +127,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: "Employee profile created. Payroll-sensitive details were submitted for approval as request ##{result.change_request.id}."
+              message: new_hire_waiting_message(result.employee)
             }, status: :created
           end
         rescue ModuleSwitch::Off => e
@@ -702,7 +704,15 @@ module Api
           else scope.not_w9_intake
           end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
-          scope = scope.where(status: params[:status]) if params[:status].present?
+          scope = if params[:status] == "active" && params[:include_new_hires] == "true"
+            # The Employees page's default list also shows new hires the firm hasn't
+            # approved yet. Only that page asks; pickers and counts keep plain "active".
+            scope.where(status: "active").or(scope.where(status: "inactive", portal_pending_approval: true))
+          elsif params[:status].present?
+            scope.where(status: params[:status])
+          else
+            scope
+          end
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?
           if params[:search].present?
             tokens = params[:search].to_s.strip.split(/\s+/).map do |token|
@@ -805,6 +815,10 @@ module Api
           [ catalog, entry ]
         end
 
+        def new_hire_approval_state(employee)
+          @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
+        end
+
         def contact_page_or_full(employee, contact_context, readiness: nil)
           return EmployeeContactProjection.call(employee, context: contact_context) if EmployeeContactProjection.requested?(params)
 
@@ -818,6 +832,9 @@ module Api
                       :ssa_address_line1, :ssa_address_line2 ]
           )
           data.delete(BIRTH_DATE_KEY) if birth_dates_hidden?
+          data["new_hire_approval_state"] = new_hire_approval_state(employee)
+          # One person's page (show, and every action that returns the person); not lists.
+          data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)
@@ -877,6 +894,12 @@ module Api
             code: "lifecycle_mode_changed",
             employee_lifecycle_mode: mode || CompanyFeatures.for(current_company).employee_lifecycle_mode
           }, status: :conflict
+        end
+
+        def new_hire_waiting_message(employee)
+          firm = current_company.organization&.name.presence || "Your payroll team"
+          "#{employee.full_name} is saved and waiting for approval. #{firm} has it now and will approve it. " \
+            "There's nothing else you need to do."
         end
 
         def create_client_managed_message(result)

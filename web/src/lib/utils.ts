@@ -217,6 +217,20 @@ export const employeeStatusConfig = {
   },
 };
 
+/** A client-added new hire is saved inactive; say where it really stands with the firm. */
+export function employeeStatusBadge(employee: { status: keyof typeof employeeStatusConfig | string; new_hire_approval_state?: 'waiting' | 'not_approved' | null }): {
+  label: string;
+  variant: 'success' | 'default' | 'danger' | 'warning';
+} {
+  if (employee.new_hire_approval_state === 'waiting') return { label: 'Waiting for approval', variant: 'warning' };
+  if (employee.new_hire_approval_state === 'not_approved') return { label: 'Not approved', variant: 'danger' };
+  const config = employeeStatusConfig[employee.status as keyof typeof employeeStatusConfig];
+  return {
+    label: config?.label || employee.status,
+    variant: employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default',
+  };
+}
+
 /**
  * Filing status labels
  */

@@ -22,7 +22,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
-import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
+import { employeeStatusBadge, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
 import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
@@ -33,6 +33,7 @@ import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
+import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 export function ClientEmployeeOverview() {
@@ -102,6 +103,11 @@ export function ClientEmployeeOverview() {
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
     : employeePaymentDelivery(employee);
+  const status = employeeStatusBadge(employee);
+  const firmName = activeCompany?.organization_name || 'your payroll team';
+  const FirmName = firmName.charAt(0).toUpperCase() + firmName.slice(1);
+  // Until clients can report a leaver here (Phase 1B), point approval-first managers to the firm.
+  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active';
   const dates = employee.compensation_effective_dates;
   const openPayroll = differingOpenPayroll(dates);
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
@@ -141,9 +147,19 @@ export function ClientEmployeeOverview() {
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
-              <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>{employeeStatusConfig[employee.status]?.label || employee.status}</Badge>
+              <Badge variant={status.variant}>{status.label}</Badge>
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
             </div>
+            <EmploymentEndedDates employee={employee} />
+            {employee.new_hire_approval_state === 'waiting' && <p className="text-sm text-neutral-700">
+              {FirmName} has this new hire and will approve it. There's nothing else you need to do.
+            </p>}
+            {employee.new_hire_approval_state === 'not_approved' && <p className="text-sm text-neutral-700">
+              {FirmName} didn't approve this new hire. <Link to="/change-requests" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">See why in Change requests</Link>{viewOnly ? '.' : ', then fix it with Edit employee and save to send it again.'}
+            </p>}
+            {showSomeoneLeft && <p className="text-sm text-neutral-700">
+              Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
+            </p>}
             <EmployeeDocumentReadinessNotice readiness={employee.document_readiness} documentsHref={documentsHref} />
             {clientManaged && canEditContact && <ClientEmployeeStatusActions
               key={`${companyId}:${employeeId}:status`}
