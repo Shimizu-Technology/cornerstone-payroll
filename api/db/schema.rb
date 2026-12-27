@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2162,6 +2162,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_170000) do
     t.string "own_record_signal"
     t.bigint "employee_w4_signature_id"
     t.bigint "supersedes_w4_request_id"
+    t.date "requested_effective_on"
     t.index ["company_id", "status"], name: "index_employee_change_requests_on_company_id_and_status"
     t.index ["company_id"], name: "index_employee_change_requests_on_company_id"
     t.index ["employee_id", "created_at"], name: "index_employee_change_requests_on_employee_id_and_created_at"
@@ -2174,9 +2175,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_170000) do
     t.index ["requested_by_id"], name: "index_employee_change_requests_on_requested_by_id"
     t.index ["requested_by_link_id"], name: "index_employee_change_requests_on_requested_by_link_id"
     t.index ["reviewed_by_id"], name: "index_employee_change_requests_on_reviewed_by_id"
+    t.check_constraint "((request_kind::text <> ALL (ARRAY['termination'::character varying, 'rehire'::character varying]::text[])) OR requested_effective_on IS NOT NULL) AND (requested_effective_on IS NULL OR (request_kind::text = ANY (ARRAY['update'::character varying, 'termination'::character varying, 'rehire'::character varying]::text[])))", name: "employee_change_requests_requested_on_check"
     t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying::text, 'name_only'::character varying::text]))", name: "employee_change_requests_own_record_signal_check"
     t.check_constraint "request_kind::text = 'w4'::text AND (requested_by_link_id IS NULL OR employee_w4_signature_id IS NOT NULL) AND supersedes_w4_request_id IS DISTINCT FROM id OR request_kind::text <> 'w4'::text AND employee_w4_signature_id IS NULL AND supersedes_w4_request_id IS NULL", name: "change_requests_w4_signature_check"
-    t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying::text, 'update'::character varying::text, 'w4'::character varying::text])", name: "employee_change_requests_kind_check"
+    t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying, 'update'::character varying, 'w4'::character varying, 'termination'::character varying, 'rehire'::character varying]::text[])", name: "employee_change_requests_kind_check"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4])", name: "employee_change_requests_status_check"
   end
 

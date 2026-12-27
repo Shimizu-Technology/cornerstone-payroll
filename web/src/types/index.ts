@@ -608,6 +608,8 @@ export interface Employee {
   readiness_gate_enforced?: boolean;
   readiness?: import('@/services/clientEmployeeLifecycle').EmployeeReadiness;
   lifecycle_edit_context?: import('@/services/clientEmployeeLifecycle').LifecycleEditContext | null;
+  /** Piece 2b: approval-first managers ask the firm for a raise, a leaving or a return. */
+  people_requests?: import('@/pages/employees/ClientPeopleRequests').PeopleRequestsContext | null;
   intake_readiness?: import('@/services/employee-intake-api').EmployeeIntakeReadiness;
   id: number;
   company_id: number;

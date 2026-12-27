@@ -184,3 +184,25 @@ it('shows Rejecting… on Reject and Approving… on Approve while each request 
   await act(async () => { resolveApprove(); });
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false));
 });
+
+it('shows a client leaving with its last day, the warnings, and when it can be finished', async () => {
+  vi.clearAllMocks();
+  const leaving: EmployeeChangeRequest = {
+    ...request(5, 'Mia Cruz', ''), request_kind: 'termination', people_request_kind: 'termination',
+    requested_by_name: 'Emma Harbor', requested_effective_on: '2027-01-05', finish_on: '2027-01-05',
+    request_notes: 'Moving off island', proposed_changes: { last_day: '2027-01-05', reason_category: 'voluntary' },
+    approval_warnings: [{ code: 'approved_covers_part', message: 'The Dec 29, 2026 – Jan 11, 2027 payroll is approved and covers Mia Cruz\'s last day.' }],
+  };
+  apiMocks.list.mockResolvedValue({ data: [leaving] });
+  apiMocks.get.mockResolvedValue({ data: leaving });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect(await screen.findByText('Last day on payroll: Jan 5, 2027 · Why: Quit')).toBeTruthy();
+  expect(screen.getByText(/Asked by Emma Harbor/)).toBeTruthy();
+  expect(screen.getByText('Their note: Moving off island')).toBeTruthy();
+  expect(screen.getByText('You can finish this on Jan 5, 2027. It stays in your Inbox until then.')).toBeTruthy();
+  expect(screen.getByText('Before you approve')).toBeTruthy();
+  expect(screen.getByText(/payroll is approved and covers Mia Cruz's last day/)).toBeTruthy();
+  expect(screen.getAllByText('Someone left').length).toBeGreaterThan(0);
+  expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+});

@@ -32,6 +32,7 @@ import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
+import { ClientPeopleRequests } from './ClientPeopleRequests';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
@@ -106,8 +107,10 @@ export function ClientEmployeeOverview() {
   const status = employeeStatusBadge(employee);
   const firmName = activeCompany?.organization_name || 'your payroll team';
   const FirmName = firmName.charAt(0).toUpperCase() + firmName.slice(1);
-  // Until clients can report a leaver here (Phase 1B), point approval-first managers to the firm.
-  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active';
+  // Approval-first managers ask the firm from this page (piece 2b); without
+  // that, point them to Messages.
+  const peopleRequests = !clientManaged && !viewOnly ? employee.people_requests : null;
+  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active' && !peopleRequests?.available;
   const dates = employee.compensation_effective_dates;
   const openPayroll = differingOpenPayroll(dates);
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
@@ -160,6 +163,18 @@ export function ClientEmployeeOverview() {
             {showSomeoneLeft && <p className="text-sm text-neutral-700">
               Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
             </p>}
+            {peopleRequests && <ClientPeopleRequests
+              key={`${companyId}:${employeeId}:people-requests`}
+              employee={employee}
+              context={peopleRequests}
+              firmName={FirmName}
+              onSent={() => {
+                void clientEmployeesApi.get(employeeId).then(
+                  ({ data }) => setEmployee((previous) => previous?.id === data.id ? { ...previous, ...data } : previous),
+                  () => {},
+                );
+              }}
+            />}
             <EmployeeDocumentReadinessNotice readiness={employee.document_readiness} documentsHref={documentsHref} />
             {clientManaged && canEditContact && <ClientEmployeeStatusActions
               key={`${companyId}:${employeeId}:status`}

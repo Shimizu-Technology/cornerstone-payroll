@@ -4,6 +4,24 @@ class EmployeeChangeRequest < ApplicationRecord
   include PortalInboxUpdates
 
   class Cancelled < StandardError; end
+  # A leaving or return asked for a date that hasn't come yet. The status
+  # service refuses future dates, so the request waits in staff's Inbox.
+  class NotYet < StandardError
+    attr_reader :finish_on
+
+    def initialize(finish_on)
+      @finish_on = finish_on
+      super("You can finish this on #{finish_on.strftime('%b %-d')}.")
+    end
+  end
+  # The worker's record changed after the client asked (someone else already
+  # recorded the leaving or the return).
+  class LifecycleChanged < StandardError; end
+
+  KINDS = %w[create update w4 termination rehire].freeze
+  # Piece 2b: a client in approval-first mode says someone left (termination)
+  # or asks to bring someone back (rehire). Both carry requested_effective_on.
+  LIFECYCLE_KINDS = %w[termination rehire].freeze
 
   PENDING_PROFILE_REQUEST_MESSAGE = "A change is already being reviewed"
   ADDRESS_FIELDS = EmployeeContactValidator::ADDRESS_FIELDS.map(&:to_s).freeze
@@ -76,7 +94,10 @@ class EmployeeChangeRequest < ApplicationRecord
   validates :proposed_changes, presence: true
   validate :proposed_address_excludes_taxpayer_ids, if: :will_save_change_to_proposed_changes?
   validates :requested_by, presence: true, on: :create
-  validates :request_kind, inclusion: { in: %w[create update w4] }
+  validates :request_kind, inclusion: { in: KINDS }
+  validates :requested_effective_on, presence: true, if: :lifecycle_request?
+  validates :requested_effective_on, absence: true, unless: -> { lifecycle_request? || request_kind == "update" }
+  validate :validate_lifecycle_payload, on: :create, if: :lifecycle_request?
   validates :own_record_signal, inclusion: { in: EmployeeProfileIdentity::OWN_RECORD_SIGNALS }, allow_nil: true
 
   before_validation :assign_own_record_signal, on: :create
@@ -120,6 +141,23 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def w4? = request_kind == "w4"
+  def termination? = request_kind == "termination"
+  def rehire? = request_kind == "rehire"
+  def lifecycle_request? = LIFECYCLE_KINDS.include?(request_kind)
+
+  # A client's "Ask for a raise": an update carrying a new pay and its start date.
+  def raise_request?
+    request_kind == "update" && requested_effective_on.present? && compensation_requested?
+  end
+
+  # The day staff can finish a leaving or return asked for a later date
+  # (the status service refuses future dates); nil when it can be done now.
+  def finish_on
+    return unless lifecycle_request? && pending? && requested_effective_on
+    return if requested_effective_on <= PayrollBusinessClock.today
+
+    requested_effective_on
+  end
 
   def w4_timing
     W4ReviewTiming.new(employee: employee, values: proposed_changes, request: self)
@@ -152,6 +190,11 @@ class EmployeeChangeRequest < ApplicationRecord
     # decide their own W-4, now that sending a link doesn't block them.
     if w4? || actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
+    elsif lifecycle_request? || raise_request?
+      # A staff reviewer's own raise, leaving or return: the email match too,
+      # which own_record? alone lacks.
+      EmployeeProfileIdentity.strong_own_record_for_client_managed?(employee, actor) ||
+        EmployeeProfileIdentity.own_record?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)
     end
@@ -176,6 +219,7 @@ class EmployeeChangeRequest < ApplicationRecord
 
   def proposed_compensation_effective_on
     return unless compensation_requested?
+    return requested_effective_on if requested_effective_on.present?
 
     default = EmployeeCompensationChangeService.default_effective_on(employee)
     request_kind == "create" ? default : [ PayrollBusinessClock.today, default ].max
@@ -188,6 +232,8 @@ class EmployeeChangeRequest < ApplicationRecord
           confirmed_election_id: confirmed_election_id)
       end
     end
+
+    return apply_lifecycle!(actor: actor, review_notes: review_notes) if lifecycle_request?
 
     ActiveRecord::Base.transaction do
       Company.lock.find(company_id)
@@ -244,7 +290,7 @@ class EmployeeChangeRequest < ApplicationRecord
     return false if w4? && Current.view_as_grant
     return false unless actor&.payroll_access_allowed? && actor.can_access_company?(company_id)
     return false unless staff_change_reviewer?(actor) || client_address_reviewer?(actor) || client_w4_reviewer?(actor)
-    return false if (profile_address_origin? || w4?) && same_person_reviewer?(actor)
+    return false if (profile_address_origin? || w4? || lifecycle_request? || raise_request?) && same_person_reviewer?(actor)
 
     !w4? || employee_w4_signature&.assisted_by_user_id != actor.id
   end
@@ -267,6 +313,64 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   private
+
+  # Leaving and returning go through EmployeeStatusTransitionService, never
+  # the plain employee update. Locks are taken Company, PayPeriod, Employee,
+  # as the status service and payroll calculation take them: the runs a
+  # leaving would touch are locked before the employee row, so an approval
+  # racing a calculation waits instead of deadlocking.
+  def apply_lifecycle!(actor:, review_notes:)
+    ActiveRecord::Base.transaction do
+      Company.lock.find(company_id)
+      lock!
+      ensure_pending!
+      raise NotYet, requested_effective_on if finish_on
+      if termination?
+        EmployeeStatusTransitionService.open_run_groups(employee, effective_date: requested_effective_on)
+          .fetch(:remove).order(:id).lock.load
+      end
+      employee.lock!
+      actor = authorized_review_actor!(actor)
+      verify_lifecycle_unchanged!
+      notes = lifecycle_event_note
+      if termination?
+        EmployeeStatusTransitionService.terminate!(employee: employee, actor: actor, attributes: {
+          effective_date: requested_effective_on, last_worked_on: requested_effective_on,
+          reason_category: proposed_changes["reason_category"].presence, internal_notes: notes, source: "operator"
+        })
+      else
+        EmployeeStatusTransitionService.reactivate!(employee: employee, actor: actor, attributes: {
+          effective_date: requested_effective_on, internal_notes: notes, source: "operator"
+        })
+      end
+      update!(status: :approved, reviewed_by: actor, review_notes: review_notes, reviewed_at: Time.current)
+      notify_decision!(actor)
+    end
+  end
+
+  def lifecycle_event_note
+    note = "Asked by #{requested_by&.name.presence || 'the client'} in employee change request ##{id}."
+    request_notes.present? ? "#{note} Their note: #{request_notes}".truncate(2_000) : note
+  end
+
+  def verify_lifecycle_unchanged!
+    expected = termination? ? %w[active inactive] : %w[terminated]
+    return if expected.include?(employee.status)
+
+    now = employee.status == "terminated" ? "already marked as left" : "already active"
+    raise LifecycleChanged, "#{employee.full_name} is #{now}, so this request no longer applies. Refuse it with a note."
+  end
+
+  def validate_lifecycle_payload
+    allowed = termination? ? %w[last_day reason_category] : %w[return_date]
+    keys = proposed_changes.is_a?(Hash) ? proposed_changes.keys.map(&:to_s) : []
+    errors.add(:proposed_changes, "doesn't match this kind of request") unless keys.any? && (keys - allowed).empty?
+    if termination? && proposed_changes.is_a?(Hash) && proposed_changes["reason_category"].present? &&
+        !EmployeeStatusEvent::TERMINATION_REASONS.include?(proposed_changes["reason_category"].to_s)
+      errors.add(:proposed_changes, "has an unknown reason")
+    end
+    errors.add(:sensitive_payload_encrypted, "must be blank") if sensitive_payload_encrypted.present?
+  end
 
   def proposed_address_excludes_taxpayer_ids
     return unless proposed_changes.is_a?(Hash)
@@ -336,7 +440,7 @@ class EmployeeChangeRequest < ApplicationRecord
     end
     raise W4ReviewDecision::AccessDenied, "You cannot review this W-4." if w4?
 
-    if actor && profile_address_origin? && same_person_reviewer?(actor)
+    if actor && (profile_address_origin? || lifecycle_request? || raise_request?) && same_person_reviewer?(actor)
       errors.add(:base, "Someone else must review a change to your own record or a request you submitted")
     else
       errors.add(:base, "Client configuration access required")

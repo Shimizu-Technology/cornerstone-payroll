@@ -77,6 +77,7 @@ module Api
             data["w4_digital_enabled"] = true
             data["w4_editions"] = W4PaperEntryService.editions_payload
           end
+          data["people_requests"] = people_requests_context(@employee) unless client_managed || current_user.client_viewer?
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?
@@ -545,6 +546,23 @@ module Api
 
           election.as_json(only: EmployeeW4Election::SNAPSHOT_ATTRIBUTES - [ :w4_source_reference ] +
             [ :id, :employee_id, :company_id, :effective_on, :source, :created_at ])
+        end
+
+        # Piece 2b: what the person's page needs to offer "Ask for a raise",
+        # "Someone left" and "Bring someone back" in approval-first mode.
+        def people_requests_context(employee)
+          own_record = begin
+            EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_user)
+          rescue EmployeeProfileIdentity::LinkCheckUnavailable
+            true
+          end
+          {
+            "available" => current_user.client? && !Current.impersonated_session? && !current_company.test_workspace_read_only?,
+            "own_record" => own_record,
+            "today" => PayrollBusinessClock.today.iso8601,
+            "employee_lifecycle_mode" => CompanyFeatures.for(current_company).employee_lifecycle_mode,
+            "waiting_request" => ClientPeopleRequest.waiting_summary(employee)
+          }
         end
 
         def can_edit_compensation_timing?

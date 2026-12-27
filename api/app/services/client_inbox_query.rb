@@ -138,8 +138,14 @@ class ClientInboxQuery
         AND NOT (d.uploaded_for_message AND EXISTS (SELECT 1 FROM portal_message_attachments pma JOIN client_portal_messages pm ON pm.id = pma.client_portal_message_id
           WHERE pma.client_document_id = d.id AND pm.author_id = d.uploaded_by_id))
       UNION ALL
-      SELECT e.id, e.company_id, 'employee_change', 'Employee change request', e.created_at, requester.name, FALSE, (e.status = #{EmployeeChangeRequest.statuses.fetch('pending')})
-      FROM employee_change_requests e LEFT JOIN users requester ON requester.id = e.requested_by_id WHERE e.company_id IN (#{review_ids}) AND e.created_at <= ? AND e.request_kind <> 'w4'
+      SELECT e.id, e.company_id, 'employee_change',
+        CASE WHEN e.request_kind = 'termination' THEN CONCAT_WS(' ', worker.first_name, worker.last_name) || ' left: last day ' || to_char(e.requested_effective_on, 'Mon FMDD, YYYY')
+          WHEN e.request_kind = 'rehire' THEN 'Bring back ' || CONCAT_WS(' ', worker.first_name, worker.last_name) || ' on ' || to_char(e.requested_effective_on, 'Mon FMDD, YYYY')
+          WHEN e.requested_effective_on IS NOT NULL THEN 'Raise for ' || CONCAT_WS(' ', worker.first_name, worker.last_name) || ' from ' || to_char(e.requested_effective_on, 'Mon FMDD, YYYY')
+          ELSE 'Employee change request' END,
+        e.created_at, requester.name, FALSE, (e.status = #{EmployeeChangeRequest.statuses.fetch('pending')})
+      FROM employee_change_requests e LEFT JOIN users requester ON requester.id = e.requested_by_id
+      LEFT JOIN employees worker ON worker.id = e.employee_id WHERE e.company_id IN (#{review_ids}) AND e.created_at <= ? AND e.request_kind <> 'w4'
       UNION ALL
       SELECT p.id, p.company_id, 'payroll_submission',
         'Payroll ' || CASE

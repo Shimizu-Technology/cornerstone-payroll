@@ -1,4 +1,7 @@
 import { formatGuamDateTime } from '@/lib/utils';
+import { formatDate } from '@/lib/display-date';
+import { Alert } from '@/components/ui/alert';
+import { leavingReasons } from '@/lib/people-requests';
 import { useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
@@ -105,12 +108,14 @@ export function AdminEmployeeChangeRequestsPage() {
     try {
       setSavingAction(action);
       setError(null);
+      let message: string | undefined;
       if (action === 'approve') {
-        await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
+        const response = await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
+        message = response?.data?.message;
       } else {
         await adminEmployeeChangeRequestsApi.reject(selected.id, reviewNotes);
       }
-      notify({ tone: 'success', message: action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.' });
+      notify({ tone: 'success', message: message ?? (action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.') });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to ${action} request`);
@@ -218,18 +223,30 @@ export function AdminEmployeeChangeRequestsPage() {
                     <StatusBadge status={selected.status} />
                     <span className="text-sm text-gray-500">Submitted by {selected.requested_by_name || 'Unknown'}</span>
                   </div>
+                  {selected.people_request_kind && <PeopleRequestSummary request={selected} />}
+                  {selected.status === 'pending' && selected.finish_on && <Alert tone="info">
+                    You can finish this on {formatDate(selected.finish_on)}. It stays in your Inbox until then.
+                  </Alert>}
+                  {selected.status === 'pending' && (selected.approval_warnings ?? []).length > 0 && <div className="space-y-2">
+                    <p className="text-sm font-semibold text-neutral-900">Before you approve</p>
+                    {(selected.approval_warnings ?? []).map((warning) => <Alert key={`${warning.code}:${warning.message}`}>{warning.message}</Alert>)}
+                  </div>}
                   {selected.status === 'pending' && <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
-                    {selected.request_kind === 'create'
+                    {selected.request_kind === 'termination'
+                      ? `Approving marks ${selected.employee_name} as left, with this last day, the same way Terminate does.`
+                      : selected.request_kind === 'rehire'
+                        ? `Approving brings ${selected.employee_name} back from this date, the same way Reactivate does.`
+                        : selected.request_kind === 'create'
                       ? 'Approving this request activates the new worker after applying the reviewed payroll details.'
                       : selected.profile_address
                         ? 'Approving this request updates the employee’s address and adds it to Changes to confirm.'
                         : 'Approving this request applies the reviewed payroll-sensitive changes.'}
                   </div>}
-                  <ChangeComparison
+                  {selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
                     before={selected.original_values}
                     after={selected.proposed_changes}
                     requested={selected.status !== 'approved'}
-                  />
+                  />}
                   <div>
                     <label htmlFor="staff-review-note" className="mb-1 block text-sm font-medium text-gray-900">
                       {selected.note_visible_to_employee ? "Note to the employee (they'll see this)" : 'Review note'}
@@ -239,14 +256,17 @@ export function AdminEmployeeChangeRequestsPage() {
                   </div>
                   {selected.status === 'pending' && selected.proposed_compensation_effective_on && (
                     <label className="block text-sm font-medium text-neutral-800">
-                      Pay change effective date
+                      {selected.people_request_kind === 'raise' ? 'Raise starts' : 'Pay change effective date'}
+                      {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
+                        The client asked for {formatDate(selected.requested_effective_on)}.
+                      </span>}
                       <input type="date" required value={effectiveOn} onChange={(event) => setEffectiveOn(event.target.value)}
                         className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
                     </label>
                   )}
                   {selected.status === 'pending' ? (
                     <div className="flex flex-wrap gap-3">
-                      <Button disabled={saving || !canReview || Boolean(selected.proposed_compensation_effective_on && !effectiveOn)} onClick={() => void updateRequest('approve')}>
+                      <Button disabled={saving || !canReview || Boolean(selected.finish_on) || Boolean(selected.proposed_compensation_effective_on && !effectiveOn)} onClick={() => void updateRequest('approve')}>
                         {savingAction === 'approve' ? 'Approving…' : 'Approve'}
                       </Button>
                       <Button variant="outline" disabled={saving || !canReview} onClick={() => void updateRequest('reject')}>
@@ -275,7 +295,27 @@ function StatusBadge({ status }: { status: EmployeeChangeRequest['status'] }) {
   return <Badge variant={variant}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
 }
 
+function PeopleRequestSummary({ request }: { request: EmployeeChangeRequest }) {
+  const date = request.requested_effective_on ? formatDate(request.requested_effective_on) : '';
+  const reasonValue = request.proposed_changes?.reason_category;
+  const reason = leavingReasons.find((option) => option.value === reasonValue)?.label;
+  const what = request.people_request_kind === 'termination'
+    ? `Last day on payroll: ${date}${reason ? ` · Why: ${reason}` : ''}`
+    : request.people_request_kind === 'rehire' ? `Back at work on ${date}` : `Raise starting ${date}`;
+  return (
+    <div className="space-y-1 text-sm text-neutral-800">
+      <p className="font-semibold text-neutral-950">{what}</p>
+      <p>Asked by {request.requested_by_name || 'the client'} on {formatGuamDateTime(request.created_at)}
+        {request.reviewed_at ? ` · ${request.status === 'approved' ? 'Approved' : 'Decided'} by ${request.reviewed_by_name || 'staff'} on ${formatGuamDateTime(request.reviewed_at)}` : ''}</p>
+      {request.request_notes && <p className="whitespace-pre-line break-words text-neutral-700">Their note: {request.request_notes}</p>}
+    </div>
+  );
+}
+
 function requestLabel(request: EmployeeChangeRequest) {
+  if (request.people_request_kind === 'raise') return 'Raise';
+  if (request.people_request_kind === 'termination') return 'Someone left';
+  if (request.people_request_kind === 'rehire') return 'Bring back';
   if (request.profile_address) return 'Address change';
   return request.request_kind === 'create' ? 'New worker' : 'Update';
 }

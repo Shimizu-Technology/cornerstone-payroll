@@ -1,0 +1,211 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+// Piece 2b at 390 and 1280 px, every API call mocked with a made-up firm,
+// restaurant and people. Replays round-1 jobs K1/K2: in approval-first mode a
+// client manager asks for a raise with a start date, says someone left, and
+// sees who has it next; staff see the request, what to check before
+// approving, and "You can finish this on Jan 5".
+//
+// CAPTURE_EVIDENCE=1 writes screenshots to docs/evidence/client-people-requests/
+// (CAPTURE_PREFIX=before- with this spec run against main's screens, which
+// only takes the pictures).
+const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? '../docs/evidence/client-people-requests';
+const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
+const after = PREFIX !== 'before-';
+const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
+const FIRM = 'Tasa Bookkeeping';
+
+async function shot(page: Page, name: string, width: number): Promise<void> {
+  if (process.env.CAPTURE_EVIDENCE !== '1') return;
+  // Let a dialog finish opening so the picture isn't half see-through.
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+    .map((animation) => animation.finished.catch(() => undefined))));
+  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png` });
+}
+
+function json(route: Route, body: unknown, status = 200): Promise<void> {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+}
+
+async function noSidewaysScroll(page: Page): Promise<void> {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
+    && Array.from(document.querySelectorAll('main, [role="dialog"]')).every(element => element.scrollWidth <= element.clientWidth + 1))).toBe(true);
+}
+
+const company = {
+  id: 97, organization_id: 4, organization_name: FIRM, name: 'Harbor Finch Kitchen', active: true,
+  active_employees: 2, total_employees: 2, pay_frequency: 'biweekly', client_capabilities: [], client_management: true,
+  employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', test_workspace: false, practice_portal: false,
+  workspace_can_write: true, workspace_write_permissions: null,
+};
+
+const worker = {
+  id: 501, company_id: 97, first_name: 'Rowan', last_name: 'Fixture', employment_type: 'hourly', status: 'active',
+  pay_rate: 15, pay_frequency: 'biweekly', payment_delivery_method: 'paper_check', department: { id: 3, name: 'Kitchen' },
+  hire_date: '2026-01-05', termination_date: null,
+};
+
+async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknown }): Promise<void> {
+  await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, pay_stubs: [] }));
+  await page.route('**/api/v1/cable_ticket', route => json(route, { error: 'Not available in this test' }, 503));
+  await page.route('**/api/v1/auth/me', route => json(route, { user: {
+    id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: 'manager',
+    organization_id: 4, organization_name: FIRM, company_id: 97, company_name: company.name, home_company_id: 97, assigned_company_ids: [97],
+  } }));
+  await page.route('**/api/v1/companies', route => json(route, {
+    companies: [company], can_manage_clients: false, can_view_client_management: false, can_switch_company: false, billing_company_ids: [], current_company_id: 97,
+  }));
+  await page.route('**/api/v1/client/employees/501', route => json(route, { data: {
+    ...worker,
+    people_requests: { available: true, own_record: false, today: '2026-12-28', employee_lifecycle_mode: 'approval_first', waiting_request: state.waiting },
+  } }));
+  await page.route('**/api/v1/client/employee_change_requests', route => {
+    if (route.request().method() !== 'POST') return json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0 } });
+    const body = route.request().postDataJSON();
+    state.asked.push(body);
+    state.waiting = { id: 60, kind: 'raise', from_employee_app: false, requested_by_name: 'Wren Example',
+      created_at: '2026-12-28T02:00:00Z', requested_effective_on: body.requested_effective_on };
+    return json(route, { data: { id: 60, status: 'pending', request_kind: 'update', people_request_kind: 'raise' },
+      message: `${FIRM} now has Rowan's raise, starting Jan 11, 2027. They'll check it and put it on payroll. You'll see it on Rowan's page and in Change requests when it's done. There's nothing else you need to do.` }, 201);
+  });
+}
+
+const leaving = {
+  id: 61, status: 'pending', request_kind: 'termination', people_request_kind: 'termination', profile_address: false,
+  employee_id: 502, employee_name: 'Juniper Example', requested_by_id: 41, requested_by_name: 'Wren Example',
+  request_notes: 'Moving to Saipan.', review_notes: null, created_at: '2026-12-28T02:00:00Z', reviewed_at: null,
+  requested_effective_on: '2027-01-05', finish_on: '2027-01-05', can_review: true,
+  proposed_changes: { last_day: '2027-01-05', reason_category: 'voluntary' }, original_values: { status: 'active' }, approval_warnings: [],
+};
+const raise = {
+  id: 60, status: 'pending', request_kind: 'update', people_request_kind: 'raise', profile_address: false,
+  employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
+  request_notes: 'Asked for a raise starting Dec 18, 2026.', review_notes: null, created_at: '2026-12-28T01:00:00Z', reviewed_at: null,
+  requested_effective_on: '2026-12-18', finish_on: null, can_review: true, proposed_compensation_effective_on: '2026-12-18',
+  proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
+  approval_warnings: [
+    { code: 'finished_covers_part', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Start date), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
+  ],
+};
+
+async function mockStaff(page: Page, state: { approvals: unknown[] }): Promise<void> {
+  await page.route('**/api/v1/**', route => json(route, { data: [] }));
+  await page.route('**/api/v1/cable_ticket', route => json(route, { error: 'Not available in this test' }, 503));
+  await page.route('**/api/v1/auth/me', route => json(route, { user: {
+    id: 1, email: 'staff@tasa.example', name: 'Ari Example', role: 'manager', organization_id: 4, company_id: 97,
+    assigned_company_ids: [97], capabilities: ['payroll_operations', 'manage_client_configuration'],
+  } }));
+  await page.route('**/api/v1/companies', route => json(route, {
+    companies: [{ ...company, client_capabilities: ['manage_client_configuration'] }], can_manage_clients: false,
+    can_view_client_management: true, can_switch_company: false, current_company_id: 97,
+  }));
+  await page.route('**/api/v1/admin/employee_change_requests**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/60/approve')) {
+      state.approvals.push(route.request().postDataJSON());
+      return json(route, { data: { ...raise, status: 'approved', reviewed_by_name: 'Ari Example', reviewed_at: '2026-12-28T03:00:00Z', message: "Rowan Fixture's raise is saved." } });
+    }
+    if (path.endsWith('/60')) return json(route, { data: raise });
+    if (path.endsWith('/61')) return json(route, { data: leaving });
+    return json(route, { data: [leaving, raise] });
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  test.describe(`People requests at ${viewport.width}px`, () => {
+    test.use({ viewport, timezoneId: 'Pacific/Guam', colorScheme: 'light' });
+
+    test('a client manager asks for a raise with a start date and sees who has it next', async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      const state = { asked: [] as unknown[], waiting: null as unknown };
+      await mockClient(page, state);
+      await page.goto('/companies/97/employees/501/overview');
+      await expect(page.getByRole('heading', { name: 'Rowan Fixture' })).toBeVisible();
+      if (!after) {
+        await shot(page, 'client-person-page', viewport.width);
+        return;
+      }
+
+      const card = page.getByText(`Ask ${FIRM} for a change`);
+      await card.scrollIntoViewIfNeeded();
+      await expect(page.getByRole('button', { name: 'Someone left' })).toBeVisible();
+      await shot(page, 'client-person-page', viewport.width);
+      await page.getByRole('button', { name: 'Ask for a raise' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Ask for a raise for Rowan Fixture' });
+      await expect(dialog.getByText(`This goes to ${FIRM}. ${FIRM} has it next.`)).toBeVisible();
+      const pay = dialog.getByLabel('New pay (per hour)');
+      await pay.fill('18.50');
+      // Phones get 16px fields so iOS doesn't zoom in when someone taps one.
+      if (viewport.width < 640) expect(await pay.evaluate(element => getComputedStyle(element).fontSize)).toBe('16px');
+      await dialog.getByLabel('New pay starts').fill('2027-01-11');
+      await expect(dialog.getByText(`That's after today. ${FIRM} finishes it on Jan 11, 2027.`)).toBeVisible();
+      await expect(dialog.getByText(/What happens next:/)).toBeVisible();
+      if (viewport.width < 640) await expect(dialog.getByRole('button', { name: `Send to ${FIRM}` })).toHaveCSS('min-height', '44px');
+      await noSidewaysScroll(page);
+      await shot(page, 'client-raise-form', viewport.width);
+      await dialog.getByRole('button', { name: `Send to ${FIRM}` }).click();
+
+      await expect(page.getByText(`${FIRM} now has Rowan's raise, starting Jan 11, 2027.`, { exact: false })).toBeVisible();
+      await expect(page.getByText(`Wren Example asked ${FIRM} about a raise (for Jan 11, 2027) on Dec 28, 2026.`, { exact: false })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Ask for a raise' })).toHaveCount(0);
+      expect(state.asked).toEqual([{ employee_id: 501, kind: 'raise', requested_effective_on: '2027-01-11', pay_rate: '18.50',
+        expected_lifecycle_mode: 'approval_first' }]);
+      await noSidewaysScroll(page);
+      await shot(page, 'client-raise-sent', viewport.width);
+      expect(errors).toEqual([]);
+    });
+
+    test('a client manager says someone left, by keyboard', async ({ page }) => {
+      const state = { asked: [] as unknown[], waiting: null as unknown };
+      await mockClient(page, state);
+      await page.goto('/companies/97/employees/501/overview');
+      test.skip(!after, 'main has no form for this');
+      const button = page.getByRole('button', { name: 'Someone left' });
+      await button.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Rowan Fixture left' });
+      await expect(dialog.getByLabel('Last day on payroll')).toHaveValue('2026-12-28');
+      await dialog.getByLabel('Why did they leave? (optional)').selectOption({ label: 'Quit' });
+      await expect(dialog.getByText(`${FIRM} takes Rowan off payroll after that day`, { exact: false })).toBeVisible();
+      await shot(page, 'client-someone-left-form', viewport.width);
+      await page.keyboard.press('Escape');
+      await expect(button).toBeFocused();
+    });
+
+    test('staff see what to check before approving, and when a leaving can be finished', async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      const state = { approvals: [] as unknown[] };
+      await mockStaff(page, state);
+      await page.goto('/companies/97/client-change-requests');
+      await expect(page.getByRole('heading', { name: 'Change requests' })).toBeVisible();
+      if (!after) {
+        await shot(page, 'staff-leaving', viewport.width);
+        return;
+      }
+
+      await expect(page.getByText('Last day on payroll: Jan 5, 2027 · Why: Quit')).toBeVisible();
+      await expect(page.getByText('You can finish this on Jan 5, 2027. It stays in your Inbox until then.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      await page.getByText('You can finish this on').scrollIntoViewIfNeeded();
+      await noSidewaysScroll(page);
+      await shot(page, 'staff-leaving', viewport.width);
+
+      await page.getByRole(viewport.width < 640 ? 'button' : 'row', { name: /Rowan Fixture/ }).first().click();
+      await expect(page.getByText('Raise starting Dec 18, 2026', { exact: true })).toBeVisible();
+      await expect(page.getByText('Before you approve')).toBeVisible();
+      await expect(page.getByText(/That payroll keeps the old pay/)).toBeVisible();
+      await expect(page.getByText('The client asked for Dec 18, 2026.')).toBeVisible();
+      await page.getByLabel(/Raise starts/).fill('2026-12-29');
+      await page.getByText('Before you approve').scrollIntoViewIfNeeded();
+      await noSidewaysScroll(page);
+      await shot(page, 'staff-raise-warnings', viewport.width);
+      await page.getByRole('button', { name: 'Approve' }).click();
+      await expect(page.getByText("Rowan Fixture's raise is saved.")).toBeVisible();
+      expect(state.approvals).toEqual([{ effective_on: '2026-12-29', review_notes: '' }]);
+      expect(errors).toEqual([]);
+    });
+  });
+}

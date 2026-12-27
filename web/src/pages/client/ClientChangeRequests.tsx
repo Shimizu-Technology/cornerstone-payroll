@@ -290,6 +290,14 @@ export function ClientChangeRequests() {
                     <p className="text-sm text-gray-600">{selected.employee_name}</p>
                   </div>
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
+                  {selected.people_request_kind && selected.requested_effective_on && <DetailBlock
+                    title={selected.people_request_kind === 'raise' ? 'Starts' : selected.people_request_kind === 'termination' ? 'Last day on payroll' : 'Back at work on'}
+                    value={formatDate(selected.requested_effective_on)} />}
+                  {selected.people_request_kind && <DetailBlock title="Who asked, who decided" value={[
+                    `Asked by ${selected.requested_by_name || 'someone at your company'} on ${formatGuamDateTime(selected.created_at)}`,
+                    selected.reviewed_at && `${selected.status === 'approved' ? 'Done' : 'Decided'} by ${selected.reviewed_by_name || 'your payroll firm'} on ${formatGuamDateTime(selected.reviewed_at)}`,
+                    selected.status === 'pending' && 'Waiting for your payroll firm',
+                  ].filter(Boolean).join('. ')} />}
                   {selected.request_kind === 'w4' && selected.due_on && (
                     <DetailBlock title="Apply by" value={selected.apply_by_pay_date ? formatDate(selected.apply_by_pay_date) : `Payroll paid on or after ${formatDate(selected.due_on)}`} />
                   )}
@@ -299,12 +307,12 @@ export function ClientChangeRequests() {
                   )}
                   <DetailBlock title="Request notes" value={selected.request_notes} />
                   <DetailBlock title="Review notes" value={selected.review_notes} />
-                  <ChangeComparison
+                  {selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
                     before={selected.original_values}
                     after={selected.proposed_changes}
                     requested={selected.status !== 'approved'}
                     current={selected.profile_address && selected.status === 'pending'}
-                  />
+                  />}
                   {selected.can_review && (
                     <div className="flex flex-wrap gap-2">
                       <Button onClick={() => { setReviewNotes(''); setDecision('approve'); }}>Approve</Button>
@@ -376,6 +384,9 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
 }
 
 function requestLabel(request: EmployeeChangeRequest) {
+  if (request.people_request_kind === 'raise') return 'Raise';
+  if (request.people_request_kind === 'termination') return 'Someone left';
+  if (request.people_request_kind === 'rehire') return 'Bring back';
   if (request.request_kind === 'w4') return 'Paper or digital W-4';
   if (request.profile_address) return 'Address change';
   return request.request_kind === 'create' ? 'New worker' : 'Employee update';
