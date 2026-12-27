@@ -637,6 +637,35 @@ describe('the session after a failed Undo, and a sleep on the success screen (re
     worker: { status: 'working' as const, active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: null, assignment_version: 3, allowed_work_categories: CATS },
   };
 
+  it('a worker screen that slept 15 s signs out, even on a tablet whose own clock stopped; a short cover does not', async () => {
+    await boot();
+    const wall = vi.spyOn(Date, 'now');
+    try {
+      await signIn(session(working()));
+      const start = 1_800_000_000_000;
+      wall.mockReturnValue(start);
+      setVisibility('hidden');
+      wall.mockReturnValue(start + 14_000);
+      setVisibility('visible');
+      await flush();
+      expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+      expect(api.end).not.toHaveBeenCalled();
+
+      setVisibility('hidden');
+      wall.mockReturnValue(start + 14_000 + 15_000);
+      setVisibility('visible');
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+      expect(api.clockOut).not.toHaveBeenCalled();
+    } finally {
+      wall.mockRestore();
+      setVisibility('visible');
+    }
+  });
+
   it('(c) a success screen that slept goes to idle: no name, no Undo, the session ended once', async () => {
     await boot();
     const undoSpy = vi.spyOn(kioskApi, 'undoAction');

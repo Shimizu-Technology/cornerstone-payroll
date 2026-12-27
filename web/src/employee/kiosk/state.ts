@@ -50,6 +50,8 @@ export const SUCCESS_BUMP_MS = 1_200;
 /** Still here (4.13): 45 s without a tap, then 20 s to answer, opening at least 25 s before the server session ends. */
 export const IDLE_WARN_MS = 45_000;
 export const STILL_HERE_MS = 20_000;
+/** A signed-in screen hidden this long (the tablet slept) is signed out on waking; a shorter cover, such as a notification, isn't. */
+export const HIDDEN_SIGN_OUT_MS = 15_000;
 export const STILL_HERE_LEAD_MS = 25_000;
 /** A tap with under 60 s left extends the session in the background (7.1). */
 export const EXTEND_BELOW_MS = 60_000;

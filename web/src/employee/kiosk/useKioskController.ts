@@ -30,6 +30,7 @@ import {
   COVER_MS,
   entryReady,
   EXTEND_BELOW_MS,
+  HIDDEN_SIGN_OUT_MS,
   IDLE_WARN_MS,
   initialModel,
   kioskReducer,
@@ -1608,22 +1609,29 @@ export function useKioskController({
   // must never see the last worker's name, start their new shift or report their lunch, and its clock
   // may not have counted the sleep (final review, item 1). The punch is already saved. An Undo already
   // sent is marked at once: it settles, Undo never comes back, and then the screen closes too.
+  // Any other signed-in screen hidden for 15 s or more ends as "Still here?" running out does, with the
+  // same message. Only the wall clock counts a sleep on every tablet, so it measures how long this was;
+  // if someone changes the tablet's time meanwhile, the worst case is signing in again.
   useEffect(() => {
     let hiddenOnSuccess = false;
+    let hiddenSignedInAt: number | null = null;
     const onWake = () => {
       const s = modelRef.current.state;
       if (document.visibilityState !== 'visible') {
         hiddenOnSuccess = s.kind === 'success';
+        hiddenSignedInAt = s.kind === 'worker' || s.kind === 'saveFailed' ? Date.now() : null;
         if (s.kind === 'success' && s.undoing) send({ type: 'SUCCESS_SLEPT' });
         return;
       }
       if (hiddenOnSuccess && s.kind === 'success' && !s.undoing) leaveSuccessAfterSleep();
       hiddenOnSuccess = false;
+      if (hiddenSignedInAt !== null && Date.now() - hiddenSignedInAt >= HIDDEN_SIGN_OUT_MS) stillHereTimedOut();
+      hiddenSignedInAt = null;
       queue.tick();
     };
     document.addEventListener('visibilitychange', onWake);
     return () => document.removeEventListener('visibilitychange', onWake);
-  }, [queue, send, leaveSuccessAfterSleep]);
+  }, [queue, send, leaveSuccessAfterSleep, stillHereTimedOut]);
 
   // ----- Success (4.12) -----
   const successClearsAt = model.state.kind === 'success' && !model.state.undoing ? model.state.clearsAt : null;
