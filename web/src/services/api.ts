@@ -6047,7 +6047,8 @@ export interface EmployeeChangeRequest {
   applied_effective_on?: string | null;
   /** A leaving or return asked for a later date: staff can finish it on this day. */
   finish_on?: string | null;
-  approval_warnings?: { code: string; message: string }[];
+  /** key names the warning (kind, payroll, date); an approval sends back the keys staff saw. */
+  approval_warnings?: { code: string; key: string; message: string }[];
   /** The date approval_warnings are for: the Raise starts date asked about, or the leaving or return date. */
   approval_warnings_for?: string | null;
   /** Set on a staff approval of a raise, leaving or return. */
@@ -6480,7 +6481,7 @@ export const adminEmployeeChangeRequestsApi = {
   /** effectiveOn: a Raise starts date to get the approval warnings for. */
   get: (id: number, effectiveOn?: string) =>
     api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`, effectiveOn ? { effective_on: effectiveOn } : undefined),
-  /** seenWarnings: for a raise, leaving or return, the warning messages on screen when staff approved. */
+  /** seenWarnings: for a raise, leaving or return, the keys of the warnings on screen when staff approved. */
   approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[]) =>
     api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings }),
   reject: (id: number, reviewNotes?: string) =>

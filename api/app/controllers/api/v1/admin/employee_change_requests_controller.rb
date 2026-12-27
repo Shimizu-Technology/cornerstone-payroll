@@ -35,7 +35,7 @@ module Api
           # together, so an audit failure keeps none of them.
           EmployeeChangeRequest.transaction do
             # A raise, leaving or return is refused when a warning applies now
-            # that staff didn't see (seen_warnings: the messages on their screen).
+            # that staff didn't see (seen_warnings: the keys of the ones on their screen).
             seen = people_request?(@change_request) ? Array(params[:seen_warnings]).map(&:to_s) : nil
             @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on],
               seen_warnings: seen)

@@ -65,7 +65,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
     if seen_warnings == :shown
       get "/api/v1/admin/employee_change_requests/#{request_id}", params: params.slice(:effective_on)
       seen_warnings = Array(response.parsed_body.is_a?(Hash) ? response.parsed_body.dig("data", "approval_warnings") : nil)
-        .map { |warning| warning["message"] }
+        .map { |warning| warning["key"] }
     end
     patch "/api/v1/admin/employee_change_requests/#{request_id}/approve", params: params.merge(seen_warnings: seen_warnings), as: :json
   end
@@ -813,6 +813,66 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         expect(pay_on(Date.new(2026, 12, 21))).to eq(18)
         expect(pay_on(Date.new(2026, 12, 20))).to eq(15)
       end
+
+      # Payroll would pay the raise only until that date, then drop it.
+      def expect_scheduled_main_rate_refused!(id)
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(approve_error).to eq("Nothing was changed. Mia Cruz's main pay rate is already set to change on Jan 5, 2027, " \
+          "so payroll would stop paying this raise that day. Review or cancel that change on their pay history first, " \
+          "then approve this request, or refuse it with a note.")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+        expect(pay_on(TODAY)).to eq(15)
+      end
+
+      { "today" => TODAY, "backdated" => DATES[:past], "the day before" => Date.new(2027, 1, 4),
+        "the same day" => DATES[:future], "later still" => Date.new(2027, 1, 10) }.each do |label, date|
+        it "is refused (raise #{label}) when someone with no wage rates has a main rate starting Jan 5" do
+          staff_rate!(label: "Regular", rate: 16, is_primary: true, effective_on: DATES[:future])
+          ask!("raise", date: date)
+          expect_scheduled_main_rate_refused!(request_id)
+        end
+      end
+
+      it "is refused when a rate not marked main is due to be replaced by a main one" do
+        employee.employee_wage_rates.create!(label: "Kitchen", rate: 15, is_primary: false)
+        staff_rate!(label: "Regular", rate: 16, is_primary: true, effective_on: DATES[:future])
+        ask!("raise")
+        expect_scheduled_main_rate_refused!(request_id)
+      end
+
+      it "still goes through when only an extra rate is due to start later" do
+        employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        staff_rate!(label: "Weekend", rate: 20, effective_on: DATES[:future])
+        ask!("raise")
+        approve!(request_id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay_on(TODAY)).to eq(18)
+        expect(pay_on(DATES[:future])).to eq(18)
+      end
+
+      it "goes through, keeping the new name, when staff only renamed the main rate" do
+        regular = employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        ask!("raise")
+        id = request_id
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: "2026-12-10", wage_rate_edits: [ { id: regular.id, label: "Base" } ]).call!
+        approve!(id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(rates_on(TODAY)).to eq("Base" => 18)
+        expect(pay_on(TODAY)).to eq(18)
+      end
+
+      it "goes through when staff marked the person's only rate as the main one" do
+        kitchen = employee.employee_wage_rates.create!(label: "Kitchen", rate: 15, is_primary: false)
+        ask!("raise")
+        id = request_id
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: "2026-12-10", wage_rate_edits: [ { id: kitchen.id, is_primary: true } ]).call!
+        approve!(id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay_on(TODAY)).to eq(18)
+      end
     end
 
     describe "B1. another rate staff added doesn't block a backdated raise" do
@@ -920,7 +980,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         payroll!("calculated")
         ask!("raise", date: Date.new(2026, 12, 15))
         id = request_id
-        seen = warnings(id).fetch("approval_warnings").map { |w| w["message"] }
+        seen = warnings(id).fetch("approval_warnings").map { |w| w["key"] }
 
         approve!(id, effective_on: "2026-12-20", seen_warnings: seen)
         expect(response).to have_http_status(:conflict), response.body
@@ -931,15 +991,27 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         expect(EmployeeChangeRequest.find(id)).to be_pending
         expect(pay_on(TODAY)).to eq(15)
 
-        approve!(id, effective_on: "2026-12-20", seen_warnings: body.fetch("approval_warnings").map { |w| w["message"] })
+        approve!(id, effective_on: "2026-12-20", seen_warnings: body.fetch("approval_warnings").map { |w| w["key"] })
         expect(response).to have_http_status(:ok), response.body
         expect(pay_on(Date.new(2026, 12, 20))).to eq(18)
+      end
+
+      it "doesn't ask again when only the wording changed, such as a corrected name" do
+        payroll!("calculated")
+        ask!("raise", date: Date.new(2026, 12, 20))
+        id = request_id
+        before = warnings(id).fetch("approval_warnings")
+        expect(before.map { |w| w["key"] }.uniq.size).to eq(before.size)
+        company.update!(name: "Coral Lantern Kitchens")
+        Employee.where(id: employee.id).update_all(last_name: "Cruz-Reyes")
+        approve!(id, seen_warnings: before.map { |w| w["key"] })
+        expect(response).to have_http_status(:ok), response.body
       end
 
       it "refuses a leaving when a payroll was calculated after staff opened it" do
         ask!("termination", date: DATES[:past])
         id = request_id
-        seen = warnings(id).fetch("approval_warnings").map { |w| w["message"] }
+        seen = warnings(id).fetch("approval_warnings").map { |w| w["key"] }
         expect(seen).to be_empty
         payroll!("calculated")
 

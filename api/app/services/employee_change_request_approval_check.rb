@@ -120,8 +120,10 @@ class EmployeeChangeRequestApprovalCheck
     @effective_on = effective_on
   end
 
-  # [{ code:, message: }] for the staff review page. Empty when nothing needs
-  # attention or the request isn't one of the three.
+  # [{ code:, key:, message: }] for the staff review page. Empty when nothing
+  # needs attention or the request isn't one of the three. key says which
+  # warning it is (its kind, payroll and date), so an approval can name the
+  # ones staff saw without depending on the wording.
   def warnings
     return [] unless @request.pending?
 
@@ -151,42 +153,43 @@ class EmployeeChangeRequestApprovalCheck
     scope.where(id: PayrollItem.where(employee_id: @employee.id).select(:pay_period_id))
   end
 
-  def warning(code, message)
-    { code: code, message: message }
+  # about: what the warning is about, such as a payroll or a date.
+  def warning(code, message, *about)
+    { code: code, key: [ code, *about.map { |part| part.is_a?(PayPeriod) ? "payroll-#{part.id}" : part } ].join(":"), message: message }
   end
 
   def termination_warnings
     groups = EmployeeStatusTransitionService.open_run_groups(@employee, effective_date: date)
     list = groups.fetch(:remove).select(&:approved?).map do |run|
       warning("approved_after_last_day", "The #{self.class.payroll_name(run)} is approved and starts after #{name}'s last day. " \
-        "Unapprove it before you approve this, or approving will be refused.")
+        "Unapprove it before you approve this, or approving will be refused.", run, date)
     end
     list += groups.fetch(:check).select(&:approved?).map do |run|
       warning("approved_covers_part", "The #{self.class.payroll_name(run)} is approved and covers #{name}'s last day. " \
-        "After you approve, unapprove it, calculate it again and send it for approval again.")
+        "After you approve, unapprove it, calculate it again and send it for approval again.", run, date)
     end
     list += groups.fetch(:remove).select { |run| run.status == "calculated" }.map do |run|
       warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated with #{name} on it. " \
-        "After you approve, take them off it and calculate it again.")
+        "After you approve, take them off it and calculate it again.", run, "remove", date)
     end
     list += groups.fetch(:check).select { |run| run.status == "calculated" }.map do |run|
       warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated. " \
-        "After you approve, check #{name}'s hours stop on #{self.class.day(date)} and calculate it again.")
+        "After you approve, check #{name}'s hours stop on #{self.class.day(date)} and calculate it again.", run, "check", date)
     end
     # Drafts that already hold a paycheck for them, as the staff Terminate
     # dialog lists: no paycheck is taken off automatically.
     list += groups.fetch(:remove).select { |run| run.status == "draft" }.map do |run|
       warning("draft_after_last_day", "The #{self.class.payroll_name(run)} is a draft with a paycheck for #{name}, " \
-        "and it starts after their last day. After you approve, take them off it.")
+        "and it starts after their last day. After you approve, take them off it.", run, date)
     end
     list += groups.fetch(:check).select { |run| run.status == "draft" }.map do |run|
       warning("draft_covers_last_day", "The #{self.class.payroll_name(run)} is a draft with a paycheck for #{name}, " \
         "and it covers their last day. They stay on it for days before #{self.class.day(date)}; " \
-        "check their hours stop that day.")
+        "check their hours stop that day.", run, date)
     end
     list + on_payroll(payroll_runs.where(status: FINISHED_STATUSES).where("end_date > ?", date)).order(:start_date).map do |run|
       warning("finished_after_last_day", "The #{self.class.payroll_name(run)} is finished and paid #{name} for days after " \
-        "#{self.class.day(date)}. Approving doesn't change it; check whether they were overpaid.")
+        "#{self.class.day(date)}. Approving doesn't change it; check whether they were overpaid.", run, date)
     end
   end
 
@@ -198,12 +201,12 @@ class EmployeeChangeRequestApprovalCheck
       where = run.start_date <= date ? "covers #{name}'s return on #{self.class.day(date)}" : "is after #{name}'s return on #{self.class.day(date)}"
       if run.status == "calculated"
         warning("calculated_needs_recalc", "The #{self.class.payroll_name(run)} is calculated and #{where}. " \
-          "After you approve, add them to it and calculate it again.")
+          "After you approve, add them to it and calculate it again.", run, date)
       else
         state = run.status == "committed" ? "finished" : "approved"
         warning("#{state}_covers_part", "The #{self.class.payroll_name(run)} is #{state} and #{where}. " \
           "Approving doesn't add them to it: pay those days on the next payroll" \
-          "#{state == 'approved' ? ', or unapprove it and add them' : ''}.")
+          "#{state == 'approved' ? ', or unapprove it and add them' : ''}.", run, date)
       end
     end
     list << irs_lock_in_warning if irs_lock_in?
@@ -218,7 +221,7 @@ class EmployeeChangeRequestApprovalCheck
 
   def irs_lock_in_warning
     warning("irs_lock_in", "The IRS set #{name}'s withholding with a lock-in letter. " \
-      "That still applies when they come back on #{self.class.day(date)}.")
+      "That still applies when they come back on #{self.class.day(date)}.", date)
   end
 
   def raise_warnings
@@ -226,21 +229,22 @@ class EmployeeChangeRequestApprovalCheck
     list = []
     locked = EmployeeCompensationChangeService.locking_periods(@employee).where("pay_periods.end_date >= ?", start)
     if locked.exists?
-      list << warning("finished_covers_part", self.class.locked_raise_message(@request, date: start))
+      list << warning("finished_covers_part", self.class.locked_raise_message(@request, date: start),
+        *locked.order("pay_periods.start_date").map { |period| "#{period.id}-#{period.status}" }, start)
     end
     open_periods = PayrollCompensationImpact.open_periods(@employee).select { |period| period.end_date >= start }
     open_periods.select { |period| period.status == "calculated" }.each do |period|
       list << warning("calculated_needs_recalc", "The #{self.class.payroll_name(period)} is calculated. " \
-        "Approving this raise means it needs calculating again.")
+        "Approving this raise means it needs calculating again.", period, start)
     end
     shared = PayrollReviewPackage.current.where(pay_period_id: open_periods.map(&:id), status: "pending")
       .where.not(published_at: nil).includes(:pay_period).to_a.uniq(&:pay_period_id)
     shared.each do |package|
       list << warning("client_draft_replaced", "#{@employee.company.name} is looking at the draft for the " \
-        "#{self.class.payroll_name(package.pay_period)}. Approving this raise replaces that draft: calculate again and send them the new one.")
+        "#{self.class.payroll_name(package.pay_period)}. Approving this raise replaces that draft: calculate again and send them the new one.", package.pay_period, start)
     end
     if (period = open_periods.find { |row| row.start_date < start })
-      list << warning("mid_period", mid_period_message(period, start))
+      list << warning("mid_period", mid_period_message(period, start), period, period.end_date, start)
     end
     list
   end

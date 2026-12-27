@@ -101,7 +101,7 @@ const raise = {
   requested_effective_on: '2026-12-18', finish_on: null, can_review: true, proposed_compensation_effective_on: '2026-12-18',
   proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 }, approval_warnings_for: '2026-12-18',
   approval_warnings: [
-    { code: 'finished_covers_part', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Raise starts), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
+    { code: 'finished_covers_part', key: 'finished_covers_part:7-committed:2026-12-18', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Raise starts), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
   ],
 };
 

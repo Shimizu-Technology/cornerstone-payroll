@@ -20,7 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { adminEmployeeChangeRequestsApi } from '@/services/api';
 import type { EmployeeChangeRequest } from '@/services/api';
 
-type ApprovalWarnings = { forDate: string | null; list: { code: string; message: string }[]; checking: boolean };
+type ApprovalWarnings = { forDate: string | null; list: { code: string; key: string; message: string }[]; checking: boolean };
 
 function warningsFrom(request: EmployeeChangeRequest): ApprovalWarnings {
   return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false };
@@ -43,6 +43,9 @@ export function AdminEmployeeChangeRequestsPage() {
   // Approve waits until these are for the date in Raise starts.
   const [warnings, setWarnings] = useState<ApprovalWarnings>({ forDate: null, list: [], checking: false });
   const warningsRequestIdRef = useRef(0);
+  // The date whose check failed, so staff can try it again.
+  const [failedCheck, setFailedCheck] = useState<string | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [savingAction, setSavingAction] = useState<'approve' | 'reject' | null>(null);
   const saving = savingAction !== null;
@@ -124,20 +127,22 @@ export function AdminEmployeeChangeRequestsPage() {
     if (!selected || !isRaise || selected.status !== 'pending' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) return;
     if (warnings.forDate === effectiveOn && !warnings.checking) return;
     const requestId = ++warningsRequestIdRef.current;
+    setFailedCheck(null);
     setWarnings((current) => ({ ...current, checking: true }));
     const timer = window.setTimeout(() => {
       adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
         if (warningsRequestIdRef.current === requestId) setWarnings(warningsFrom(response.data));
-      }).catch((err: unknown) => {
+      }).catch(() => {
         if (warningsRequestIdRef.current !== requestId) return;
         setWarnings((current) => ({ ...current, checking: false }));
-        setError(err instanceof Error ? err.message : 'Failed to check this date');
+        setFailedCheck(effectiveOn);
       });
     }, 300);
-    return () => { window.clearTimeout(timer); };
+    // An answer for another request or date must not land on this one.
+    return () => { window.clearTimeout(timer); ++warningsRequestIdRef.current; };
     // warnings.forDate/checking are read to skip a fetch already done, not to trigger one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, isRaise, effectiveOn, setError]);
+  }, [selected, isRaise, effectiveOn, checkAttempt]);
 
   const updateRequest = async (action: 'approve' | 'reject') => {
     if (!selected || !canReview) return;
@@ -147,7 +152,7 @@ export function AdminEmployeeChangeRequestsPage() {
       let message: string | undefined;
       if (action === 'approve') {
         const response = selected.people_request_kind
-          ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined, warnings.list.map((warning) => warning.message))
+          ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined, warnings.list.map((warning) => warning.key))
           : await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
         message = response?.data?.message;
       } else {
@@ -274,11 +279,16 @@ export function AdminEmployeeChangeRequestsPage() {
                   </Alert>}
                   {selected.status === 'pending' && warnings.list.length > 0 && <div className="space-y-2">
                     <p className="text-sm font-semibold text-neutral-900">Before you approve</p>
-                    {warnings.list.map((warning) => <Alert key={`${warning.code}:${warning.message}`}>{warning.message}</Alert>)}
+                    {warnings.list.map((warning) => <Alert key={warning.key}>{warning.message}</Alert>)}
                   </div>}
-                  {selected.status === 'pending' && selected.people_request_kind && !warningsCurrent && warningsDate && <p role="status" className="text-sm text-neutral-600">
-                    Checking what starting on {formatDate(warningsDate)} changes…
-                  </p>}
+                  {selected.status === 'pending' && isRaise && !warningsCurrent && warningsDate && (failedCheck === warningsDate && !warnings.checking
+                    ? <Alert tone="error" className="space-y-2">
+                      <p>We couldn't check what starting on {formatDate(warningsDate)} changes, so you can't approve yet.</p>
+                      <Button variant="outline" size="sm" onClick={() => setCheckAttempt((attempt) => attempt + 1)}>Try again</Button>
+                    </Alert>
+                    : <p role="status" className="text-sm text-neutral-600">
+                      Checking what starting on {formatDate(warningsDate)} changes…
+                    </p>)}
                   {selected.status === 'pending' && <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
                     {selected.request_kind === 'termination'
                       ? `Approving marks ${selected.employee_name} as left, with this last day, the same way Terminate does.`
