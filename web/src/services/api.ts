@@ -4744,8 +4744,8 @@ export const clientReportsApi = {
     api.get<PayrollRegisterReport>('/client/reports/payroll_register', { pay_period_id: payPeriodId }),
   payrollRegisterCsv: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_csv', { pay_period_id: payPeriodId }),
-  payrollRegisterPdf: (payPeriodId: number) =>
-    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }),
+  payrollRegisterPdf: (payPeriodId: number, companyId?: number) =>
+    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }, { companyId }),
   payrollRegisterXlsx: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_xlsx', { pay_period_id: payPeriodId }),
   taxSummary: (params: { year: number; quarter: string }) =>

@@ -178,6 +178,7 @@ export function ClientPayPeriodDetail(): ReactElement {
                   totals={resolvedPayPeriod.totals}
                   items={resolvedPayPeriod.payroll_items || []}
                   payPeriodId={resolvedPayPeriod.id}
+                  companyId={companyId}
                   payDate={resolvedPayPeriod.pay_date}
                   canDownload={resolvedPayPeriod.can_download_payroll === true}
                 />
@@ -246,7 +247,7 @@ export function ClientPayPeriodDetail(): ReactElement {
                       <TableHead>Rate</TableHead>
                       <TableHead>Pay before taxes</TableHead>
                       {optionalColumns.tips && <TableHead>Tips</TableHead>}
-                      {optionalColumns.nonTaxableAdditions && <TableHead>Non-taxable additions</TableHead>}
+                      {optionalColumns.nonTaxableAdditions && <TableHead>Other pay, not taxed</TableHead>}
                       <TableHead>Taxes</TableHead>
                       {optionalColumns.retirement && <TableHead>Retirement</TableHead>}
                       {optionalColumns.loans && <TableHead>Loans</TableHead>}
@@ -363,6 +364,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   paper_check: 'Paper check',
   direct_deposit: 'Bank deposit',
   none: 'No pay this time',
+  correction: 'Correction, not paid out',
 };
 
 const TYPE_LABELS: Record<string, string> = { hourly: 'Hourly', salary: 'Salary', contractor: 'Contractor' };
@@ -409,7 +411,7 @@ function PayrollItemMobileCard({ item, optionalColumns }: PayrollItemRowProps): 
             <MobileField label="Rate" value={formatItemRate(item)} />
             <MobileField label="Pay before taxes" value={formatCurrency(numericAmount(item.gross_pay))} />
             {optionalColumns.tips && <MobileField label="Tips" value={formatCurrency(itemTips(item))} />}
-            {optionalColumns.nonTaxableAdditions && <MobileField label="Non-taxable additions" value={formatCurrency(itemNonTaxableAdditions(item))} />}
+            {optionalColumns.nonTaxableAdditions && <MobileField label="Other pay, not taxed" value={formatCurrency(itemNonTaxableAdditions(item))} />}
             <MobileField label="Taxes" value={formatCurrency(itemTaxes(item))} />
             {optionalColumns.retirement && <MobileField label="Retirement" value={formatCurrency(itemRetirement(item))} />}
             {optionalColumns.loans && <MobileField label="Loans" value={formatCurrency(itemLoans(item))} />}

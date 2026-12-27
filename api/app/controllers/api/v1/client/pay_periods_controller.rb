@@ -219,7 +219,7 @@ module Api
             net_pay: item.net_pay,
             # The date the check and its stub print; the run's pay date unless this check has its own.
             effective_check_date: (item.check_date || pay_period.pay_date)&.iso8601,
-            # Paper check, bank deposit, or none ($0 this time), as the run totals count it.
+            # Paper check, bank deposit, none ($0 this time) or a correction not paid out, as the run totals count it.
             payment_method: PayrollRunTotals.payment_method(item),
             # All tips in pay before taxes; the part already paid in cash; the part paid in this check.
             reported_tips: item.reported_tips.to_d.round(2),

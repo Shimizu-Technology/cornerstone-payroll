@@ -2438,7 +2438,7 @@ export interface PayrollItem {
   /** The date the check and its stub print: check_date, else the run's pay date. */
   effective_check_date?: string | null;
   /** Client pay period page: how this person is paid this time ("none" when net pay is $0). */
-  payment_method?: 'paper_check' | 'direct_deposit' | 'none';
+  payment_method?: 'paper_check' | 'direct_deposit' | 'none' | 'correction';
   /** Client pay period page: tips already paid in cash, and the part paid in this check. */
   tips_paid_in_cash?: number | string;
   tips_in_check?: number | string;

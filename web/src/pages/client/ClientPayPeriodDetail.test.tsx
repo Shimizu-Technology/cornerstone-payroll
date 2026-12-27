@@ -128,7 +128,7 @@ it('renders Salary and /yr for salaried rows and includes Other deductions so ro
   renderDetail();
 
   expect(await screen.findByRole('columnheader', { name: 'Other deductions' })).toBeTruthy();
-  expect(screen.queryByRole('columnheader', { name: 'Non-taxable additions' })).toBeNull();
+  expect(screen.queryByRole('columnheader', { name: 'Other pay, not taxed' })).toBeNull();
 
   const salaryRow = screen.getByRole('row', { name: /Morgan Salary/ });
   const salaryCells = within(salaryRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
@@ -152,7 +152,7 @@ it('renders Salary and /yr for salaried rows and includes Other deductions so ro
   expect(Math.round(salarySum * 100) / 100).toBe(parseDollars(salaryCells[9]));
 });
 
-it('preserves negative Other deductions in fallback, omits unknown rate units, and shows non-taxable additions on desktop and mobile', async () => {
+it('preserves negative Other deductions in fallback, omits unknown rate units, and shows other untaxed pay on desktop and mobile', async () => {
   apiMocks.getPayPeriod.mockResolvedValue({
     pay_period: {
       id: 9,
@@ -255,7 +255,7 @@ it('preserves negative Other deductions in fallback, omits unknown rate units, a
   expect(reimbCells[10]).toBe('$726.85');
 
   const mobileList = screen.getByLabelText('Employee payroll details');
-  expect(within(mobileList).getAllByText('Non-taxable additions').length).toBe(3);
+  expect(within(mobileList).getAllByText('Other pay, not taxed').length).toBe(3);
   expect(within(mobileList).getByText('$50.00')).toBeTruthy();
   expect(within(mobileList).getByText('-$10.00')).toBeTruthy();
 });
@@ -454,5 +454,20 @@ it('offers the official download on a finished payroll', async () => {
   renderDetail();
 
   fireEvent.click(await screen.findByRole('button', { name: 'Download this payroll' }));
-  await waitFor(() => expect(apiMocks.registerPdf).toHaveBeenCalledWith(9));
+  await waitFor(() => expect(apiMocks.registerPdf).toHaveBeenCalledWith(9, 2));
+});
+
+it('calls a take-back a correction, not a person with no pay', async () => {
+  const period = reviewPeriod({ status: 'committed' });
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: {
+    ...period,
+    payroll_items: [{ ...period.payroll_items[0], payment_method: 'correction', net_pay: -150 }],
+    totals: { ...period.totals, no_pay_count: 0, non_disbursed_adjustment: '-150.00' },
+  } });
+  renderDetail();
+
+  const row = await screen.findByRole('row', { name: /Ana Check/ });
+  expect(within(row).getByText('Hourly · Correction, not paid out')).toBeTruthy();
+  expect(screen.getByText('Correction not paid out')).toBeTruthy();
+  expect(screen.queryByText('No pay this time')).toBeNull();
 });

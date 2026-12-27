@@ -34,10 +34,11 @@ function Row({ label, value, note, strong }: { label: string; value: string; not
   );
 }
 
-export function ClientPayrollTotalsCard({ totals, items, payPeriodId, payDate, canDownload }: {
+export function ClientPayrollTotalsCard({ totals, items, payPeriodId, companyId, payDate, canDownload }: {
   totals: ClientPayrollTotals;
   items: PayrollItem[];
   payPeriodId: number;
+  companyId: number;
   payDate: string;
   canDownload: boolean;
 }): ReactElement {
@@ -49,7 +50,7 @@ export function ClientPayrollTotalsCard({ totals, items, payPeriodId, payDate, c
     setDownloading(true);
     setError(null);
     try {
-      const file = await clientReportsApi.payrollRegisterPdf(payPeriodId);
+      const file = await clientReportsApi.payrollRegisterPdf(payPeriodId, companyId);
       const url = URL.createObjectURL(file.blob);
       const anchor = document.createElement('a');
       anchor.href = url;

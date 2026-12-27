@@ -26,9 +26,11 @@ class PayrollRunTotals
   end
 
   # How one person is paid on this run, by the receipt's rule: only net pay
-  # over $0 becomes a paper check or a bank deposit.
+  # over $0 becomes a paper check or a bank deposit. Net pay under $0 is a
+  # correction that takes back an overpayment; nothing is paid out for it.
   def self.payment_method(item)
-    return "none" unless item.net_pay.to_d.positive?
+    return "correction" if item.net_pay.to_d.negative?
+    return "none" if item.net_pay.to_d.zero?
 
     item.effective_payment_delivery_method == "direct_deposit" ? "direct_deposit" : "paper_check"
   end
@@ -80,7 +82,7 @@ class PayrollRunTotals
       "employer_taxes" => money(er_taxes),
       "employer_contributions" => money(er_contributions),
       "total_payroll_cost" => money(total_cost),
-      "no_pay_count" => items.length - check_items.length - dd_items.length,
+      "no_pay_count" => methods.values.count("none"),
       "reported_tips" => money(tips),
       "tips_in_checks" => money(tips - tips_out)
     }

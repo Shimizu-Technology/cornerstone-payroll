@@ -143,7 +143,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />
         <label className="flex items-start gap-3 text-sm leading-6">
           <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />
-          <span>I reviewed the preview. {review.acknowledgement}</span>
+          <span>I looked over this draft. {review.acknowledgement}</span>
         </label>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <Button disabled={busy || !confirmed} onClick={() => void decide(true)}>Approve this payroll</Button>
