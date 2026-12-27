@@ -11,6 +11,7 @@ import { employeeDocumentsPath, employeePath } from '@/lib/routes';
 import { priorPeriodHours } from '@/lib/captured-source-worksheet';
 import type { PayrollItem } from '@/types';
 import type { PayRunSectionProps } from './usePayRunController';
+import { placeResultMenu } from '@/lib/result-menu-placement';
 
 type Props = Pick<PayRunSectionProps<'results'>, 'companyId' | 'currentPath' | 'isCalculated' | 'isCommitted' | 'payPeriod' | 'payrollItems' | 'sortPayrollItems' | 'registerTotals' | 'payrollItemDisplayedHours' | 'setReviewingItem' | 'setEditingItem' | 'setCorrectingItem' | 'setReplacingItem'> & { filters: ReactNode; fullDetail: ReactNode; primaryAction?: ReactNode };
 const preferenceKey = 'payroll.results.tax-detail';
@@ -21,9 +22,19 @@ export function PayRunResultsView(props: Props) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const closeOutside = (event: PointerEvent) => root.current?.querySelectorAll<HTMLDetailsElement>('details[data-result-menu][open]').forEach(menu => { if (!menu.contains(event.target as Node)) menu.open = false; });
+    const openMenus = () => root.current?.querySelectorAll<HTMLDetailsElement>('details[data-result-menu][open]') ?? [];
+    const closeOutside = (event: Event) => openMenus().forEach(menu => { if (!menu.contains(event.target as Node)) menu.open = false; });
+    // The menu is placed against the screen, so it can't follow its row when the list scrolls.
+    const closeOnScroll = (event: Event) => { if (!(event.target instanceof Node && [...openMenus()].some(menu => menu.contains(event.target as Node)))) openMenus().forEach(menu => { menu.open = false; }); };
+    const replace = () => openMenus().forEach(placeResultMenu);
     document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
+    document.addEventListener('scroll', closeOnScroll, true);
+    window.addEventListener('resize', replace);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('scroll', closeOnScroll, true);
+      window.removeEventListener('resize', replace);
+    };
   }, []);
   const money = (value: unknown) => formatCurrency(Number(value) || 0);
   const hours = (item: PayrollItem): ReactNode => {
@@ -42,9 +53,9 @@ export function PayRunResultsView(props: Props) {
     const showSplit = splitMatches && item.employment_type !== 'salary' && item.employment_type !== 'contractor';
     return <>{displayed.toFixed(2)}{showSplit && <p className="whitespace-normal text-xs text-neutral-600">{regular} reg + {overtime} OT</p>}</>;
   };
-  const rowMenu = (item: PayrollItem): ReactNode => <details data-result-menu className="relative shrink-0" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
+  const rowMenu = (item: PayrollItem): ReactNode => <details data-result-menu className="relative shrink-0" onToggle={event => placeResultMenu(event.currentTarget)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
     <summary aria-label={`More actions for ${item.employee_name}`} className="inline-flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center rounded-full border border-neutral-200 text-neutral-700 [&::-webkit-details-marker]:hidden"><MoreHorizontal className="h-4 w-4" aria-hidden="true" /></summary>
-    <div className="absolute right-0 z-30 flex w-48 flex-col gap-1 rounded-xl border border-neutral-200 bg-white p-2 shadow-lg" onClick={event => { if ((event.target as HTMLElement).closest('button,a')) { const menu = event.currentTarget.parentElement; menu?.removeAttribute('open'); menu?.querySelector('summary')?.focus(); } }}>
+    <div data-result-menu-panel className="absolute right-0 z-50 flex w-48 flex-col gap-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg" onClick={event => { if ((event.target as HTMLElement).closest('button,a')) { const menu = event.currentTarget.parentElement; menu?.removeAttribute('open'); menu?.querySelector('summary')?.focus(); } }}>
       <Link className="min-h-11 px-3 py-2 text-left text-sm text-primary-700" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>Employee profile</Link>
       {isCalculated && <Button variant="ghost" onClick={() => setEditingItem(item)}>Edit payroll</Button>}
       {isCommitted && item.employment_type !== 'contractor' && payPeriod.can_issue_corrective_paycheck && <Button variant="ghost" onClick={() => setCorrectingItem(item)}>Correct</Button>}
