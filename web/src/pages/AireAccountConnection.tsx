@@ -52,8 +52,6 @@ export function AireAccountConnection({ navigateToAuthorization = (url: string) 
   navigateToAuthorization?: (url: string) => void;
 }) {
   const { hasCapability } = useAuth();
-  // Sign in as or View As: no account is connected or disconnected as someone else (the server refuses it).
-  const supportSession = useSupportSession();
   const { companies, loading: companyLoading, activeCompanyId, activeCompany, switchCompany } = useCompany();
   const [params] = useSearchParams();
   const sourceId = positiveId(params.get('source_id'));
@@ -81,6 +79,8 @@ function ConnectionForCompany({ companyId, companyName, requestedSourceId, retur
   companyId: number; companyName: string; requestedSourceId: number | null; returnTo: string;
   result: string | null; navigateToAuthorization: (url: string) => void;
 }) {
+  // Sign in as or View As: no account is connected or disconnected as someone else (the server refuses it).
+  const supportSession = useSupportSession();
   const [sources, setSources] = useState<TimeTrackingSource[]>([]);
   const [healthSources, setHealthSources] = useState<TimeTrackingSource[]>([]);
   const [sourceId, setSourceId] = useState<number | null>(null);

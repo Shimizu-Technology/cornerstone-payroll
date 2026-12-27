@@ -33,7 +33,7 @@ describe('CertifyingOfficialsCard', () => {
     vi.mocked(api.get).mockResolvedValue({ officials: [official()], candidates: [{ id: 9, name: 'Second Official' }] });
     render(<CertifyingOfficialsCard companyId={4} canManage />, { wrapper: FeedbackProvider });
 
-    expect(await screen.findByText('Sample Official')).toBeTruthy();
+    expect(await screen.findByText('Sample Official, Payroll Manager')).toBeTruthy();
     expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /Name an official|Remove/ })).toBeNull();
   });

@@ -475,8 +475,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
     %w[unlock reset].each do |operation|
       post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/#{operation}", headers: headers
       expect(response).to have_http_status(:forbidden), response.body
-      expect(response.parsed_body).to eq("error" => Api::V1::Admin::TimekeepingKioskPinsController::PIN_SUPPORT_SESSION_MESSAGE,
-        "code" => "impersonated")
+      expect(response.parsed_body).to eq("error" => SupportSessionRefusal::KIOSK_MESSAGE, "code" => "impersonated")
     end
     # Looking still works.
     get "/api/v1/admin/timekeeping_kiosk_pins", headers: headers
@@ -622,6 +621,27 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(custom_reset(supervisor, employee_k, "582083", namespace: "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
       expect(audits(limiter::LIMITED_ACTION).map { |row| [ row.user_id, row.metadata["endpoint"] ] })
         .to eq([ [ admin.id, "pin_help_reset" ], [ supervisor.id, "pin_help_reset" ] ])
+    end
+
+    it "spends nothing from the typed-PIN budget on a reset refused under Sign in as" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::NORMAL", {
+        "user" => { "minute" => 1, "hour" => 1_000, "day" => 1_000 },
+        "company" => { "minute" => 1_000, "hour" => 1_000, "day" => 1_000 }
+      })
+      before_k = pin_digest_of(employee_k)
+      sign_in_as = bearer(admin.clerk_id, act: { "sub" => "user_pin_support" })
+        .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      3.times do |attempt|
+        post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/reset",
+          params: { mode: "custom", pin: "58210#{attempt}" }.to_json, headers: sign_in_as
+        expect(response.parsed_body).to eq("error" => SupportSessionRefusal::KIOSK_MESSAGE, "code" => "impersonated")
+      end
+      expect(pin_digest_of(employee_k)).to eq(before_k)
+      expect(audits(limiter::LIMITED_ACTION)).to be_empty
+
+      # The one typed PIN this minute is still there for the same person's own session.
+      expect(custom_reset(admin, employee_k, "582113")).to have_http_status(:ok), response.body
     end
 
     it "spends a generated reset from the generate budget, so repeated draws can't map the PINs in use" do

@@ -8,6 +8,7 @@ import { firmSupportContactApi, type FirmSupportContactSettings } from '@/servic
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from './access';
 import { SupportContactPanel, SupportContactReminder } from './SupportContactPanel';
 import { savedMessage } from './supportContactWords';
+import { setClerkImpersonating } from '@/lib/support-session';
 
 vi.mock('@/services/firm-contact', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/firm-contact')>()),
@@ -30,9 +31,27 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(firmSupportContactApi.get).mockResolvedValue(settings());
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setClerkImpersonating(false);
+});
 
 describe('Who clients call', () => {
+  it("shows the server's own words for a refusal during Sign in as, not the owner-or-admin line", async () => {
+    setClerkImpersonating(true);
+    const message = 'Exit Sign in as first. Invites and changes to someone’s sign-in or access go out under your own sign-in.';
+    vi.mocked(firmSupportContactApi.get).mockRejectedValue(new ApiError(message, 403, undefined, { error: message, code: 'impersonated' }));
+    open({ role: 'admin' });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(/owner or an organization admin/)).toBeNull();
+  });
+
+  it('keeps the owner-or-admin line for a 403 in a normal session', async () => {
+    vi.mocked(firmSupportContactApi.get).mockRejectedValue(new ApiError('Forbidden', 403));
+    open({ role: 'admin' });
+    expect(await screen.findByText('Only this firm’s owner or an organization admin can see and change this.')).toBeTruthy();
+  });
+
   it('lets the firm owner add a phone number and email, and says who sees them', async () => {
     vi.mocked(firmSupportContactApi.update).mockResolvedValue(settings({ support_phone: '671-555-0100', support_email: 'help@harbor-books.example' }));
     open({ role: 'admin' });

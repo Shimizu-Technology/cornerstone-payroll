@@ -67,15 +67,6 @@ refused:
   api/v1/admin/employee_w9:
     message: employee_request
     actions: [create_invite, paper_upload]
-  api/v1/client/employee_w9:
-    message: employee_request
-    actions: [create_invite, paper_upload]
-  api/v1/admin/employee_app_rollouts:
-    message: employee_request
-    actions: [bulk_invite, bulk_resend, change]
-  api/v1/client/employee_app_rollouts:
-    message: employee_request
-    actions: [bulk_invite, bulk_resend, change]
   api/v1/client/team_access:
     message: access
     actions: [create_change_request]
@@ -96,6 +87,12 @@ already_refuses:
   api/v1/admin/organizations:
     actions: [create_admin_user, update_admin_user, resend_admin_invitation, destroy_admin_user]
     how: require_org_admin_step_up! (require_direct_second_factor_verification!) refuses Sign in as with 403 "impersonated".
+  api/v1/admin/employee_app_rollouts:
+    actions: [bulk_invite, bulk_resend, change]
+    how: EmployeeAppRolloutActions#refuse_support_session! answers 403 "impersonated" before any invite or login change.
+  api/v1/client/employee_app_rollouts:
+    actions: [bulk_invite, bulk_resend, change]
+    how: EmployeeAppRolloutActions#refuse_support_session! answers 403 "impersonated" before any invite or login change.
   api/v1/admin/timekeeping_lock_grants:
     actions: [create, revoke]
     how: require_direct_recent_verification! refuses Sign in as.
@@ -124,6 +121,9 @@ already_refuses:
   api/v1/client/employee_w4_assisted_sessions:
     actions: [create, in_person_copy]
     how: refuse_impersonated_client_form_write! refuses Sign in as.
+  api/v1/client/employee_w9:
+    actions: [create_invite, paper_upload]
+    how: Each starts with refuse_impersonated_client_form_write!, 403 "client_manager_impersonated".
   api/v1/employee_portal/kiosk_pin:
     actions: [update, generate]
     how: require_kiosk_pin_access! answers 404 to any impersonated session.
@@ -353,6 +353,7 @@ allowed:
     - api/v1/admin/organizations/entitlements
     - api/v1/admin/organizations/module_switches
     - api/v1/admin/organizations/portal_host
+    - api/v1/admin/organizations/support_contact
     - api/v1/admin/organizations/website
     - api/v1/admin/payroll_reminder_configs
     - api/v1/admin/portal_file_requests
