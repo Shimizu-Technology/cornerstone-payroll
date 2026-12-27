@@ -121,6 +121,28 @@ RSpec.describe "POST /api/v1/admin/client_invites", type: :request do
     )
   end
 
+  it "answers an email that isn't text with the address message, not an error page" do
+    [ 12_345, true, 1.5 ].each do |value|
+      expect { invite!(email: value) }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity), "#{value.inspect}: #{response.status}"
+      expect(response.parsed_body.dig("field_errors", "email")).to eq("Enter an email address like name@example.com.")
+    end
+    # A list or an object is dropped by the permitted fields, so it reads as missing.
+    [ [ "mina@harborfinch.example" ], { address: "mina@harborfinch.example" } ].each do |value|
+      expect { invite!(email: value) }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("field_errors", "email")).to eq("Enter their email address.")
+    end
+  end
+
+  it "answers a staff invite whose email isn't text with a clear 422" do
+    body = { user: { name: "Mina Cruz", email: 12_345, role: "client", client_access_level: "manager", company_ids: [ company.id ] } }
+    expect { post "/api/v1/admin/users", params: body.to_json, headers: headers_for(admin) }.not_to change(User, :count)
+
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.parsed_body.to_s).to match(/email/i)
+  end
+
   it "points to the person when the email is already used in this firm" do
     existing = create(:user, :with_client_assignment, role: :client, organization: organization, company: other_client,
       email: "mina@harborfinch.example", name: "Mina Cruz")

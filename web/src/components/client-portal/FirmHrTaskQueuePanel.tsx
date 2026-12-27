@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import type { CompanyListItem } from '@/services/api';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import {
   clientInboxApi,
   formatHrTaskDueDate,
@@ -44,6 +45,7 @@ export function FirmHrTaskQueuePanel({
   onFilterChange,
   onOpenTask,
 }: FirmHrTaskQueuePanelProps): ReactElement {
+  const firm = useFirmName();
   const [groups, setGroups] = useState<HrTaskQueueGroup[]>([]);
   const [counts, setCounts] = useState<HrTaskQueueCounts | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -186,7 +188,7 @@ export function FirmHrTaskQueuePanel({
           Owner
           <Select value={ownerFilter ?? ''} onChange={e => onFilterChange({ owner: e.target.value })}>
             <option value="">All owners</option>
-            <option value="cornerstone">Cornerstone</option>
+            <option value="cornerstone">{sentenceStart(firm)}</option>
             <option value="client">Client</option>
             <option value="employee">Employee</option>
           </Select>

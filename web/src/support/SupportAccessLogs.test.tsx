@@ -7,7 +7,7 @@ import { SupportAccessLogs } from './SupportAccessLogs';
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@/services/api', () => ({ default: api }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: { id: 3, name: 'Example Bakery' } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: { id: 3, name: 'Example Bakery' }, activeOrganizationName: 'Example Payroll Firm' }) }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
 }));
@@ -18,9 +18,10 @@ it('explains what the page is for when nobody has opened the portal', async () =
   api.get.mockResolvedValue({ events: [] });
   render(<SupportAccessLogs />);
 
-  expect(screen.getByText('When Cornerstone opens your portal to help you, each visit is listed here.')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Visits from Example Payroll Firm' })).toBeTruthy();
+  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone: to give a coworker access, ask Example Payroll Firm in Messages.')).toBeTruthy();
   expect(screen.queryByText('Example Bakery')).toBeNull();
-  expect(await screen.findByText("Cornerstone hasn't opened your portal yet.")).toBeTruthy();
+  expect(await screen.findByText("Example Payroll Firm hasn't opened your portal yet.")).toBeTruthy();
   expect(screen.getByText(/appears here with who opened it and when\. These visits are view-only/)).toBeTruthy();
 });
 

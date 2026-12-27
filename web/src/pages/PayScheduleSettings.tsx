@@ -16,9 +16,9 @@ import {
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router';
-import { AlertTriangle, CalendarCheck, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
-import { FIRM_SCHEDULE_NOTE, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
 import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -141,6 +141,24 @@ function AppLink({ to, className, children }: { to: string; className: string; c
   return useInRouterContext()
     ? <Link to={to} className={className}>{children}</Link>
     : <a href={to} className={className}>{children}</a>;
+}
+
+/** ⌘K lands on a section (#client-deadlines, #coming-paydays); only inside a router. */
+function HashLanding({ ready }: { ready: boolean }) {
+  return useInRouterContext() ? <ScrollToHash ready={ready} /> : null;
+}
+
+type PaydayShape = Pick<FormState, 'period_rule' | 'period_start_weekday' | 'pay_date_rule' | 'pay_date_offset_days'>;
+
+/**
+ * The weekday payday always falls on before the weekend and holiday rule,
+ * for weekly and every-two-weeks schedules paid a set number of days after
+ * the period ends; null when payday isn't on a set weekday.
+ */
+function setPaydayWeekday(schedule: PaydayShape): number | null {
+  if (schedule.period_rule !== 'weekly' && schedule.period_rule !== 'biweekly') return null;
+  if (schedule.pay_date_rule !== 'days_after_period_end') return null;
+  return (((schedule.period_start_weekday + 6 + schedule.pay_date_offset_days) % 7) + 7) % 7;
 }
 
 type FormState = {
@@ -957,6 +975,51 @@ export function PayScheduleSettings() {
     </div>
   );
 
+  // Paydays shown in the deadline preview come from the saved schedule.
+  const savedSchedule = current.pay_schedule;
+  const scheduleChanged = form.frequency !== savedSchedule.frequency || form.period_rule !== savedSchedule.period_rule
+    || form.pay_date_rule !== savedSchedule.pay_date_rule
+    || ((form.period_rule === 'weekly' || form.period_rule === 'biweekly') && form.period_start_weekday !== (savedSchedule.period_start_weekday ?? 0))
+    || (form.period_rule === 'biweekly' && form.period_anchor_date !== (savedSchedule.period_anchor_date || ''))
+    || (form.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days !== (savedSchedule.pay_date_offset_days ?? 0));
+  const savedPaydayShape: PaydayShape = {
+    period_rule: current.pay_schedule.period_rule,
+    period_start_weekday: current.pay_schedule.period_start_weekday ?? 0,
+    pay_date_rule: current.pay_schedule.pay_date_rule,
+    pay_date_offset_days: current.pay_schedule.pay_date_offset_days ?? 0,
+  };
+  const deadlinesCard = (
+    filesDue: number | null,
+    approvalDue: number | null,
+    onChange: (values: { filesDue: number | null; approvalDue: number | null }) => void,
+    shape: PaydayShape,
+    effectiveOn: string,
+    changed: boolean,
+  ) => (
+    <ClientDeadlinesCard
+      firmOps={firmOps}
+      defaults={firmDefaults}
+      filesDue={filesDue}
+      approvalDue={approvalDue}
+      onChange={onChange}
+      paydayWeekday={setPaydayWeekday(shape)}
+      weekRange={shape.period_rule === 'weekly' ? 7 : 14}
+      effectiveOn={effectiveOn}
+      scheduleChanged={changed}
+      turnOnLink={activeCompanyId != null ? (
+        <AppLink to={companyOperatingProfilePath(activeCompanyId)} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">
+          Open How this client runs
+        </AppLink>
+      ) : null}
+    />
+  );
+  const comingPaydays = activeCompanyId != null && (
+    <ComingPaydaysCard
+      companyId={activeCompanyId}
+      refreshKey={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.pay_schedule.client_files_due_days_before_payday}-${current.pay_schedule.client_approval_due_days_before_payday}-${current.payday_rule?.rule}`}
+    />
+  );
+
   const paydayCalendar = activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
     // Remounts (and refetches) when a save changes the schedule or rule.
     <PaydayCalendarCard
@@ -1007,6 +1070,18 @@ export function PayScheduleSettings() {
           </div>)}
 
           {historyNotice}
+          <HashLanding ready />
+          <fieldset disabled className="min-w-0 border-0 p-0" aria-label="Files due and Approve by (read-only)">
+            {deadlinesCard(
+              current.pay_schedule.client_files_due_days_before_payday ?? null,
+              current.pay_schedule.client_approval_due_days_before_payday ?? null,
+              () => {},
+              savedPaydayShape,
+              '',
+              false,
+            )}
+          </fieldset>
+          {comingPaydays}
           {paydayCalendar}
         </div>
       </div>
@@ -1131,6 +1206,14 @@ export function PayScheduleSettings() {
         </div>
 
         <fieldset className="grid min-w-0 gap-6 border-0 p-0 xl:grid-cols-2" disabled={busy || !canConfigure} aria-label="Pay schedule and legal workweek configuration" aria-describedby={!canConfigure ? 'pay-schedule-read-only' : undefined}>
+          {deadlinesCard(
+            form.client_files_due_days_before_payday,
+            form.client_approval_due_days_before_payday,
+            ({ filesDue, approvalDue }) => setForm({ ...form, client_files_due_days_before_payday: filesDue, client_approval_due_days_before_payday: approvalDue }),
+            form,
+            form.effective_on,
+            scheduleChanged,
+          )}
           <Card className="min-w-0">
             <CardHeader>
               <div className="flex items-center gap-3"><CalendarClock className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Pay schedule</CardTitle></div>
@@ -1431,40 +1514,10 @@ export function PayScheduleSettings() {
               </div>
             </CardContent>
           </Card>
-          {firmOps && <Card className="xl:col-span-2">
-            <CardHeader>
-              <div className="flex items-center gap-3"><CalendarCheck className="h-5 w-5 text-primary-700" /><CardTitle>Firm schedule dates</CardTitle></div>
-              <CardDescription>When the client’s payroll files are due and when the client must approve, counted back from payday. A weekend or Guam holiday moves to the business day before, and no date falls before the period ends. These are not statutory tax deposit dates, and the locked 7-day payroll calendar cutoff does not change.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-5 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="files-due-days">Files due (calendar days before payday)</Label>
-                <NumericInput id="files-due-days" inputMode="numeric" min={0} max={firmDefaults.max_days_before_payday} className="min-h-11"
-                  emptyValue={null} notifyEmptyOnChange
-                  placeholder={String(firmDefaults.client_files_due_days_before_payday)} value={form.client_files_due_days_before_payday}
-                  onValueChange={(days) => setForm({ ...form, client_files_due_days_before_payday: days })} />
-                <p className="text-xs leading-5 text-neutral-600">Leave blank to use {firmDefaults.client_files_due_days_before_payday} days.</p>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="approval-due-days">Approve by (calendar days before payday)</Label>
-                <NumericInput id="approval-due-days" inputMode="numeric" min={0} max={firmDefaults.max_days_before_payday} className="min-h-11"
-                  emptyValue={null} notifyEmptyOnChange
-                  placeholder={String(firmDefaults.client_approval_due_days_before_payday)} value={form.client_approval_due_days_before_payday}
-                  onValueChange={(days) => setForm({ ...form, client_approval_due_days_before_payday: days })} />
-                <p className="text-xs leading-5 text-neutral-600">Leave blank to use {firmDefaults.client_approval_due_days_before_payday} days.</p>
-              </div>
-              <div className="space-y-2 sm:col-span-2">
-                <p className="text-sm font-semibold text-neutral-950">
-                  {current.next_firm_schedule ? `Next cycle, ${formatDate(current.next_firm_schedule.start_date)} – ${formatDate(current.next_firm_schedule.end_date)} (saved settings)` : 'Next cycle'}
-                </p>
-                {current.next_firm_schedule
-                  ? <FirmScheduleDatesList dates={current.next_firm_schedule} />
-                  : <p className="text-sm leading-6 text-neutral-600">Firm dates appear on each pay period once the schedule sets period boundaries and paydays. {FIRM_SCHEDULE_NOTE}</p>}
-              </div>
-            </CardContent>
-          </Card>}
         </fieldset>
 
+        <HashLanding ready />
+        {comingPaydays}
         {paydayCalendar}
 
         <Card className="border-primary-100 bg-primary-50/30">

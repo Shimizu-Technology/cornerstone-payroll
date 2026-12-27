@@ -131,7 +131,8 @@ module Api
 
           invite = params.require(:invite).permit(:name, :email, :access)
           name = invite[:name].to_s.squish
-          email = EmailInput.clean(invite[:email])
+          # A number or true sent as the email is refused as an address, never a 500.
+          email = EmailInput.clean(invite[:email].to_s)
           access = CLIENT_INVITE_ACCESS[invite[:access].to_s]
           field_errors = {}
           field_errors[:name] = "Enter their name." if name.blank?
@@ -1159,18 +1160,25 @@ module Api
         end
 
         def create_params
-          params.require(:user).permit(:email, :name, :client_access_level, :tax_role, :tax_user_id, company_ids: [], tax_grant_metadata: {})
+          email_as_text(params.require(:user).permit(:email, :name, :client_access_level, :tax_role, :tax_user_id, company_ids: [], tax_grant_metadata: {}))
         end
 
         def user_params
-          params.require(:user).permit(
+          email_as_text(params.require(:user).permit(
             :email,
             :name,
             :active,
             :client_access_level,
             company_ids: [],
             tax_staff_access_grant: [ :tax_role, :tax_user_id, :expected_updated_at ]
-          )
+          ))
+        end
+
+        # JSON can send the email as a number or true; it is checked as the
+        # text it reads as, so it gets the usual address message, not a 500.
+        def email_as_text(permitted)
+          permitted[:email] = permitted[:email].to_s if permitted.key?(:email) && !permitted[:email].nil?
+          permitted
         end
 
         def requested_user_role

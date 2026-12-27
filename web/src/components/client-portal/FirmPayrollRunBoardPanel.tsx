@@ -8,6 +8,7 @@ import { Table } from '@/components/ui/table';
 import { FulfillmentDrawer, type FulfillmentDrawerTarget } from '@/components/payroll/fulfillment/FulfillmentDrawer';
 import { formatDate } from '@/lib/display-date';
 import { cn, formatGuamDateTime } from '@/lib/utils';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import {
   clientInboxApi,
   type RunBoardBlocker,
@@ -32,11 +33,10 @@ const STAGE_LABELS: Record<RunBoardStage, string> = {
 /** Stage filter value covering every committed run still in fulfillment. */
 const FULFILLMENT_FILTER = 'fulfillment';
 
-const OWNER_LABELS: Record<RunBoardOwner, string> = {
-  client: 'Client',
-  cornerstone: 'Cornerstone',
-  approver: 'Approver',
-};
+/** "cornerstone" is the server's word for the payroll firm; each firm reads its own name. */
+function ownerLabels(firm: string): Record<RunBoardOwner, string> {
+  return { client: 'Client', cornerstone: sentenceStart(firm), approver: 'Approver' };
+}
 
 const BLOCKER_LABELS: Record<string, string> = {
   pay_date_passed: 'Pay date passed',
@@ -64,7 +64,13 @@ const STAGE_VARIANTS: Record<RunBoardStage, 'default' | 'warning' | 'info' | 'su
   checklist_pending: 'info',
 };
 
-const FIRM_DATES_NOTE = 'Firm schedule dates are Cornerstone’s working deadlines. Statutory tax deposit status comes from tax deposit dates and is shown separately.';
+function firmDatesNote(firm: string): string {
+  return `Files due and Approve by are ${firm}’s working deadlines. Statutory tax deposit status comes from tax deposit dates and is shown separately.`;
+}
+
+/** Stage filter values that split Awaiting files by payday. */
+const FILES_NOW_FILTER = 'awaiting_files_now';
+const FILES_LATER_FILTER = 'awaiting_files_later';
 
 type Filters = { client: string; stage: string; owner: string; blocker: string };
 
@@ -85,6 +91,8 @@ function matches(row: RunBoardRow, filters: Filters): boolean {
   if (filters.client && String(row.company_id) !== filters.client) return false;
   if (filters.stage === FULFILLMENT_FILTER) {
     if (!row.fulfillment) return false;
+  } else if (filters.stage === FILES_NOW_FILTER || filters.stage === FILES_LATER_FILTER) {
+    if (row.stage !== 'awaiting_files' || row.files_open !== (filters.stage === FILES_NOW_FILTER)) return false;
   } else if (filters.stage && row.stage !== filters.stage) return false;
   if (filters.owner && row.next_owner !== filters.owner) return false;
   if (filters.blocker === 'overdue') return row.overdue;
@@ -106,6 +114,11 @@ function contactLabel(row: RunBoardRow): string {
   }
   if (!row.staff_contact) return 'Unassigned';
   return `${row.staff_contact.name} · ${row.staff_contact.team_role === 'lead' ? 'Lead' : 'Backup'}`;
+}
+
+/** A passed Files due date while the files aren't in reads as late (the server's files_overdue blocker). */
+function filesLate(row: RunBoardRow): boolean {
+  return row.blockers.some(blocker => blocker.kind === 'files_overdue');
 }
 
 function dateOrDash(value: string | null): string {
@@ -147,7 +160,7 @@ function PeriodCell({ row }: { row: RunBoardRow }): ReactElement {
     <span className="block font-medium text-neutral-950">{row.period_label}</span>
     {row.fulfillment && <span className="block text-xs text-neutral-600">Committed run</span>}
     {row.correction_run && <span className="block text-xs text-neutral-600">Correction run</span>}
-    {!row.files_open && <span className="block text-xs text-neutral-600">Period still open</span>}
+    {!row.files_open && <span className="block text-xs text-neutral-600">Later payday · period still open</span>}
     {row.warnings.map(warning => <span key={warning} className="mt-1 block text-xs text-warning-800">{warning}</span>)}
   </span>;
 }
@@ -180,6 +193,8 @@ export function FirmPayrollRunBoardPanel({
   onFilterChange,
   onOpenLink,
 }: FirmPayrollRunBoardPanelProps): ReactElement {
+  const firm = useFirmName();
+  const OWNER_LABELS = ownerLabels(firm);
   const [board, setBoard] = useState<RunBoardResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -260,10 +275,10 @@ export function FirmPayrollRunBoardPanel({
     onFilterChange(next);
   };
 
-  const counters: { key: string; label: string; value: number | undefined; pressed: boolean; onClick: () => void; tone: string }[] = [
+  const counters: { key: string; label: string; value: number | undefined; detail?: string; pressed: boolean; onClick: () => void; tone: string }[] = [
     { key: 'total', label: 'Active runs', value: summary?.total_active_runs, pressed: !selectedStage && !selectedOwner && !selectedBlocker, onClick: () => onFilterChange({ stage: '', owner: '', blocker: '' }), tone: 'text-neutral-700' },
     { key: 'overdue', label: 'Overdue', value: summary?.overdue_count, pressed: selectedBlocker === 'overdue' && !selectedStage && !selectedOwner, onClick: () => toggle({ blocker: 'overdue' }), tone: 'text-danger-800' },
-    { key: 'files', label: 'Awaiting files', value: summary?.awaiting_files_count, pressed: selectedStage === 'awaiting_files' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'awaiting_files' }), tone: 'text-warning-800' },
+    { key: 'files', label: 'Awaiting files, this payday', value: summary ? (summary.awaiting_files_now_count ?? summary.awaiting_files_count) : undefined, detail: summary?.awaiting_files_later_count ? `${summary.awaiting_files_later_count} more for later paydays` : undefined, pressed: selectedStage === FILES_NOW_FILTER && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: FILES_NOW_FILTER }), tone: 'text-warning-800' },
     { key: 'approval', label: 'Awaiting approval', value: summary?.awaiting_approval_count, pressed: selectedStage === 'awaiting_approval' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'awaiting_approval' }), tone: 'text-primary-800' },
     { key: 'ready', label: 'Ready to commit', value: summary?.ready_to_commit_count, pressed: selectedStage === 'ready_to_commit' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'ready_to_commit' }), tone: 'text-success-800' },
     { key: 'fulfillment', label: 'In fulfillment', value: summary?.fulfillment_count, pressed: selectedStage === FULFILLMENT_FILTER && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: FULFILLMENT_FILTER }), tone: 'text-primary-800' },
@@ -291,6 +306,7 @@ export function FirmPayrollRunBoardPanel({
           >
             <span className="block text-2xl font-bold tabular-nums text-neutral-950">{counter.value ?? '—'}</span>{' '}
             <span className={cn('mt-0.5 block text-sm font-medium', counter.tone)}>{counter.label}</span>
+            {counter.detail && <span className="mt-0.5 block text-xs text-neutral-600">{counter.detail}</span>}
           </button>
         ))}
       </div>
@@ -310,7 +326,11 @@ export function FirmPayrollRunBoardPanel({
           Stage
           <Select value={selectedStage} onChange={e => onFilterChange({ stage: e.target.value })} className="min-h-11">
             <option value="">All stages</option>
-            {(Object.keys(STAGE_LABELS) as RunBoardStage[]).map(stage => <option key={stage} value={stage}>{STAGE_LABELS[stage]}</option>)}
+            {(Object.keys(STAGE_LABELS) as RunBoardStage[]).map(stage => stage === 'awaiting_files' ? [
+              <option key={stage} value={stage}>Awaiting files, any payday</option>,
+              <option key={FILES_NOW_FILTER} value={FILES_NOW_FILTER}>Awaiting files, this payday</option>,
+              <option key={FILES_LATER_FILTER} value={FILES_LATER_FILTER}>Awaiting files, later paydays</option>,
+            ] : <option key={stage} value={stage}>{STAGE_LABELS[stage]}</option>)}
             <option value={FULFILLMENT_FILTER}>Any fulfillment stage</option>
           </Select>
         </label>
@@ -381,7 +401,7 @@ export function FirmPayrollRunBoardPanel({
                   <tr key={row.key} className={cn('align-top', row.overdue ? 'bg-danger-50' : 'bg-white')} data-testid="run-board-row">
                     <td className={cn('sticky left-0 z-10 border-r border-neutral-200 px-3 py-3', row.overdue ? 'bg-danger-50' : 'bg-white')}><CompanyCell row={row} /></td>
                     <td className="px-3 py-3"><PeriodCell row={row} /></td>
-                    <td className="px-3 py-3 tabular-nums">{dateOrDash(row.files_due_on)}{row.files_due_overridden && <span className="block text-xs text-neutral-600">Set for this period</span>}</td>
+                    <td className="px-3 py-3 tabular-nums">{dateOrDash(row.files_due_on)}{filesLate(row) && <span className="block text-xs font-semibold text-danger-700">Late</span>}{row.files_due_overridden && <span className="block text-xs text-neutral-600">Set for this period</span>}</td>
                     <td className="px-3 py-3 tabular-nums">{dateOrDash(row.approval_due_on)}{row.approval_due_overridden && <span className="block text-xs text-neutral-600">Set for this period</span>}</td>
                     <td className="px-3 py-3 tabular-nums">{dateOrDash(row.pay_date)}</td>
                     <td className="px-3 py-3">
@@ -422,7 +442,7 @@ export function FirmPayrollRunBoardPanel({
                 <section aria-label="Firm schedule" className="mt-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Firm schedule</h3>
                   <dl className="mt-1 grid grid-cols-3 gap-2 text-sm">
-                    <div><dt className="text-xs text-neutral-600">Files due</dt><dd className="font-semibold tabular-nums text-neutral-950">{dateOrDash(row.files_due_on)}</dd></div>
+                    <div><dt className="text-xs text-neutral-600">Files due</dt><dd className="font-semibold tabular-nums text-neutral-950">{dateOrDash(row.files_due_on)}{filesLate(row) && <span className="block text-xs text-danger-700">Late</span>}</dd></div>
                     <div><dt className="text-xs text-neutral-600">Approve by</dt><dd className="font-semibold tabular-nums text-neutral-950">{dateOrDash(row.approval_due_on)}</dd></div>
                     <div><dt className="text-xs text-neutral-600">Pay date</dt><dd className="font-semibold tabular-nums text-neutral-950">{dateOrDash(row.pay_date)}</dd></div>
                   </dl>
@@ -458,7 +478,7 @@ export function FirmPayrollRunBoardPanel({
         </>
       )}
 
-      <p className="text-xs leading-5 text-neutral-600">{FIRM_DATES_NOTE}</p>
+      <p className="text-xs leading-5 text-neutral-600">{firmDatesNote(firm)}</p>
       {!board && busy && <p className="text-sm text-neutral-600">Loading payroll runs…</p>}
       <FulfillmentDrawer
         target={drawer?.target ?? null}
