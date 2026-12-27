@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction } from '@/services/api';
+import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction, type ClientOpenFileRequest } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone' }) }));
@@ -265,4 +265,29 @@ it.each([390, 1280])('keeps the same single next action and 44px targets at %ipx
   // Stacked on a phone, side by side from lg.
   expect(region.parentElement?.parentElement?.className).toContain('lg:grid-cols-5');
   expect(screen.getAllByRole('heading', { name: 'Send payroll files' })).toHaveLength(1);
+});
+
+it.each([
+  ['off', (requests: ClientOpenFileRequest[]) => ({ data: { enabled: false, open_file_requests: requests } as ClientDashboardSummary })],
+  ['on', (requests: ClientOpenFileRequest[]) => enabled({ kind: 'none' }, { open_file_requests: requests })],
+])('lists what the firm asked for, by when, with a button to each request, with firm_ops %s', async (_switch, summary) => {
+  renderDashboard(summary([
+    { id: 7, title: 'Signed timesheet', due_on: '2026-12-30', thread_id: 41, payroll_submission_period_label: 'Dec 14–27, 2026', requested_at: '2026-12-26T00:00:00Z' },
+    { id: 8, title: 'Insurance card', due_on: null, thread_id: 42, employee_name: 'Wren Example', requested_at: '2026-12-26T00:00:00Z' },
+  ]));
+  const region = await screen.findByRole('region', { name: 'Cornerstone asked for 2 files' });
+  expect(within(region).getByText('Needed by Dec 30, 2026 · Pay period Dec 14–27, 2026')).toBeTruthy();
+  expect(within(region).getByText('No due date · For Wren Example')).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'Send the file: Signed timesheet' }).getAttribute('href')).toBe('/messages?thread_id=41&request=7');
+  expect(within(region).getByRole('link', { name: 'Send the file: Insurance card' }).getAttribute('href')).toBe('/messages?thread_id=42&request=8');
+});
+
+it('shows no request card when nothing is asked for, and a view-only link when the client can only read', async () => {
+  renderDashboard(enabled({ kind: 'none' }, { open_file_requests: [] }));
+  await screen.findByRole('heading', { name: 'No payroll in progress' });
+  expect(screen.queryByRole('region', { name: /asked for/ })).toBeNull();
+  cleanup();
+  renderDashboard(enabled({ kind: 'none' }, { can_act: false, open_file_requests: [{ id: 7, title: 'Signed timesheet', due_on: null, thread_id: 41, requested_at: '2026-12-26T00:00:00Z' }] }));
+  const region = await screen.findByRole('region', { name: 'Cornerstone asked for a file' });
+  expect(within(region).getByRole('link', { name: 'View the request: Signed timesheet' })).toBeTruthy();
 });
