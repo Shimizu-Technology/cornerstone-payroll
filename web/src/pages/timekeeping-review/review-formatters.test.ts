@@ -7,6 +7,7 @@ import {
   formatShiftBreakSummary,
   formatShiftLabel,
   isBreakInputChanged,
+  hasUnsettledLongBreak,
   isBulkApproveEligible,
   isBulkReviewEligible,
   policyAttentionReasons,
@@ -126,6 +127,30 @@ describe('bulk eligibility helpers', () => {
     const working = { ...baseShift, status: 'working' as const };
     expect(isBulkReviewEligible(working)).toBe(false);
     expect(isBulkApproveEligible(working)).toBe(false);
+  });
+
+  it('leaves a shift with a long break nobody has settled out of bulk Approve, and lets it back in once settled', () => {
+    const flagged = {
+      ...baseShift,
+      exceptions: [{ id: 'e1', exception_type: 'long_break_review', recorded_at: '2026-12-18T14:00:00+10:00' }],
+      corrections: [],
+      long_break_corrections: [{ source_break_id: '55', exception_ids: ['e1'], break_type: 'unpaid_meal', started_at: '', ended_at: '', duration_seconds: 7200, worker_said_relieved: false }],
+      effective: { ...baseShift.effective, unpaid_meal_intervals: [] },
+    } as unknown as TimekeepingShiftReviewItem;
+    expect(hasUnsettledLongBreak(flagged)).toBe(true);
+    expect(isBulkApproveEligible(flagged)).toBe(false);
+    // Still eligible for a bulk send-back: only Approve needs the break settled.
+    expect(isBulkReviewEligible(flagged)).toBe(true);
+
+    // The reviewer entered the real lunch inside it.
+    const withLunch = { ...flagged, effective: { ...flagged.effective, unpaid_meal_intervals: [{ source_break_id: 55 }] } } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(withLunch)).toBe(true);
+    // Or saved a correction after it was flagged, keeping the break paid.
+    const kept = { ...flagged, corrections: [{ recorded_at: '2026-12-18T15:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(kept)).toBe(true);
+    // A correction from before the flag settles nothing.
+    const earlier = { ...flagged, corrections: [{ recorded_at: '2026-12-18T13:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(earlier)).toBe(false);
   });
 
   it('formats shift labels with worker name and Guam date', () => {

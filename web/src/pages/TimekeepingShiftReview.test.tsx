@@ -5056,7 +5056,7 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
       named('201', 'Ben Santos'),
       openShift('202', 'Riley Tan'),
       { ...openShift('203', 'Sky Duenas'), current_review_status: 'needs_correction' as const },
-      { ...openShift('204', 'Tia Leon'), current_review_status: 'denied' as const },
+      { ...openShift('204', 'Tess Aguon'), current_review_status: 'denied' as const },
       named('205', 'Uma Quinata', { current_review_status: 'approved' }),
     ];
     const summary = {
@@ -5114,6 +5114,41 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     await waitFor(() => expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting1'));
     expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All');
     expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do');
+  });
+
+  it('shows only the chosen tab’s number while Search narrows the cards', async () => {
+    window.sessionStorage.clear();
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    const chips = await screen.findByTestId('review-filter-chips');
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All3'));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search shifts by employee' }), { target: { value: 'Riley' } });
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All1'));
+    expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting');
+    expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do');
+  });
+
+  it('stays on the same page when a tab is chosen, so it shows the cards its number promised', async () => {
+    window.sessionStorage.clear();
+    const firstPage = { ...supervisorWorkspace(), pagination: { next_cursor: 'page-2' } };
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(firstPage),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Older shifts' }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-2' })));
+    fireEvent.click(within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: /^Waiting/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'pending', cursor: 'page-2' })));
   });
 
   it('remembers the list for the person signed in only, and nothing with nobody signed in', async () => {

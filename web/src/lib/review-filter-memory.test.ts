@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { clearReviewFilters, readReviewFilters, reviewFilterStorageKey, thisWorkweek, writeReviewFilters } from './review-filter-memory';
+import {
+  clearReviewFilters, readReviewFilters, reviewFilterStorageKey, thisWorkweek, updateStoredReviewFilters, writeReviewFilters,
+} from './review-filter-memory';
 import { quickRanges } from './timekeeping-workforce';
 import { formatSecondsAsHours } from '@/services/timekeeping-reviews';
 
@@ -35,6 +37,18 @@ describe('review filter memory', () => {
     expect(readReviewFilters(reviewFilterStorageKey('supervisor', 14, 7))).toBeNull();
     expect(readReviewFilters(reviewFilterStorageKey('staff', 3, 7))).toBeNull();
     expect(window.sessionStorage.getItem('unrelated')).toBe('kept');
+  });
+
+  it('saves the scroll place only while the list is still remembered', () => {
+    const key = reviewFilterStorageKey('supervisor', 14, 7);
+    updateStoredReviewFilters(key, { scrollY: 300 });
+    expect(window.sessionStorage.length).toBe(0);
+    writeReviewFilters(key, { status: 'pending' });
+    updateStoredReviewFilters(key, { scrollY: 300 });
+    expect(readReviewFilters(key)).toMatchObject({ status: 'pending', scrollY: 300 });
+    clearReviewFilters();
+    updateStoredReviewFilters(key, { scrollY: 500 });
+    expect(window.sessionStorage.length).toBe(0);
   });
 
   it("starts this week on the company's workweek day", () => {

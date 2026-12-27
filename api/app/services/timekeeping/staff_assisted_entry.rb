@@ -577,7 +577,7 @@ module Timekeeping
       run = candidates.find do |row|
         case settled_run_root(ctx[:company].id, row)
         when "regular" then true
-        when "final" then paid_on_run?(row, ctx[:employee])
+        when "final" then paid_on_run?(ctx[:company].id, row, ctx[:employee])
         else false
         end
       end
@@ -624,8 +624,8 @@ module Timekeeping
     end
 
     # Whether the run paid this worker: a paycheck on it that wasn't reversed.
-    def paid_on_run?(run, employee)
-      PayrollItem.where(pay_period_id: run.id, employee_id: employee.id, payroll_reversed_at: nil).exists?
+    def paid_on_run?(company_id, run, employee)
+      PayrollItem.where(company_id: company_id, pay_period_id: run.id, employee_id: employee.id, payroll_reversed_at: nil).exists?
     end
 
     def format_run_dates(start_date, end_date)

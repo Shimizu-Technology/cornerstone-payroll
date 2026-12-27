@@ -247,6 +247,8 @@ RSpec.describe "Time supervisor clocks out a forgotten shift", type: :request do
       TenantScope.with_company(company.id) do
         shift = TimekeepingShift.find(ids[:shift_a])
         expect(shift.breaks.sole).to have_attributes(paid: true, fully_relieved: nil, meal_relief_source: nil, duration_seconds: 3 * 3600)
+        # History names the reviewer's channel for the break's end, not the phone that started it.
+        expect(shift.breaks.sole.end_capture_channel).to eq("manual_recovery")
         review = shift.shift_exceptions.sole
         expect(review).to have_attributes(exception_type: "long_break_review", capture_channel: "manual_recovery", actor_user_id: supervisor.id)
         expect(review.metadata).to include("break_id" => shift.breaks.sole.id.to_s, "threshold_seconds" => 90 * 60)
@@ -258,6 +260,51 @@ RSpec.describe "Time supervisor clocks out a forgotten shift", type: :request do
         row = response.parsed_body["shifts"].find { |item| item["id"] == ids[:shift_a].to_s }
         expect(row["has_exceptions"]).to be(true)
         expect(row["exceptions"].pluck("exception_type")).to include("long_break_review")
+      end
+    end
+
+    it "writes one review when the same clock-out is sent again" do
+      ids = setup_open_shifts!
+      start_break!(worker_a, link_a, "unpaid_meal", 9, key: "tco-a-replay-lunch")
+      travel_to guam.local(2026, 12, 6, 17, 0) do
+        2.times do
+          clock_out(supervisor, employee: employee_a, shift_id: ids[:shift_a], at: at(12), key: "tco-out-replay")
+          expect(response).to have_http_status(:ok), response.body
+        end
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftException.where(company_id: company.id, shift_id: ids[:shift_a], exception_type: "long_break_review").count).to eq(1)
+      end
+    end
+
+    it "closes a lunch of exactly the limit unpaid, with nothing to review" do
+      ids = setup_open_shifts!
+      start_break!(worker_a, link_a, "unpaid_meal", 9, key: "tco-a-exact-lunch")
+      travel_to guam.local(2026, 12, 6, 17, 0) do
+        clock_out(supervisor, employee: employee_a, shift_id: ids[:shift_a], at: at(10, 30), key: "tco-out-exact")
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(3600)
+      end
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(ids[:shift_a])
+        expect(shift.breaks.sole).to have_attributes(paid: false, fully_relieved: true, duration_seconds: 90 * 60)
+        expect(shift.shift_exceptions).to be_empty
+      end
+    end
+
+    it "keeps an unanswered lunch paid where the company asks the lunch question, as at the worker's own clock-out" do
+      ids = setup_open_shifts!
+      BreakPolicyHelpers.policy_settings!(company, meal_relief_question: true)
+      start_break!(worker_a, link_a, "unpaid_meal", 12, key: "tco-a-asked-lunch")
+      travel_to guam.local(2026, 12, 6, 17, 0) do
+        clock_out(supervisor, employee: employee_a, shift_id: ids[:shift_a], at: at(12, 30), key: "tco-out-asked")
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("shift", "worked_seconds")).to eq((4 * 3600) + (30 * 60))
+      end
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(ids[:shift_a])
+        expect(shift.breaks.sole).to have_attributes(paid: true, fully_relieved: nil, meal_relief_source: nil)
+        expect(shift.shift_exceptions).to be_empty
       end
     end
 
@@ -540,6 +587,23 @@ RSpec.describe "Time supervisor clocks out a forgotten shift", type: :request do
         clock_out(supervisor, employee: employee_t, shift_id: ids[:shift_t], at: at(13), key: "tco-final-other")
         expect(response).to have_http_status(:ok), response.body
       end
+    end
+
+    it "refuses a worker on both a final paycheck and a regular payroll, and the rest of the team by the regular one" do
+      ids = setup_open_shifts!
+      final = payroll!("approved", start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 12), run_purpose: "final")
+      paycheck!(final, employee_a)
+      payroll!("committed", committed_at: Time.current)
+      travel_to guam.local(2026, 12, 6, 17, 0) do
+        clock_out(supervisor, employee: employee_a, shift_id: ids[:shift_a], at: at(13), key: "tco-both-a")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("payroll_finished")
+        clock_out(supervisor, employee: employee_t, shift_id: ids[:shift_t], at: at(13), key: "tco-both-t")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["error"]).to start_with("The payroll for Nov 29 to Dec 12, 2026 is finished")
+      end
+      expect(open_shift?(ids[:shift_a])).to be(true)
+      expect(open_shift?(ids[:shift_t])).to be(true)
     end
 
     it "lets a final paycheck that was reversed stop nobody" do

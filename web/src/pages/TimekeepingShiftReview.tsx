@@ -22,6 +22,7 @@ import {
   readReviewFilters,
   reviewFilterStorageKey,
   thisWorkweek,
+  updateStoredReviewFilters,
   writeReviewFilters,
   type ReviewDateFilter,
 } from '@/lib/review-filter-memory';
@@ -82,6 +83,7 @@ import {
   formatShiftLabel,
   fromGuamLocalInput,
   humanizeStatus,
+  hasUnsettledLongBreak,
   isBulkApproveEligible,
   isBreakInputChanged,
   isBulkReviewEligible,
@@ -367,7 +369,7 @@ function TimekeepingShiftReviewContent({
   // The scroll place is saved on the way out and given back once the list is on screen again.
   const restoreScrollRef = useRef(savedFilters?.scrollY ?? 0);
   useEffect(() => () => {
-    if (typeof window !== 'undefined') writeReviewFilters(filterStorageKey, { scrollY: window.scrollY });
+    if (typeof window !== 'undefined') updateStoredReviewFilters(filterStorageKey, { scrollY: window.scrollY });
   }, [filterStorageKey]);
   const lastAppliedQueryRef = useRef(`${initialStatus}|${initialFlag}`);
   const workspaceLoaded = workspace !== null;
@@ -718,7 +720,9 @@ function TimekeepingShiftReviewContent({
         setSwitchedOff(true);
       } else if (err instanceof ApiError && err.status === 403 && reviewErrorCode(err) === 'review_group_unauthorized' && groupFilter) {
         // The chosen (often remembered) review group is no longer theirs: forget it (the saved
-        // filters follow groupFilter) and load the groups they still have, instead of a dead end.
+        // filters follow groupFilter) and load the groups they still have from the first page,
+        // instead of a dead end.
+        setPageCursors([undefined]);
         setGroupFilter('');
       } else if (err instanceof ApiError && err.status === 403) {
         setUnauthorizedMessage(err.message || 'You are not assigned to a review group for this company.');
@@ -1535,16 +1539,24 @@ function TimekeepingShiftReviewContent({
       }));
   }, [selectedIds, workspace]);
 
-  // Checked shifts that Approve leaves out because they aren't waiting (approved, sent back or denied).
+  // Checked shifts that Approve leaves out: not waiting (approved, sent back or denied), or waiting
+  // with a long break nobody has settled.
   const selectedNotApprovable = useMemo(() => {
     const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
     return shifts.filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !isBulkApproveEligible(shift));
   }, [selectedIds, workspace]);
-  const approveSkipNote = selectedNotApprovable.length === 0
-    ? ''
-    : selectedNotApprovable.every((shift) => shift.current_review_status === 'approved')
-      ? `${selectedNotApprovable.length} already-approved ${selectedNotApprovable.length === 1 ? "shift won't" : "shifts won't"} be included in Approve.`
-      : `${selectedNotApprovable.length} ${selectedNotApprovable.length === 1 ? "shift isn't" : "shifts aren't"} waiting and won't be included in Approve. Approve only includes Waiting shifts.`;
+  const selectedLongBreak = selectedNotApprovable.filter((shift) => shift.current_review_status === 'pending' && hasUnsettledLongBreak(shift));
+  const selectedNotWaiting = selectedNotApprovable.filter((shift) => shift.current_review_status !== 'pending');
+  const approveSkipNote = [
+    selectedNotWaiting.length === 0
+      ? ''
+      : selectedNotWaiting.every((shift) => shift.current_review_status === 'approved')
+        ? `${selectedNotWaiting.length} already-approved ${selectedNotWaiting.length === 1 ? "shift won't" : "shifts won't"} be included in Approve.`
+        : `${selectedNotWaiting.length} ${selectedNotWaiting.length === 1 ? "shift isn't" : "shifts aren't"} waiting and won't be included in Approve. Approve only includes Waiting shifts.`,
+    selectedLongBreak.length === 0
+      ? ''
+      : `${selectedLongBreak.length} ${selectedLongBreak.length === 1 ? 'shift has a long break' : 'shifts have a long break'} nobody has settled, so Approve leaves ${selectedLongBreak.length === 1 ? 'it' : 'them'} out. Open ${selectedLongBreak.length === 1 ? 'it' : 'each one'} to enter the real lunch time or keep the break paid.`,
+  ].filter(Boolean).join(' ');
 
   const toggleShiftSelected = (shiftId: string, checked: boolean) => {
     if (checked) forgetUnchecked([shiftId]);
@@ -1571,15 +1583,17 @@ function TimekeepingShiftReviewContent({
   const cutoffCompanyMatches = workspace !== null
     && (activeCompanyId === null || workspace.company_id === activeCompanyId);
 
-  // Alerts, overtime and hours alerts narrow the list after the counts are taken, so under them the
-  // counts would not match the cards. Then only the chosen chip shows a number: the cards on screen.
-  const listNarrowedAfterCounts = exceptionsOnly || flagFilter === 'exceptions' || flagFilter === 'overtime' || flagFilter === 'hours_alert';
+  // Alerts, overtime and hours alerts narrow the list after the counts are taken, and Search narrows
+  // the cards in the browser, so under any of them the counts would not match the cards. Then only
+  // the chosen chip shows a number: the cards on screen.
+  const listNarrowedAfterCounts = exceptionsOnly || flagFilter === 'exceptions' || flagFilter === 'overtime' || flagFilter === 'hours_alert'
+    || searchQuery.trim() !== '';
   const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
     const { summary } = workspace;
     if (listNarrowedAfterCounts) {
       if (value !== statusFilter || shownQueryKey !== currentQueryKey) return null;
-      return workspace.shifts.filter((shift) => shiftInStatusList(shift, value)).length;
+      return visibleShifts.filter((shift) => shiftInStatusList(shift, value)).length;
     }
     // Every shift has one review status, so each list is the whole page less the statuses it leaves
     // out. Waiting and To do list shifts still clocked in too: their review status stays Waiting
@@ -2015,7 +2029,9 @@ function TimekeepingShiftReviewContent({
                       aria-pressed={active}
                       onClick={() => {
                         if (statusFilter === chip.value) return;
-                        changeQueuePage([undefined]);
+                        // Stay on this page: its counts are what the chips promise, and the page
+                        // holds the same shifts whatever the status (the server filters them after).
+                        changeQueuePage(pageCursors);
                         setStatusFilter(chip.value);
                       }}
                       className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${

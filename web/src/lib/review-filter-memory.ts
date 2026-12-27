@@ -85,6 +85,15 @@ export function writeReviewFilters(key: string | null, value: Partial<SavedRevie
   }
 }
 
+/**
+ * Update a list that is still remembered, and only then: the scroll place saved on the way out
+ * must not bring back filters that sign-out (here or in another tab) has already cleared.
+ */
+export function updateStoredReviewFilters(key: string | null, value: Partial<SavedReviewFilters>): void {
+  if (!key || !storage()?.getItem(key)) return;
+  writeReviewFilters(key, value);
+}
+
 function addDays(date: string, days: number): string {
   const value = new Date(`${date}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);

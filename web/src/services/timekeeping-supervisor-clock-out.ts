@@ -74,7 +74,7 @@ export function openBreakNote(target: ClockOutTarget, clockedOutAt: string | nul
   const rules = target.breakRules;
   if (!rules) {
     return meal
-      ? `${opening} and isn’t paid, unless it runs past the company’s long-break limit: then it stays paid until a reviewer checks it.`
+      ? `${opening}. It isn’t paid, unless it runs past the company’s long-break limit or the company asks workers whether they worked through lunch: then it stays paid.`
       : `${opening} and is paid.`;
   }
   const limit = rules.longBreakLimits[open.type];

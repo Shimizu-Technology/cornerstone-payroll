@@ -232,6 +232,9 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
       clearPendingSentryReports();
+      // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
+      // this covers the MFA sign-outs and signing out in another tab, too.
+      clearReviewFilters();
     }
     previousUserIdRef.current = nextUserId;
     if (!nextUser) dropEarlyCompanyList();
@@ -348,6 +351,9 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
       clearPendingSentryReports();
+      // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
+      // this covers the MFA sign-outs and signing out in another tab, too.
+      clearReviewFilters();
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);

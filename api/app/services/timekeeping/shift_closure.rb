@@ -41,7 +41,8 @@ module Timekeeping
     # Returns the break it ended (or nil), the long-break reviews it wrote and
     # the clock-out calendar. policy is PolicySettings.for(company), loaded
     # once by the caller under its locks. review_channel is the capture
-    # channel and actor for a long_break_review (nil: none is written).
+    # channel and actor for a long_break_review and the break's
+    # end_capture_channel (nil: no review, and the end channel stays unset).
     def close!(shift:, clocked_out_at:, break_end_key:, policy:, review_channel: nil)
       active_break = shift.breaks.where(company_id: shift.company_id).active.lock("FOR UPDATE").first
       reviews = []
@@ -65,9 +66,14 @@ module Timekeeping
           paid: comp[:paid],
           qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
           end_action_key: break_end_key,
+          # Who ended it, for History: the reviewer's channel, not the phone or kiosk that started it.
+          **(review_channel ? { end_capture_channel: review_channel[:capture_channel] } : {}),
           **relief.attributes
         )
-        if rule[:long] && review_channel && active_break.employee_id
+        # As at the worker's own clock-out, the review names the worker: the break's, or the clock
+        # subject's when the break has none. A subject with no employee (the model refuses a review
+        # without one) keeps the break paid with no review.
+        if rule[:long] && review_channel && (active_break.employee_id || shift.clock_subject&.employee_id)
           reviews << LongBreakRule.record_review!(
             brk: active_break,
             exception: rule[:exception],

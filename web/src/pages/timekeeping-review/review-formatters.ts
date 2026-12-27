@@ -288,7 +288,27 @@ export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean
  * waiting for review.
  */
 export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolean {
-  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
+  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending' && !hasUnsettledLongBreak(shift);
+}
+
+/**
+ * A break flagged as long (it ran past the company's limit, so it was saved paid) that no reviewer has
+ * settled yet: no real lunch time saved inside it, and no correction saved since it was flagged.
+ * Bulk Approve leaves such a shift out; the reviewer opens it and enters the real lunch or keeps it paid.
+ */
+export function hasUnsettledLongBreak(shift: TimekeepingShiftReviewItem): boolean {
+  const sources = shift.long_break_corrections ?? [];
+  if (sources.length === 0) return false;
+  const savedBreakIds = new Set((shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)));
+  const lastCorrectionAt = Math.max(...shift.corrections.map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite), -Infinity);
+  return sources.some((source) => {
+    if (savedBreakIds.has(String(source.source_break_id))) return false;
+    const flaggedAt = Math.max(
+      ...shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id)).map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite),
+      -Infinity,
+    );
+    return !(lastCorrectionAt >= flaggedAt && lastCorrectionAt > -Infinity);
+  });
 }
 
 export type PolicyAttentionReason = { key: 'minor_break' | 'missed_meal'; label: string; detail: string };

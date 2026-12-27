@@ -38,7 +38,7 @@ describe('openBreakNote: what a clock-out does to a break still open', () => {
 
   it('gives the rule in general words when the company’s limits didn’t load', () => {
     expect(openBreakNote(target(lunch, null), '2026-12-16T12:30:00+10:00')).toBe(
-      'Their lunch wasn’t ended. It ends at the same time and isn’t paid, unless it runs past the company’s long-break limit: then it stays paid until a reviewer checks it.',
+      'Their lunch wasn’t ended. It ends at the same time. It isn’t paid, unless it runs past the company’s long-break limit or the company asks workers whether they worked through lunch: then it stays paid.',
     );
   });
 
