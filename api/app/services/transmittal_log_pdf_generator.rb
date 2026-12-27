@@ -96,7 +96,7 @@ class TransmittalLogPdfGenerator
       pdf.text_box pay_period.pay_date.strftime("%m/%d/%Y"), at: [ label_width, pdf.cursor ]
       pdf.move_down 16
       pdf.text_box "Work Period:", at: [ 0, pdf.cursor ], width: label_width
-      pdf.text_box "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}", at: [ label_width, pdf.cursor ]
+      pdf.text_box DateRangeLabel.join(pay_period.start_date.strftime("%m/%d/%Y"), pay_period.end_date.strftime("%m/%d/%Y")), at: [ label_width, pdf.cursor ]
       pdf.move_down 16
     end
     pdf.move_down 10

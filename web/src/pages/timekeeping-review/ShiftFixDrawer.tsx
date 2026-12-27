@@ -96,6 +96,8 @@ interface ShiftFixDrawerProps {
   onAfterClose?: () => void;
   audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
+  /** Offered while the shift is still clocked in, to a reviewer who may clock the worker out from here. */
+  onClockOut?: () => void;
   shift: TimekeepingShiftReviewItem | null;
   detailLoading: boolean;
   saving: boolean;
@@ -408,6 +410,7 @@ export function ShiftFixDrawer({
   onAfterClose,
   audience,
   canAttest,
+  onClockOut,
   shift,
   detailLoading,
   saving,
@@ -720,17 +723,26 @@ export function ShiftFixDrawer({
                 <Alert tone="warning">
                   <div className="flex items-start gap-2">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
-                      Shifts must be clocked out before they can be approved.
-                    </span>
+                    <div className="min-w-0 space-y-2">
+                      <p>
+                        This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
+                        Shifts must be clocked out before they can be approved.
+                      </p>
+                      {onClockOut && !shift.self_review_blocked && (
+                        <Button type="button" variant="outline" size="sm" onClick={onClockOut}>
+                          Clock out {workerDisplayName(shift)}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </Alert>
               )}
 
               {shift.stuck && (
                 <Alert tone="warning">
-                  Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.
+                  {onClockOut
+                    ? 'Open more than 12 hours without a clock-out. Clock the worker out above at the time they stopped, or the system closes it into review at the 12-hour mark.'
+                    : <>Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.</>}
                 </Alert>
               )}
 

@@ -47,9 +47,18 @@ export function getCompanySwitchRedirect(pathname: string, nextCompanyId?: numbe
       to: nextCompanyId ? `/companies/${nextCompanyId}/payroll-fields` : '/payroll-fields',
     };
   }
+  // What a client sent for one pay period belongs to that client; another
+  // client's period id only answers "Pay period not found".
+  if (matchPath('/companies/:companyId/payroll-submissions/*', pathname) || matchPath('/settings/payroll-submissions/*', pathname)) {
+    return {
+      notice: 'Switched clients. Showing pay period files for the selected client.',
+      to: nextCompanyId ? `/companies/${nextCompanyId}/payroll-submissions` : '/settings/payroll-submissions',
+    };
+  }
+
   const canonicalPayRunList = matchPath('/companies/:companyId/pay-runs', pathname);
   const legacyPayRunList = pathname === '/pay-periods';
-  if (canonicalPayRunList || legacyPayRunList || matchPath('/companies/:companyId/pay-runs/*', pathname) || matchPath('/pay-periods/:id', pathname)) {
+  if (canonicalPayRunList || legacyPayRunList || matchPath('/companies/:companyId/pay-runs/*', pathname) || matchPath('/pay-periods/:id/*', pathname)) {
     return {
       notice: 'Switched clients. Showing pay periods for the selected client.',
       to: nextCompanyId ? payRunsPath(nextCompanyId, canonicalPayRunList || legacyPayRunList ? search : '') : '/pay-periods',
