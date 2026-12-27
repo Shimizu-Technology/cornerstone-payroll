@@ -416,3 +416,13 @@ it('keeps an unset check date unset when only hours change, though the pay run s
   await waitFor(() => expect(mocks.update).toHaveBeenCalled());
   expect(mocks.update.mock.calls[0][2]).toMatchObject({ hours_worked: 5, check_date: null });
 });
+
+it('refuses hours no paycheck could hold, before saving anything', async () => {
+  const user = userEvent.setup();
+  mountSaved({ ...savedItem, hours_worked: 80, custom_deductions: [] } as PayrollItem);
+  await user.click(screen.getByRole('textbox', { name: 'Regular' }));
+  await user.keyboard('9080');
+  await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
+  expect(await screen.findByText(/9,080 hours is too many for one paycheck/)).toBeTruthy();
+  expect(mocks.update).not.toHaveBeenCalled();
+});

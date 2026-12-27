@@ -40,7 +40,24 @@ it('refuses hours the period does not have, and asks for no preview', async () =
   render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
   await user.click(screen.getByDisplayValue('80'));
   await user.keyboard('9080');
-  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is more than this pay period has (336)');
+  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is too many for one paycheck');
   await new Promise(resolve => { setTimeout(resolve, 500); });
   expect(mocks.replaceCheckPreview).not.toHaveBeenCalled();
+});
+
+it('adds hours up across earning entries, and still lets a tip be fixed on a paycheck that already has many hours', async () => {
+  const user = userEvent.setup();
+  const entry = (label: string, regular_hours: number) => ({ employee_wage_rate_id: 1, source_bucket_key: label, label, rate: 15, regular_hours, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, active: true });
+  const item = { id: 10, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 340, overtime_hours: 0, gross_pay: 5100, net_pay: 4000, reported_tips: 11, check_number: '1003',
+    wage_rate_hours: [entry('One', 170), entry('Two', 169)] } as PayrollItem;
+  mocks.replaceCheckPreview.mockRejectedValue(new Error('No preview in this test'));
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.click(screen.getByDisplayValue('11'));
+  await user.keyboard('12');
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview).toHaveBeenCalledOnce());
+  await user.click(screen.getByDisplayValue('169'));
+  await user.keyboard('172');
+  expect(screen.getByText(/342 hours is too many for one paycheck/)).toBeTruthy();
 });

@@ -15,6 +15,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { payrollItemsApi } from '@/services/api';
 import { payrollFieldRequestedAmount } from '@/lib/payroll-field-request';
+import { tooManyHoursMessage } from '@/lib/periodHours';
 import { formatCurrency } from '@/lib/utils';
 import type { EmployeeWageRate, PayrollItem, PayrollItemWageRateHours, PayrollAdjustmentTreatment, PayrollItemFieldEntry } from '@/types';
 
@@ -320,6 +321,8 @@ export function PayrollItemEditModal({
     setSaving(true);
     setError(null);
     try {
+      const hoursError = tooManyHoursMessage(fields, item);
+      if (hoursError) throw new Error(hoursError);
       if (customDeductionsDirty) {
         const invalid = fields.custom_deductions.find(deduction => deduction.amount == null || !Number.isFinite(deduction.amount) || deduction.amount <= 0);
         if (invalid) throw new Error(`Enter a positive amount for ${invalid.label}, or remove that deduction.`);

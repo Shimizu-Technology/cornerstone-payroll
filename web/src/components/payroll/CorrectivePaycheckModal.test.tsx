@@ -287,7 +287,7 @@ it('replaces the old hours when you click and type, and refuses hours the period
   const calls = api.preview.mock.calls.length;
   await user.keyboard('80');
   expect(hours.value).toBe('9080');
-  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is more than this pay period has (336)');
+  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is too many for one paycheck');
   await new Promise(resolve => { setTimeout(resolve, 500); });
   expect(api.preview.mock.calls.length).toBe(calls);
 });

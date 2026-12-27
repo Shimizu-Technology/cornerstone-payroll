@@ -53,3 +53,32 @@ it('lets a second click place the cursor to edit part of the number', async () =
   await user.click(input);
   expect(input.selectionStart).toBe(input.selectionEnd);
 });
+
+it('replaces the number on the first click even when the window focused the box by itself', async () => {
+  const user = userEvent.setup();
+  render(<Controlled initial={80} onValueChange={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  input.focus();
+  await user.click(input);
+  await user.keyboard('90');
+  expect(input.value).toBe('90');
+  // Typing counts as being in the box: the next click places the cursor.
+  await user.click(input);
+  expect(input.selectionStart).toBe(input.selectionEnd);
+});
+
+it('keeps what someone dragged over, and stops Safari from dropping the selection', () => {
+  render(<Controlled initial={8055} onValueChange={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  fireEvent.mouseDown(input);
+  input.focus();
+  // fireEvent answers false when the default was stopped.
+  expect(fireEvent.mouseUp(input)).toBe(false);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4]);
+  input.blur();
+  fireEvent.mouseDown(input);
+  input.focus();
+  input.setSelectionRange(1, 3);
+  expect(fireEvent.mouseUp(input)).toBe(true);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
+});

@@ -64,6 +64,9 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
     const [focused, setFocused] = useState(false);
     const valueAtFocus = useRef<number | null>(null);
     const selectOnMouseUp = useRef(false);
+    // Clicked or typed in since it got focus. A window can focus its first field by itself, and
+    // the click after that is still the person's first.
+    const engaged = useRef(false);
     const allowsNegative = useMemo(() => (typeof min === 'number' ? min < 0 : true), [min]);
     const displayValue = focused ? draft : formatDraftValue(value, fixedDecimalsOnBlur);
 
@@ -96,17 +99,23 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
       onWheel?.(event);
     };
 
-    // Clicking into the field places the cursor after focus selected the number, so select it
-    // again when the click ends, unless the person dragged over part of it.
+    // Clicking places the cursor after focus selected the number, so the first click selects it
+    // again when it ends, unless the person dragged over part of it. Safari also drops the
+    // selection after this handler unless its default is stopped.
     const handleMouseDown = (event: MouseEvent<HTMLInputElement>) => {
-      selectOnMouseUp.current = !props.readOnly && document.activeElement !== event.currentTarget;
+      selectOnMouseUp.current = !props.readOnly && event.button === 0 && !engaged.current;
       onMouseDown?.(event);
     };
 
     const handleMouseUp = (event: MouseEvent<HTMLInputElement>) => {
       const input = event.currentTarget;
-      if (selectOnMouseUp.current && input.selectionStart === input.selectionEnd) input.select();
+      const { selectionStart: start, selectionEnd: end, value: { length } } = input;
+      if (selectOnMouseUp.current && (start === end || (start === 0 && end === length))) {
+        event.preventDefault();
+        input.setSelectionRange(0, length);
+      }
       selectOnMouseUp.current = false;
+      engaged.current = true;
       onMouseUp?.(event);
     };
 
@@ -128,6 +137,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         }}
         onBlur={(event) => {
           setFocused(false);
+          selectOnMouseUp.current = false;
+          engaged.current = false;
           commitDraft(event.target.value);
           onBlur?.(event);
         }}
@@ -137,6 +148,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         onChange={(event) => {
           const next = event.target.value;
           const pattern = allowsNegative ? PARTIAL_NUMBER_PATTERN : /^\d*(?:\.\d*)?$/;
+          engaged.current = true;
           if (!pattern.test(next)) return;
 
           setDraft(next);

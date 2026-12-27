@@ -1,5 +1,5 @@
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -14,7 +14,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { checksApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
-import { tooManyHoursMessage } from '@/lib/periodHours';
+import { tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
 import type {
   PayPeriod,
   PayrollItem,
@@ -135,6 +135,11 @@ function bucketGross(rows: WageRateRowForm[], employmentType?: string | null): n
   }, 0);
 }
 
+function bucketTotals(rows: WageRateRowForm[]): PaidHours {
+  const sum = (field: 'regular_hours' | 'overtime_hours' | 'holiday_hours' | 'pto_hours'): number => rows.reduce((total, row) => total + num(row[field]), 0);
+  return { hours_worked: sum('regular_hours'), overtime_hours: sum('overtime_hours'), holiday_hours: sum('holiday_hours'), pto_hours: sum('pto_hours') };
+}
+
 export function ReplaceCheckModal({
   open,
   onOpenChange,
@@ -148,6 +153,8 @@ export function ReplaceCheckModal({
   const [preview, setPreview] = useState<ReplaceCheckPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError, previewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // Only the newest preview may show; an older one can answer late.
+  const previewGeneration = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError, submitErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -233,14 +240,14 @@ export function ReplaceCheckModal({
     );
   }, [form, payrollItem, isMultiRate]);
 
-  const workedHours = isMultiRate
-    ? form.wage_rate_hours.reduce((sum, row) => sum + num(row.regular_hours) + num(row.overtime_hours), 0)
-    : num(form.hours_worked) + num(form.overtime_hours);
-  const hoursError = tooManyHoursMessage(workedHours, payPeriod.start_date, payPeriod.end_date);
+  const enteredHours = isMultiRate ? bucketTotals(form.wage_rate_hours) : form;
+  const recordedHours = isMultiRate ? bucketTotals(bucketsToForm(payrollItem.wage_rate_hours)) : payrollItem;
+  const hoursError = tooManyHoursMessage(enteredHours, recordedHours, payPeriod.start_date, payPeriod.end_date);
 
   // Debounced preview fetch — same pattern as CorrectivePaycheckModal so the
   // UI doesn't fire on every keystroke.
   const fetchPreview = useCallback(async () => {
+    const generation = ++previewGeneration.current;
     if (!inputsChanged || hoursError) {
       setPreview(null);
       setPreviewError(null);
@@ -252,20 +259,27 @@ export function ReplaceCheckModal({
       const result = await checksApi.replaceCheckPreview(payrollItem.id, {
         corrected_inputs: correctedInputs,
       });
-      setPreview(result);
+      if (generation === previewGeneration.current) setPreview(result);
     } catch (err) {
+      if (generation !== previewGeneration.current) return;
       setPreviewError(err instanceof Error ? err.message : 'Preview failed');
       setPreview(null);
     } finally {
-      setPreviewLoading(false);
+      if (generation === previewGeneration.current) setPreviewLoading(false);
     }
   }, [inputsChanged, hoursError, setPreviewError, payrollItem.id, correctedInputs]);
 
   useEffect(() => {
     if (!open) return;
+    if (hoursError) {
+      previewGeneration.current += 1;
+      setPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
     const handle = setTimeout(fetchPreview, 350);
     return () => clearTimeout(handle);
-  }, [open, fetchPreview]);
+  }, [open, fetchPreview, hoursError]);
 
   const reasonValid = form.reason.trim().length >= MIN_REASON_LENGTH;
   // For single-rate, the gating used to ensure pay_rate stayed non-negative.
