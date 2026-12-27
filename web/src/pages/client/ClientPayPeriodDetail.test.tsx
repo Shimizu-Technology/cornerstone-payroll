@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientPayPeriodDetail } from './ClientPayPeriodDetail';
 import { getVisibleOptionalColumns } from './clientPayPeriodColumns';
@@ -484,4 +484,31 @@ it('asks "A check didn\'t arrive?" on a finished payroll only', async () => {
   renderDetail();
   expect(await screen.findByRole('row', { name: /Ana Check/ })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: "A check didn't arrive?" })).toBeNull();
+});
+
+it('waits for the payday\'s conversation before "Tell" drafts the message, so it lands there', async () => {
+  let found: (value: { data: { ref: string; thread_id: number } }) => void = () => {};
+  apiMocks.getSubmission.mockReturnValue(new Promise(resolve => { found = resolve; }));
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: reviewPeriod({ status: 'committed', can_download_payroll: true }) });
+  function Where() {
+    const location = useLocation();
+    return <p data-testid="messages">{`${location.pathname}${location.search}`}</p>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/companies/2/pay-runs/9/overview']}>
+      <Routes>
+        <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<ClientPayPeriodDetail />} />
+        <Route path="/messages" element={<Where />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByRole('heading', { name: "A check didn't arrive?" });
+  fireEvent.change(screen.getByLabelText('Who?'), { target: { value: '2' } });
+  const tell = screen.getByRole('button', { name: /^Tell / }) as HTMLButtonElement;
+  expect(tell.disabled).toBe(true);
+
+  await act(async () => { found({ data: { ref: 'p-9', thread_id: 44 } }); });
+  expect(tell.disabled).toBe(false);
+  fireEvent.click(tell);
+  expect((await screen.findByTestId('messages')).textContent).toBe('/messages?thread_id=44');
 });

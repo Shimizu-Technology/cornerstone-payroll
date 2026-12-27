@@ -65,20 +65,16 @@ class PayrollComponentMirrors
     result.freeze
   end
 
-  # The rows a field may have written, by the rules resolution uses, without
-  # deciding between them: for a report reading history resolution can't
-  # settle. With a recorded identity, only the row of that type; otherwise
-  # every matching row that isn't a saved independent assignment.
-  def self.candidate_rows(item, entry)
-    rows = item.payroll_item_deductions.select { |row| matching?(entry, row) }
+  # The one row, of rows, that a field may have written, for a report reading
+  # history resolution can't settle: a matching row (the rules resolution
+  # uses), preferring the one a whole recorded identity names. A broken
+  # identity is ignored. nil when no row matches.
+  def self.possible_copy(entry, rows)
+    candidates = rows.select { |row| matching?(entry, row) }
     identity = entry.metadata.to_h[IDENTITY_KEY]
-    if identity
-      type_id = identity.is_a?(Hash) ? identity["deduction_type_id"].to_i : nil
-      return rows.select { |row| row.deduction_type_id == type_id }
-    end
-
-    independent = independent_type_ids(item)
-    rows.reject { |row| independent.include?(row.deduction_type_id) }
+    named = identity.is_a?(Hash) && identity["version"] == 1 && identity["payroll_field_definition_id"] == entry.payroll_field_definition_id &&
+      identity["deduction_type_id"].present? ? identity["deduction_type_id"].to_i : nil
+    candidates.find { |row| row.deduction_type_id == named } || candidates.first
   end
 
   def self.matching?(entry, deduction)

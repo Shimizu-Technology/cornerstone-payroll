@@ -38,22 +38,27 @@ import { parsePositiveRouteId } from '@/lib/route-params';
 
 type PeriodFiles = { ref: string; threadId: number | null };
 
-/** The payday's files page and its conversation, when this client may open them. */
-function useClientPeriodFiles(startDate?: string, endDate?: string): PeriodFiles | null {
-  const [files, setFiles] = useState<{ key: string; value: PeriodFiles } | null>(null);
+/**
+ * The payday's files page and its conversation, when this client may open
+ * them: null when there are none (or the lookup failed), undefined while the
+ * lookup is still on its way.
+ */
+function useClientPeriodFiles(startDate?: string, endDate?: string): PeriodFiles | null | undefined {
+  const [files, setFiles] = useState<{ key: string; value: PeriodFiles | null } | null>(null);
   const key = startDate && endDate ? `${startDate}_${endDate}` : '';
   useEffect(() => {
     if (!key) return;
     let active = true;
     void clientPayrollSubmissionsApi.get(key).then(result => {
       if (active) setFiles({ key, value: { ref: result.data.ref, threadId: result.data.thread_id ?? null } });
-    }).catch(() => {});
+    }).catch(() => { if (active) setFiles({ key, value: null }); });
     return () => { active = false; };
   }, [key]);
-  return files?.key === key ? files.value : null;
+  if (!key) return null;
+  return files?.key === key ? files.value : undefined;
 }
 
-function PeriodFilesLink({ files }: { files: PeriodFiles | null }) {
+function PeriodFilesLink({ files }: { files: PeriodFiles | null | undefined }) {
   return files ? <Link className="inline-flex min-h-11 items-center px-4 text-primary-800 underline" to={`/payroll-files/${files.ref}`}>Pay period files</Link> : null;
 }
 
@@ -206,7 +211,7 @@ export function ClientPayPeriodDetail(): ReactElement {
             )}
 
             {showReviewAboveTable && (
-              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles)} onDone={() => load(true)} />
+              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles ?? null)} onDone={() => load(true)} />
             )}
 
             <Card>
@@ -275,11 +280,11 @@ export function ClientPayPeriodDetail(): ReactElement {
             </Card>
 
             {resolvedPayPeriod.can_download_payroll === true && (
-              <MissingCheckPanel payday={resolvedPayPeriod} threadId={periodFiles?.threadId ?? null} />
+              <MissingCheckPanel payday={resolvedPayPeriod} threadId={periodFiles?.threadId ?? null} conversationKnown={periodFiles !== undefined} />
             )}
 
             {!showReviewAboveTable && (
-              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles)} onDone={() => load(true)} />
+              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles ?? null)} onDone={() => load(true)} />
             )}
           </>
           );

@@ -338,26 +338,34 @@ class AnnualPayrollSummary
     [ counted_once(item), false ]
   end
 
-  # Everything that is clear counts: the retirement matches, every employer
-  # contribution field, and each employer deduction that can't be a copy of
-  # one of those. A deduction that may be a copy of a field or a match (a
-  # row the field may have written, or a "401(k) Employer Match" row equal to
-  # the match) doesn't count again: that amount counts once, through its
-  # source, as if it were the copy. Where nothing is ambiguous this is the
-  # same as PayrollEmployerContributions, since every possible copy is then
-  # a settled copy.
+  # For a paycheck whose employer history can't be settled: every retirement
+  # match and every employer contribution field counts, and each takes away
+  # at most one employer row that may be its copy (a match its own built-in
+  # match row, a field a matching row). Every row left counts, and a saved
+  # independent assignment always counts. Nothing is counted twice and nothing
+  # clear is dropped; a row that was really a second contribution is the one
+  # amount that can be missed, which unconfirmed_employer_paycheck_count flags.
   def counted_once(item)
-    matches = %i[employer_retirement_match employer_roth_retirement_match].sum(0.to_d) { |field| item.public_send(field).to_d.round(2) }
-    fields = item.payroll_item_field_entries.select { |entry| entry.active? && entry.employer_contribution? && entry.amount.to_d.nonzero? }
-    possible_copies = fields.flat_map { |entry| PayrollComponentMirrors.candidate_rows(item, entry) }.to_set
     independent = PayrollComponentMirrors.independent_type_ids(item)
-    rows = item.payroll_item_deductions.select do |row|
-      next false unless row.employer_contribution? && row.amount.to_d.nonzero?
-      next true if independent.include?(row.deduction_type_id)
+    rows = item.payroll_item_deductions.select { |row| row.employer_contribution? && row.amount.to_d.nonzero? }
+    left = rows.reject { |row| independent.include?(row.deduction_type_id) }
+    take = ->(row) { left.delete_at(left.index { |candidate| candidate.equal?(row) }) if row }
+    total = rows.select { |row| independent.include?(row.deduction_type_id) }.sum(0.to_d) { |row| row.amount.to_d.round(2) }
 
-      !possible_copies.include?(row) && !PayrollRetirementTotals.built_in_employer_match_deduction?(item, row)
+    PayrollRetirementTotals::BUILT_IN_EMPLOYER_MATCHES.each do |label, (field, _group)|
+      amount = item.public_send(field).to_d.round(2)
+      next if amount.zero?
+
+      total += amount
+      take.call(left.find { |row| row.label.to_s == label && PayrollRetirementTotals.built_in_employer_match_deduction?(item, row) })
     end
-    matches + fields.sum(0.to_d) { |entry| entry.amount.to_d.round(2) } + rows.sum(0.to_d) { |row| row.amount.to_d.round(2) }
+    item.payroll_item_field_entries.each do |entry|
+      next unless entry.active? && entry.employer_contribution? && entry.amount.to_d.nonzero?
+
+      total += entry.amount.to_d.round(2)
+      take.call(PayrollComponentMirrors.possible_copy(entry, left))
+    end
+    total + left.sum(0.to_d) { |row| row.amount.to_d.round(2) }
   end
 
   def deduction_total(item, category)

@@ -94,7 +94,12 @@ function paymentLines(item: PayrollItem, payday: Payday, firm: string, today: st
  * It shows nothing the payday page doesn't already have: no check numbers and
  * no bank details.
  */
-export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday; threadId?: number | null }): ReactElement {
+export function MissingCheckPanel({ payday, threadId = null, conversationKnown = true }: {
+  payday: Payday;
+  threadId?: number | null;
+  /** False while the payday's conversation is still being looked up: Tell waits, so the draft lands in it. */
+  conversationKnown?: boolean;
+}): ReactElement {
   const navigate = useNavigate();
   const firm = useFirmName();
   const auth = useOptionalAuth();
@@ -109,7 +114,7 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
   const canTell = chosen?.payment_method === 'paper_check' || chosen?.payment_method === 'direct_deposit';
 
   const tellFirm = (): void => {
-    if (!chosen) return;
+    if (!chosen || !conversationKnown) return;
     const message = missingCheckMessage(chosen, payday, today);
     const scope = messageDraftScope(auth?.user?.id, activeCompanyId);
     if (threadId) {
@@ -148,7 +153,7 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
               </p>
             ) : (
               <div className="space-y-1">
-                <Button type="button" onClick={tellFirm}>Tell {firm}</Button>
+                <Button type="button" onClick={tellFirm} disabled={!conversationKnown}>Tell {firm}</Button>
                 <p className="text-xs text-neutral-600">This opens a message about {chosen.employee_name || 'this person'} and this payday in Messages. Nothing is sent until you press Send.</p>
               </div>
             ))}

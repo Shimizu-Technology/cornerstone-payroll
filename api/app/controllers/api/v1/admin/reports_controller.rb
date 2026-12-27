@@ -4702,7 +4702,8 @@ module Api
             ]
           end
           annual_rows = [ headers ] + annual_payroll_summary_rows(report).map { |row| row_values.call(row) }
-          totals = report[:totals] || {}
+          note = annual_payroll_unconfirmed_note(report)
+          annual_rows += [ [], [ note ] ] if note
 
           [
             { name: "Annual Totals", rows: annual_rows },
@@ -4755,7 +4756,7 @@ module Api
             }
           end
 
-          sheets << annual_payroll_summary_information_sheet(report)
+          sheets << annual_payroll_summary_information_sheet(report, note: annual_payroll_unconfirmed_note(report))
         end
 
         def annual_payroll_summary_rows(report)
@@ -4775,20 +4776,38 @@ module Api
           )
         end
 
-        def annual_payroll_summary_information_sheet(report)
+        # note: shown here in the PDF only; the spreadsheet and CSV carry it
+        # under their year rows, so each file says it once.
+        def annual_payroll_summary_information_sheet(report, note: nil)
           totals = report[:totals] || {}
-          {
-            name: "Report Information",
-            rows: [
-              [ "Field", "Value" ],
-              [ "Company", report.dig(:meta, :company_name) ],
-              [ "Period basis", "Pay date" ],
-              [ "Generated at", report.dig(:meta, :generated_at) ],
-              [ "Source handling", report[:source_statement] ],
-              [ "Excluded unlinked gross pay", totals[:excluded_unlinked_gross_pay] ],
-              [ "Excluded unlinked net pay", totals[:excluded_unlinked_net_pay] ]
-            ]
-          }
+          rows = [
+            [ "Field", "Value" ],
+            [ "Company", report.dig(:meta, :company_name) ],
+            [ "Period basis", "Pay date" ],
+            [ "Generated at", report.dig(:meta, :generated_at) ],
+            [ "Source handling", report[:source_statement] ],
+            [ "Excluded unlinked gross pay", totals[:excluded_unlinked_gross_pay] ],
+            [ "Excluded unlinked net pay", totals[:excluded_unlinked_net_pay] ]
+          ]
+          rows << [ "Employer amounts", note ] if note
+          { name: "Report Information", rows: rows }
+        end
+
+        # The paychecks whose employer contributions couldn't be confirmed
+        # (AnnualPayrollSummary counts each possible copy once), in the words
+        # the client's and the staff screens use; nil when there are none.
+        def annual_payroll_unconfirmed_note(report)
+          count = report.dig(:totals, :unconfirmed_employer_paycheck_count).to_i
+          return nil unless count.positive?
+
+          if client_report_view?
+            firm = Company.find_by(id: current_company_id)&.organization&.name.presence || "your payroll firm"
+            "#{count == 1 ? '1 older paycheck has' : "#{count} older paychecks have"} employer amounts we couldn't confirm. " \
+              "Ask #{firm} before using these totals."
+          else
+            "#{count == 1 ? '1 legacy paycheck has' : "#{count} legacy paychecks have"} ambiguous employer contribution history: " \
+              "each possible copy is counted once. Reconcile #{count == 1 ? 'its' : 'their'} components before relying on these totals."
+          end
         end
 
         def payroll_source_summary_sheet(report)

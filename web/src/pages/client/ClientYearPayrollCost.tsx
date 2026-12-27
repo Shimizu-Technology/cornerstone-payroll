@@ -1,9 +1,11 @@
 import type { ReactElement } from 'react';
+import { Link, useLocation } from 'react-router';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { AnnualPayrollSummaryRow } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { useFirmName } from '@/hooks/useFirmName';
+import { clientUnconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
 
 /** The home page's "This year's payroll cost" links here. */
 export const YEAR_COST_ANCHOR = 'this-years-payroll-cost';
@@ -24,6 +26,7 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
   const leftOut = row?.excluded_unlinked_paycheck_count ?? 0;
   const unconfirmed = row?.unconfirmed_employer_paycheck_count ?? 0;
   const firm = useFirmName();
+  const { search } = useLocation();
   const paydays = !row ? 'No finished paydays yet this year'
     : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
       : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';
@@ -40,7 +43,7 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
             </p>
             {unconfirmed > 0 && (
               <p className="max-w-3xl text-sm font-medium leading-6 text-amber-800">
-                {unconfirmed === 1 ? '1 older paycheck has' : `${unconfirmed} older paychecks have`} employer amounts we couldn&apos;t confirm. Ask {firm} before using this number.
+                {clientUnconfirmedEmployerNote(unconfirmed, firm)}
               </p>
             )}
             <p className="max-w-3xl text-sm leading-6 text-neutral-700">
@@ -52,7 +55,8 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
                 It leaves out {leftOut === 1 ? '1 earlier paycheck' : `${leftOut} earlier paychecks`} not matched to a person. See every year for {leftOut === 1 ? 'it' : 'them'}.
               </p>
             )}
-            <a href={`#${ANNUAL_TOTALS_ANCHOR}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2">See every year</a>
+            {/* A router link: a plain #link gives the section the page's own history key, so Back would stay at the section. */}
+            <Link to={{ search, hash: ANNUAL_TOTALS_ANCHOR }} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2">See every year</Link>
           </>
         ) : failed ? (
           <p role="alert" className="text-sm text-neutral-700">This figure didn&apos;t load. Reload the page to try again.</p>

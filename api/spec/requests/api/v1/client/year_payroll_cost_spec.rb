@@ -187,6 +187,35 @@ RSpec.describe "Client year payroll cost", type: :request do
     row = body.dig("report", "years").find { |year| year["year"] == 2026 }
     expect(row.fetch("unconfirmed_employer_paycheck_count")).to eq(1)
     expect(body.dig("report", "totals", "unconfirmed_employer_paycheck_count")).to eq(1)
+
+    # The annual totals' CSV, spreadsheet and PDF each say so once, in the client's words.
+    note = "1 older paycheck has employer amounts we couldn't confirm. Ask #{company.organization.name} before using these totals."
+    get "/api/v1/client/reports/annual_payroll_summary_csv"
+    expect(response).to have_http_status(:ok)
+    expect(CSV.parse(response.body).flatten.count(note)).to eq(1)
+
+    get "/api/v1/client/reports/annual_payroll_summary_xlsx"
+    expect(response).to have_http_status(:ok)
+    workbook = Roo::Excelx.new(StringIO.new(response.body))
+    cells = workbook.sheets.flat_map { |sheet| workbook.sheet(sheet).to_a.flatten }
+    expect(cells.count(note)).to eq(1)
+
+    get "/api/v1/client/reports/annual_payroll_summary_pdf"
+    expect(response).to have_http_status(:ok)
+    text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join(" ").squish
+    expect(text.scan("employer amounts we couldn't confirm").length).to eq(1)
+    expect(text).to include("before using these totals")
+  end
+
+  it "doesn't add the note to the annual totals files when every employer amount is confirmed" do
+    paycheck(committed_run(pay_date: Date.new(2026, 4, 18)))
+    get "/api/v1/client/reports/annual_payroll_summary_csv"
+    expect(response.body).not_to include("couldn't confirm")
+    get "/api/v1/client/reports/annual_payroll_summary_pdf"
+    expect(PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join(" ")).not_to include("couldn't confirm")
+    get "/api/v1/client/reports/annual_payroll_summary_xlsx"
+    workbook = Roo::Excelx.new(StringIO.new(response.body))
+    expect(workbook.sheets.flat_map { |sheet| workbook.sheet(sheet).to_a.flatten }.join(" ")).not_to include("couldn't confirm")
   end
 
   it "is the sum of the year's finished paydays" do

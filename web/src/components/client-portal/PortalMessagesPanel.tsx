@@ -159,6 +159,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [requestOpen, setRequestOpen] = useState<{ threadId: number | null; subject: string | null } | null>(null);
   // The client's choice in a conversation: answer this request, or (null) write a message.
   const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
+  // The conversation that opened with a reply drafted (see keepReply).
+  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(null);
   const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
@@ -658,10 +660,13 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];
   const linkedRequest = clientRequests.find(request => request.id === urlRequestId);
-  // A reply already drafted here (say, from "A check didn't arrive?") opens in the reply box, not behind a request.
+  // A reply already drafted here (say, from "A check didn't arrive?") opens in the reply box, not behind a request,
+  // and the box stays while the person clears the draft to rewrite it. A request link still opens its request.
   const replyDrafted = Boolean(selectedThread) && hasDraft(`${draftScope}:thread:${selectedThread?.id}`);
+  if (selectedThread && replyDrafted && replyKeptFor !== selectedThread.id) setReplyKeptFor(selectedThread.id);
+  const keepReply = replyDrafted || (selectedThread != null && replyKeptFor === selectedThread.id);
   const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest
-    : replyDrafted ? null : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
+    : keepReply ? null : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
   const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
   const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
   const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };

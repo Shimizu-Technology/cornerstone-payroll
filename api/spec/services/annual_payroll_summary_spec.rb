@@ -332,6 +332,71 @@ RSpec.describe AnnualPayrollSummary do
       expect(year_row).to include(employer_contributions: 155.0, total_payroll_cost: 1_271.5, unconfirmed_employer_paycheck_count: 1)
     end
 
+    # Unclear history: each match and employer field counts and takes away at most one row that may be its copy.
+    def employer_row(name, label, amount, sub_category: "benefit")
+      type = DeductionType.create!(company: company, category: "employer_contribution", sub_category: sub_category, name: name, active: true)
+      PayrollItemDeduction.create!(payroll_item: item, deduction_type: type, category: "employer_contribution", label: label, amount: amount)
+    end
+
+    it "lets a field take away one of two matching rows, not both" do
+      item.update_columns(employer_retirement_match: 0)
+      create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: hsa, amount: 30)
+      employer_row("Employer HSA", "Employer HSA", 30)
+      employer_row("Employer HSA (older)", "Employer HSA", 30)
+      expect { PayrollEmployerContributions.total(item.reload) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      # 30 field (one row its copy) + 30 second row = 60; 1,000 + 76.50 + 60 = 1,136.50.
+      expect(year_row).to include(employer_contributions: 60.0, total_payroll_cost: 1_136.5, unconfirmed_employer_paycheck_count: 1)
+    end
+
+    it "lets the match take away one of two match rows, not both" do
+      employer_row("401(k) Employer Match", "401(k) Employer Match", 25, sub_category: "retirement")
+      employer_row("401(k) Employer Match (older)", "401(k) Employer Match", 25, sub_category: "retirement")
+      expect { PayrollEmployerContributions.total(item.reload) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      # 25 match (one row its copy) + 25 second row = 50; 1,000 + 76.50 + 50 = 1,126.50.
+      expect(year_row).to include(employer_contributions: 50.0, total_payroll_cost: 1_126.5, unconfirmed_employer_paycheck_count: 1)
+    end
+
+    it "lets a field with an incomplete identity take away its matching row" do
+      create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: hsa, amount: 30,
+        metadata: { "deduction_mirror" => { "version" => 1, "payroll_field_definition_id" => hsa.id } })
+      employer_row("Employer HSA", "Employer HSA", 30)
+      expect { PayrollEmployerContributions.total(item.reload) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      # 25 match + 30 field (the row its copy) = 55; 1,000 + 76.50 + 55 = 1,131.50.
+      expect(year_row).to include(employer_contributions: 55.0, total_payroll_cost: 1_131.5, unconfirmed_employer_paycheck_count: 1)
+    end
+
+    it "gives the traditional and the Roth match each their own row" do
+      item.update_columns(employer_roth_retirement_match: 25)
+      employer_row("401(k) Employer Match", "401(k) Employer Match", 25, sub_category: "retirement")
+      employer_row("Roth 401(k) Employer Match", "Roth 401(k) Employer Match", 25, sub_category: "retirement")
+      expect { PayrollEmployerContributions.total(item.reload) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      # 25 + 25, each row a copy of its own match; 1,000 + 76.50 + 50 = 1,126.50.
+      expect(year_row).to include(employer_contributions: 50.0, total_payroll_cost: 1_126.5, unconfirmed_employer_paycheck_count: 1)
+    end
+
+    it "counts a negative correction's unclear match once" do
+      worked_example
+      ambiguous_match_row
+      correction_run = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
+        corrects_pay_period: run, pay_date: Date.new(2026, 7, 10))
+      reversal = create(:payroll_item, company: company, employee: employee, pay_period: correction_run, correction_for_payroll_item: item,
+        gross_pay: -100, net_pay: -92.35, social_security_tax: -6.2, medicare_tax: -1.45, total_deductions: -7.65,
+        employer_social_security_tax: -6.2, employer_medicare_tax: -1.45, employer_retirement_match: -2.5)
+      PayrollItemDeduction.create!(payroll_item: reversal, deduction_type: match_type, category: "employer_contribution",
+        label: "401(k) Employer Match", amount: -2.5)
+      PayrollItemDeduction.create!(payroll_item: reversal, deduction_type: health, category: "employer_contribution",
+        label: "Employer health", amount: -10)
+      expect { PayrollEmployerContributions.total(reversal.reload) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      # Correction: -2.50 match (its row counted once) - 10.00 health = -12.50, and -100 - 7.65 - 12.50 = -120.15.
+      # Year: 155.00 - 12.50 = 142.50 and 1,271.50 - 120.15 = 1,151.35.
+      expect(year_row).to include(employer_contributions: 142.5, total_payroll_cost: 1_151.35, unconfirmed_employer_paycheck_count: 2)
+    end
+
     it "isn't stopped by a post-tax field the history can't settle" do
       worked_example
       uniforms = create(:payroll_field_definition, company: company, name: "Uniforms", kind: "deduction", tax_treatment: "post_tax_deduction")

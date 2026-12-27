@@ -6,18 +6,17 @@ import { appScroller, onAppScroll } from '@/lib/app-scroll';
 const SETTLE_MS = 3000;
 /** How long a restored place must hold, with the page's height unchanged, before it counts as settled. */
 const HOLD_MS = 150;
-/**
- * A page that came back shorter than it was left can't reach the place; once
- * its height has held this long with the scroller at the bottom, that is
- * where it stays (long enough for most pages to finish loading).
- */
-const CLAMPED_HOLD_MS = 750;
 const STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-// Where each history entry was scrolled to, by location key, for this tab.
+// Where each history entry was scrolled to, for this tab, by its slot.
 const positions = new Map<string, number>();
 
-type Seen = { key: string; pathname: string; hash: string };
+// A plain <a href="#..."> adds an entry the router keys "default", like the
+// page's own first entry, so an entry is its key and its address.
+const slotOf = (location: { key: string; pathname: string; search: string; hash: string }): string =>
+  `${location.key} ${location.pathname}${location.search}${location.hash}`;
+
+type Seen = { slot: string; pathname: string; hash: string };
 
 function hashTarget(hash: string): HTMLElement | null {
   try {
@@ -55,36 +54,39 @@ export function useRouteScroll(): void {
   }, []);
 
   useEffect(() => onAppScroll(null, () => {
-    if (settling.current || !seen.current) return;
-    positions.set(seen.current.key, appScroller().scrollTop);
+    // The browser can scroll to a plain #link's section before the router has
+    // caught up: that place isn't the page's.
+    if (settling.current || !seen.current || window.location.hash !== seen.current.hash) return;
+    positions.set(seen.current.slot, appScroller().scrollTop);
   }), []);
 
   useEffect(() => () => settling.current?.(false), []);
 
   useLayoutEffect(() => {
     const previous = seen.current;
+    const slot = slotOf({ key: location.key, pathname: location.pathname, search: location.search, hash: location.hash });
     // The same entry again (the effect re-ran for another reason): a restore still running carries on.
-    if (previous?.key === location.key) return;
+    if (previous?.slot === slot) return;
     // Another entry: a restore still running stops, and its page keeps the place saved for it.
     settling.current?.(false);
-    seen.current = { key: location.key, pathname: location.pathname, hash: location.hash };
+    seen.current = { slot, pathname: location.pathname, hash: location.hash };
 
     // Tries `step` now and each frame after, until it has held while the page's
     // height stayed the same (a page still loading can grow past the place and
-    // then shift, moving it), the page stops at its bottom short of the place,
-    // the time runs out, or the person scrolls, clicks or presses a key.
+    // then shift, moving it), the time runs out, or the person scrolls, clicks
+    // or presses a key. A page short of the place keeps trying: one still
+    // loading looks the same as one that came back shorter.
     const settle = (step: () => boolean): void => {
       step();
       let height = appScroller().scrollHeight;
       let steadySince = performance.now();
       let frame = 0;
       const started = steadySince;
-      const key = location.key;
       const stop = (save: boolean): void => {
         window.cancelAnimationFrame(frame);
         STOP_EVENTS.forEach(name => window.removeEventListener(name, stoppedByPerson, true));
         if (settling.current === stop) settling.current = null;
-        if (save) positions.set(key, appScroller().scrollTop);
+        if (save) positions.set(slot, appScroller().scrollTop);
       };
       // The person took over. Nothing is saved here, so a click on a link
       // doesn't save a half-way place; their own scrolling saves as usual.
@@ -97,9 +99,7 @@ export function useRouteScroll(): void {
           height = scroller.scrollHeight;
           steadySince = now;
         }
-        const steady = now - steadySince;
-        const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-        if ((done && steady >= HOLD_MS) || (!done && atBottom && steady >= CLAMPED_HOLD_MS) || now - started > SETTLE_MS) stop(true);
+        if ((done && now - steadySince >= HOLD_MS) || now - started > SETTLE_MS) stop(true);
         else frame = window.requestAnimationFrame(tick);
       };
       settling.current = stop;
@@ -115,7 +115,7 @@ export function useRouteScroll(): void {
     };
 
     if (navigationType === 'POP') {
-      const saved = positions.get(location.key);
+      const saved = positions.get(slot);
       if (saved != null) {
         settle(() => {
           const scroller = appScroller();
@@ -140,5 +140,8 @@ export function useRouteScroll(): void {
     if (previous && previous.pathname !== location.pathname && !preventScrollReset) {
       appScroller().scrollTop = 0;
     }
-  }, [location.key, location.pathname, location.hash, navigationType, preventScrollReset]);
+    // A new entry starts with a place of its own (the top, or the place it kept
+    // when only the query changed or the link kept it), so Back to it returns there.
+    positions.set(slot, appScroller().scrollTop);
+  }, [location.key, location.pathname, location.search, location.hash, navigationType, preventScrollReset]);
 }

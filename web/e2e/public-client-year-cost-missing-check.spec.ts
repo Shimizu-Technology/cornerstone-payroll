@@ -134,7 +134,9 @@ for (const viewport of VIEWPORTS) {
 
       // Opening a payroll from far down Home starts at its top.
       const row = page.getByRole('button', { name: /Dec 31, 2026/ }).last();
-      // Home briefly runs taller while it loads; take its place once its height holds still.
+      // Home briefly runs taller while it loads (its loading lines can last longer than a moment on a
+      // busy machine); take its place once nothing is loading and its height holds still.
+      await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
       const toBottom = () => page.evaluate(() => {
         const main = document.querySelector('main');
         const scroller = main && ['auto', 'scroll'].includes(getComputedStyle(main).overflowY) ? main : document.scrollingElement!;
@@ -216,6 +218,22 @@ for (const viewport of VIEWPORTS) {
         const card = page.locator('#this-years-payroll-cost');
         await expect(card).toContainText(`2 older paychecks have employer amounts we couldn't confirm. Ask ${FIRM} before using this number.`);
         await shot(page, 'reports-unconfirmed', viewport.width);
+
+        // "See every year" goes to the annual totals, which say it again under 2026; Back returns to the top.
+        await page.getByRole('link', { name: 'See every year' }).click();
+        const annual = page.locator('#annual-payroll-totals');
+        await expect(annual).toContainText(`2 older paychecks have employer amounts we couldn't confirm. Ask ${FIRM} before using this number.`);
+        await expect.poll(() => scrolled(page)).toBeGreaterThan(200);
+        await page.waitForTimeout(400);
+        // The phone cards or the table, whichever this width shows.
+        const yearNote = annual.locator('p:visible', { hasText: '2 older paychecks have employer amounts' });
+        await expect(yearNote).toHaveCount(1);
+        await yearNote.evaluate(element => element.scrollIntoView({ block: 'center' }));
+        await page.waitForTimeout(200);
+        await shot(page, 'annual-totals-unconfirmed', viewport.width);
+        await page.goBack();
+        await expect(page).not.toHaveURL(/#annual-payroll-totals/);
+        await expect.poll(() => scrolled(page)).toBe(0);
       }
 
       await page.getByRole('button', { name: 'Find a page or client' }).first().click();

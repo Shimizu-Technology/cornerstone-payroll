@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { Link, Outlet, RouterProvider, createMemoryRouter } from 'react-router';
+import { Link, Outlet, RouterProvider, createBrowserRouter, createMemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useRouteScroll } from './useRouteScroll';
 
@@ -33,13 +33,15 @@ function Shell() {
   return <Outlet />;
 }
 
+const routes = [{ element: <Shell />, children: [
+  { path: '/', element: <><h1>Home</h1><Link to="/payday/9">Open payday</Link><Link to="/reports#cost">This year&apos;s cost</Link></> },
+  { path: '/payday/9', element: <><h1>Payday</h1><Link to="/payday/9?who=2">Only Mia</Link><Link to="/payday/9/checks" preventScrollReset>Checks tab</Link></> },
+  { path: '/payday/9/checks', element: <h1>Checks</h1> },
+  { path: '/reports', element: <><h1>Reports</h1><Link to="#cost">See every year</Link><div id="cost">Cost</div></> },
+] }];
+
 function makeRouter(at: { initialEntries: string[]; initialIndex?: number } = { initialEntries: ['/'] }) {
-  return createMemoryRouter([{ element: <Shell />, children: [
-    { path: '/', element: <><h1>Home</h1><Link to="/payday/9">Open payday</Link><Link to="/reports#cost">This year&apos;s cost</Link></> },
-    { path: '/payday/9', element: <><h1>Payday</h1><Link to="/payday/9?who=2">Only Mia</Link><Link to="/payday/9/checks" preventScrollReset>Checks tab</Link></> },
-    { path: '/payday/9/checks', element: <h1>Checks</h1> },
-    { path: '/reports', element: <><h1>Reports</h1><Link to="#cost">See every year</Link><div id="cost">Cost</div></> },
-  ] }], at);
+  return createMemoryRouter(routes, at);
 }
 
 const scrolledInto = vi.fn();
@@ -81,6 +83,16 @@ it('keeps the place when only a filter in the address changes, or a tab asks to'
   expect(scroll.el.scrollTop).toBe(300);
   fireEvent.click(screen.getByRole('link', { name: 'Checks tab' }));
   expect(await screen.findByRole('heading', { name: 'Checks' })).toBeTruthy();
+  expect(scroll.el.scrollTop).toBe(300);
+
+  // Neither entry was scrolled, but each kept 300 as its own place: Back and Forward return there.
+  scroll.el.scrollTop = 0;
+  await act(() => router.navigate(-1));
+  expect(router.state.location.search).toBe('?who=2');
+  expect(scroll.el.scrollTop).toBe(300);
+  scroll.el.scrollTop = 0;
+  await act(() => router.navigate(1));
+  expect(screen.getByRole('heading', { name: 'Checks' })).toBeTruthy();
   expect(scroll.el.scrollTop).toBe(300);
 });
 
@@ -147,21 +159,22 @@ it('goes Back to the top after a section link on a page that was never scrolled'
 
 const pause = (ms: number) => act(() => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
 
-it('stops holding a page that came back shorter once its height holds still at the bottom', async () => {
+it('keeps trying while a page that fits the screen is still loading', async () => {
   const router = makeRouter({ initialEntries: ['/reports', '/'], initialIndex: 1 });
   render(<RouterProvider router={router} />);
   scrollTo(640);
   fireEvent.click(screen.getByRole('link', { name: 'Open payday' }));
   await screen.findByRole('heading', { name: 'Payday' });
 
-  scroll.el.max = 100;
+  // Back to Home while it shows only a loading line: it fits the screen, so it sits at its top.
+  scroll.el.max = 0;
   await act(() => router.navigate(-1));
-  expect(scroll.el.scrollTop).toBe(100);
+  expect(scroll.el.scrollTop).toBe(0);
   await pause(1100);
-  // Settled at its bottom: a page growing now is the person's page, not pulled back to 640.
+  // Its data arrives a second later: the place is still reached.
   scroll.el.max = Infinity;
   await pause(100);
-  expect(scroll.el.scrollTop).toBe(100);
+  expect(scroll.el.scrollTop).toBe(640);
 });
 
 it("doesn't save a half-way place when a link is clicked while a page is still settling", async () => {
@@ -182,4 +195,39 @@ it("doesn't save a half-way place when a link is clicked while a page is still s
   await act(() => router.navigate(-1));
   expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy();
   expect(scroll.el.scrollTop).toBe(640);
+});
+
+// What a browser does for a plain <a href="#cost">: it adds an entry with no router state, which the
+// router keys "default" like the page's own first entry, scrolls to the section, and fires popstate.
+it('goes Back to where the page was after a plain #link, like the browser does without the app', async () => {
+  window.history.replaceState(null, '', '/reports');
+  const router = createBrowserRouter(routes);
+  render(<RouterProvider router={router} />);
+  await screen.findByRole('heading', { name: 'Reports' });
+  const plainLink = async (): Promise<void> => {
+    await act(async () => {
+      window.history.pushState(null, '', '/reports#cost');
+      scrollTo(700); // the browser's scroll to the section can come before the router has caught up
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+    expect(router.state.location.hash).toBe('#cost');
+    expect(router.state.location.key).toBe('default');
+  };
+  const back = async (): Promise<void> => {
+    await act(async () => { window.history.back(); await new Promise(resolve => { setTimeout(resolve, 30); }); });
+    expect(router.state.location.hash).toBe('');
+  };
+
+  // Never scrolled: Back to its top.
+  await plainLink();
+  await back();
+  expect(scroll.el.scrollTop).toBe(0);
+
+  // Scrolled to 300 first: Back to 300.
+  scrollTo(300);
+  await plainLink();
+  await back();
+  expect(scroll.el.scrollTop).toBe(300);
+  router.dispose();
+  window.history.replaceState(null, '', '/');
 });
