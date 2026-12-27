@@ -11,9 +11,11 @@
 #   validates kinds against create/update/w4, so it can neither create nor
 #   approve one of the new rows (its update! fails validation and rolls back).
 #
-# Each constraint is added NOT VALID and then validated, so the table is only
-# briefly locked. Rolling back is refused once a row uses the new kinds or a
-# requested date, because the older schema can't hold them.
+# Each constraint is added NOT VALID and then validated. It all runs in one
+# transaction, so the table stays locked until the end; that is milliseconds
+# at this table's size, and lock_timeout makes it fail fast rather than queue
+# behind live traffic. Rolling back is refused once a row uses the new kinds or
+# a requested date, because the older schema can't hold them.
 class AddRequestedDateAndLifecycleKindsToEmployeeChangeRequests < ActiveRecord::Migration[8.1]
   KIND_CHECK = "employee_change_requests_kind_check"
   DATE_CHECK = "employee_change_requests_requested_on_check"
