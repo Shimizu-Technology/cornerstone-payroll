@@ -92,7 +92,7 @@ it('sends an update as a new revision carrying the Revel PDF forward with a stab
     .mockResolvedValueOnce({ data: period({ current_revision: 3 }), outcome: 'created' });
   renderAt('client');
   fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
-  expect(screen.getByText('Tasa Bookkeeping will use what you send now instead of what you sent Nov 17, 12:00 PM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
+  expect(screen.getByText('What you send now replaces what you sent Nov 17, 12:00 PM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
   expect(screen.getByText(/Keeping revel-2.pdf from what you sent Nov 17, 12:00 PM ChST/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
@@ -198,14 +198,14 @@ it('keeps a posted draft and approval available without a Send form for clients 
   expect(screen.queryByRole('button', { name: 'Send an update' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Approve draft 1' })).toBeNull();
 });
-it('Replace opens the form under the sent files, on that file, and says the old one won’t be used', async () => {
+it('Replace opens the form under the sent files, on that file, and says the new file replaces the old one', async () => {
   renderAt('client');
   const current = await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
   fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
   const form = await screen.findByRole('form', { name: 'Replace revel-2.pdf' });
   // Right there: in the same "What you sent" section, not at the bottom of the page.
   expect(screen.getByRole('heading', { name: 'What you sent' }).closest('section')?.contains(form)).toBe(true);
-  expect(within(form).getByText('revel-2.pdf won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  expect(within(form).getByText('This replaces revel-2.pdf once you send it. Choose the new file.')).toBeTruthy();
   await waitFor(() => expect(document.activeElement).toBe(within(form).getByLabelText('Revel hours report (PDF)')));
   fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('form', { name: 'Replace revel-2.pdf' })).toBeNull();
@@ -251,13 +251,13 @@ it('says it is waiting once, in the Status box, and not again on the files', asy
   expect(screen.getAllByText(/Waiting for Tasa Bookkeeping to confirm they have your files/)).toHaveLength(1);
 });
 
-it('reads out that the old file won’t be used on the field Replace moves to', async () => {
+it('reads out that the new file replaces the old one on the field Replace moves to', async () => {
   renderAt('client');
   fireEvent.click(await screen.findByRole('button', { name: 'Replace revel-2.pdf' }));
   const input = within(screen.getByRole('form', { name: 'Replace revel-2.pdf' })).getByLabelText('Revel hours report (PDF)');
   await waitFor(() => expect(document.activeElement).toBe(input));
   expect(document.getElementById(input.getAttribute('aria-describedby') || '')?.textContent)
-    .toBe('revel-2.pdf won’t be used once you send this. Choose the file to use instead.');
+    .toBe('This replaces revel-2.pdf once you send it. Choose the new file.');
 });
 
 it('ticking Keep again takes a file back out of the replaced ones', async () => {
@@ -269,7 +269,7 @@ it('ticking Keep again takes a file back out of the replaced ones', async () => 
   const form = screen.getByRole('form', { name: 'Replace support.txt' });
   fireEvent.click(within(form).getByRole('checkbox', { name: 'Keep support.txt' }));
   expect(within(form).getByRole('heading', { name: 'Send an update' })).toBeTruthy();
-  expect(within(form).queryByText(/won’t be used once you send this/)).toBeNull();
+  expect(within(form).queryByText(/This replaces support.txt/)).toBeNull();
 });
 
 it('closes an open form when the page moves to another payday', async () => {

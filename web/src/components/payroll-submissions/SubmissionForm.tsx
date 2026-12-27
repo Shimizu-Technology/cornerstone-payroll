@@ -139,7 +139,7 @@ function FieldError({ messages }: { messages?: string[] }): ReactElement | null 
 // The field names it in aria-describedby, so it is read out when Replace moves focus there.
 function ReplacedNote({ id, name, chosen = false }: { id: string; name: string; chosen?: boolean }): ReactElement {
   return <p id={id} className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950 [overflow-wrap:anywhere]">
-    {name} won’t be used once you send this.{chosen ? '' : ' Choose the file to use instead.'}
+    This replaces {name} once you send it.{chosen ? '' : ' Choose the new file.'}
   </p>;
 }
 
@@ -537,7 +537,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       // Replaces this form's last error toast, if any.
       notify(response.outcome === 'duplicate'
         ? { tone: 'info', message: 'Nothing changed, so nothing new was sent.' }
-        : { tone: 'success', message: current ? `Update sent. ${Firm} will use these files instead of the ones you sent ${sentAt}.` : `Payroll files sent to ${firm}.` });
+        : { tone: 'success', message: current ? `Update sent to ${firm}. It replaces what you sent ${sentAt}.` : `Payroll files sent to ${firm}.` });
       onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
@@ -555,7 +555,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
-      {current && <p className="text-sm text-neutral-700">{Firm} will use what you send now instead of what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
+      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
 
       {portalSlots.map((slot, index) => {
         const label = slot.portal_label || slot.label;

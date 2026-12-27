@@ -261,7 +261,7 @@ it('says nothing when the hours report matches or can’t be read', async () => 
 it('Replace opens on that file and leaves the old one out', async () => {
   render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
   expect(screen.getByRole('heading', { name: 'Replace revel.pdf' })).toBeTruthy();
-  expect(screen.getByText('revel.pdf won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  expect(screen.getByText('This replaces revel.pdf once you send it. Choose the new file.')).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)'));
   expect(screen.queryByText(/Keeping revel.pdf/)).toBeNull();
   send2();
@@ -282,10 +282,10 @@ it('a second Replace keeps the first: replace the hours report and the workbook,
   expect(screen.getByRole('heading', { name: 'Replace files' })).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).getByText('revel-new.pdf')).toBeTruthy();
   expect(screen.getByLabelText('Attach the workbook')).toHaveProperty('checked', true);
-  expect(screen.getByText('old.xlsx won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  expect(screen.getByText('This replaces old.xlsx once you send it. Choose the new file.')).toBeTruthy();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Tips & loans workbook (Excel)')));
   fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
-  expect(screen.queryByText(/won’t be used/)).toBeNull();
+  expect(screen.queryByText(/This replaces/)).toBeNull();
   send2();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -316,6 +316,10 @@ it('Replace on the workbook keeps the hours report', async () => {
   expect(form.getAll('keep_document_ids[]')).toEqual(['1']);
   expect((form.get('changes_workbook') as File).name).toBe('tips.XLSX');
   expect(form.get('revel_payroll')).toBeNull();
+  // Says what is true: the new files replace the old ones; staff still choose which to bring in.
+  expect(await screen.findByText('Update sent to Tasa Bookkeeping. It replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
+  expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/will use/);
 });
 
 it('Replace on one other file keeps the rest', async () => {
@@ -327,9 +331,9 @@ it('Replace on one other file keeps the rest', async () => {
   render(<SubmissionForm period={period} current={current} replace={{ role: 'attachment', documentId: 3, seq: 1 }} onSent={vi.fn()} />);
   expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', false);
   expect(screen.getByRole('checkbox', { name: 'Keep schedule.pdf' })).toHaveProperty('checked', true);
-  expect(screen.getByText('support.txt won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  expect(screen.getByText('This replaces support.txt once you send it. Choose the new file.')).toBeTruthy();
   await userEvent.upload(screen.getByLabelText('Other files') as HTMLInputElement, new File(['notes'], 'support-new.txt', { type: 'text/plain' }));
-  expect(screen.getByText('support.txt won’t be used once you send this.')).toBeTruthy();
+  expect(screen.getByText('This replaces support.txt once you send it.')).toBeTruthy();
   send2();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -350,7 +354,7 @@ it('ticking Keep on a replaced file ends the replace, even if Keep is unticked a
   expect(keep).toHaveProperty('checked', false);
   expect(screen.queryByRole('heading', { name: 'Replace support.txt' })).toBeNull();
   expect(screen.getByRole('heading', { name: 'Send an update' })).toBeTruthy();
-  expect(screen.queryByText(/support.txt won’t be used/)).toBeNull();
+  expect(screen.queryByText(/This replaces support.txt/)).toBeNull();
 });
 
 it('says nothing when the dates check fails, and still sends', async () => {
