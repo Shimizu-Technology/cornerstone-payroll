@@ -707,6 +707,9 @@ function PayListPhone(): ReactElement {
   );
 }
 
+/** The `pdf` value for a stub's own PDF. */
+const OWN_PDF = 'own';
+
 function StubScreen({ id }: { id: string }): ReactElement {
   const location = useLocation();
   const year = yearParam(location.search);
@@ -716,11 +719,11 @@ function StubScreen({ id }: { id: string }): ReactElement {
   const statement = useStatement(id);
   const pdfParam = new URLSearchParams(location.search).get('pdf');
   if (pdfParam) {
-    // "1" is this stub's own PDF; anything else is one of its earlier versions, opened from here so
+    // "own" is this stub's own PDF (a word, since any number can be an earlier version's id); anything else is one of its earlier versions, opened from here so
     // Back returns to this stub and Download keeps that version's own file name (review 1, point 8).
     const detail = statement.state.status === 'ready' ? statement.state.data : null;
-    const pdfId = pdfParam === '1' ? id : pdfParam;
-    const filename = pdfParam === '1'
+    const pdfId = pdfParam === OWN_PDF ? id : pdfParam;
+    const filename = pdfParam === OWN_PDF
       ? (detail ? stubPdfFilename(detail) : `pay-stub-${id}.pdf`)
       : (detail ? earlierPdfFilename(detail.earlierVersions, pdfId, detail.payDate) : null) ?? `pay-stub-${pdfId}.pdf`;
     return <StubPdfScreen key={pdfId} id={pdfId} back={`/pay/${id}${suffix}`} filename={filename} payDate={detail?.payDate ?? null} />;
@@ -834,7 +837,7 @@ function StubPdfButton({ id, filename, label, stubId }: { id: string; filename: 
     // A phone opens it in the app, readable, with a way back to the stub.
     // An earlier version opens from the stub it belongs to (stubId), so Back returns there.
     const search = new URLSearchParams(location.search);
-    search.set('pdf', stubId ? id : '1');
+    search.set('pdf', stubId ? id : OWN_PDF);
     return (
       <EmpButtonLink to={`/pay/${stubId ?? id}?${search.toString()}`} variant="secondary" block className="emp-narrow-button" onClick={focusHeadingOnNextScreen}>
         <FileText aria-hidden="true" className="size-6" />

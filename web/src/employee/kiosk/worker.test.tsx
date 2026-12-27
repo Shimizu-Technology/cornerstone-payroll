@@ -556,6 +556,23 @@ describe('Undo counted from the saved punch (round 1, N2)', () => {
     await flush(1);
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
+
+  it('never offers Undo past the end of the session that has to take it', async () => {
+    await boot();
+    // The session ends 30 s after sign-in and can't be extended; the punch is recorded and answered 20 s after the tap.
+    const ends = { expires_at: at(30_000), session_max_expires_at: at(30_000) };
+    await signIn(session(working(), ends));
+    const answered = INPUT_LOCK_MS + 20_000;
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(answered)), 20_000));
+    await tap('Clock out');
+    await flush(20_000);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(30_000 - answered - INPUT_LOCK_MS - 1);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(INPUT_LOCK_MS + 1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
+  });
 });
 
 // Review 2, point 3: a failed Undo that leaves nothing to undo ends the tablet's server session once,
@@ -775,6 +792,65 @@ describe('the session after a failed Undo, and a sleep on the success screen (re
       expect(greeting()).toBeNull();
       expect(api.end).toHaveBeenCalledTimes(1);
       expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch refused after a long sleep stops saying the time clock keeps trying', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValueOnce(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000);
+      expect(statusText()).toContain('The time clock keeps trying.');
+      answer.reject(new KioskApiError('no', 409, 'not_clocked_in'));
+      await flush();
+      expect(statusText()).not.toContain('keeps trying');
+      expect(statusText()).toContain('Sign in again to check.');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch whose time ran out during the sleep never says the time clock keeps trying', async () => {
+    await boot();
+    api.clockOut.mockRejectedValue(new TypeError('Network request failed'));
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      // Hidden past the grant's 20 minutes with every timer held back, then awake.
+      const fakeNow = performance.now.bind(performance);
+      const mono = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + 25 * 60_000);
+      await sleepFor(25 * 60_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('keeps trying');
+      mono.mockRestore();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo with no answer closes after a long sleep, is not sent again, and a late answer changes nothing', async () => {
+    await boot();
+    const answer = deferred<typeof undoneAnswer>();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockReturnValue(answer.promise as ReturnType<typeof kioskApi.undoAction>);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      await sleepFor(15_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(statusText()).toContain("We don't know if the undo went through. Sign in again to check your status.");
+      answer.reject(new TypeError('Network request failed'));
+      await flush();
+      expect(undoSpy).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(greeting()).toBeNull();
     } finally {
       Reflect.deleteProperty(document, 'visibilityState');
     }
