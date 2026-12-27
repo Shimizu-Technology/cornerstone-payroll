@@ -39,6 +39,13 @@ vi.mock('@/lib/sentry', async (importOriginal) => ({
   clearPendingSentryReports: sentry.clear,
 }));
 
+// The firm contact a client reads (who to call) is cleared beside the logo.
+const firmContact = vi.hoisted(() => ({ reset: vi.fn() }));
+vi.mock('@/hooks/useFirmContact', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useFirmContact')>()),
+  resetFirmContactCache: firmContact.reset,
+}));
+
 const api = vi.hoisted(() => ({
   setAuthToken: vi.fn(),
   setAuthTokenProvider: vi.fn(),
@@ -141,6 +148,7 @@ describe('AuthProvider + useClientBrandLogo mounted account switch', () => {
     expect(screen.getByTestId('user-id').textContent).toBe('1');
     expect(api.getBlobWithParams).toHaveBeenCalledTimes(1);
     sentry.clear.mockClear();
+    firmContact.reset.mockClear();
 
     await act(async () => {
       reqA.resolve({ blob: new Blob(['logo-for-a'], { type: 'image/png' }) });
@@ -167,6 +175,7 @@ describe('AuthProvider + useClientBrandLogo mounted account switch', () => {
     });
     expect(screen.getByTestId('user-id').textContent).toBe('2');
     expect(sentry.clear).toHaveBeenCalledTimes(1);
+    expect(firmContact.reset).toHaveBeenCalledTimes(1);
     expect(revokeSpy).toHaveBeenCalledWith('blob:auth-logo-1');
     expect(api.getBlobWithParams).toHaveBeenCalledTimes(2);
 

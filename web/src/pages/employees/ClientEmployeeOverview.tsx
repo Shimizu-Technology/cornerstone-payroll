@@ -97,13 +97,13 @@ export function ClientEmployeeOverview() {
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;
   if (employee.id !== employeeId || employee.company_id !== companyId) return <WorkspaceLoader label="Loading employee" />;
 
-  const canEditContact = !viewOnly && !(clientManaged && activeCompany?.client_view_only) && canWriteClientEmployeeProfile(activeCompany);
+  const canEditContact = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
   const currentPath = currentAppPath(location.pathname, location.search);
   const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
-  const canWriteDocuments = !viewOnly && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany);
+  const canWriteDocuments = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
   // Only where Edit employee opens as a form (EmployeeForm's own check), so the link never lands on its read-only screen.
   const canEnterPaperW4 = !viewOnly && activeCompany?.w4_digital_enabled === true
-    && canOpenEmployeeForm(activeCompany, { isClient: true, clientManaged, isClientViewer: viewOnly });
+    && canOpenEmployeeForm(activeCompany, { isClient: true, isClientViewer: viewOnly });
   const missingPayment = clientManaged && paymentMethodMissing(employee.readiness);
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }

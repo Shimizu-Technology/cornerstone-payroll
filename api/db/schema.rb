@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_28_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5816,6 +5816,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_160000) do
     t.datetime "updated_at", null: false
     t.boolean "demo", default: false, null: false
     t.string "portal_host_label"
+    t.string "support_phone"
+    t.string "support_email"
     t.index "lower((portal_host_label)::text)", name: "index_organizations_on_lower_portal_host_label", unique: true, where: "(portal_host_label IS NOT NULL)"
     t.index ["primary_company_id"], name: "index_organizations_on_primary_company_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true

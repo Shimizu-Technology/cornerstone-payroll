@@ -333,7 +333,8 @@ export function Layout() {
           {financePage && <FinanceWriteNotice />}
           {isClientViewer && (
             <div className="border-b border-neutral-200 bg-white px-4 py-2.5 sm:px-6">
-              <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
+              {/* The one place a viewer is told their login can't write; other screens say who to ask. */}
+              <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message={`Your login can look but not change anything. A manager at ${activeCompany?.name || 'your company'} can.`} />
             </div>
           )}
           <MajorReleaseBanner />

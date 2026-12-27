@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { WhoToCall } from '@/components/client-portal/WhoToCall';
 import { FileRow, RevisionCard } from '@/components/payroll-submissions/PeriodParts';
 import { formatDateRange } from '@/lib/display-date';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
@@ -279,6 +280,11 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         ) : (
           <section aria-labelledby="period-conversation-link" className="space-y-2 rounded-xl border border-neutral-200 bg-white p-4">
             <h2 id="period-conversation-link" className="text-base font-semibold text-neutral-950">Messages</h2>
+            {/* A viewer can read this payday's messages but not start or answer one. */}
+            {viewOnly ? <>
+              {period.thread_id && <Link to={`/messages?thread_id=${period.thread_id}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">Read this payday’s messages</Link>}
+              <WhoToCall question="Questions about this payday?" />
+            </> : <>
             <p className="text-sm text-neutral-600">Questions, replies, and file requests for this pay period live in Messages.</p>
             <Link
               to={period.thread_id
@@ -288,6 +294,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             >
               {period.thread_id ? 'Open this period’s conversation in Messages' : 'Start this period’s conversation in Messages'}
             </Link>
+            </>}
           </section>
         )}
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +17,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
   const { companyId } = useParams();
   const { activeCompany } = useCompany();
   const canSend = hasPortalSubmittableAdapter(activeCompany);
+  const viewOnly = useClientViewOnly();
   // Clients see their own firm's name; staff wording stays as it was.
   const clientFirm = useFirmName();
   const firm = audience === 'client' ? clientFirm : 'Cornerstone';
@@ -37,7 +39,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
   return (
     <div>
       <Header title="Pay period files"
-        description={audience === 'client' ? (canSend ? 'Send timesheets and payroll changes for each pay period.' : 'Review files and payroll previews for each pay period.') : 'What each client sent for a pay period, and where review stands.'} />
+        description={audience === 'client' ? (canSend && !viewOnly ? 'Send timesheets and payroll changes for each pay period.' : viewOnly ? 'See the files and payroll previews for each pay period.' : 'Review files and payroll previews for each pay period.') : 'What each client sent for a pay period, and where review stands.'} />
       <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
         <p className="text-sm text-neutral-600">{derived ? 'Periods follow the pay schedule.' : `Periods are the pay periods ${firm} has set up.`} {audience === 'client' ? (canSend ? 'A period opens for files on its last day.' : 'Open a period to review its files or jump to its conversation in Messages.') : 'Change the schedule in Pay Schedule settings.'}</p>
         {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" className="mt-2" onClick={() => void load()}>Try again</Button></div>}

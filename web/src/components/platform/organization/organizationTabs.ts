@@ -1,10 +1,11 @@
 import type { ComponentType } from 'react';
 import type { OrganizationPanelProps } from './access';
-import { FIRM_CHECKLISTS_TAB, FIRM_DEFAULTS_TAB } from '@/lib/routes';
+import { FIRM_CHECKLISTS_TAB, FIRM_CLIENT_CONTACT_TAB, FIRM_DEFAULTS_TAB } from '@/lib/routes';
 import { ChecklistDefaultsPanel } from './ChecklistDefaultsPanel';
 import { FirmDefaultsPanel } from './FirmDefaultsPanel';
 import { OrganizationPackagePanel } from './OrganizationPackagePanel';
 import { OrganizationSwitchesPanel } from './OrganizationSwitchesPanel';
+import { SupportContactPanel } from './SupportContactPanel';
 
 export interface OrganizationTab {
   /** The ?tab= value; the first tab is the default and leaves it out of the URL. */
@@ -23,6 +24,7 @@ export const ORGANIZATION_TABS: OrganizationTab[] = [
   { id: 'switches', label: 'Organization switches', Panel: OrganizationSwitchesPanel },
   { id: FIRM_DEFAULTS_TAB, label: 'Firm defaults', Panel: FirmDefaultsPanel },
   { id: FIRM_CHECKLISTS_TAB, label: 'Close-out checklists', Panel: ChecklistDefaultsPanel },
+  { id: FIRM_CLIENT_CONTACT_TAB, label: 'Who clients call', Panel: SupportContactPanel },
 ];
 
 export function organizationTab(value: string | null): OrganizationTab {

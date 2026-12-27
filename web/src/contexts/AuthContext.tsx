@@ -5,6 +5,7 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearReviewFilters } from '@/lib/review-filter-memory';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
+import { resetFirmContactCache } from '@/hooks/useFirmContact';
 import { resetAnalytics } from '@/lib/analytics';
 import { clearPendingSentryReports } from '@/lib/sentry';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
@@ -231,6 +232,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       clearPendingSentryReports();
       // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
       // this covers the MFA sign-outs and signing out in another tab, too.
@@ -293,6 +295,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
           clearAllDrafts();
           clearReviewFilters();
           clearClientBrandLogoCache();
+          resetFirmContactCache();
           authApi.logout();
           options?.onSignedOut?.();
           updateUser(null);
@@ -350,6 +353,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       clearPendingSentryReports();
       // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
       // this covers the MFA sign-outs and signing out in another tab, too.
@@ -369,6 +373,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       setAuthTokenProvider(null);
       setAuthToken(null);
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       return;
     }
 
@@ -449,6 +454,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           clearAllDrafts();
           clearReviewFilters();
           clearClientBrandLogoCache();
+          resetFirmContactCache();
           clearPendingSentryReports();
           authApi.logout();
           try {
@@ -506,6 +512,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       clearAllDrafts();
       clearReviewFilters();
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       dropEarlyCompanyList();
       resetAnalytics();
       clearPendingSentryReports();

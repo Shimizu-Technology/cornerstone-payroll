@@ -541,6 +541,7 @@ Rails.application.routes.draw do
         concerns :company_timekeeping
         get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
+        resource :firm_contact, only: :show
         resource :team_access, only: [ :show ], controller: :team_access do
           post :change_requests, action: :create_change_request
         end
@@ -950,6 +951,7 @@ Rails.application.routes.draw do
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
+          resource :support_contact, only: [ :show, :update ], controller: "organizations/support_contact"
           resource :website, only: %i[show], controller: "organizations/website", format: false do
             match "/", action: :upsert, via: %i[put patch]
             get :media, action: :media_index

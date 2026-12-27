@@ -41,6 +41,7 @@ class Organization < ApplicationRecord
 
   before_validation :normalize_slug
   before_validation :normalize_portal_host_label
+  before_validation :normalize_support_contact
   after_create :create_default_finance_book!
   after_update_commit :disconnect_cable_users_after_deactivation, if: :saved_change_to_status?
 
@@ -56,6 +57,16 @@ class Organization < ApplicationRecord
     allow_nil: true
   validates :status, inclusion: { in: STATUSES }
   validates :client_limit, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
+  # Who the firm's clients call or write to (FirmSupportContact). The address
+  # becomes a mailto: link, so it is one plain address: letters, digits and
+  # . _ + - before the @, and a plain domain after. Nothing that could add a
+  # recipient, subject or body (? & # , ; % =), and no spaces or control
+  # characters. The phone uses an employee app help contact's checks.
+  FIRM_CONTACT_EMAIL_PATTERN = /\A[a-z0-9._+-]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\z/i
+  validates :support_email, length: { maximum: 254 },
+    format: { with: FIRM_CONTACT_EMAIL_PATTERN, message: "can use only letters, digits and . _ + - before the @, and a name like example.com after it" }, allow_nil: true
+  validates :support_phone, length: { maximum: 40 }, allow_nil: true
+  validate :support_phone_is_dialable
   validate :primary_company_must_belong_to_organization
   # A demo organization is chosen at creation and stays one (#970); the
   # organizations_demo_immutable trigger refuses the change too.
@@ -129,6 +140,18 @@ class Organization < ApplicationRecord
 
     value = portal_host_label
     self.portal_host_label = value.is_a?(String) ? value.strip.downcase.presence : value
+  end
+
+  def normalize_support_contact
+    self.support_phone = support_phone.to_s.squish.presence if will_save_change_to_support_phone?
+    self.support_email = support_email.to_s.strip.downcase.presence if will_save_change_to_support_email?
+  end
+
+  def support_phone_is_dialable
+    return if support_phone.nil? || support_phone.length > 40
+    return errors.add(:support_phone, "can use only digits, spaces, dashes, dots, brackets and a leading +") unless support_phone.match?(CompanyHelpContact::PHONE_PATTERN)
+
+    errors.add(:support_phone, "needs 7 to 15 digits") unless support_phone.gsub(/\D/, "").length.between?(7, 15)
   end
 
   def normalize_slug

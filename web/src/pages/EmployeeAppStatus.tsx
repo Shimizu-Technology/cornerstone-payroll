@@ -73,6 +73,8 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   // report has no email checks, so Invite shows only where the rollout says it would go out.
   const [invitable, setInvitable] = useState<Map<number, RolloutPerson>>(new Map());
   const [invitableAttempt, setInvitableAttempt] = useState(0);
+  // A login that can only look still gets to the app page, but the link doesn't promise inviting.
+  const [canManageInvites, setCanManageInvites] = useState(false);
   // A group of invites already going out when the page opened (or since): Invite waits until it ends.
   const [runningGroup, setRunningGroup] = useState<number | null>(null);
   // Until who can be invited has loaded again, the old list may still offer Invite to someone just invited.
@@ -89,6 +91,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     let current = true;
     void employeeAppRolloutApi(companyId, audience).get().then(({ data }) => {
       if (!current) return;
+      setCanManageInvites(data.can_manage_invites);
       const canInvite = data.enabled && data.can_manage_invites;
       setInvitable(new Map((canInvite ? data.people ?? [] : []).filter((person) => person.can_invite).map((person) => [person.id, person])));
       setRunningGroup(canInvite && data.invite_batch?.state === 'running' ? data.invite_batch.id : null);
@@ -174,7 +177,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   return (
     <div>
       <Header title="Who has signed up for the employee app" mobileSticky={false} actions={
-        <Link className={textLink} to={employeeAppRolloutPath(companyId)}>Invite people</Link>
+        <Link className={textLink} to={employeeAppRolloutPath(companyId)}>{canManageInvites ? 'Invite people' : 'Employee app'}</Link>
       } />
       <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
         {loadError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger-700">{loadError}</p><Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button></div>}

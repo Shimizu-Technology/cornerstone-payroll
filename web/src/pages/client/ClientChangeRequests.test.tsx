@@ -14,7 +14,8 @@ vi.mock('@/services/api', async (importOriginal) => ({
   clientEmployeeChangeRequestsApi: api,
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 2 }, isClientViewer: false }) }));
+const auth = vi.hoisted(() => ({ user: { id: 2 }, isClientViewer: false }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
 const company = vi.hoisted(() => ({ organization_name: 'Tasa Practice' as string | undefined }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.organization_name }) }));
 vi.mock('@/services/onboarding-requests', async (importOriginal) => ({
@@ -38,7 +39,7 @@ beforeEach(() => {
     data: [request, approved, deepLinked].find((item) => item.id === id),
   }));
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); auth.isClientViewer = false; });
 
 function open(path: string) {
   render(<MemoryRouter initialEntries={[path]}><ClientChangeRequests /></MemoryRouter>);
@@ -134,6 +135,19 @@ it('explains what change requests are and how to ask for one when there are none
   expect(screen.queryByText(/Address changes employees ask for/)).toBeNull();
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('href')).toBe('/employees');
   expect(screen.queryByText('No change requests found.')).toBeNull();
+});
+
+it('tells a login that can only look who asks for changes, not how to ask for one', async () => {
+  auth.isClientViewer = true;
+  api.list.mockResolvedValue({ data: [], meta: { ...meta, total_count: 0 } });
+  open('/change-requests');
+
+  expect(await screen.findByText('No change requests yet.')).toBeTruthy();
+  expect(screen.getByText(/When a manager at your company adds an employee, or changes an employee's pay/)).toBeTruthy();
+  expect(screen.queryByText(/To ask for a change/)).toBeNull();
+  expect(screen.queryByText(/When you add an employee/)).toBeNull();
+  expect(screen.getByText('See address requests and applied contact changes.')).toBeTruthy();
+  expect(screen.queryByText(/Review address requests/)).toBeNull();
 });
 
 it('says no requests match when filters hide them', async () => {
