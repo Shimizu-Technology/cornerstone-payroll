@@ -215,8 +215,16 @@ module Api
           # period's last day, so any of them changing since the row was
           # worked out would reprice it. Staff recalculate that themselves.
           if (changed = existing_items.find { |item| usual_pay_basis_changed?(item) })
-            return render json: { error: "#{changed.employee&.full_name || 'Someone in this payroll'}'s pay type changed. Recalculate this payroll first, then add usual pay.",
-              code: "usual_pay_pay_type_changed" }, status: :unprocessable_entity
+            name = changed.employee&.full_name || "Someone in this payroll"
+            # Hours brought in since the last calculation: nothing changed, the
+            # row just hasn't been worked out yet.
+            reason, code = if usual_pay_basis_saved?(changed)
+              [ "#{name}'s pay type changed.", "usual_pay_pay_type_changed" ]
+            else
+              [ "#{name}'s pay hasn't been worked out yet.", "usual_pay_not_calculated" ]
+            end
+            return render json: { error: "#{reason} Recalculate this payroll first, then add usual pay.", code: code },
+              status: :unprocessable_entity
           end
           existing = existing_items.map(&:employee_id)
           return unless source_coverage_acknowledged?
@@ -2294,12 +2302,15 @@ module Api
         # calculator) against the employee's basis on the period's last day.
         # A row without that record can't be shown unchanged, so it counts as
         # changed.
-        def usual_pay_basis_changed?(item)
-          return true unless item.employee
-
+        def usual_pay_basis_saved?(item)
           saved = item.calculation_context_snapshot.to_h["employee"]
-          return true unless saved.is_a?(Hash)
+          saved.is_a?(Hash) && EmployeeCompensationChangeService::BASIS_ATTRIBUTES.all? { |field| saved.key?(field) }
+        end
 
+        def usual_pay_basis_changed?(item)
+          return true unless item.employee && usual_pay_basis_saved?(item)
+
+          saved = item.calculation_context_snapshot["employee"]
           # Read as the calculator reads it (PayrollCalculator#employee_value):
           # a correction reference row uses the employee's own fields.
           current = if item.timekeeping_source == "correction_reference"
@@ -2308,7 +2319,7 @@ module Api
             item.employee.payroll_compensation_on(@pay_period.end_date)
           end
           EmployeeCompensationChangeService::BASIS_ATTRIBUTES.any? do |field|
-            !saved.key?(field) || saved[field].presence != current.public_send(field).presence
+            saved[field].presence != current.public_send(field).presence
           end
         end
 

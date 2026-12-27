@@ -249,21 +249,24 @@ RSpec.describe "Payroll from the client's files", type: :request do
       expect(saved.keys).to include(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES)
       current = item.employee.payroll_compensation_on(run.end_date)
       before = money(run)
-      refused = lambda do |label|
+      refused = lambda do |label, code = "usual_pay_not_calculated", reason = "pay hasn't been worked out yet"|
         add([ world[:grace].id ])
         expect(response).to have_http_status(:unprocessable_entity), "#{label}: #{response.body}"
-        expect(response.parsed_body).to include("code" => "usual_pay_pay_type_changed",
-          "error" => "Casey Abbott's pay type changed. Recalculate this payroll first, then add usual pay."), label
+        expect(response.parsed_body).to include("code" => code,
+          "error" => "Casey Abbott's #{reason}. Recalculate this payroll first, then add usual pay."), label
       end
       EmployeeCompensationChangeService::BASIS_ATTRIBUTES.each do |field|
         item.update_columns(calculation_context_snapshot: original.merge("employee" => saved.merge(field => "was-#{current.public_send(field)}")))
-        refused.call(field)
+        refused.call(field, "usual_pay_pay_type_changed", "pay type changed")
         item.update_columns(calculation_context_snapshot: original.merge("employee" => saved.except(field)))
         refused.call("#{field} not saved")
       end
       # A row with nothing saved can't be shown unchanged.
       item.update_columns(calculation_context_snapshot: original.except("employee"))
       refused.call("no snapshot")
+      # As a timecard import or a row added without calculating leaves it.
+      item.update_columns(calculation_context_snapshot: {})
+      refused.call("never calculated")
       expect(money(run)).to eq(before)
       expect(run.payroll_items.where(employee: world[:grace])).to be_empty
 
@@ -397,8 +400,14 @@ RSpec.describe "Payroll from the client's files", type: :request do
       raised = create(:employee, :salary, company: world[:company], first_name: "Ray", last_name: "Raised", salary_type: "annual",
         pay_rate: 52_000, hire_date: Date.new(2020, 3, 2))
       change_compensation!(raised, effective_on: Date.new(2024, 1, 8), pay_rate: 62_400)
+      # Raised on Jan 5 and put back on Jan 12: the first and last day match.
+      undone = create(:employee, :salary, company: world[:company], first_name: "Una", last_name: "Undone", salary_type: "annual",
+        pay_rate: 52_000, hire_date: Date.new(2020, 3, 2))
+      change_compensation!(undone, effective_on: Date.new(2024, 1, 5), pay_rate: 62_400)
+      change_compensation!(undone, effective_on: Date.new(2024, 1, 12), pay_rate: 52_000)
       run = import_client_files!(world)
       rows = PayrollExpectedEntries.new(run).payload[:missing_regulars].index_by { |row| row[:employee_id] }
+      expect(rows.fetch(undone.id)).to include(usual_pay: false, resolved: false, pay_note: "Pay changed during this period. Enter the amount for this payday.")
       expect(rows.fetch(back.id)).to include(usual_pay: false, resolved: false, pay_note: "Returned Jan 8. Enter the amount for the days worked.")
       expect(rows.fetch(raised.id)).to include(usual_pay: false, resolved: false, pay_note: "Pay changed during this period. Enter the amount for this payday.")
       expect(rows.fetch(world[:grace].id)).to include(usual_pay: true, pay_note: nil)
@@ -413,7 +422,7 @@ RSpec.describe "Payroll from the client's files", type: :request do
       run = import_client_files!(world)
       history_queries = lambda do
         count = 0
-        callback = ->(*, payload) { count += 1 if payload[:sql].match?(/employee_status_events|employee_compensation_changes/) }
+        callback = ->(*, payload) { count += 1 if payload[:sql].match?(/employee_status_events|employee_compensation_changes|FROM "payroll_items"/) }
         ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { PayrollExpectedEntries.new(run.reload).payload }
         count
       end
@@ -662,8 +671,9 @@ RSpec.describe "Payroll from the client's files", type: :request do
   #   voided (any purpose)                usual pay                 usual pay
   #   any purpose, pays base salary       "Already in #N", no add   not expected
   #   final, no base salary (default)     "Already in #N", no add   "Already in #N", no add
-  #   regular or correction, no base      usual pay                 usual pay
+  #   regular, no base salary             usual pay                 usual pay
   #   bonus/commission/adjustment/tips    usual pay                 usual pay
+  #   correction, no base salary          as every run it replaces; "Already in #N", no add when that can't be told
   describe "paid in another payroll for these dates" do
     let!(:world) { build_world }
     let!(:run) { import_client_files!(world) }
@@ -695,7 +705,7 @@ RSpec.describe "Payroll from the client's files", type: :request do
         elsif base_salary
           expect(rows.fetch(grace.id)).to include(usual_pay: false, resolved: false, pay_note: already_in(other)), label
           expect(rows).not_to have_key(noel.id), label
-        elsif purpose == "final"
+        elsif purpose.in?(%w[final correction])
           [ grace, noel ].each do |person|
             expect(rows.fetch(person.id)).to include(usual_pay: false, resolved: false, pay_note: already_in(other)), label
           end
@@ -703,6 +713,47 @@ RSpec.describe "Payroll from the client's files", type: :request do
           [ grace, noel ].each { |person| expect(rows.fetch(person.id)).to include(usual_pay: true, pay_note: nil), label }
         end
       end
+    end
+
+    # A correction says nothing about what it pays, so it's read from the run
+    # it replaces, even when staff change the correction's own purpose.
+    it "reads a correction by every run in its chain" do
+      original = other_run!(correction_status: "voided", includes_base_salary: false)
+      middle = other_run!(run_purpose: "correction", correction_status: "voided", includes_base_salary: false, source_pay_period_id: original.id)
+      live = other_run!(run_purpose: "correction", correction_status: "correction", includes_base_salary: false, source_pay_period_id: middle.id)
+      # Paid by the hour before, and not in the client's files this time.
+      hourly = create(:employee, company: world[:company], first_name: "Hal", last_name: "Hourly")
+      create(:payroll_item, pay_period: live, employee: hourly, gross_pay: 100)
+      allow_any_instance_of(Company).to receive(:regular_pay_threshold).and_return(1)
+      past = PayPeriod.where(company: world[:company], status: "committed").order(:pay_date).last
+      create(:payroll_item, pay_period: past, employee: hourly, gross_pay: 100)
+      PayPeriod::RUN_PURPOSES.product(PayPeriod::RUN_PURPOSES).each do |root, own|
+        original.update_columns(run_purpose: root)
+        live.update_columns(run_purpose: own)
+        label = "#{own} replacing #{root}"
+        known = [ root, own ] - %w[correction]
+        settled = known.empty? || known.include?("final")
+        rows = expected_rows(run)
+        [ world[:grace], world[:noel] ].each do |person|
+          expect(rows.fetch(person.id)).to include(settled ? { usual_pay: false, pay_note: already_in(live) } : { usual_pay: true, pay_note: nil }), label
+        end
+        hours = known.empty? || known.intersect?(%w[regular final])
+        expect(rows.fetch(hourly.id)).to include(usual_pay: false, pay_note: hours ? already_in(live) : nil), label
+      end
+    end
+
+    it "never adds a salary beside the correction of a voided final paycheck run" do
+      final = other_run!(run_purpose: "final", includes_base_salary: false)
+      final.update_columns(status: "committed", committed_at: Time.current, correction_status: "voided", voided_at: Time.current, void_reason: "Wrong amount")
+      replacement = PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: world[:staff], reason: "Redo it")
+      expect(replacement).to have_attributes(run_purpose: "correction", includes_base_salary: false)
+      replacement.payroll_items.where(employee: world[:grace]).delete_all
+      create(:payroll_item, :salary, pay_period: replacement, employee: world[:grace], gross_pay: 2000)
+      expect(expected_rows(run).fetch(world[:grace].id)).to include(usual_pay: false, resolved: false, pay_note: already_in(replacement))
+      add([ world[:grace].id ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "usual_pay_unavailable")
+      expect(run.payroll_items.where(employee: world[:grace])).to be_empty
     end
 
     it "keeps someone in a final paycheck run made the usual way listed for staff to decide, and never adds a salary beside it" do
@@ -754,6 +805,29 @@ RSpec.describe "Payroll from the client's files", type: :request do
   # back on Jan 20, after the period, which clears termination_date.
   describe "left during the period, brought back after it" do
     let!(:world) { build_world }
+    let(:away_note) { "They weren't working here during these dates. Enter pay only if they're still owed some." }
+
+    it "says someone paid before was away for all of it, instead of blaming their setup" do
+      world[:grace].update_columns(hire_date: Date.new(2020, 3, 2))
+      run = import_client_files!(world)
+      { terminate!: Date.new(2023, 12, 20), deactivate!: Date.new(2024, 1, 1) }.each do |event, date|
+        ActiveRecord::Base.transaction do
+          EmployeeStatusTransitionService.public_send(event, employee: world[:grace], actor: world[:staff], attributes: { effective_date: date })
+          EmployeeStatusTransitionService.reactivate!(employee: world[:grace].reload, actor: world[:staff], attributes: { effective_date: Date.new(2024, 1, 20) })
+          expect(expected_rows(run).fetch(world[:grace].id)).to include(usual_pay: false, resolved: false, pay_note: away_note), event.to_s
+          raise ActiveRecord::Rollback
+        end
+        world[:grace].reload
+      end
+    end
+
+    it "offers the full salary to someone who left and came back before the period" do
+      world[:grace].update_columns(hire_date: Date.new(2020, 3, 2))
+      run = import_client_files!(world)
+      EmployeeStatusTransitionService.terminate!(employee: world[:grace], actor: world[:staff], attributes: { effective_date: Date.new(2023, 11, 20) })
+      EmployeeStatusTransitionService.reactivate!(employee: world[:grace].reload, actor: world[:staff], attributes: { effective_date: Date.new(2024, 1, 1) })
+      expect(expected_rows(run).fetch(world[:grace].id)).to include(usual_pay: true, pay_note: nil)
+    end
 
     it "says when their last day was, so a full salary isn't offered" do
       cases = [
@@ -765,12 +839,18 @@ RSpec.describe "Payroll from the client's files", type: :request do
         [ :deactivate!, Date.new(2024, 1, 1), :not_expected ],
         [ :deactivate!, Date.new(2024, 1, 2), "Last day Jan 1" ],
         [ :deactivate!, Date.new(2024, 1, 14), "Last day Jan 13" ],
-        [ :deactivate!, Date.new(2024, 1, 15), :full_period ]
+        [ :deactivate!, Date.new(2024, 1, 15), :full_period ],
+        # An earlier last worked day counts, not the date the paperwork took effect.
+        [ :terminate!, Date.new(2024, 1, 14), "Last day Jan 10", Date.new(2024, 1, 10) ],
+        [ :terminate!, Date.new(2024, 1, 18), "Last day Jan 10", Date.new(2024, 1, 10) ],
+        [ :deactivate!, Date.new(2024, 1, 15), "Last day Jan 1", Date.new(2024, 1, 1) ],
+        [ :terminate!, Date.new(2024, 1, 3), :away, Date.new(2023, 12, 28) ],
+        [ :terminate!, Date.new(2024, 1, 18), :full_period, Date.new(2024, 1, 14) ]
       ]
-      people = cases.each_with_index.map do |(event, date, _expected), index|
+      people = cases.each_with_index.map do |(event, date, _expected, last_worked_on), index|
         person = create(:employee, :salary, company: world[:company], first_name: "Lee", last_name: "Left#{index}", salary_type: "annual",
           pay_rate: 52_000, hire_date: Date.new(2020, 3, 2))
-        EmployeeStatusTransitionService.public_send(event, employee: person, actor: world[:staff], attributes: { effective_date: date })
+        EmployeeStatusTransitionService.public_send(event, employee: person, actor: world[:staff], attributes: { effective_date: date, last_worked_on: last_worked_on })
         EmployeeStatusTransitionService.reactivate!(employee: person.reload, actor: world[:staff], attributes: { effective_date: Date.new(2024, 1, 20) })
         expect(person.reload).to have_attributes(status: "active", termination_date: nil)
         person
@@ -781,6 +861,7 @@ RSpec.describe "Payroll from the client's files", type: :request do
         label = "#{event} #{date}"
         case expected
         when :not_expected then expect(rows).not_to have_key(person.id), label
+        when :away then expect(rows.fetch(person.id)).to include(usual_pay: false, resolved: false, pay_note: away_note), label
         when :full_period then expect(rows.fetch(person.id)).to include(usual_pay: true, pay_note: nil), label
         else
           expect(rows.fetch(person.id)).to include(usual_pay: false, resolved: false, pay_note: "#{expected}. Enter the amount for the days worked."), label
