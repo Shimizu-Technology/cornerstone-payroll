@@ -42,7 +42,6 @@ export function AdminEmployeeChangeRequestsPage() {
   // A raise, leaving or return: what to check before approving, for one date.
   // Approve waits until these are for the date in Raise starts.
   const [warnings, setWarnings] = useState<ApprovalWarnings>({ forDate: null, list: [], checking: false });
-  const warningsRequestIdRef = useRef(0);
   // The date whose check failed, so staff can try it again.
   const [failedCheck, setFailedCheck] = useState<string | null>(null);
   const [checkAttempt, setCheckAttempt] = useState(0);
@@ -126,20 +125,20 @@ export function AdminEmployeeChangeRequestsPage() {
   useEffect(() => {
     if (!selected || !isRaise || selected.status !== 'pending' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) return;
     if (warnings.forDate === effectiveOn && !warnings.checking) return;
-    const requestId = ++warningsRequestIdRef.current;
+    let current = true;
     setFailedCheck(null);
-    setWarnings((current) => ({ ...current, checking: true }));
+    setWarnings((previous) => ({ ...previous, checking: true }));
     const timer = window.setTimeout(() => {
       adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
-        if (warningsRequestIdRef.current === requestId) setWarnings(warningsFrom(response.data));
+        if (current) setWarnings(warningsFrom(response.data));
       }).catch(() => {
-        if (warningsRequestIdRef.current !== requestId) return;
-        setWarnings((current) => ({ ...current, checking: false }));
+        if (!current) return;
+        setWarnings((previous) => ({ ...previous, checking: false }));
         setFailedCheck(effectiveOn);
       });
     }, 300);
     // An answer for another request or date must not land on this one.
-    return () => { window.clearTimeout(timer); ++warningsRequestIdRef.current; };
+    return () => { current = false; window.clearTimeout(timer); };
     // warnings.forDate/checking are read to skip a fetch already done, not to trigger one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, isRaise, effectiveOn, checkAttempt]);
