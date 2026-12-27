@@ -177,40 +177,80 @@ class PayrollExpectedEntries
     return [] if @period.draft? && @period.calculated_at.nil?
 
     @period.company.employees.where(status: "active").eligible_for_period(@period.start_date, @period.end_date)
-      .where.not(id: paid_elsewhere.keys)
+      .where.not(id: salary_paid_elsewhere.keys)
       .preload(:employee_compensation_changes).select { |employee| fixed_salary?(employee) }.map(&:id)
   end
 
-  # Employee => the other live regular payroll that already has them for
-  # any of these dates. Drafts count too: paying them here as well would pay
-  # them twice once both are committed.
+  # Employee => the other live regular, correction or final payroll that
+  # already has them for any of these dates. Drafts count too: paying them
+  # here as well would pay them twice once both are committed.
   def paid_elsewhere
-    @paid_elsewhere ||= begin
-      runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", run_purpose: %w[regular correction],
+    other_runs.transform_values(&:first)
+  end
+
+  # The same, counting only runs that pay base salary: a run that doesn't
+  # hasn't paid anyone's salary, so a salaried person is still owed it here.
+  def salary_paid_elsewhere
+    other_runs.select { |_employee_id, (_run_id, base_salary)| base_salary }.transform_values(&:first)
+  end
+
+  def other_runs
+    @other_runs ||= begin
+      runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", run_purpose: %w[regular correction final],
         parallel_run: false, test_workspace_role: nil, status: %w[draft calculated approved committed])
         .where.not(id: @period.id).where("correction_status IS DISTINCT FROM 'voided'")
         .where("start_date <= ? AND end_date >= ?", @period.end_date, @period.start_date)
-      PayrollItem.financially_reportable.where(pay_period_id: runs.select(:id)).order(:pay_period_id)
-        .pluck(:employee_id, :pay_period_id).each_with_object({}) { |(employee_id, run_id), found| found[employee_id] ||= run_id }
+      PayrollItem.financially_reportable.where(pay_period_id: runs.select(:id)).joins(:pay_period)
+        .order("pay_periods.includes_base_salary DESC", :pay_period_id)
+        .pluck(:employee_id, :pay_period_id, "pay_periods.includes_base_salary")
+        .each_with_object({}) { |(employee_id, run_id, base_salary), found| found[employee_id] ||= [ run_id, base_salary ] }
     end
   end
 
-  # Hired after the first day or leaving before the last: a full salary
-  # would overpay, so staff enter the amount for the days worked.
+  def elsewhere_for(employee)
+    fixed_salary?(employee) ? salary_paid_elsewhere[employee.id] : paid_elsewhere[employee.id]
+  end
+
+  # Hired, brought back or leaving partway through, or paid differently
+  # partway through: a full salary would pay the wrong amount, so staff
+  # enter the amount for this payday.
   def partial_period_note(employee)
+    returned = returned_on(employee)
     if employee.hire_date && employee.hire_date > @period.start_date
       "Started #{employee.hire_date.strftime('%b %-d')}. Enter the amount for the days worked."
+    elsif returned
+      "Returned #{returned.strftime('%b %-d')}. Enter the amount for the days worked."
     elsif employee.termination_date && employee.termination_date < @period.end_date
       "Last day #{employee.termination_date.strftime('%b %-d')}. Enter the amount for the days worked."
+    elsif pay_changed?(employee)
+      PAY_CHANGED_NOTE
     end
+  end
+
+  PAY_CHANGED_NOTE = "Pay changed during this period. Enter the amount for this payday."
+  SETUP_NOTE = "Their setup isn't finished, so payroll can't pay them yet. Finish it on their employee page, then add their pay."
+
+  # Reactivated after the first day: hire_date stays the old one.
+  def returned_on(employee)
+    employee.employee_status_events.select do |event|
+      event.event_type == "reactivated" && event.effective_date > @period.start_date && event.effective_date <= @period.end_date
+    end.map(&:effective_date).max
+  end
+
+  # Rate, pay basis or schedule on the first day differs from the last.
+  def pay_changed?(employee)
+    first = employee.payroll_compensation_on(@period.start_date)
+    last = compensation(employee)
+    %i[pay_rate employment_type salary_type pay_frequency].any? { |field| first.public_send(field) != last.public_send(field) }
   end
 
   def pay_note(employee)
-    other = paid_elsewhere[employee.id]
+    other = elsewhere_for(employee)
     return "Already in payroll ##{other} for these dates. Check it before paying them here." if other
     return unless compensation(employee).employment_type == "salary"
 
-    partial_period_note(employee) || (TIME_RECORDS_NOTE if fixed_salary?(employee) && time_records_step_open?)
+    partial_period_note(employee) || (TIME_RECORDS_NOTE if fixed_salary?(employee) && time_records_step_open?) ||
+      (SETUP_NOTE if fixed_salary?(employee) && !usual_pay_eligible_ids.include?(employee.id))
   end
 
   TIME_RECORDS_NOTE = "This period's time records aren't linked yet. Bring them in, or answer the \"no time records linked\" " \
@@ -233,7 +273,7 @@ class PayrollExpectedEntries
     return false if resolved || !@period.includes_base_salary? || !@period.status.in?(%w[draft calculated]) || !@period.can_edit?
     return false unless fixed_salary?(employee)
     return false if @period.payroll_items.exists?(employee_id: employee.id)
-    return false if paid_elsewhere.key?(employee.id) || partial_period_note(employee) || time_records_step_open?
+    return false if elsewhere_for(employee) || partial_period_note(employee) || time_records_step_open?
 
     usual_pay_eligible_ids.include?(employee.id)
   end
@@ -255,7 +295,7 @@ class PayrollExpectedEntries
     awaiting = items.select { |item| awaiting_hours?(item) }.map(&:employee_id)
     paid = items.map(&:employee_id) - awaiting
     candidates = Employee.where(company_id: company.id, status: "active", id: counts.keys + fixed_salary_ids).where.not(id: covered + paid)
-      .preload(:employee_compensation_changes).order(:last_name, :first_name).to_a
+      .preload(:employee_compensation_changes, :employee_status_events).order(:last_name, :first_name).to_a
     salaried = salary_default_ids(candidates)
     candidates.reject { |employee| salaried.include?(employee.id) }.map do |employee|
         resolution = resolutions.find { |row| row.employee_id == employee.id && row.payroll_standing_change_id.nil? }

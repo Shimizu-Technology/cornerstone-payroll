@@ -201,6 +201,9 @@ RSpec.describe "Payroll from the client's files", type: :request do
       allow(PayrollReadinessPolicy).to receive(:company_has_gated_employees?).and_return(true)
       allow(PayrollReadinessPolicy).to receive(:blocked_employee_ids_for).and_return([ world[:noel].id ])
       world[:noel].update_column(:readiness_gate_enforced, true)
+      row = PayrollExpectedEntries.new(run).payload[:missing_regulars].find { |entry| entry[:employee_id] == world[:noel].id }
+      expect(row).to include(usual_pay: false,
+        pay_note: "Their setup isn't finished, so payroll can't pay them yet. Finish it on their employee page, then add their pay.")
       add([ world[:noel].id ])
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("Noel Newhire", "Enter pay")
@@ -320,28 +323,93 @@ RSpec.describe "Payroll from the client's files", type: :request do
       expect(rows.fetch(world[:noel].id)).to include(usual_pay: true, pay_note: nil)
     end
 
-    it "refuses to start a payroll beside a voided one, and points to its replacement" do
-      act_as(world)
-      start_payroll(world)
-      expect(response).to have_http_status(:created), response.body
-      voided = PayPeriod.find(response.parsed_body["pay_period_id"])
-      voided.update_columns(correction_status: "voided")
-      count = PayPeriod.where(company: world[:company]).count
-
-      start_payroll(world)
+    it "doesn't offer a full salary to someone brought back or whose pay changed mid-period, and says why" do
+      back = create(:employee, :salary, company: world[:company], first_name: "Rae", last_name: "Returning", salary_type: "annual",
+        pay_rate: 52_000, hire_date: Date.new(2020, 3, 2))
+      # Brought back on Jan 8: hire_date stays the old one.
+      EmployeeStatusEvent.create!(company: world[:company], employee: back, event_type: "reactivated", previous_status: "inactive",
+        resulting_status: "active", source: "operator", effective_date: Date.new(2024, 1, 8))
+      raised = create(:employee, :salary, company: world[:company], first_name: "Ray", last_name: "Raised", salary_type: "annual",
+        pay_rate: 52_000, hire_date: Date.new(2020, 3, 2))
+      change_compensation!(raised, effective_on: Date.new(2024, 1, 8), pay_rate: 62_400)
+      run = import_client_files!(world)
+      rows = PayrollExpectedEntries.new(run).payload[:missing_regulars].index_by { |row| row[:employee_id] }
+      expect(rows.fetch(back.id)).to include(usual_pay: false, resolved: false, pay_note: "Returned Jan 8. Enter the amount for the days worked.")
+      expect(rows.fetch(raised.id)).to include(usual_pay: false, resolved: false, pay_note: "Pay changed during this period. Enter the amount for this payday.")
+      expect(rows.fetch(world[:grace].id)).to include(usual_pay: true, pay_note: nil)
+      add(run, [ back.id ])
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq("Payroll ##{voided.id} for these dates was voided. Create its replacement from Pay runs, then use the client's files there.")
-      expect(PayPeriod.where(company: world[:company]).count).to eq(count)
-
-      replacement = create(:pay_period, company: world[:company], start_date: Date.new(2030, 1, 1), end_date: Date.new(2030, 1, 14),
-        pay_date: Date.new(2030, 1, 18))
-      replacement.update_columns(start_date: voided.start_date, end_date: voided.end_date, pay_date: voided.pay_date,
-        run_purpose: "correction", correction_status: "correction", source_pay_period_id: voided.id)
-      start_payroll(world)
+      add(run, [ raised.id ])
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq("Payroll ##{voided.id} for these dates was voided. Open its replacement, payroll ##{replacement.id}, and use the client's files there.")
-      expect(PayPeriod.where(company: world[:company]).count).to eq(count + 1)
-      expect(world[:period].reload.pay_period_id).to eq(voided.id)
+      expect(run.payroll_items.where(employee: [ back, raised ])).to be_empty
+    end
+
+    it "reads people's histories without a query per person" do
+      run = import_client_files!(world)
+      history_queries = lambda do
+        count = 0
+        callback = ->(*, payload) { count += 1 if payload[:sql].match?(/employee_status_events|employee_compensation_changes/) }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { PayrollExpectedEntries.new(run.reload).payload }
+        count
+      end
+      before = history_queries.call
+      3.times do |index|
+        create(:employee, :salary, company: world[:company], first_name: "Sam", last_name: "Extra#{index}", salary_type: "annual", pay_rate: 52_000)
+      end
+      expect(PayrollExpectedEntries.new(run.reload).payload[:missing_regulars].count { |row| row[:label].start_with?("Sam ") }).to eq(3)
+      expect(history_queries.call).to be <= before
+    end
+
+    it "counts a final paycheck run, but not a run that doesn't pay base salary, as already paying someone" do
+      run = import_client_files!(world)
+      final = create(:pay_period, company: world[:company], start_date: run.start_date, end_date: run.end_date, pay_date: run.pay_date,
+        run_purpose: "final", includes_base_salary: true)
+      create(:payroll_item, :salary, pay_period: final, employee: world[:grace], gross_pay: 2000)
+      no_salary = create(:pay_period, company: world[:company], start_date: run.start_date, end_date: run.end_date, pay_date: run.pay_date,
+        run_purpose: "regular", includes_base_salary: false)
+      create(:payroll_item, :salary, pay_period: no_salary, employee: world[:noel], gross_pay: 0)
+      rows = PayrollExpectedEntries.new(run).payload[:missing_regulars].index_by { |row| row[:employee_id] }
+      expect(rows.fetch(world[:grace].id)).to include(usual_pay: false,
+        pay_note: "Already in payroll ##{final.id} for these dates. Check it before paying them here.")
+      # That run paid Noel no salary, so his is still owed here.
+      expect(rows.fetch(world[:noel].id)).to include(usual_pay: true, pay_note: nil)
+      add(run, [ world[:grace].id ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      add(run, [ world[:noel].id ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(money(run).fetch("Noel Newhire")[:gross_pay]).to eq(1600.to_d)
+    end
+
+    it "adds one person without changing anyone else's rate or amounts, and keeps their pay-change notice" do
+      run = import_client_files!(world)
+      abbott = world[:hourly].first
+      # Abbott's raise reaches this open payroll as "recalculate to use it".
+      change_compensation!(abbott, effective_on: run.start_date, pay_rate: 30)
+      fields = %w[pay_rate employment_type hours_worked overtime_hours gross_pay withholding_tax social_security_tax medicare_tax
+        employer_social_security_tax employer_medicare_tax total_deductions net_pay wage_rate_hours]
+      snapshot = -> { run.payroll_items.reload.where.not(employee: world[:grace]).order(:employee_id).map { |item| item.attributes.slice("employee_id", *fields) } }
+      before = snapshot.call
+      abbott_item = run.payroll_items.find_by!(employee: abbott)
+      expect(PayrollCompensationImpact.recalculation_required?(abbott_item)).to be(true)
+      add(run, [ world[:grace].id ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors")).to be_empty
+      expect(snapshot.call).to eq(before)
+      expect(PayrollCompensationImpact.recalculation_required?(abbott_item.reload)).to be(true)
+      expect(abbott_item.pay_rate).not_to eq(30.to_d)
+      expect(money(run).fetch("Grace Steady")[:gross_pay]).to eq(2000.to_d)
+    end
+
+    it "refuses while a new revision of the files waits, before touching the worksheet" do
+      run = import_client_files!(world)
+      send_files(world[:period], world[:staff], "%PDF-1.4 synthetic second revision")
+      expect(run.reload.pending_portal_submission?).to be(true)
+      revision = run.worksheet_revision
+      add(run, [ world[:grace].id ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("pending portal revision")
+      expect(run.reload.worksheet_revision).to eq(revision)
+      expect(run.payroll_items.where(employee: world[:grace])).to be_empty
     end
 
     it "doesn't expect a $0 salary, so it can't block approval" do
@@ -357,6 +425,102 @@ RSpec.describe "Payroll from the client's files", type: :request do
       expect(run.reload.status).to eq("approved")
       expect(totals(run).first).to eq(gross)
       expect(run.payroll_items.where(employee: zero)).to be_empty
+    end
+  end
+
+  # Through the real void: it releases the files' automatic link, so only
+  # the dates show that the payroll was voided or replaced.
+  describe "a voided payroll for these dates" do
+    let!(:world) { build_world }
+    let(:authorization) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+
+    before { act_as(world) }
+
+    # Start the payroll, set the files aside (no import, so no retained
+    # selection keeps the link), pay the two salaried people, and commit it.
+    def committed_run!(period = world[:period])
+      post "/api/v1/admin/payroll_submission_periods/#{period.id}/start_payroll", as: :json
+      expect(response).to have_http_status(:created), response.body
+      run = PayPeriod.find(response.parsed_body["pay_period_id"])
+      period.reload.transition!("resolve_source", actor: world[:staff], submission: period.current_submission, note: "Used the emailed files")
+      expect(period.reload.pay_period_id).to eq(run.id)
+      post "/api/v1/admin/pay_periods/#{run.id}/run_payroll", params: { employee_ids: [ world[:grace].id, world[:noel].id ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors")).to be_empty
+      lifecycle = PayPeriodLifecycleService.new(pay_period: run.reload, actor: world[:staff])
+      lifecycle.approve!
+      lifecycle.commit!
+      run.reload
+    end
+
+    def detail(period = world[:period])
+      get "/api/v1/admin/payroll_submission_periods/#{period.id}", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body.fetch("data")
+    end
+
+    it "refuses a second regular payroll after a void with no replacement, and says what to do" do
+      run = committed_run!
+      PayPeriodCorrectionService.void!(authorization: authorization, pay_period: run, actor: world[:staff], reason: "Wrong hours")
+      expect(world[:period].reload.pay_period_id).to be_nil
+      count = PayPeriod.where(company: world[:company]).count
+      message = "Payroll ##{run.id} for these dates was voided and has no replacement yet. Open payroll ##{run.id}, choose Create " \
+        "Correction Run, then enter the pay there, reading from these files."
+
+      start_payroll(world)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(message)
+      expect(PayPeriod.where(company: world[:company]).count).to eq(count)
+      # The files page shows why, so it offers no Start.
+      expect(detail).to include("pay_period_id" => nil, "pay_period_link_error" => message)
+    end
+
+    it "refuses a second regular payroll beside the replacement, and points to it" do
+      run = committed_run!
+      replacement = PayPeriodCorrectionService.reopen_unpaid!(authorization: authorization, pay_period: run, actor: world[:staff],
+        reason: "Wrong hours")
+      expect(replacement).to have_attributes(correction_status: "correction", source_pay_period_id: run.id)
+      count = PayPeriod.where(company: world[:company]).count
+      message = "Payroll ##{run.id} for these dates was voided and payroll ##{replacement.id} replaced it. Open payroll " \
+        "##{replacement.id} and enter the pay on its worksheet, reading from these files. A replacement payroll can't import them."
+
+      start_payroll(world)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(message)
+      expect(PayPeriod.where(company: world[:company]).count).to eq(count)
+      expect(detail).to include("pay_period_link_error" => message)
+      expect(PayPeriod.where(company: world[:company], start_date: run.start_date, end_date: run.end_date,
+        correction_status: nil)).to be_empty
+    end
+
+    it "refuses files that arrive after the void too" do
+      run = committed_run!
+      PayPeriodCorrectionService.void!(authorization: authorization, pay_period: run, actor: world[:staff], reason: "Wrong hours")
+      replacement = PayPeriodCorrectionService.create_correction_run!(source_pay_period: run.reload, actor: world[:staff], reason: "Wrong hours")
+      # The client sends a new revision after the void.
+      send_files(world[:period], world[:staff], "%PDF-1.4 synthetic revision after the void")
+      start_payroll(world)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("payroll ##{replacement.id} replaced it")
+
+      # And files for dates whose payroll was voided before they ever arrived.
+      later = create(:pay_period, company: world[:company], start_date: Date.new(2024, 1, 15), end_date: Date.new(2024, 1, 28),
+        pay_date: Date.new(2024, 2, 2))
+      post "/api/v1/admin/pay_periods/#{later.id}/run_payroll", params: { employee_ids: [ world[:grace].id, world[:noel].id ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      lifecycle = PayPeriodLifecycleService.new(pay_period: later.reload, actor: world[:staff])
+      lifecycle.approve!
+      lifecycle.commit!
+      PayPeriodCorrectionService.void!(authorization: authorization, pay_period: later.reload, actor: world[:staff], reason: "Wrong payday")
+      files = PayrollSubmissionPeriod.create!(company: world[:company], source: "pay_period", start_date: later.start_date,
+        end_date: later.end_date, pay_date: later.pay_date)
+      send_files(files, world[:staff], "%PDF-1.4 synthetic files after the void")
+      expect(files.reload.pay_period_id).to be_nil
+      count = PayPeriod.where(company: world[:company]).count
+      post "/api/v1/admin/payroll_submission_periods/#{files.id}/start_payroll", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to start_with("Payroll ##{later.id} for these dates was voided and has no replacement yet.")
+      expect(PayPeriod.where(company: world[:company]).count).to eq(count)
     end
   end
 
@@ -514,6 +678,30 @@ RSpec.describe "Payroll from the client's files", type: :request do
       expect(world[:period].reload.pay_period_id).to eq(existing.id)
       audit = AuditLog.where(action: "payroll_submission_periods#start_payroll", record_id: world[:period].id).sole
       expect(audit.metadata).to include("pay_period_id" => existing.id, "linked_existing" => true)
+    end
+
+    it "refuses a practice copy up front and makes no run" do
+      source = create(:company, organization: world[:company].organization)
+      world[:company].update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "training_replay",
+        migration_source_company_id: source.id, migration_rehearsal_status: "ready")
+      expect(world[:company].reload).to be_practice_copy
+      count = PayPeriod.where(company: world[:company]).count
+      start_payroll(world)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq(PayrollSubmissions::StartPayroll::PRACTICE_COPY)
+      expect(PayPeriod.where(company: world[:company]).count).to eq(count)
+    end
+
+    it "shows starting the payroll in the files' activity, in plain words" do
+      start_payroll(world)
+      expect(response).to have_http_status(:created), response.body
+      log = PayrollSubmissions::Audit.feed(world[:period]).find_by!(action: "payroll_submission_periods#start_payroll")
+      expect(AuditLogPresenter::VERBS[log.action]).to eq("started a payroll from the client's files for")
+      expect(AuditLogPresenter::VERBS["pay_periods#add_usual_pay"]).to eq("added the usual pay for salaried people to")
+      usual = AuditLog.new(action: "pay_periods#add_usual_pay", metadata: { "usual_pay_employee_ids" => [ 1, 2 ] })
+      expect(PayRunActivityPhrase.call(usual, run_label: "this run")).to eq("added the usual pay for 2 salaried people to this run")
+      usual.metadata = { "usual_pay_employee_ids" => [ 1 ] }
+      expect(PayRunActivityPhrase.call(usual, run_label: "this run")).to eq("added the usual pay for 1 salaried person to this run")
     end
 
     it "shows the real reason when the new run can't be saved" do

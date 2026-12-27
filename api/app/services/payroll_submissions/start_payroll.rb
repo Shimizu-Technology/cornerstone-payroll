@@ -41,9 +41,11 @@ module PayrollSubmissions
         @recheck_access&.call(locks.fetch(:company))
         @period.lock!
         raise Refused, "No files from the client yet." unless @period.current_submission
+        # Practice copies make their payrolls from Pay runs, not from the client's files.
+        raise Refused, PRACTICE_COPY if locks.fetch(:company).practice_copy?
 
         linked = @period.pay_period
-        refuse_voided!(linked) if linked&.correction_status == "voided"
+        refuse_beside_voided!(linked) if linked&.correction_status == "voided"
         if linked
           refuse_other_match!(linked)
           next existing!(linked)
@@ -56,9 +58,12 @@ module PayrollSubmissions
           next existing!(matches.sole)
         end
 
+        # A void releases the files' link, so look by dates too.
+        refuse_beside_voided!(nil)
         run = create_run!
         @period.reload
-        raise Refused, "The new payroll couldn't be linked to these files. Open it from Pay runs." unless @period.pay_period_id == run.id
+        # Refused inside the transaction, so the new run is rolled back too.
+        raise Refused, NOT_LINKED unless @period.pay_period_id == run.id
 
         Audit.record!(actor: @actor, period: @period, action: "payroll_submission_periods#start_payroll",
           metadata: { pay_period_id: run.id, submission_id: @period.current_submission.id, pay_date: run.pay_date.iso8601,
@@ -68,6 +73,10 @@ module PayrollSubmissions
     end
 
     MORE_THAN_ONE = "More than one payroll has these dates. Open the right one and use the client's files there."
+    PRACTICE_COPY = "This is a practice copy, so a payroll can't be started from the client's files here. " \
+      "Create the payroll from Pay runs instead."
+    NOT_LINKED = "No payroll was started: a new payroll for these dates couldn't be linked to these files. " \
+      "Create it from Pay runs, then use the client's files there."
 
     private
 
@@ -89,15 +98,10 @@ module PayrollSubmissions
       raise Refused, MORE_THAN_ONE
     end
 
-    # A voided run's files go to its replacement. Making another run here
-    # would sit beside that replacement and could pay people twice.
-    def refuse_voided!(voided)
-      replacement = voided.correction_run
-      if replacement && replacement.correction_status != "voided"
-        raise Refused, "Payroll ##{voided.id} for these dates was voided. Open its replacement, payroll ##{replacement.id}, and use the client's files there."
-      end
-
-      raise Refused, "Payroll ##{voided.id} for these dates was voided. Create its replacement from Pay runs, then use the client's files there."
+    # Never a second regular run beside a voided or replaced one.
+    def refuse_beside_voided!(linked)
+      found = VoidedDates.find(company_id: @period.company_id, start_date: @period.start_date, end_date: @period.end_date, linked: linked)
+      raise Refused, found.message if found
     end
 
     def create_run!

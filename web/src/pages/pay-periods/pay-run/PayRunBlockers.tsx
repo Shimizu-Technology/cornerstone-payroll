@@ -40,8 +40,10 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
       <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
-    {/* Files linked to another payroll are used there, never reviewed from this run. */}
-    {period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
+    {/* Files linked to another payroll are used there, never reviewed from this run;
+        files that can't be linked say why instead of opening a review that can't work. */}
+    {period && !period.pay_period_id && period.pay_period_link_error ? <p role="alert" className="break-words text-warning-950">{period.pay_period_link_error}</p>
+      : period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
       These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
     </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => setPeriod(null)} />}

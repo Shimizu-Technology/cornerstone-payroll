@@ -57,3 +57,12 @@ it('never opens another payroll’s review: it says the files belong to that pay
   expect(screen.getByRole('link', { name: 'Open payroll #3' }).getAttribute('href')).toBe('/companies/2/pay-runs/3');
   expect(mocks.portal).not.toHaveBeenCalled();
 });
+
+it('says why the files can’t be used instead of opening a review that can’t work', async () => {
+  const warning = 'Payroll #3 for these dates was voided and has no replacement yet.';
+  mocks.get.mockResolvedValue({ data: { id: 9, ref: '9', pay_period_id: null, pay_period_link_error: warning, submissions: [{ id: 22, current: true }] } });
+  show(run);
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(warning);
+  expect(mocks.portal).not.toHaveBeenCalled();
+});

@@ -196,12 +196,29 @@ module Api
             return render json: { error: "Usual pay can't be added for #{names.presence&.to_sentence || 'this person'}. Use Enter pay instead.",
               code: "usual_pay_unavailable", employee_ids: refused }, status: :unprocessable_entity
           end
+          # Refused before guard_pending!, so a refused request leaves the
+          # worksheet revision as it was.
+          if @pay_period.pending_portal_submission?
+            return render json: { error: "Review the pending portal revision: import it or record a source disposition before calculating payroll." }, status: :unprocessable_entity
+          end
           @worksheet_drafts.ensure_no_pending!("Adding usual pay")
-          existing = @pay_period.payroll_items.pluck(:employee_id)
+          existing_items = @pay_period.payroll_items.preload(employee: :employee_compensation_changes).to_a
+          # The calculation prices by the pay type on the period's end date, so
+          # a row whose pay type changed would be repriced. Staff recalculate
+          # that change themselves first.
+          if (changed = existing_items.find { |item| item.employee && item.employment_type != item.employee.payroll_compensation_on(@pay_period.end_date).employment_type })
+            return render json: { error: "#{changed.employee.full_name}'s pay type changed. Recalculate this payroll first, then add usual pay.",
+              code: "usual_pay_pay_type_changed" }, status: :unprocessable_entity
+          end
+          existing = existing_items.map(&:employee_id)
           return unless source_coverage_acknowledged?
 
           @worksheet_drafts.guard_pending!("Adding usual pay")
           @adding_usual_pay = requested
+          # Everyone already in the run keeps the rate saved on their row, as
+          # refresh_setup does: a pending pay change keeps its "recalculate"
+          # notice for staff to apply on purpose.
+          @preserve_rates_for_employee_ids = existing.to_set
           # The same request a worksheet calculation makes, with no new inputs:
           # saved hours and amounts stay as they are.
           %i[hours salary_overrides bonuses tips tips_paid_out service_charge_wages loan_deductions
@@ -571,7 +588,7 @@ module Api
               else
                 false
               end
-              sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
+              sync_pay_rate_from_employee(payroll_item, employee) unless preserve_entered_rates?(employee) || preserve_correction_rate
               if pay_basis_changed && !@pay_period.correction_run? && payroll_item.timekeeping_source != "correction_reference"
                 payroll_item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)
               end
@@ -605,7 +622,7 @@ module Api
                   raise ArgumentError, Timekeeping::NativeExactPay::CHANGED if manual_change
                 elsif use_manual_hours
                   payroll_item.clear_wage_rate_hours!
-                  sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
+                  sync_pay_rate_from_employee(payroll_item, employee) unless preserve_entered_rates?(employee) || preserve_correction_rate
                   payroll_item.hours_worked = hours_data[:regular] if hours_data[:regular]
                   payroll_item.overtime_hours = hours_data[:overtime] if hours_data[:overtime]
                   payroll_item.holiday_hours = hours_data[:holiday] if hours_data[:holiday]
@@ -702,14 +719,14 @@ module Api
 
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
-                unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
+                unless preserve_entered_rates?(employee) || payroll_item.timekeeping_source == "correction_reference"
                   PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write,
                     prefer_saved_hours: manual_change)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
-                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true || preserve_correction_rate
+                  preserve_entered_pay_rates: preserve_entered_rates?(employee) || preserve_correction_rate
                 )
                 case PayrollItemActivity.classify(payroll_item)
                 when :verified_empty
@@ -2265,6 +2282,12 @@ module Api
         end
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
+        # refresh_setup keeps every saved rate; add_usual_pay keeps the rates
+        # of the people already in the run.
+        def preserve_entered_rates?(employee)
+          @preserve_entered_pay_rates == true || @preserve_rates_for_employee_ids&.include?(employee.id) == true
+        end
+
         def sync_pay_rate_from_employee(payroll_item, employee)
           return unless PayrollCompensationImpact.applies_to?(payroll_item)
 
