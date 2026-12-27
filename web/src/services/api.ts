@@ -3848,6 +3848,8 @@ export interface AnnualPayrollSummaryRow {
   excluded_unlinked_paycheck_count: number;
   excluded_unlinked_gross_pay: number;
   excluded_unlinked_net_pay: number;
+  /** Paychecks whose employer contributions history can't settle; each possible copy counted once. */
+  unconfirmed_employer_paycheck_count?: number;
   hours: number;
   gross_pay: number;
   non_taxable_pay: number;

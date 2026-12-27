@@ -170,6 +170,25 @@ RSpec.describe "Client year payroll cost", type: :request do
     expect(receipt_cost(run)).to eq("1271.50")
   end
 
+  it "counts an unconfirmed match copy once and says one paycheck couldn't be confirmed" do
+    run = committed_run(pay_date: Date.new(2026, 4, 18))
+    item = paycheck(run, non_taxable_pay: 0)
+    mileage = create(:payroll_field_definition, company: company, name: "Mileage", tax_treatment: "non_taxable_addition")
+    create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: mileage, amount: 40)
+    health = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "benefit", name: "Employer health", active: true)
+    PayrollItemDeduction.create!(payroll_item: item, deduction_type: health, category: "employer_contribution", label: "Employer health", amount: 100)
+    hsa = create(:payroll_field_definition, :employer_contribution, company: company, name: "Employer HSA")
+    create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: hsa, amount: 30)
+    match = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "retirement", name: "401(k) Employer Match", active: true)
+    PayrollItemDeduction.create!(payroll_item: item, deduction_type: match, category: "employer_contribution", label: "401(k) Employer Match", amount: 25)
+
+    expect_home_and_reports(1271.5)
+    body = reports
+    row = body.dig("report", "years").find { |year| year["year"] == 2026 }
+    expect(row.fetch("unconfirmed_employer_paycheck_count")).to eq(1)
+    expect(body.dig("report", "totals", "unconfirmed_employer_paycheck_count")).to eq(1)
+  end
+
   it "is the sum of the year's finished paydays" do
     first = committed_run(pay_date: Date.new(2026, 3, 6))
     original = paycheck(first)

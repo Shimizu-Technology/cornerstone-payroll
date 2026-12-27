@@ -72,3 +72,21 @@ it('says nothing about the basis when no opening balance applies', () => {
   render(<PayrollSourceNotice summary={{ ...summary, historical_ytd_bridge: { applied: false, tax_years: [], totals_basis: 'as_imported' } }} />);
   expect(screen.queryByText(/as imported/)).toBeNull();
 });
+
+it("says the firm's name instead of Cornerstone on client screens", () => {
+  render(<PayrollSourceNotice firm="Tasa Bookkeeping" mentionFieldScope summary={{ ...summary, cornerstone: { payroll_count: 1, paycheck_count: 3 },
+    source_overlap: { employee_pay_date_count: 0, bridge_window_paycheck_count: 2, bridge_window_w2_blocking_count: 0 } }} />);
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('This view includes 3 paychecks run by Tasa Bookkeeping and 1 linked QuickBooks paycheck.');
+  expect(text).toContain('Payroll field reconciliation below covers payrolls Tasa Bookkeeping ran only.');
+  expect(text).toContain('2 paychecks run by Tasa Bookkeeping are dated inside the imported opening year-to-date balance');
+  expect(text).not.toContain('Cornerstone');
+});
+
+it('keeps the staff wording without a firm', () => {
+  render(<PayrollSourceNotice mentionFieldScope summary={{ ...summary, source_overlap: { employee_pay_date_count: 0, bridge_window_paycheck_count: 1, bridge_window_w2_blocking_count: 0 } }} />);
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('1 Cornerstone paycheck and 1 linked QuickBooks paycheck');
+  expect(text).toContain('covers Cornerstone records only.');
+  expect(text).toContain('1 Cornerstone paycheck is dated inside');
+});

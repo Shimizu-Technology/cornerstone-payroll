@@ -4,8 +4,14 @@ import { appScroller, onAppScroll } from '@/lib/app-scroll';
 
 /** How long a restore or a section link waits for the page's data to arrive. */
 const SETTLE_MS = 3000;
-/** Frames a restored place must hold, with the page's height unchanged, before it counts as settled. */
-const HELD_FRAMES = 8;
+/** How long a restored place must hold, with the page's height unchanged, before it counts as settled. */
+const HOLD_MS = 150;
+/**
+ * A page that came back shorter than it was left can't reach the place; once
+ * its height has held this long with the scroller at the bottom, that is
+ * where it stays (long enough for most pages to finish loading).
+ */
+const CLAMPED_HOLD_MS = 750;
 const STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 // Where each history entry was scrolled to, by location key, for this tab.
@@ -64,14 +70,15 @@ export function useRouteScroll(): void {
     seen.current = { key: location.key, pathname: location.pathname, hash: location.hash };
 
     // Tries `step` now and each frame after, until it has held while the page's
-    // height stayed the same for a few frames (a page still loading can grow
-    // past the place and then shift, moving it), the time runs out, or the
-    // person scrolls.
+    // height stayed the same (a page still loading can grow past the place and
+    // then shift, moving it), the page stops at its bottom short of the place,
+    // the time runs out, or the person scrolls, clicks or presses a key.
     const settle = (step: () => boolean): void => {
-      let held = step() ? 1 : 0;
+      step();
       let height = appScroller().scrollHeight;
+      let steadySince = performance.now();
       let frame = 0;
-      const started = performance.now();
+      const started = steadySince;
       const key = location.key;
       const stop = (save: boolean): void => {
         window.cancelAnimationFrame(frame);
@@ -79,14 +86,20 @@ export function useRouteScroll(): void {
         if (settling.current === stop) settling.current = null;
         if (save) positions.set(key, appScroller().scrollTop);
       };
-      // The person scrolled or pressed something: where they are now is the place.
-      const stoppedByPerson = (): void => stop(true);
+      // The person took over. Nothing is saved here, so a click on a link
+      // doesn't save a half-way place; their own scrolling saves as usual.
+      const stoppedByPerson = (): void => stop(false);
       const tick = (): void => {
         const done = step();
-        const now = appScroller().scrollHeight;
-        held = done && now === height ? held + 1 : 0;
-        height = now;
-        if (held >= HELD_FRAMES || performance.now() - started > SETTLE_MS) stop(true);
+        const scroller = appScroller();
+        const now = performance.now();
+        if (scroller.scrollHeight !== height) {
+          height = scroller.scrollHeight;
+          steadySince = now;
+        }
+        const steady = now - steadySince;
+        const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+        if ((done && steady >= HOLD_MS) || (!done && atBottom && steady >= CLAMPED_HOLD_MS) || now - started > SETTLE_MS) stop(true);
         else frame = window.requestAnimationFrame(tick);
       };
       settling.current = stop;
@@ -111,8 +124,9 @@ export function useRouteScroll(): void {
         });
       } else if (location.hash) {
         settle(toHash);
-      } else if (!previous || previous.pathname !== location.pathname) {
+      } else if (!previous || previous.pathname !== location.pathname || previous.hash !== location.hash) {
         // Nothing saved for this entry (never scrolled, or the tab was reloaded): its top.
+        // Back from a section link on the same page counts too.
         appScroller().scrollTop = 0;
       }
       return;

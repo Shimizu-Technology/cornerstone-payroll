@@ -31,12 +31,17 @@ class PayrollComponentMirrors
     end.to_set
   end
 
-  def self.resolution(item, for_reporting: false)
+  # treatments: the field treatments to resolve. A field can only have written
+  # a deduction of its own treatment (matching?), and a paycheck has one row
+  # per deduction type, so resolving only employer_contribution fields gives
+  # the employer rows the same answer whenever resolving every field does; it
+  # just doesn't stop at a pre-tax or post-tax field it can't settle.
+  def self.resolution(item, for_reporting: false, treatments: TREATMENTS.values)
     result = {}
     independent = independent_type_ids(item)
     rows = item.payroll_item_deductions.to_a
     item.payroll_field_entries_for_calculation.each do |entry|
-      next unless entry.active? && entry.amount.to_d.nonzero? && TREATMENTS.value?(entry.tax_treatment)
+      next unless entry.active? && entry.amount.to_d.nonzero? && TREATMENTS.value?(entry.tax_treatment) && treatments.include?(entry.tax_treatment)
 
       identity = entry.metadata.to_h[IDENTITY_KEY]
       candidates = rows.select { |row| matching?(entry, row) }
@@ -58,6 +63,22 @@ class PayrollComponentMirrors
       result[deduction.deduction_type_id] = entry
     end
     result.freeze
+  end
+
+  # The rows a field may have written, by the rules resolution uses, without
+  # deciding between them: for a report reading history resolution can't
+  # settle. With a recorded identity, only the row of that type; otherwise
+  # every matching row that isn't a saved independent assignment.
+  def self.candidate_rows(item, entry)
+    rows = item.payroll_item_deductions.select { |row| matching?(entry, row) }
+    identity = entry.metadata.to_h[IDENTITY_KEY]
+    if identity
+      type_id = identity.is_a?(Hash) ? identity["deduction_type_id"].to_i : nil
+      return rows.select { |row| row.deduction_type_id == type_id }
+    end
+
+    independent = independent_type_ids(item)
+    rows.reject { |row| independent.include?(row.deduction_type_id) }
   end
 
   def self.matching?(entry, deduction)

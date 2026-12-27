@@ -43,15 +43,19 @@ class AnnualPayrollSummary
 
   # What one paycheck cost the employer, as counted in total_payroll_cost:
   # gross pay, non-taxable pay, employer taxes and employer contributions.
+  # employer_contributions_confirmed is false for a paycheck whose history
+  # can't settle which deductions copy a field or a match (see
+  # native_employer_contributions).
   def native_item_cost(item)
     non_taxable = native_non_taxable_pay(item)
     employer_taxes = item.employer_social_security_tax.to_d + item.employer_medicare_tax.to_d
-    employer_contributions = native_employer_contributions(item)
+    employer_contributions, confirmed = native_employer_contributions(item)
     {
       gross_pay: item.gross_pay.to_d,
       non_taxable_pay: non_taxable,
       employer_taxes: employer_taxes,
       employer_contributions: employer_contributions,
+      employer_contributions_confirmed: confirmed,
       total: item.gross_pay.to_d + non_taxable + employer_taxes + employer_contributions
     }
   end
@@ -158,6 +162,7 @@ class AnnualPayrollSummary
     unlinked = unified.unlinked_historical_paychecks
     native = native_totals(native_items)
     imported = unified.historical_financial_totals(imported_paychecks, adjustments)
+    unconfirmed = native.delete(:unconfirmed_employer_paycheck_count)
 
     {
       payroll_count: native_items.map(&:pay_period_id).uniq.length + regular_historical_period_count(imported_paychecks),
@@ -173,6 +178,7 @@ class AnnualPayrollSummary
       excluded_unlinked_paycheck_count: unlinked.length,
       excluded_unlinked_gross_pay: money(sum(unlinked, :gross_pay)),
       excluded_unlinked_net_pay: money(sum(unlinked, :net_pay)),
+      unconfirmed_employer_paycheck_count: unconfirmed,
       **TOTAL_FIELDS.index_with { |field| field == :hours ? number(native[field] + imported[field], 4) : money(native[field] + imported[field]) }
     }
   end
@@ -241,7 +247,7 @@ class AnnualPayrollSummary
   end
 
   def native_totals(items)
-    totals = TOTAL_FIELDS.index_with { 0.to_d }
+    totals = TOTAL_FIELDS.index_with { 0.to_d }.merge(unconfirmed_employer_paycheck_count: 0)
 
     with_legacy_postings(items) do
       items.each { |item| add_native_item(totals, item) }
@@ -270,6 +276,7 @@ class AnnualPayrollSummary
     totals[:employer_taxes] += employer_taxes
     totals[:employer_contributions] += employer_contributions
     totals[:total_payroll_cost] += cost[:total]
+    totals[:unconfirmed_employer_paycheck_count] += 1 unless cost[:employer_contributions_confirmed]
   end
 
   # Postings are read once for all the runs these paychecks belong to, not
@@ -315,28 +322,42 @@ class AnnualPayrollSummary
   end
 
   # Every employer contribution once, counted as the payday page and the
-  # payroll receipt count it (PayrollRunTotals, PayrollRunReceipts): the
-  # retirement matches, employer contribution fields, and employer
-  # contribution deductions that aren't a copy of one of those. So a year is
-  # the sum of its paydays.
+  # payroll receipt count it (PayrollEmployerContributions): the retirement
+  # matches, employer contribution fields, and employer contribution
+  # deductions that aren't a copy of one of those. So a year is the sum of its
+  # paydays. Only employer fields' copies are settled here, so a pre-tax or
+  # post-tax field history can't settle doesn't affect this amount.
   #
-  # Some older paychecks were saved before it was recorded which deduction
-  # copies which field or match, and PayrollComponentMirrors can't tell them
-  # apart (it raises AmbiguousHistoryError; the payday page can't show a total
-  # for them either). For those alone the year keeps the figure it always
-  # used: the itemized employer contribution deductions, or else the
-  # retirement matches.
+  # Returns [amount, confirmed]. Some older paychecks were saved before the
+  # app recorded which deduction copies which field or match, and their copies
+  # can't be told apart (AmbiguousHistoryError; the payday page shows no total
+  # for them). For those the amount is counted_once and confirmed is false.
   def native_employer_contributions(item)
-    PayrollEmployerContributions.total(item)
+    [ PayrollEmployerContributions.total(item, employer_fields_only: true), true ]
   rescue PayrollComponentMirrors::AmbiguousHistoryError
-    ambiguous_history_employer_contributions(item)
+    [ counted_once(item), false ]
   end
 
-  def ambiguous_history_employer_contributions(item)
-    itemized = deduction_total(item, "employer_contribution")
-    return itemized if itemized.nonzero?
+  # Everything that is clear counts: the retirement matches, every employer
+  # contribution field, and each employer deduction that can't be a copy of
+  # one of those. A deduction that may be a copy of a field or a match (a
+  # row the field may have written, or a "401(k) Employer Match" row equal to
+  # the match) doesn't count again: that amount counts once, through its
+  # source, as if it were the copy. Where nothing is ambiguous this is the
+  # same as PayrollEmployerContributions, since every possible copy is then
+  # a settled copy.
+  def counted_once(item)
+    matches = %i[employer_retirement_match employer_roth_retirement_match].sum(0.to_d) { |field| item.public_send(field).to_d.round(2) }
+    fields = item.payroll_item_field_entries.select { |entry| entry.active? && entry.employer_contribution? && entry.amount.to_d.nonzero? }
+    possible_copies = fields.flat_map { |entry| PayrollComponentMirrors.candidate_rows(item, entry) }.to_set
+    independent = PayrollComponentMirrors.independent_type_ids(item)
+    rows = item.payroll_item_deductions.select do |row|
+      next false unless row.employer_contribution? && row.amount.to_d.nonzero?
+      next true if independent.include?(row.deduction_type_id)
 
-    item.employer_retirement_match.to_d + item.employer_roth_retirement_match.to_d
+      !possible_copies.include?(row) && !PayrollRetirementTotals.built_in_employer_match_deduction?(item, row)
+    end
+    matches + fields.sum(0.to_d) { |entry| entry.amount.to_d.round(2) } + rows.sum(0.to_d) { |row| row.amount.to_d.round(2) }
   end
 
   def deduction_total(item, category)
@@ -369,7 +390,8 @@ class AnnualPayrollSummary
       adjustment_count: rows.sum { |row| row[:adjustment_count] },
       excluded_unlinked_paycheck_count: rows.sum { |row| row[:excluded_unlinked_paycheck_count] },
       excluded_unlinked_gross_pay: money(rows.sum(0.to_d) { |row| row[:excluded_unlinked_gross_pay].to_d }),
-      excluded_unlinked_net_pay: money(rows.sum(0.to_d) { |row| row[:excluded_unlinked_net_pay].to_d })
+      excluded_unlinked_net_pay: money(rows.sum(0.to_d) { |row| row[:excluded_unlinked_net_pay].to_d }),
+      unconfirmed_employer_paycheck_count: rows.sum { |row| row[:unconfirmed_employer_paycheck_count] }
     }
     TOTAL_FIELDS.each do |field|
       value = rows.sum(0.to_d) { |row| row[field].to_d }

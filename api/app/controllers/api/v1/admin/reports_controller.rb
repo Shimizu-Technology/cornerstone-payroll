@@ -2799,7 +2799,7 @@ module Api
         # older build's numbers (Render sets RENDER_GIT_COMMIT on every deploy; a
         # host without it must bump the version below when the arithmetic changes).
         # The TTL only bounds how long unused entries live.
-        YTD_COMPANY_TOTALS_CACHE_VERSION = "v3"
+        YTD_COMPANY_TOTALS_CACHE_VERSION = "v4"
         YTD_COMPANY_TOTALS_CACHE_TTL = 1.hour
 
         def ytd_company_totals(year = PayrollBusinessClock.today.year)

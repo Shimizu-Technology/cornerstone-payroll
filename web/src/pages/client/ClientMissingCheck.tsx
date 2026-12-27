@@ -62,7 +62,7 @@ export function ClientMissingCheck(): ReactElement {
 
   return (
     <div>
-      <Header title="A check didn't arrive?" description="Choose the payday, then the person, to see how their pay was sent." />
+      <Header title="A check didn't arrive?" description="Choose the payday, then the person, to see how they get paid and the date." />
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {listFailed ? (
           <p role="alert" className="text-sm text-neutral-700">This page didn&apos;t load. Reload to try again.</p>

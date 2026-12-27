@@ -7,7 +7,12 @@ import { useRouteScroll } from './useRouteScroll';
 // The app scroller is the document on a phone and <main> on a computer; here it is one stand-in.
 // It clamps like a real scroller: a page shorter than `max` can't scroll past it.
 const scroll = vi.hoisted(() => {
-  const el = { top: 0, max: Infinity, get scrollTop() { return this.top; }, set scrollTop(value: number) { this.top = Math.min(value, this.max); } };
+  const el = {
+    top: 0, max: Infinity, clientHeight: 500,
+    get scrollTop() { return this.top; },
+    set scrollTop(value: number) { this.top = Math.min(value, this.max); },
+    get scrollHeight() { return this.max === Infinity ? 100_000 : this.max + this.clientHeight; },
+  };
   return { el, listeners: [] as Array<() => void> };
 });
 vi.mock('@/lib/app-scroll', () => ({
@@ -33,7 +38,7 @@ function makeRouter(at: { initialEntries: string[]; initialIndex?: number } = { 
     { path: '/', element: <><h1>Home</h1><Link to="/payday/9">Open payday</Link><Link to="/reports#cost">This year&apos;s cost</Link></> },
     { path: '/payday/9', element: <><h1>Payday</h1><Link to="/payday/9?who=2">Only Mia</Link><Link to="/payday/9/checks" preventScrollReset>Checks tab</Link></> },
     { path: '/payday/9/checks', element: <h1>Checks</h1> },
-    { path: '/reports', element: <><h1>Reports</h1><div id="cost">Cost</div></> },
+    { path: '/reports', element: <><h1>Reports</h1><Link to="#cost">See every year</Link><div id="cost">Cost</div></> },
   ] }], at);
 }
 
@@ -42,7 +47,8 @@ beforeEach(() => {
   scroll.el.max = Infinity;
   scroll.el.scrollTop = 0;
   scrolledInto.mockReset();
-  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolledInto(this.id); };
+  // A section sits 700 down the page.
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolledInto(this.id); scroll.el.scrollTop = 700; };
 });
 afterEach(cleanup);
 
@@ -121,6 +127,57 @@ it("keeps a page's saved place when the person moves on before a restore could r
   await act(() => router.navigate(-1));
   expect(scroll.el.scrollTop).toBe(100);
   await act(() => router.navigate(1));
+  scroll.el.max = Infinity;
+  await act(() => router.navigate(-1));
+  expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy();
+  expect(scroll.el.scrollTop).toBe(640);
+});
+
+it('goes Back to the top after a section link on a page that was never scrolled', async () => {
+  const router = makeRouter({ initialEntries: ['/', '/reports'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(screen.getByRole('link', { name: 'See every year' }));
+  expect(scrolledInto).toHaveBeenCalledWith('cost');
+  expect(scroll.el.scrollTop).toBe(700);
+
+  await act(() => router.navigate(-1));
+  expect(router.state.location.hash).toBe('');
+  expect(scroll.el.scrollTop).toBe(0);
+});
+
+const pause = (ms: number) => act(() => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
+
+it('stops holding a page that came back shorter once its height holds still at the bottom', async () => {
+  const router = makeRouter({ initialEntries: ['/reports', '/'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  scrollTo(640);
+  fireEvent.click(screen.getByRole('link', { name: 'Open payday' }));
+  await screen.findByRole('heading', { name: 'Payday' });
+
+  scroll.el.max = 100;
+  await act(() => router.navigate(-1));
+  expect(scroll.el.scrollTop).toBe(100);
+  await pause(1100);
+  // Settled at its bottom: a page growing now is the person's page, not pulled back to 640.
+  scroll.el.max = Infinity;
+  await pause(100);
+  expect(scroll.el.scrollTop).toBe(100);
+});
+
+it("doesn't save a half-way place when a link is clicked while a page is still settling", async () => {
+  const router = makeRouter({ initialEntries: ['/reports', '/'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  scrollTo(640);
+  fireEvent.click(screen.getByRole('link', { name: 'Open payday' }));
+  await screen.findByRole('heading', { name: 'Payday' });
+
+  // Back while Home is still too short to reach 640, then a click on a link straight away.
+  scroll.el.max = 100;
+  await act(() => router.navigate(-1));
+  fireEvent.pointerDown(screen.getByRole('link', { name: 'Open payday' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Open payday' }));
+  await screen.findByRole('heading', { name: 'Payday' });
+
   scroll.el.max = Infinity;
   await act(() => router.navigate(-1));
   expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy();

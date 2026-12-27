@@ -113,6 +113,8 @@ it('tells a view-only person who can write, and offers no message', () => {
 it("says a check or deposit isn't due yet before its date, and still lets them write", () => {
   vi.setSystemTime(new Date('2026-12-29T00:00:00Z'));
   renderPanel();
+  expect(screen.getByText('Choose the person to see how they get paid on this payday, and the date.')).toBeTruthy();
+  expect(screen.queryByText(/was sent/)).toBeNull();
   choose('Mia Sample');
   expect(screen.getByText("This check isn't due yet. It's dated Dec 31, 2026.")).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' })).toBeTruthy();
@@ -129,4 +131,16 @@ it('asks whether a new check is coming when the check shows as voided', () => {
     subject: 'Paper check shows as voided: Ana Voided, Dec 31, 2026 payday',
     body: "Ana Voided's paper check from the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) shows as voided. Is a new check coming?",
   });
+});
+
+it("drafts a question about a check that isn't due yet, not that it hasn't arrived", () => {
+  vi.setSystemTime(new Date('2026-12-29T00:00:00Z'));
+  renderPanel();
+  choose('Mia Sample');
+  fireEvent.click(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' }));
+  expect(readDraft('7:3:new')).toMatchObject({
+    subject: 'Paper check not due yet: Mia Sample, Dec 31, 2026 payday',
+    body: "Mia Sample's paper check for the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) is due Dec 31, 2026. Can you confirm it's on its way?",
+  });
+  expect(readDraft('7:3:new').body).not.toContain("hasn't arrived");
 });

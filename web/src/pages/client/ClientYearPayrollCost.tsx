@@ -3,6 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { AnnualPayrollSummaryRow } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { useFirmName } from '@/hooks/useFirmName';
 
 /** The home page's "This year's payroll cost" links here. */
 export const YEAR_COST_ANCHOR = 'this-years-payroll-cost';
@@ -21,6 +22,8 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
   const row = years?.find(candidate => candidate.year === currentYear) ?? null;
   const earlierRecords = row ? row.quickbooks_record_count + row.adjustment_count > 0 : false;
   const leftOut = row?.excluded_unlinked_paycheck_count ?? 0;
+  const unconfirmed = row?.unconfirmed_employer_paycheck_count ?? 0;
+  const firm = useFirmName();
   const paydays = !row ? 'No finished paydays yet this year'
     : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
       : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';
@@ -35,6 +38,11 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
             <p className="text-sm text-neutral-600">
               {currentYear} · {paydays}
             </p>
+            {unconfirmed > 0 && (
+              <p className="max-w-3xl text-sm font-medium leading-6 text-amber-800">
+                {unconfirmed === 1 ? '1 older paycheck has' : `${unconfirmed} older paychecks have`} employer amounts we couldn&apos;t confirm. Ask {firm} before using this number.
+              </p>
+            )}
             <p className="max-w-3xl text-sm leading-6 text-neutral-700">
               What the business paid for payroll: pay before taxes, untaxed pay like reimbursements, the business&apos;s share of Social Security and Medicare, and what it put toward benefits like a retirement match.
               {earlierRecords && ' For paydays from your earlier payroll records, it uses the total cost those records show.'}

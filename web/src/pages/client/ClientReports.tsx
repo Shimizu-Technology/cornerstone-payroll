@@ -542,6 +542,7 @@ export function ClientReports() {
               <PayrollSourceNotice
                 summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(firm, ytdSummary.source_summary.source_statement) } : null}
                 mentionFieldScope
+                firm={firm}
               />
               {ytdSummary?.historical_deductions?.source_bucket_totals.length ? (
                 <p role="note" className="text-sm text-amber-900">{ytdSummary.historical_deductions.classification_note}</p>

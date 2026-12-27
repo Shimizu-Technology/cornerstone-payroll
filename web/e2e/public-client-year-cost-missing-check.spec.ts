@@ -198,6 +198,20 @@ for (const viewport of VIEWPORTS) {
         await expect(card).toContainText('For paydays from your earlier payroll records, it uses the total cost those records show.');
       }
       await shot(page, 'reports-top', viewport.width);
+      if (after) {
+        // Two older paychecks whose employer amounts couldn't be confirmed: one short line says so.
+        await page.route('**/api/v1/client/reports/annual_payroll_summary', route => json(route, {
+          current_year: 2026,
+          report: { type: 'annual_payroll_summary', meta: { company_id: 97, company_name: company.name, generated_at: '2026-12-27T00:00:00Z', period_basis: 'pay_date' },
+            source_statement: 'Payroll from before Cornerstone is shown exactly as it was in QuickBooks.',
+            years: [{ ...annualRow(2026, 157726.4, 6), unconfirmed_employer_paycheck_count: 2 }, annualRow(2025, 151002.18, 24)],
+            totals: { ...annualRow(0, 308728.58), year_count: 2 } },
+        }));
+        await page.reload();
+        const card = page.locator('#this-years-payroll-cost');
+        await expect(card).toContainText(`2 older paychecks have employer amounts we couldn't confirm. Ask ${FIRM} before using this number.`);
+        await shot(page, 'reports-unconfirmed', viewport.width);
+      }
 
       await page.getByRole('button', { name: 'Find a page or client' }).first().click();
       await page.getByRole('textbox', { name: 'Find a page or client' }).fill('check');

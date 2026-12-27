@@ -18,6 +18,7 @@ it("shows this year's row from the annual summary, not net pay or another year",
   expect(screen.getByText(/pay before taxes, untaxed pay like reimbursements, the business's share of Social Security and Medicare/)).toBeTruthy();
   expect(screen.queryByText(/earlier payroll records/)).toBeNull();
   expect(screen.queryByText(/leaves out/)).toBeNull();
+  expect(screen.queryByText(/couldn't confirm/)).toBeNull();
 });
 
 it('says how earlier payroll records count when the year has some', () => {
@@ -46,4 +47,9 @@ it('says when earlier paychecks not matched to a person are left out, and where 
   render(<ClientYearPayrollCost years={[row(2026, { quickbooks_record_count: 5, excluded_unlinked_paycheck_count: 2 })]} currentYear={2026} failed={false} />);
   expect(screen.getByText('It leaves out 2 earlier paychecks not matched to a person. See every year for them.')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'See every year' }).getAttribute('href')).toBe('#annual-payroll-totals');
+});
+
+it("says how many older paychecks have employer amounts that couldn't be confirmed, and who to ask", () => {
+  render(<ClientYearPayrollCost years={[row(2026, { unconfirmed_employer_paycheck_count: 2 })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText("2 older paychecks have employer amounts we couldn't confirm. Ask your payroll firm before using this number.")).toBeTruthy();
 });

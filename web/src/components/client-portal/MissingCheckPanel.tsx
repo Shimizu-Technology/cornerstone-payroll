@@ -29,8 +29,8 @@ function dueDate(item: PayrollItem, payday: Payday): string {
   return (!isDeposit(item) && item.effective_check_date) || payday.pay_date;
 }
 
-/** What the message to the firm says: who, which payday, paper or bank. */
-function missingCheckMessage(item: PayrollItem, payday: Payday): { subject: string; body: string } {
+/** What the message to the firm says: who, which payday, paper or bank, and whether it is due yet. */
+function missingCheckMessage(item: PayrollItem, payday: Payday, today: string): { subject: string; body: string } {
   const name = item.employee_name || 'This person';
   const paid = isDeposit(item) ? 'bank deposit' : 'paper check';
   const date = formatDate(payday.pay_date);
@@ -39,6 +39,13 @@ function missingCheckMessage(item: PayrollItem, payday: Payday): { subject: stri
     return {
       subject: `Paper check shows as voided: ${name}, ${date} payday`,
       body: `${name}'s paper check from the ${date} payday (${period}) shows as voided. Is a new check coming?`,
+    };
+  }
+  const due = dueDate(item, payday);
+  if (due > today) {
+    return {
+      subject: `${sentenceStart(paid)} not due yet: ${name}, ${date} payday`,
+      body: `${name}'s ${paid} for the ${date} payday (${period}) is due ${formatDate(due)}. Can you confirm it's on its way?`,
     };
   }
   return {
@@ -97,12 +104,13 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
   const people = [...(payday.payroll_items ?? [])].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
   const [chosenId, setChosenId] = useState<number | null>(null);
   const chosen = people.find(item => item.id === chosenId) ?? null;
-  const lines = chosen ? paymentLines(chosen, payday, firm, guamBusinessDate()) : null;
+  const today = guamBusinessDate();
+  const lines = chosen ? paymentLines(chosen, payday, firm, today) : null;
   const canTell = chosen?.payment_method === 'paper_check' || chosen?.payment_method === 'direct_deposit';
 
   const tellFirm = (): void => {
     if (!chosen) return;
-    const message = missingCheckMessage(chosen, payday);
+    const message = missingCheckMessage(chosen, payday, today);
     const scope = messageDraftScope(auth?.user?.id, activeCompanyId);
     if (threadId) {
       startDraft(`${scope}:thread:${threadId}`, { body: message.body });
@@ -118,7 +126,7 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
       <CardContent className="space-y-4 p-4 sm:p-6">
         <div>
           <h2 className="text-lg font-semibold text-neutral-950">A check didn&apos;t arrive?</h2>
-          <p className="mt-1 text-sm text-neutral-600">Choose the person to see how their pay was sent on this payday, and its date.</p>
+          <p className="mt-1 text-sm text-neutral-600">Choose the person to see how they get paid on this payday, and the date.</p>
         </div>
         <label htmlFor={selectId} className="block max-w-sm text-sm font-medium text-neutral-800">
           Who?
