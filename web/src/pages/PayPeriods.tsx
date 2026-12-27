@@ -206,17 +206,20 @@ export function PayPeriods() {
   const [historyAvailable, setHistoryAvailable] = useState(false);
   const [recordedHistoryCount, setRecordedHistoryCount] = useState<number | null>(null);
   const [unconfirmedChanges, setUnconfirmedChanges] = useState<number | null>(null);
-  // Notices above the list load on their own; see holdRows.
-  const [settledBanners, setSettledBanners] = useState<ReadonlySet<string>>(() => new Set());
-  const markBannerSettled = useCallback((key: string) => {
-    setSettledBanners((previous) => (previous.has(key) ? previous : new Set(previous).add(key)));
+  // Notices above the list load on their own; see holdRows. Each visit to a
+  // client waits again, so coming back to a client holds the rows as well.
+  const [bannerVisit, setBannerVisit] = useState(() => ({ company: activeCompanyId, settled: new Set<string>() as ReadonlySet<string> }));
+  if (bannerVisit.company !== activeCompanyId) setBannerVisit({ company: activeCompanyId, settled: new Set() });
+  const markBannerSettled = useCallback((company: number | null, part: string) => {
+    setBannerVisit(visit => (visit.company !== company || visit.settled.has(part)
+      ? visit : { company, settled: new Set(visit.settled).add(part) }));
   }, []);
   useEffect(() => {
     // A slow notice never holds the list for long.
     const company = activeCompanyId;
     const timer = window.setTimeout(() => {
-      markBannerSettled(`${company}:tax`);
-      markBannerSettled(`${company}:readiness`);
+      markBannerSettled(company, 'tax');
+      markBannerSettled(company, 'readiness');
     }, BANNER_WAIT_MS);
     return () => window.clearTimeout(timer);
   }, [activeCompanyId, markBannerSettled]);
@@ -1012,8 +1015,8 @@ export function PayPeriods() {
   refreshingRef.current = refreshing;
   // Rows wait for the notices above them, or they'd shift under a click.
   const readinessShown = !readOnlyWorkspace && !trainingReplayWorkspace && Boolean(activeCompanyId);
-  const bannersSettled = settledBanners.has(`${activeCompanyId}:tax`)
-    && (!readinessShown || settledBanners.has(`${activeCompanyId}:readiness`));
+  const settledBanners = bannerVisit.company === activeCompanyId ? bannerVisit.settled : new Set<string>();
+  const bannersSettled = settledBanners.has('tax') && (!readinessShown || settledBanners.has('readiness'));
   const holdRows = (loading && !refreshing) || !bannersSettled;
   const recordDestination = (period: PayrollHistoryRecord, tab: PayRunWorkspaceTab): string => {
     if (period.record_type === 'imported' && activeCompanyId) {
@@ -1037,13 +1040,13 @@ export function PayPeriods() {
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
-        <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} onSettled={() => markBannerSettled(`${activeCompanyId}:tax`)} />
+        <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} onSettled={() => markBannerSettled(activeCompanyId, 'tax')} />
         {readinessShown && (
           <NextPayPeriodReadiness
             className="mb-4"
             companyId={activeCompanyId}
             onNavigate={(_alert, path) => navigate(path)}
-            onSettled={() => markBannerSettled(`${activeCompanyId}:readiness`)}
+            onSettled={() => markBannerSettled(activeCompanyId, 'readiness')}
           />
         )}
         {historyAvailable && recordedHistoryCount === null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryNotice companyId={activeCompanyId} />}

@@ -35,8 +35,11 @@ vi.mock('@/services/agency-notices', () => ({
 
 const accessState = vi.hoisted(() => ({
   canManageOrganization: false,
-  activeCompany: undefined as { id: number; name: string } | undefined,
+  activeCompany: undefined as { id: number; name: string; test_workspace?: boolean } | undefined,
+  moduleStatus: vi.fn(),
 }));
+
+vi.mock('@/services/module-switches', () => ({ moduleSwitchesApi: { get: accessState.moduleStatus } }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({ activeOrganizationId: 1, activeCompany: accessState.activeCompany }),
@@ -1602,6 +1605,12 @@ describe('AgencyNotices when logging is turned off', () => {
     apiMocks.list.mockResolvedValue(offQueue());
     apiMocks.assignees.mockResolvedValue({ data: [] });
     accessState.activeCompany = { id: 10, name: 'Coral Reef Demo Co' };
+    accessState.moduleStatus.mockReset();
+    accessState.moduleStatus.mockResolvedValue(moduleStatus('entitled_off'));
+  });
+
+  const moduleStatus = (combined: string, practiceCopy = false) => ({
+    practice_copy: practiceCopy, modules: [{ key: 'payroll.filing_corrections_and_notices', label: 'Corrected filings, notices & commit receipts', on: false, combined_status: combined, history: [] }],
   });
 
   afterEach(() => {
@@ -1614,7 +1623,8 @@ describe('AgencyNotices when logging is turned off', () => {
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
 
     expect(await screen.findByText('Logging letters is turned off for your clients')).toBeTruthy();
-    expect(screen.getByText(/An organization admin turns it on for each client/)).toBeTruthy();
+    expect(screen.getByText(/An admin turns it on for each client/)).toBeTruthy();
+    expect(accessState.moduleStatus).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
     expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' }).getAttribute('href'))
       .toBe('/companies/10/operating-profile#company-modules');
@@ -1627,5 +1637,37 @@ describe('AgencyNotices when logging is turned off', () => {
     expect(await screen.findByText(/You can turn it on for each client/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Turn it on for Coral Reef Demo Co' }).getAttribute('href'))
       .toBe('/companies/10/operating-profile#company-modules');
+  });
+
+  it('does not tell an admin they can turn it on when the client’s plan does not include it', async () => {
+    accessState.canManageOrganization = true;
+    accessState.moduleStatus.mockResolvedValue(moduleStatus('not_in_plan'));
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(await screen.findByText(/isn’t in Coral Reef Demo Co’s plan, so it can’t be turned on/)).toBeTruthy();
+    expect(screen.queryByText(/You can turn it on/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /Turn it on/ })).toBeNull();
+    expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' })).toBeTruthy();
+  });
+
+  it('offers no Modules link from a practice copy', async () => {
+    accessState.canManageOrganization = true;
+    accessState.activeCompany = { id: 11, name: 'Coral Reef Demo Co (practice)', test_workspace: true };
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(await screen.findByText(/Practice copies can’t log letters/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Modules|Turn it on/ })).toBeNull();
+    expect(accessState.moduleStatus).not.toHaveBeenCalled();
+  });
+
+  it('shows no Log button while the letters load, and shows it once a client can log one', async () => {
+    let finish!: (queue: AgencyNoticeQueueResponse) => void;
+    apiMocks.list.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+
+    expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
+    finish(sampleQueue);
+    expect(await screen.findByRole('button', { name: /Log Agency Notice/i })).toBeTruthy();
+    expect(screen.queryByText('Logging letters is turned off for your clients')).toBeNull();
   });
 });

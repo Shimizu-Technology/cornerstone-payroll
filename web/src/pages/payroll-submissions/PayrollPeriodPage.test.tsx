@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { PayrollPeriodPage } from './PayrollPeriodPage';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
@@ -444,4 +444,27 @@ it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart f
   expect(screen.getByText('This period opens for files on Nov 15, 2026.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
   expect(screen.queryByLabelText(/Revel/)).toBeNull();
+});
+
+it('asks before staff leave a pay period with a message they have not sent', async () => {
+  mocks.threadGet.mockResolvedValue({ data: { id: 5, company_id: 2, subject: 'Payroll', status: 'open', unread: false, created_at: '2026-11-12T00:00:00Z', updated_at: '2026-11-12T00:00:00Z', messages: [] } });
+  mocks.get.mockResolvedValue({ data: period({ thread_id: 5 }) });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const router = createMemoryRouter([
+    { path: '/companies/:companyId/payroll-submissions/:ref', element: <FeedbackProvider><PayrollPeriodPage audience="staff" /></FeedbackProvider> },
+    { path: '/companies/:companyId/payroll-submissions', element: <p>Pay period files</p> },
+  ], { initialEntries: ['/companies/2/payroll-submissions/9'] });
+  render(<RouterProvider router={router} />);
+  fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Is the bonus on this payroll?' } });
+
+  await router.navigate('/companies/2/payroll-submissions');
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/not saved or sent yet/));
+  expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions/9');
+
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
+  confirm.mockClear();
+  await router.navigate('/companies/2/payroll-submissions');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions');
+  confirm.mockRestore();
 });

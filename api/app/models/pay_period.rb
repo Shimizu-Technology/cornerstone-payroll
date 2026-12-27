@@ -652,16 +652,24 @@ class PayPeriod < ApplicationRecord
   # adjustment runs carry hours and keep a real span. A correction run or a
   # corrective paycheck copies the dates of the run it corrects, so it follows
   # that run (through any earlier corrections).
+  # A correction (a correction run or a corrective paycheck) keeps the dates of
+  # the run it corrects, so it may be one day only when that run may. A test,
+  # practice or promoted copy has no link to the run it corrects, so it follows
+  # the run it was copied from instead. `seen` stops a loop of links.
   def single_day_allowed?(seen = Set.new)
-    if supplemental?
-      return false unless corrects_pay_period_id && seen.add?(corrects_pay_period_id)
+    return true if !supplemental? && run_purpose.in?(SINGLE_DAY_RUN_PURPOSES)
+    return false unless supplemental? || run_purpose == "correction"
 
-      return corrects_pay_period&.single_day_allowed?(seen) || false
+    corrected = supplemental? ? corrects_pay_period_id : source_pay_period_id
+    next_id = corrected || test_workspace_source_pay_period_id || promotion_source_pay_period_id
+    return false unless next_id && next_id != id && seen.add?(next_id)
+
+    next_run = if corrected
+      supplemental? ? corrects_pay_period : source_pay_period
+    else
+      test_workspace_source_pay_period || promotion_source_pay_period
     end
-    return true if run_purpose.in?(SINGLE_DAY_RUN_PURPOSES)
-    return false unless run_purpose == "correction" && source_pay_period_id && seen.add?(source_pay_period_id)
-
-    source_pay_period&.single_day_allowed?(seen) || false
+    next_run&.single_day_allowed?(seen) || false
   end
 
   def recurring_items_enabled?
@@ -775,7 +783,7 @@ class PayPeriod < ApplicationRecord
   end
 
   def period_description
-    "#{start_date.strftime('%m/%d/%Y')} - #{end_date.strftime('%m/%d/%Y')}"
+    DateRangeLabel.join(start_date.strftime("%m/%d/%Y"), end_date.strftime("%m/%d/%Y"))
   end
 
   def intake_stale_session_matches_period

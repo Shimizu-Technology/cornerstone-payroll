@@ -1116,6 +1116,58 @@ describe('PayPeriods usability 4a-ii', () => {
     expect(screen.queryByText('Loading pay periods')).toBeNull();
   });
 
+  it('shows the rows when the notice above them fails to load', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+    apiMocks.readiness.mockRejectedValueOnce(new Error('Readiness unavailable'));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Loading pay periods')).toBeNull();
+  });
+
+  it('holds the rows at most 2.5 seconds for a notice that never answers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+      apiMocks.readiness.mockImplementationOnce(() => new Promise(() => {}));
+
+      render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+      await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalled());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(screen.getByText('Loading pay periods')).toBeTruthy();
+      expect(screen.queryAllByRole('button', { name: 'View' })).toHaveLength(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(screen.queryAllByRole('button', { name: 'View' }).length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the notices again when staff go to another client and come back', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([livePeriod]));
+    const view = render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+
+    apiMocks.activeCompanyId = 12;
+    apiMocks.activeCompany = { id: 12 };
+    view.rerender(<MemoryRouter initialEntries={['/companies/12/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledWith({ company_id: 12 }));
+
+    let finishBack!: (value: unknown) => void;
+    apiMocks.readiness.mockImplementationOnce(() => new Promise(resolve => { finishBack = resolve; }));
+    apiMocks.activeCompanyId = 11;
+    apiMocks.activeCompany = { id: 11 };
+    view.rerender(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><FeedbackProvider><PayPeriods /></FeedbackProvider></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenLastCalledWith({ company_id: 11 }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryAllByRole('button', { name: 'View' })).toHaveLength(0);
+
+    await act(async () => { finishBack({ data: [], meta: { lead_days: 5 } }); });
+    expect((await screen.findAllByRole('button', { name: 'View' })).length).toBeGreaterThan(0);
+  });
+
   it('accepts a one-day bonus run and still refuses a one-day regular run', async () => {
     apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
     apiMocks.payPeriodCreate.mockReset();

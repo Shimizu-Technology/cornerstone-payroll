@@ -198,7 +198,7 @@ class PayStubGenerator
   def render_pay_period_info(pdf)
     pdf.font_size(9) do
       data = [
-        [ "Pay Period:", "#{format_date(pay_period.start_date)} - #{format_date(pay_period.end_date)}" ],
+        [ "Pay Period:", DateRangeLabel.join(format_date(pay_period.start_date), format_date(pay_period.end_date)) ],
         [ "Pay Date:", format_date(payroll_item.check_date || pay_period.pay_date) ],
         if @employee_copy && !@preview
           [ "Payment:", PayrollPaymentLabel.statement_line(payroll_item) ]

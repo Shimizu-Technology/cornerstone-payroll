@@ -9,7 +9,7 @@ const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) =>
 const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn() }));
 vi.mock('@/services/api', async original => ({ ...await original<typeof import('@/services/api')>(), payPeriodsApi: { previewPortalSubmission: mocks.preview, resolvePortalSource: mocks.resolve } }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false, useOptionalSelectedCompanyCapability: () => false, useOptionalWorkerStatusAccess: () => ({ canReactivate: false, canRehire: false }) }));
-vi.mock('@/components/import/ImportModal', () => ({ ImportModal: ({ initialPreview }: { initialPreview: { portal_source: { revision: number } } }) => <div role="dialog">Review portal revision {initialPreview.portal_source.revision}</div> }));
+vi.mock('@/components/import/ImportModal', () => ({ ImportModal: ({ initialPreview, onImportComplete, onOpenChange }: { initialPreview: { portal_source: { revision: number } }; onImportComplete: () => void; onOpenChange: (open: boolean) => void }) => <><div role="dialog">Review portal revision {initialPreview.portal_source.revision}</div><button type="button" onClick={onImportComplete}>Finish import</button><button type="button" onClick={() => onOpenChange(false)}>Close after a failed import</button></> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const period = { pay_period_id: 9, submissions: [{ id: 20, revision: 2, current: true }, { id: 10, revision: 1, current: false }] } as PeriodDetail;
 
@@ -173,4 +173,25 @@ it('clears the downloaded workbook picker when staff select another client revis
   expect(picker.files?.length).toBe(1);
   fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
   expect((screen.getByLabelText('Downloaded workbook (Excel)') as HTMLInputElement).files?.length).toBe(0);
+});
+
+it('counts a typed reason as unsaved until the import finishes, and keeps it after a failed one', async () => {
+  mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 1 } });
+  const onUnsavedChange = vi.fn();
+  const onApplied = vi.fn();
+  render(<PortalImportAction period={period} companyId={7} onApplied={onApplied} onUnsavedChange={onUnsavedChange} />);
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Why use an older revision instead of the latest?'), { target: { value: 'Client confirmed the older hours' } });
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Close after a failed import' }));
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+  expect((screen.getByLabelText('Why use an older revision instead of the latest?') as HTMLTextAreaElement).value).toBe('Client confirmed the older hours');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Finish import' }));
+  expect(onApplied).toHaveBeenCalledTimes(1);
+  expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
 });

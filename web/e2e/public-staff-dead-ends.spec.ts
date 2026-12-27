@@ -200,10 +200,18 @@ for (const viewport of VIEWPORTS) {
       await expect(form).toBeVisible();
       await form.getByLabel('Run purpose').selectOption('bonus');
       await shot(page, '4a-one-day-bonus-form', width);
+      const created = after ? page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/v1/admin/pay_periods')) : null;
       await form.getByRole('button', { name: /^Create/ }).click();
-      await page.waitForTimeout(800);
+      if (created) {
+        // The screen sent the run, as a bonus on one day, and the window closed.
+        const sent = (await created).postDataJSON().pay_period;
+        expect(sent).toMatchObject({ run_purpose: 'bonus', start_date: '2026-12-24', end_date: '2026-12-24' });
+        await expect(form).toBeHidden();
+        await expect(page.getByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).toHaveCount(0);
+      } else {
+        await page.waitForTimeout(800);
+      }
       await shot(page, '4b-one-day-bonus-created', width);
-      if (after) await expect(page.getByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).toHaveCount(0);
 
       await page.goto('/companies/1/pay-runs/5/work');
       await expect(page.getByRole('region', { name: 'Payroll workspace' })).toBeVisible();

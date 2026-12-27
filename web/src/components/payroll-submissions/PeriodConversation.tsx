@@ -12,15 +12,19 @@ import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 
 // Questions and answers about this period. Reuses the portal conversation,
 // so per-person read state and Activity History work as in Messages.
-export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }: {
+export function PeriodConversation({ api, periodRef, threadId, onThreadCreated, onUnsavedChange }: {
   api: PayrollSubmissionsApi; periodRef: string; threadId: number | null; onThreadCreated: () => void;
+  onUnsavedChange?: (unsaved: boolean) => void;
 }): ReactElement {
   const viewOnly = useClientViewOnly();
   const [thread, setThread] = useState<ClientPortalThread | null>(null);
   const [body, setBody] = useState('');
+  // A message being written is not sent yet; a sent one clears the box.
+  useReportUnsaved(body.trim() !== '', onUnsavedChange);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { notify } = useFeedback();
