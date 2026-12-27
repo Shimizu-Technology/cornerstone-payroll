@@ -67,6 +67,11 @@ interface Saved {
   step: W9Step;
 }
 
+/** Whether this browser can draw a text box as dots; one that can't (older Firefox) gets a password box, so the number is never in plain sight. */
+function drawsDots(): boolean {
+  return typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || CSS.supports('-webkit-text-security', 'disc');
+}
+
 function answersKey(linkId: string): string {
   return `${linkId}:w9-answers`;
 }
@@ -408,7 +413,7 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                   <Field id="w9-tin" data-w9-field="tin" label={tinKind.field} required
                     hint={`${tinKind.hint} ${showTin ? 'Shown as you type.' : 'Hidden as you type.'}`}
                     className={showTin ? undefined : 'emp-field-masked'}
-                    type="text" inputMode="numeric" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} maxLength={32}
+                    type={showTin || drawsDots() ? 'text' : 'password'} inputMode="numeric" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} maxLength={32}
                     data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
                     error={fieldProblem === 'tin' ? problemMessage(problem, who) : undefined}
                     value={tin} onChange={(event) => setTin(event.target.value.replace(/\s+/g, ''))} />

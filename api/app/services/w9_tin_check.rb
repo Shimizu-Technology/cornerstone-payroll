@@ -14,7 +14,7 @@ module W9TinCheck
   REASONS = {
     "classification_missing" => "Go back to the first step and choose a tax classification on line 3a. It decides which kinds of number you can use.",
     "tin_type_missing" => "Choose which kind of number you have.",
-    "tin_type_not_for_business" => "The tax classification you chose on line 3a is a business, so it needs an EIN. If you're waiting for one, choose Applied For.",
+    "tin_type_not_for_business" => "The tax classification you chose on line 3a needs an EIN. If you're waiting for one, choose Applied For.",
     "applied_for_with_number" => "You chose Applied For, so leave the number blank. If you have your number now, choose its kind instead.",
     "tin_blank" => "Enter your number. If you've applied for one and are waiting, choose Applied For.",
     "not_nine_digits" => "Enter all 9 digits. Use numbers only; dashes and spaces are fine.",

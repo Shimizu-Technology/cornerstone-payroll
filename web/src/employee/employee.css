@@ -1482,7 +1482,8 @@ select.emp-input {
 }
 
 /* The W-9 taxpayer number: drawn as dots without type="password", so no
-   password manager offers a saved password or to save the number. */
+   password manager offers a saved password or to save the number. A browser
+   that can't draw dots gets a password box instead (w9-form.tsx). */
 .emp-field-masked .emp-input {
   -webkit-text-security: disc;
 }

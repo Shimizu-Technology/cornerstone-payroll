@@ -269,6 +269,8 @@ describe('signing the W-9 in the app', { timeout: 20_000 }, () => {
         : Response.json({ data: { ok: true } })),
     });
     const user = userEvent.setup();
+    // As a current browser answers; the other case has its own test.
+    vi.stubGlobal('CSS', { supports: () => true });
     render(<EmployeeApp />);
     await user.click(await screen.findByRole('link', { name: 'Fill out your W-9' }));
     await fillToNumberStep(user);
@@ -474,6 +476,24 @@ describe('signing the W-9 in the app', { timeout: 20_000 }, () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'W-9 signed' })).toBeTruthy();
     expect(calls.filter((call) => call.request === 'POST /employee/w9/sign')).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('still hides the number in a browser that cannot draw a text box as dots', async () => {
+    vi.stubGlobal('CSS', { supports: () => false });
+    api(openOnline);
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await fillToNumberStep(user);
+    await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
+    const number = screen.getByLabelText('Social Security number') as HTMLInputElement;
+    expect(number.type).toBe('password');
+    await user.type(number, '899431010');
+    await user.click(screen.getByRole('button', { name: 'Show number' }));
+    expect(number.type).toBe('text');
+    expect(number.value).toBe('899431010');
+    await user.click(screen.getByRole('button', { name: 'Hide number' }));
+    expect(number.type).toBe('password');
   });
 
   it('keeps a pasted number whole, spaces and all, and hides it again after the step', async () => {

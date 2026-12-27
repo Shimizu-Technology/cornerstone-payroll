@@ -353,5 +353,12 @@ RSpec.describe "W-9 in the employee app", type: :request do
         expect(sign_in_app!).to include("receipt_emailed" => false)
       end
     end
+
+    it "counts mail a test copy of the app kept for itself as not emailed" do
+      allow(W9Notifications::InviteEmail).to receive(:delivery_ready?).and_return(true)
+      allow(DemoOutbound).to receive(:scoped).and_yield
+      allow(PortalNotifications::Transport).to receive(:deliver).and_return({ "id" => "local-1", "local_captured" => true })
+      expect(sign_in_app!).to include("receipt_emailed" => false)
+    end
   end
 end
