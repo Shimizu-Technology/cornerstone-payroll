@@ -375,6 +375,7 @@ Rails.application.routes.draw do
           get :download, on: :member
         end
         resource :w9, only: [ :show ], controller: :w9, format: false do
+          post :check_tin
           post :preview
           post :sign
         end

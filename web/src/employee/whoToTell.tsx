@@ -1,0 +1,103 @@
+// Who a worker tells when something needs a person: the company's Help
+// contacts (M4-9a), with each phone number and email printed as text beside
+// Call, Text and Email, so they work on a phone with no mail app set up
+// (round 1). With no contacts set up, the same fallback Help has always used:
+// "Ask your manager at {company}" and the company's main line. Never Cornerstone.
+// Nothing here sends anything: every action is the phone's own call, text or mail.
+import type { ReactElement } from 'react';
+import { CircleHelp, Mail, MessageSquare, Phone } from 'lucide-react';
+import { formatPhone } from '@/lib/display-phone';
+import { askManager, possessive } from './brand';
+import type { HelpContact } from './contracts';
+import { useBrand, useIsContractor } from './contexts';
+import { smsHref, telHref } from './format';
+import { LoadProblem, Placeholder, SkeletonRows } from './ui';
+import { useHelpContacts } from './helpContacts';
+
+export function ContactRow({ contact }: { contact: HelpContact }): ReactElement {
+  const phone = contact.phone ? formatPhone(contact.phone) : null;
+  return (
+    <li className="emp-contact">
+      <div className="min-w-0">
+        <p className="emp-row-title break-words">{contact.name}</p>
+        {contact.role && <p className="emp-row-sub">{contact.role}</p>}
+        {/* Printed as well as linked: a phone with no mail app, or a desk phone, still has them. */}
+        {phone && <p className="emp-contact-text" data-testid="contact-phone">{phone}</p>}
+        {contact.email && <p className="emp-contact-text break-all" data-testid="contact-email">{contact.email}</p>}
+      </div>
+      <div className="emp-contact-actions">
+        {contact.phone && (
+          <a className="emp-btn emp-btn-primary emp-btn-small" href={telHref(contact.phone)} aria-label={`Call ${contact.name}, ${phone}`}>
+            <Phone aria-hidden="true" className="size-5" />Call
+          </a>
+        )}
+        {contact.phone && contact.textOk && (
+          <a className="emp-btn emp-btn-secondary emp-btn-small" href={smsHref(contact.phone)} aria-label={`Text ${contact.name}, ${phone}`}>
+            <MessageSquare aria-hidden="true" className="size-5" />Text
+          </a>
+        )}
+        {contact.email && (
+          <a className="emp-btn emp-btn-secondary emp-btn-small" href={`mailto:${contact.email}`} aria-label={`Email ${contact.name}, ${contact.email}`}>
+            <Mail aria-hidden="true" className="size-5" />Email
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** The company's main line, printed and linked, when the client shows it. Never for the fallback brand. */
+export function CallCompany({ variant = 'primary' }: { variant?: 'primary' | 'secondary' }): ReactElement | null {
+  const brand = useBrand();
+  if (!brand.mainPhone || brand.isFallback) return null;
+  const phone = formatPhone(brand.mainPhone);
+  return (
+    <div className="space-y-1">
+      <p className="emp-contact-text" data-testid="main-line-text">{possessive(brand.name)} main line: {phone}</p>
+      <a href={telHref(brand.mainPhone)} className={`emp-btn emp-btn-${variant} emp-btn-block emp-narrow-button`} aria-label={`Call ${possessive(brand.name)} main line, ${phone}`}>
+        <Phone aria-hidden="true" className="size-6" />
+        Call {possessive(brand.name)} main line
+      </a>
+    </div>
+  );
+}
+
+/**
+ * The contacts, or the fallback when there are none. `lead` introduces the list.
+ * With `fallbackTitle`, the fallback is Help's own card; without it, one line.
+ * `hint` shows only when there is a button to press.
+ */
+export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string }): ReactElement {
+  return <ContactsCard {...props} contacts={useHelpContacts()} />;
+}
+
+/** The same card for a page that already loaded the contacts, so they're asked for once. */
+export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint }: {
+  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string;
+}): ReactElement {
+  const brand = useBrand();
+  const contractor = useIsContractor();
+  if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading Help contacts" />;
+  if (state.status === 'ready' && state.data.length > 0) {
+    return (
+      <div className="space-y-4">
+        <p className="text-neutral-700">{lead}</p>
+        <ul className="space-y-2">{state.data.map((contact, index) => <ContactRow key={`${index}-${contact.name}`} contact={contact} />)}</ul>
+        {hint && <p className="emp-hint">{hint}</p>}
+      </div>
+    );
+  }
+  const mainLine = Boolean(brand.mainPhone && !brand.isFallback);
+  return (
+    <div className="space-y-4">
+      {state.status === 'error' && <LoadProblem kind={state.kind} onRetry={reload} what="the Help contacts" />}
+      {fallbackTitle ? (
+        <Placeholder icon={CircleHelp} title={fallbackTitle}>
+          <p>{askManager(brand, undefined, contractor)}</p>
+        </Placeholder>
+      ) : <p className="text-neutral-700">{askManager(brand, undefined, contractor)}</p>}
+      <CallCompany />
+      {hint && mainLine && <p className="emp-hint">{hint}</p>}
+    </div>
+  );
+}

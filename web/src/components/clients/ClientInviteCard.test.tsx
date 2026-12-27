@@ -68,10 +68,21 @@ describe('ClientInviteCard', () => {
 
     await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(11, { name: 'Mina Cruz', email: 'mina@harborfinch.example', access: 'viewer' }));
     const status = await screen.findByRole('status');
-    expect(status.textContent).toBe('Invitation sent to mina@harborfinch.example.');
+    // Queued, not sent: the email hasn't gone out yet.
+    expect(status.textContent).toBe('Invitation queued for mina@harborfinch.example.');
+    expect(screen.getByText(/It goes out in a minute or two\. Then Mina Cruz gets an email/)).toBeTruthy();
     expect(document.activeElement).toBe(status);
     expect(screen.getByRole('link', { name: 'See Mina Cruz in Users & access' }).getAttribute('href')).toBe('/settings/users?person=52');
     expect(screen.getByRole('button', { name: 'Invite someone else' })).toBeTruthy();
+  });
+
+  it('says sent once the email provider has the invitation', async () => {
+    mocks.create.mockResolvedValue({ data: { id: 52, name: 'Mina Cruz' }, invitation_delivery_status: 'submitted', invitation_sent: true });
+    const user = await openForm();
+    await fillAndSend(user, { access: 'Can only look' });
+
+    expect((await screen.findByRole('status')).textContent).toBe('Invitation sent to mina@harborfinch.example.');
+    expect(screen.queryByText(/It goes out in a minute/)).toBeNull();
   });
 
   it('says plainly when the login was made but the email did not go out', async () => {

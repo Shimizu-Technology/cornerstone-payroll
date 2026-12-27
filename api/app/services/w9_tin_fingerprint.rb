@@ -14,23 +14,38 @@ module W9TinFingerprint
   end
 
   def valid_for_type?(tin_type, value, demo: false)
+    tin_problem(tin_type, value, demo: demo).nil?
+  end
+
+  # The first rule this number breaks for its type, or nil when it passes.
+  # valid_for_type? is this with no problem, so the W-9's own check
+  # (W9PayloadBuilder) and the number step's reason (W9TinCheck) share one
+  # set of rules. Names a rule, never the number.
+  def tin_problem(tin_type, value, demo: false)
     cleaned = digits(value)
-    return false unless cleaned
 
     case tin_type.to_s
     when "ssn"
+      return :not_nine_digits unless cleaned
+
       area = cleaned[0, 3].to_i
-      group = cleaned[3, 2].to_i
-      serial = cleaned[5, 4].to_i
-      area.positive? && area != 666 && (area < 900 || demo) && group.positive? && serial.positive? && !itin_digits?(cleaned)
+      return :ssn_area_zero unless area.positive?
+      return :ssn_area_666 if area == 666
+      return :ssn_area_nine if area >= 900 && !demo
+      return :ssn_group_zero unless cleaned[3, 2].to_i.positive?
+      return :ssn_serial_zero unless cleaned[5, 4].to_i.positive?
+      :ssn_looks_like_itin if itin_digits?(cleaned)
     when "itin"
-      itin_digits?(cleaned)
+      return :not_nine_digits unless cleaned
+      return :itin_first_digit unless cleaned.start_with?("9")
+      return :itin_group unless ITIN_GROUPS.include?(cleaned[3, 2].to_i)
+      :itin_serial_zero unless cleaned[5, 4].to_i.positive?
     when "ein"
-      prefix = cleaned[0, 2].to_i
-      suffix = cleaned[2, 7].to_i
-      prefix.positive? && suffix.positive?
+      return :not_nine_digits unless cleaned
+      return :ein_prefix_zero unless cleaned[0, 2].to_i.positive?
+      :ein_suffix_zero unless cleaned[2, 7].to_i.positive?
     else
-      false
+      :unknown_type
     end
   end
 

@@ -4,6 +4,7 @@ import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHi
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
 import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
 import { clientEmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
@@ -19,7 +20,7 @@ import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
-import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
+import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusBadge, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
@@ -99,6 +100,9 @@ export function ClientEmployeeOverview() {
   const currentPath = currentAppPath(location.pathname, location.search);
   const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
   const canWriteDocuments = !viewOnly && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany);
+  // Only where Edit employee opens as a form (EmployeeForm's own check), so the link never lands on its read-only screen.
+  const canEnterPaperW4 = !viewOnly && activeCompany?.w4_digital_enabled === true
+    && canOpenEmployeeForm(activeCompany, { isClient: true, clientManaged, isClientViewer: viewOnly });
   const missingPayment = clientManaged && paymentMethodMissing(employee.readiness);
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
@@ -133,6 +137,9 @@ export function ClientEmployeeOverview() {
         description={[employmentTypeLabels[employee.employment_type] || employee.employment_type, employee.department?.name || 'No department'].join(' · ')}
         actions={<div className="flex flex-wrap gap-2">
           <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700" to={returnTo}><ArrowLeft className="h-4 w-4" />Back</Link>
+          {employee.employment_type !== 'contractor' && <PaperW4Entry companyId={companyId} employeeId={employeeId}
+            canEnter={canEnterPaperW4}
+            uploadHref={canWriteDocuments ? documentsHref : undefined} returnTo={currentPath} />}
           {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}</Link>}
         </div>}
       />

@@ -553,6 +553,30 @@ RSpec.describe Rack::Attack do
       expect(phone(:get, "/api/v1/employee/pay_stubs/1/pdf", session: "sess_busy").status).to eq(429)
     end
 
+    describe "the W-9 number check" do
+      let(:check_path) { "/api/v1/employee/w9/check_tin" }
+      let(:body) { { w9: { tin_type: "ssn", tin: "899-43-1010" } } }
+
+      it "lets a person fix plenty of typos, then limits that session on its own" do
+        limit = described_class.throttles.fetch("w9/check_tin_session").limit
+        expect(limit).to be >= 20
+        expect(described_class.throttles.fetch("w9/check_tin_session").period).to eq(15.minutes)
+        limit.times { expect(phone(:post, check_path, session: "sess_typos", body: body).status).to eq(200) }
+        expect(phone(:post, check_path, session: "sess_typos", body: body).status).to eq(429)
+        expect(phone(:post, check_path, session: "sess_neighbour", body: body).status).to eq(200)
+        # Preview and sign keep their own bucket.
+        expect(phone(:post, "/api/v1/employee/w9/preview", session: "sess_typos", body: body).status).to eq(200)
+      end
+
+      it "keeps a per-IP limit when every check is a new session" do
+        limit = described_class.throttles.fetch("w9/check_tin_ip").limit
+        expect(limit).to be > described_class.throttles.fetch("w9/check_tin_session").limit * 3
+        statuses = Array.new(limit + 1) { |i| phone(:post, check_path, session: "sess_wifi#{i}", body: body).status }
+        expect(statuses.first(limit).uniq).to eq([ 200 ])
+        expect(statuses.last).to eq(429)
+      end
+    end
+
     it "keeps a per-IP backstop when every request is a new session" do
       1500.times { |i| phone(:get, "/api/v1/employee/context", session: "sess_many#{i}") }
       expect(phone(:get, "/api/v1/employee/context", session: "sess_fresh").status).to eq(429)

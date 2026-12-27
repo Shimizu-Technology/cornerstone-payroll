@@ -151,8 +151,8 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await check(async () => {
         // The app's own words; a help contact's job title ("General manager") is the company's.
-        await expect(page.getByRole('region', { name: 'Common questions' })).not.toContainText(/manager/);
-        await expect(page.getByRole('region', { name: 'Common questions' })).toContainText('Ask Coral Kitchen. They can check it with payroll.');
+        await expect(page.getByRole('region', { name: 'Common questions' })).not.toContainText(/your manager|a manager/i);
+        await expect(page.getByRole('region', { name: 'Common questions' })).toContainText('Under Something looks wrong? it shows who to call, text or email');
       });
       await snap(page, 'contractor-help');
     });

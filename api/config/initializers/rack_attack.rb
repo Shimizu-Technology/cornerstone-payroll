@@ -320,6 +320,20 @@ class Rack::Attack
     end
   end
 
+  # The app's taxpayer number step (piece 3b) checks a number before the
+  # last step. Its own limits: a careful person correcting a few typos checks
+  # a handful of times, never 30 in 15 minutes; a shared Wi-Fi with several
+  # contractors stays well under the per-IP limit.
+  W9_CHECK_TIN_PATH = %r{\A/api/v1/employee/w9/check_tin(?:\.[^/]+)?/?\z}
+
+  throttle("w9/check_tin_session", limit: 30, period: 15.minutes) do |request|
+    throttle_session(request) if request.post? && W9_CHECK_TIN_PATH.match?(throttle_path(request))
+  end
+
+  throttle("w9/check_tin_ip", limit: 150, period: 15.minutes) do |request|
+    throttle_ip(request) if request.post? && W9_CHECK_TIN_PATH.match?(throttle_path(request))
+  end
+
   # The emailed W-4 link (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §6):
   # the W-9 link's numbers. The per-link code limits live on the link row.
   W4_LINK_PATH = %r{\A/api/v1/public/w4_invites/(exchange|send_otp|verify_otp|not_meant_for_me)/?\z}

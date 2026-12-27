@@ -361,6 +361,8 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const stub = await screen.findByRole('article');
     expect(within(stub).getByText('Includes recorded payroll adjustments.')).toBeTruthy();
     expect(within(stub).getByRole('button', { name: 'View original stub PDF (shows amounts)' })).toBeTruthy();
+    // "Something looks wrong?" loads the Help contacts after the stub.
+    await within(stub).findByText('Rina Calvo');
     expectMaskedDomClean(first.container);
     first.unmount();
 
@@ -383,6 +385,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(stubWithCurrencyText.textContent).toContain('Check #1088');
     expect(stubWithCurrencyText.textContent).toContain('36.5 hrs');
     expect(stubWithCurrencyText.textContent).toContain('2026-08-28');
+    await within(stubWithCurrencyText).findByText('Rina Calvo');
     expectMaskedDomClean(second.container, ['45.00', '45.67', '.50', '12.50']);
   });
 
@@ -399,11 +402,11 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expectMaskedDomClean(taxes.container);
     taxes.unmount();
 
-    // Before any W-2GU is posted: still says what the form is, not how to file.
+    // Before any W-2GU is posted: says when one shows, not how to file.
     vi.stubGlobal('fetch', mockEmployeeRoutes({ '/employee/tax_forms': () => Response.json({ tax_forms: [] }) }));
     const noForms = render(<EmployeeApp />);
-    expect(await screen.findByText("Your W-2GU will be posted here when it's ready")).toBeTruthy();
-    expect(screen.getByText('Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.')).toBeTruthy();
+    expect(await screen.findByText('No tax forms here yet')).toBeTruthy();
+    expect(screen.getByText(/your W-2GU for it goes here after that year ends\./)).toBeTruthy();
     expect(screen.queryByText(/tax return|when you file/i)).toBeNull();
     noForms.unmount();
     vi.stubGlobal('fetch', mockEmployeeRoutes());

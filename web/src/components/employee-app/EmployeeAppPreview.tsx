@@ -179,7 +179,10 @@ function HelpBody({ brand, contacts }: { brand: PreviewBrand; contacts: HelpCont
         <p className="text-[22px] font-bold text-slate-950">Questions about your pay or this app?</p>
         <p className="mt-2 text-[17px] text-slate-700">Ask your manager at {brand.name}.</p>
         {brand.mainPhone && (
-          <div className="mt-4"><ActionButton block>Call {possessive(brand.name)} main line</ActionButton></div>
+          <div className="mt-4">
+            <p className="mb-1 text-[15px] text-slate-700">{possessive(brand.name)} main line: {formatPhone(brand.mainPhone)}</p>
+            <ActionButton block>Call {possessive(brand.name)} main line</ActionButton>
+          </div>
         )}
       </div>
     );
@@ -194,6 +197,8 @@ function HelpBody({ brand, contacts }: { brand: PreviewBrand; contacts: HelpCont
             <span className="min-w-0 flex-1">
               <span className="block break-words text-[17px] font-semibold text-slate-950">{contact.name}</span>
               {contact.role && <span className="block break-words text-[15px] text-slate-600">{contact.role}</span>}
+              {contact.phone && <span className="block text-[15px] text-slate-700">{formatPhone(contact.phone)}</span>}
+              {contact.email && <span className="block break-all text-[15px] text-slate-700">{contact.email}</span>}
             </span>
             {contact.phone && <ContactIcon label="Call" filled={index === 0}><Phone className="size-5" /></ContactIcon>}
             {contact.phone && contact.text_ok && <ContactIcon label="Text" filled={false}><MessageSquare className="size-5" /></ContactIcon>}

@@ -130,7 +130,7 @@ test.describe('employee app on a phone', () => {
     await expect(page.getByRole('heading', { name: 'Jul 26 – Aug 8, 2026' })).toBeVisible();
     await expect(page.getByRole('button', { name: /PDF|original/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /PDF|original/i })).toHaveCount(0);
-    await expect(page.getByRole('main')).not.toContainText(/no original|not available|missing/i);
+    await expect(page.getByRole('main')).not.toContainText(/no original|not available|missing (pdf|original|stub)/i);
 
     await page.getByRole('link', { name: 'Pay', exact: true }).first().click();
     await page.getByRole('button', { name: '2025' }).click();

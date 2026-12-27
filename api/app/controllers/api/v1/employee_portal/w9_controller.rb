@@ -7,12 +7,16 @@ module Api
         include RecentVerification
 
         before_action :require_contractor_w9_access!
-        before_action :require_active_link!, only: %i[preview sign]
-        before_action :require_direct_signer!, only: %i[preview sign]
+        before_action :require_active_link!, only: %i[preview sign check_tin]
+        before_action :require_direct_signer!, only: %i[preview sign check_tin]
         before_action :require_recent_verification!, only: %i[preview sign]
 
         rescue_from W9PayloadBuilder::Invalid, W9SigningService::Error do |error|
-          render json: { error: error.message, code: error.try(:code), details: { error.field => [ error.message ] } }.compact,
+          # The final check refuses the number with the same plain reason as
+          # its own step (W9TinCheck reads the rules W9PayloadBuilder used).
+          problem = tin_problem if error.is_a?(W9PayloadBuilder::Invalid) && W9TinCheck::FIELDS.include?(error.field)
+          message = problem&.message || error.message
+          render json: { error: message, code: problem&.code || error.try(:code), details: { error.field => [ message ] } }.compact,
             status: :unprocessable_entity
         end
 
@@ -86,6 +90,29 @@ module Api
           }
         end
 
+        # The tax number step (piece 3b): the rules W9PayloadBuilder applies to
+        # the number, checked before the last step, with a plain reason. Writes
+        # nothing; the answer names the rule that failed, never the number.
+        # Preview and sign check the number again.
+        def check_tin
+          response.headers["Cache-Control"] = "no-store"
+          # Refused for the same people preview and sign refuse (W9SigningService#with_signing_context).
+          raise W9SigningService::MissingPortalAccess, "Contractor not found." if current_employee.status == "terminated" || current_employee.w9_intake_closed?
+          unless W9CeremonyVersion.usable_now_for?(current_company)
+            raise W9SigningService::GateBlocked.new("Electronic Form W-9 signing isn't available. Paper Form W-9 still works.",
+              code: "w9_ceremony_not_approved")
+          end
+
+          problem = tin_problem
+          if problem
+            field = problem.code.start_with?("w9_tin_type", "w9_classification") ? :tin_type : :tin
+            return render json: { error: problem.message, code: problem.code, details: { field => [ problem.message ] } },
+              status: :unprocessable_entity
+          end
+
+          render json: { data: { ok: true } }
+        end
+
         def preview
           render json: { data: signing_service.preview! }
         end
@@ -101,7 +128,8 @@ module Api
               masked_tin: result.submission.masked_tin,
               backup_withholding_item2_struck: result.submission.backup_withholding_item2_struck?,
               applied_for: result.submission.applied_for?,
-              status: result.review_request.status
+              status: result.review_request.status,
+              receipt_emailed: result.receipt_emailed
             }
           }, status: :created
         end
@@ -129,6 +157,18 @@ module Api
             portal_claims: @clerk_token_payload, origin: request_origin, auth_method: "portal_step_up",
             ip_address: request.remote_ip, user_agent: request.user_agent
           )
+        end
+
+        # A number check is not a record of anything: it writes no audit row.
+        # Preview and sign are audited as before.
+        def audit_worthy_request?
+          action_name == "check_tin" ? false : super
+        end
+
+        def tin_problem
+          entries = w9_entry_params
+          W9TinCheck.problem(tin_type: entries[:tin_type], tin: entries[:tin],
+            classification: entries[:line3a_tax_classification], demo: current_company.demo?)
         end
 
         def require_direct_signer!

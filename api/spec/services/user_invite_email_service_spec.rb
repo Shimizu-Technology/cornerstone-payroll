@@ -162,7 +162,10 @@ RSpec.describe UserInviteEmailService do
     expect(html).to include("You're invited to<br>Harbor &amp; Finch &lt;Kitchen&gt;")
     expect(html).to include("Ana &lt;i&gt;Admin&lt;/i&gt; at Tasa &lt;b&gt;Bookkeeping&lt;/b&gt; added you to Harbor &amp; Finch &lt;Kitchen&gt;. " \
       "You can send payroll files and approve payroll.")
-    expect(html).to include("add your mobile number")
+    # Two-step sign-in is off here, so the email doesn't promise a code.
+    expect(html).to include("You'll choose a password.")
+    expect(html).not_to include("texted code")
+    expect(html).not_to include("text you")
     expect(html).to include("Set up my sign-in")
     expect(html).not_to include("<b>Bookkeeping</b>")
     expect(html).not_to include("<Kitchen>")
@@ -170,6 +173,18 @@ RSpec.describe UserInviteEmailService do
     sent.clear
     expect(described_class.send_invite(user: viewer, invited_by: inviter, invitation_url: invitation_url)).to be(true)
     expect(sent.sole[:html]).to include("You can look at payroll, but you can&#39;t change anything.")
+  end
+
+  it "names both second steps sign-in accepts when two-step sign-in is required" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_mfa" } }
+    allow(MfaPolicy).to receive(:required_for?).and_call_original
+    allow(MfaPolicy).to receive(:required_for?).with(user: user).and_return(true)
+
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    html = sent.sole[:html]
+    expect(html).to include("your mobile number for a texted code, or an authenticator app")
+    expect(html).not_to include("we text you a code each time")
   end
 
   it "mentions approving only where every business asks clients to approve payroll" do

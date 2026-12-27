@@ -16,7 +16,9 @@ class W9SigningService
   class MissingPortalAccess < Error; end
   class PortalVerificationExpired < Error; end
 
-  Result = Data.define(:submission, :review_request)
+  # receipt_emailed: the receipt email went to the provider (not skipped,
+  # captured or failed), so the app can say it's on its way.
+  Result = Data.define(:submission, :review_request, :receipt_emailed)
 
   def initialize(
     company:,
@@ -191,8 +193,8 @@ class W9SigningService
       record_notifications!(review_request)
     end
 
-    deliver_receipt_email(submission)
-    Result.new(submission: submission, review_request: review_request)
+    receipt = deliver_receipt_email(submission)
+    Result.new(submission: submission, review_request: review_request, receipt_emailed: receipt == :sent)
   rescue StandardError
     reconcile_failed_upload!(uploaded_key) if uploaded_key
     raise
