@@ -201,6 +201,19 @@ export function CommandPalette({
       }
     }
 
+    if (navContext.isClient) {
+      add({
+        id: 'missing-check',
+        label: "A check didn't arrive?",
+        description: 'See how someone was paid on a payday, and tell your payroll firm.',
+        group: 'Help',
+        keywords: ['check', 'paycheck', 'missing', 'lost', 'never came', 'not paid', 'deposit', 'direct deposit', 'bank'],
+        icon: <Search className="h-4 w-4" />,
+        kind: 'navigation',
+        href: '/missing-check',
+      });
+    }
+
     if (!navContext.isClient) {
       add({
         id: 'new-employee',

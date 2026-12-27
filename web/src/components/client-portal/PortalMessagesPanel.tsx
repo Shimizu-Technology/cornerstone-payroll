@@ -16,7 +16,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
 import { stepLabel, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
-import { hasDraft } from './messageDrafts';
+import { hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFirmName } from '@/hooks/useFirmName';
@@ -110,7 +110,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // A Client viewer, or staff in View As, reads conversations but can't start or answer them.
   const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
   // Drafts belong to one person and one client.
-  const draftScope = `${user?.id ?? 'anonymous'}:${companyId}`;
+  const draftScope = messageDraftScope(user?.id, companyId);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const filter = FILTERS.some(option => option.value === searchParams.get('conversations')) ? searchParams.get('conversations') || '' : '';
@@ -159,6 +159,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [requestOpen, setRequestOpen] = useState<{ threadId: number | null; subject: string | null } | null>(null);
   // The client's choice in a conversation: answer this request, or (null) write a message.
   const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
+  // The conversation that opened with a reply drafted (see keepReply).
+  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(null);
   const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
@@ -658,7 +660,13 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];
   const linkedRequest = clientRequests.find(request => request.id === urlRequestId);
-  const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
+  // A reply already drafted here (say, from "A check didn't arrive?") opens in the reply box, not behind a request,
+  // and the box stays while the person clears the draft to rewrite it. A request link still opens its request.
+  const replyDrafted = Boolean(selectedThread) && hasDraft(`${draftScope}:thread:${selectedThread?.id}`);
+  if (selectedThread && replyDrafted && replyKeptFor !== selectedThread.id) setReplyKeptFor(selectedThread.id);
+  const keepReply = replyDrafted || (selectedThread != null && replyKeptFor === selectedThread.id);
+  const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest
+    : keepReply ? null : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
   const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
   const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
   const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };
