@@ -386,7 +386,8 @@ function sortItems(items: PayrollItem[], sort: SortKey): PayrollItem[] {
 /** Phone: a short row (name, how they're paid, take-home pay) that opens on a tap. */
 function PayrollItemMobileCard({ item, optionalColumns }: PayrollItemRowProps): ReactElement {
   return (
-    <details className="group rounded-2xl border border-neutral-200/80 bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] ring-1 ring-neutral-950/[0.03] open:border-primary-200">
+    // A line whose details can't be shown starts open, so its message is never hidden.
+    <details open={item.details_error ? true : undefined} className="group rounded-2xl border border-neutral-200/80 bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] ring-1 ring-neutral-950/[0.03] open:border-primary-200">
       <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
         <span className="min-w-0">
           <span className="block font-semibold text-neutral-950">{item.employee_name}</span>

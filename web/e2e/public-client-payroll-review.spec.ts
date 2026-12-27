@@ -165,7 +165,7 @@ for (const viewport of VIEWPORTS) {
 
       // Pay periods: the whole row opens the payroll, View is in view, no Source.
       await page.goto('/companies/97/pay-runs');
-      await expect(page.getByText('Dec 14 – 27, 2026').first()).toBeVisible();
+      await expect(page.getByText('Dec 14 – 27, 2026').filter({ visible: true }).first()).toBeVisible();
       if (after && !phone) {
         await expect(page.getByRole('columnheader', { name: 'Source' })).toHaveCount(0);
         const view = page.getByRole('row').filter({ hasText: 'Nov 30 – Dec 13, 2026' }).getByRole('button', { name: 'View' });
@@ -225,12 +225,12 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: after ? 'View draft' : 'View preview' }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByLabel('Page 1 preview')).toBeVisible();
+      await shot(page, 'draft-pdf', viewport.width);
       if (after) {
         const canvas = await dialog.getByLabel('Page 1 preview').boundingBox();
         expect(canvas && canvas.width).toBeGreaterThan(viewport.width * 0.8);
         expect(canvas && canvas.x).toBeGreaterThanOrEqual(0);
       }
-      await shot(page, 'draft-pdf', viewport.width);
       await noSidewaysScroll(page);
     });
 
