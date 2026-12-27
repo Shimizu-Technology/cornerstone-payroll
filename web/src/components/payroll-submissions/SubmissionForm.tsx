@@ -177,7 +177,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   // Sent files the client pressed Replace on, oldest first.
   const [replacedIds, setReplacedIds] = useState<number[]>([]);
   const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
-  // Ticking Keep again takes a file back out of the replaced ones.
+  // Ticking Keep takes a file out of the replaced ones for good: unticking it
+  // later doesn't bring back "Replace <file>".
   const replacedDocs = replacedIds.flatMap(id => keep.includes(id) ? [] : carryable.filter(d => d.document?.id === id));
   const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
   const replacedAttachments = replacedDocs.filter(d => d.role === 'attachment');
@@ -681,7 +682,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-semibold text-neutral-900">Other files <span className="font-normal text-neutral-600">(optional: new-hire documents, timesheets)</span></legend>
         {carryable.filter(d => d.role === 'attachment').map(d => (
-          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
+          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => { const id = d.document!.id; const checked = e.target.checked; setKeep(list => checked ? [...list, id] : list.filter(item => item !== id)); if (checked) setReplacedIds(list => list.filter(item => item !== id)); }} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
         ))}
         {replacedAttachments.map(d => <ReplacedNote key={d.document!.id} id={`replaced-file-${d.document!.id}`} name={d.file_name} chosen={attachments.length > 0} />)}
         <input aria-label="Other files" aria-describedby={replacedAttachments.map(d => `replaced-file-${d.document!.id}`).join(' ') || undefined} type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />

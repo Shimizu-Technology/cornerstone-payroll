@@ -318,7 +318,7 @@ it('Replace on the workbook keeps the hours report', async () => {
   expect(form.get('revel_payroll')).toBeNull();
 });
 
-it('Replace on one other file keeps the rest, and says nothing about it while Keep is ticked', async () => {
+it('Replace on one other file keeps the rest', async () => {
   const current: SubmissionRevision = { ...keptRevision, documents: [
     ...keptRevision.documents,
     { role: 'attachment', file_size: 1, file_name: 'support.txt', document: { id: 3 } as ClientDocument },
@@ -328,9 +328,6 @@ it('Replace on one other file keeps the rest, and says nothing about it while Ke
   expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', false);
   expect(screen.getByRole('checkbox', { name: 'Keep schedule.pdf' })).toHaveProperty('checked', true);
   expect(screen.getByText('support.txt won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Keep support.txt' }));
-  expect(screen.queryByText(/support.txt won’t be used/)).toBeNull();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Keep support.txt' }));
   await userEvent.upload(screen.getByLabelText('Other files') as HTMLInputElement, new File(['notes'], 'support-new.txt', { type: 'text/plain' }));
   expect(screen.getByText('support.txt won’t be used once you send this.')).toBeTruthy();
   send2();
@@ -338,6 +335,22 @@ it('Replace on one other file keeps the rest, and says nothing about it while Ke
   const form = mocks.submit.mock.calls[0][1] as FormData;
   expect(form.getAll('keep_document_ids[]')).toEqual(['1', '2', '4']);
   expect((form.getAll('attachments[]') as File[]).map(file => file.name)).toEqual(['support-new.txt']);
+});
+
+it('ticking Keep on a replaced file ends the replace, even if Keep is unticked again', () => {
+  const current: SubmissionRevision = { ...keptRevision, documents: [
+    ...keptRevision.documents,
+    { role: 'attachment', file_size: 1, file_name: 'support.txt', document: { id: 3 } as ClientDocument },
+  ] };
+  render(<SubmissionForm period={period} current={current} replace={{ role: 'attachment', documentId: 3, seq: 1 }} onSent={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Replace support.txt' })).toBeTruthy();
+  const keep = screen.getByRole('checkbox', { name: 'Keep support.txt' });
+  fireEvent.click(keep);
+  fireEvent.click(keep);
+  expect(keep).toHaveProperty('checked', false);
+  expect(screen.queryByRole('heading', { name: 'Replace support.txt' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Send an update' })).toBeTruthy();
+  expect(screen.queryByText(/support.txt won’t be used/)).toBeNull();
 });
 
 it('says nothing when the dates check fails, and still sends', async () => {
