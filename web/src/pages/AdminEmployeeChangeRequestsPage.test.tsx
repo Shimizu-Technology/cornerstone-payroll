@@ -311,6 +311,30 @@ it('shows what changed when the server says a warning appeared that staff did no
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
 });
 
+it('keeps the request, its date and the list as they are while an approval is being saved', async () => {
+  vi.clearAllMocks();
+  const raise = raiseRequest();
+  const other: EmployeeChangeRequest = { ...raiseRequest(), id: 61, employee_name: 'Sol Sample' };
+  let rejectApprove!: (reason: unknown) => void;
+  apiMocks.list.mockResolvedValue({ data: [raise, other] });
+  apiMocks.get.mockImplementation((id: number) => Promise.resolve({ data: id === 61 ? other : raise }));
+  apiMocks.approve.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectApprove = reject; }));
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenCalled());
+  expect(screen.getByLabelText<HTMLInputElement>(/Raise starts/).disabled).toBe(true);
+  screen.getAllByText('Sol Sample').forEach((row) => fireEvent.click(row));
+  expect(apiMocks.get).not.toHaveBeenCalledWith(61);
+
+  await act(async () => { rejectApprove(Object.assign(new Error('Nothing was changed.'), {
+    status: 409, data: { code: 'warnings_changed', approval_warnings: [midPeriod], approval_warnings_for: '2026-12-15' },
+  })); });
+  expect(await screen.findByText(midPeriod.message)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
+  expect(screen.getByLabelText<HTMLInputElement>(/Raise starts/).disabled).toBe(false);
+});
+
 it('shows the date an approved raise really started, and the date asked for', async () => {
   vi.clearAllMocks();
   const approved = raiseRequest({ status: 'approved', requested_effective_on: '2026-12-18', applied_effective_on: '2026-12-29',

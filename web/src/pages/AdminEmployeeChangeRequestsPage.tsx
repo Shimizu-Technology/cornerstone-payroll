@@ -145,6 +145,7 @@ export function AdminEmployeeChangeRequestsPage() {
 
   const updateRequest = async (action: 'approve' | 'reject') => {
     if (!selected || !canReview) return;
+    const detailId = detailRequestIdRef.current;
     try {
       setSavingAction(action);
       setError(null);
@@ -163,7 +164,7 @@ export function AdminEmployeeChangeRequestsPage() {
       // Something changed since the page loaded: show what to check now.
       const raw = err && typeof err === 'object' && 'data' in err ? (err as { data?: unknown }).data : null;
       const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
-      if (data?.code === 'warnings_changed' && Array.isArray(data.approval_warnings)) {
+      if (detailRequestIdRef.current === detailId && data?.code === 'warnings_changed' && Array.isArray(data.approval_warnings)) {
         setWarnings({ forDate: typeof data.approval_warnings_for === 'string' ? data.approval_warnings_for : null,
           list: data.approval_warnings as ApprovalWarnings['list'], checking: false });
       }
@@ -182,7 +183,7 @@ export function AdminEmployeeChangeRequestsPage() {
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         <div className="max-w-xs">
-          <Select aria-label="Change request status" value={status} onChange={(e) => {
+          <Select aria-label="Change request status" value={status} disabled={saving} onChange={(e) => {
             pendingDeepSelection.current = null;
             currentStatusRef.current = e.target.value;
             invalidateRequests();
@@ -214,6 +215,7 @@ export function AdminEmployeeChangeRequestsPage() {
                       key={request.id}
                       type="button"
                       aria-pressed={selected?.id === request.id}
+                      disabled={saving}
                       onClick={() => {
                         void selectRequest(request.id).then(() => {
                           detailRef.current?.focus({ preventScroll: true });
@@ -245,7 +247,7 @@ export function AdminEmployeeChangeRequestsPage() {
                   </TableHeader>
                   <TableBody striped>
                     {requests.map((request) => (
-                      <TableRow key={request.id} className="cursor-pointer hover:bg-primary-50/60" tabIndex={0} onClick={() => void selectRequest(request.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void selectRequest(request.id); } }}>
+                      <TableRow key={request.id} className="cursor-pointer hover:bg-primary-50/60" tabIndex={0} aria-disabled={saving || undefined} onClick={() => { if (!saving) void selectRequest(request.id); }} onKeyDown={(event) => { if (saving) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void selectRequest(request.id); } }}>
                         <TableCell className="font-medium text-gray-900">{request.employee_name}</TableCell>
                         <TableCell><StatusBadge status={request.status} /></TableCell>
                         <TableCell>{requestLabel(request)}</TableCell>
@@ -317,7 +319,7 @@ export function AdminEmployeeChangeRequestsPage() {
                       {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
                         The client asked for {formatDate(selected.requested_effective_on)}.
                       </span>}
-                      <input type="date" required value={effectiveOn} onChange={(event) => setEffectiveOn(event.target.value)}
+                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => setEffectiveOn(event.target.value)}
                         className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
                     </label>
                   )}

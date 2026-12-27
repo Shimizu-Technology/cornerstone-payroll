@@ -507,10 +507,10 @@ class EmployeeChangeRequest < ApplicationRecord
     changes = employee.employee_wage_rate_versions.pluck(:effective_on, :ends_on)
       .flat_map { |from, to| [ from, to && to + 1 ] }.compact.uniq.sort
     different = ->(date) { employee.primary_wage_rate_on(date)&.id != asked }
-    # A main rate that didn't exist yet on the start date is refused by the
-    # compensation service, which says so ("didn't exist yet on …").
-    unless employee.primary_wage_rate_on(start).nil? || !different.call(start)
-      today = PayrollBusinessClock.today
+    today = PayrollBusinessClock.today
+    # A main rate that didn't exist yet on an earlier start date is refused by
+    # the compensation service, which says so ("didn't exist yet on …").
+    if different.call(start) && (start > today || employee.primary_wage_rate_on(start))
       return changes.select { |date| date > today && date <= start }.reverse.take_while(&different).last || start
     end
     changes.find { |date| date > start && different.call(date) }
@@ -817,8 +817,37 @@ class EmployeeChangeRequest < ApplicationRecord
       wage_rate_edits: wage_rate_edits,
       conflict_wage_rate_ids: conflict_wage_rate_ids
     ).call!
-    @applied_compensation_effective_on = result&.effective_on if raise_request?
+    if raise_request?
+      @applied_compensation_effective_on = result&.effective_on
+      verify_raise_is_paid!(@applied_compensation_effective_on || effective_on, requested_pay_rate, wage_rate_edits)
+    end
     refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
+  end
+
+  # The last word on a raise, once it is saved and before anything commits:
+  # what payroll reads (Employee#default_payroll_rate_on) must be the new pay
+  # on the day it starts and on every later day the person's pay can change.
+  # The checks before saving explain the usual reasons; this one catches any
+  # other, such as a start date before their pay history begins.
+  def verify_raise_is_paid!(start, pay_rate, wage_rate_edits)
+    asked = pay_rate.equal?(EmployeeCompensationChangeService::UNCHANGED) ? wage_rate_edits.first&.fetch(:rate, nil) : pay_rate
+    return if asked.nil?
+
+    start = start.is_a?(String) ? Date.iso8601(start) : start.to_date
+    saved = Employee.find(employee.id)
+    changes = [ saved.employee_compensation_changes, saved.employee_wage_rate_versions ].flat_map { |rows| rows.pluck(:effective_on, :ends_on) }
+      .flat_map { |from, to| [ from, to && to + 1 ] }.compact.select { |date| date > start }
+    old = [ start, *changes.uniq.sort ].find { |date| saved.default_payroll_rate_on(date).to_d.round(2) != asked.to_d.round(2) }
+    return unless old
+
+    name = saved.full_name
+    day = old.strftime("%b %-d, %Y")
+    if old > PayrollBusinessClock.today
+      raise NoLongerApplies, "#{name}'s pay is already set to change on #{day}, so payroll would stop paying this raise that day. " \
+        "Review or cancel that change on their pay history first, then approve this request, or refuse it with a note."
+    end
+    raise NoLongerApplies, "Payroll would pay #{name} the old amount again from #{day}, because their pay history has its own entry that day. " \
+      "Choose #{day} or later in Raise starts, or refuse this request with a note."
   end
 
   # The pay basis (employment type) lands without validations, so when an

@@ -841,6 +841,49 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         expect_scheduled_main_rate_refused!(request_id)
       end
 
+      it "names the day a main rate ends, not the day the next one starts" do
+        regular = employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
+          reason: "Spec", effective_on: "2027-01-05", wage_rate_edits: [ { id: regular.id, remove: true } ]).call!
+        staff_rate!(label: "Lead", rate: 16, is_primary: true, effective_on: Date.new(2027, 1, 10))
+        ask!("raise", date: Date.new(2027, 1, 7))
+        expect_scheduled_main_rate_refused!(request_id)
+      end
+
+      { "no wage rates" => nil, "a main rate" => true }.each do |label, main|
+        it "is refused, and saves nothing, when staff type a start before the pay history of someone with #{label}" do
+          employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true) if main
+          first = EmployeeCompensationChange.where(employee_id: employee.id).minimum(:effective_on)
+          ask!("raise")
+          id = request_id
+          approve!(id, effective_on: (first - 5).iso8601)
+          expect(response).to have_http_status(:conflict), response.body
+          day = first.strftime("%b %-d, %Y")
+          expect(approve_error).to eq("Nothing was changed. Payroll would pay Mia Cruz the old amount again from #{day}, " \
+            "because their pay history has its own entry that day. Choose #{day} or later in Raise starts, or refuse this request with a note.")
+          expect(EmployeeChangeRequest.find(id)).to be_pending
+          expect(pay_on(first)).to eq(15)
+          expect(pay_on(first - 5)).to eq(15)
+
+          approve!(id, effective_on: first.iso8601)
+          expect(response).to have_http_status(:ok), response.body
+          expect(pay_on(first)).to eq(18)
+          expect(pay_on(TODAY)).to eq(18)
+        end
+      end
+
+      it "is refused when a pay change made in the client's own portal is due later" do
+        EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: manager, source: "client_portal",
+          reason: "Spec", effective_on: "2027-01-05", pay_rate: 16).call!
+        ask!("raise")
+        id = request_id
+        approve!(id)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(approve_error).to include("Mia Cruz's pay is already set to change on Jan 5, 2027")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+        expect(pay_on(TODAY)).to eq(15)
+      end
+
       it "still goes through when only an extra rate is due to start later" do
         employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
         staff_rate!(label: "Weekend", rate: 20, effective_on: DATES[:future])
