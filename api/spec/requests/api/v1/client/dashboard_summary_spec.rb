@@ -233,6 +233,32 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       expect(data.fetch("attention_items")).to eq([])
     end
 
+    # Lane 5: after the client asks for a change to a shared draft, the firm is
+    # working on it. Nobody is asked to send files again; a viewer reads the same.
+    it "never asks for files again after the client asks for a change to the draft" do
+      on_guam_date(2026, 12, 14)
+      send_files!
+      record = PayrollSubmissionPeriod.find_by!(company: company, start_date: Date.new(2026, 11, 29))
+      record.update_columns(status: "changes_requested")
+
+      [ manager, viewer ].each do |user|
+        as(user)
+        action = next_action
+        expect(action).to include("kind" => "waiting_on_cornerstone", "status" => "changes_requested",
+          "status_label" => "Changes requested", "client_state" => "changes_requested", "can_act" => false)
+      end
+
+      as(manager, other_company)
+      get path
+      expect(response).to have_http_status(:forbidden)
+
+      worker = create(:user, company: company, organization: organization, role: "employee")
+      create(:company_assignment, user: worker, company: company)
+      as(worker)
+      get path
+      expect(response).to have_http_status(:forbidden)
+    end
+
     it "keeps an overdue uncommitted run after payday and drops a period nothing started on" do
       # Nov 15 - 28 paid Dec 4; today is Dec 7. With no run it has dropped off.
       expect(next_action).to include("kind" => "schedule_only", "start_date" => "2026-11-29")
