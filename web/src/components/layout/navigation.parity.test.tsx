@@ -531,7 +531,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           ]
         : []),
       ...(overridesReport ? [item('Rules skipped, and who allowed it', '/reports/overrides', 'lucide-shield-alert')] : []),
-      ...(accountingHandoff && payrollOperations ? [item('Entries to copy into the books', '/reports/accounting-handoff', 'lucide-timer')] : []),
+      ...(accountingHandoff && payrollOperations ? [item('Time spent copying into the books', '/reports/accounting-handoff', 'lucide-timer')] : []),
       ...(admin
         ? [
             item('Activity history', '/settings/audit-logs', 'lucide-clipboard-list'),
@@ -2045,15 +2045,15 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
   });
 });
 
-describe('Entries to copy into the books navigation parity', () => {
+describe('Time spent copying into the books navigation parity', () => {
   const renderSidebar = () => render(<MemoryRouter initialEntries={['/app']}><Sidebar /></MemoryRouter>);
 
-  it('shows Entries to copy into the books in Your firm and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
+  it('shows Time spent copying into the books in Your firm and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: true });
     const sidebarView = renderSidebar();
     const firm = readSidebarSections().find((section) => section.section === 'Your firm (all clients)');
     expect(firm?.items).toContainEqual({
-      label: 'Entries to copy into the books',
+      label: 'Time spent copying into the books',
       href: '/reports/accounting-handoff',
       icon: 'lucide-timer',
     });
@@ -2067,16 +2067,16 @@ describe('Entries to copy into the books navigation parity', () => {
     );
     const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Re-keying Log');
-    expect(within(dialog).getByRole('button', { name: /^Entries to copy into the books/ })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: /^Time spent copying into the books/ })).toBeTruthy();
     cmdView.unmount();
 
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: false });
     const offView = renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     offView.unmount();
 
     configureScenario('client', 'normal', { accountingHandoffAvailable: true });
     renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
   });
 });

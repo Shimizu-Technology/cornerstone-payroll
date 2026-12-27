@@ -167,17 +167,17 @@ describe('Accountant personal connection navigation', () => {
 
 });
 
-describe('Entries to copy into the books navigation', () => {
+describe('Time spent copying into the books navigation', () => {
   it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     unmount();
 
     actor.accountingHandoff = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.getByRole('link', { name: 'Entries to copy into the books' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+    expect(screen.getByRole('link', { name: 'Time spent copying into the books' }).getAttribute('href')).toBe('/reports/accounting-handoff');
   });
 
   it('never shows it to client users or staff without payroll operations', () => {
@@ -185,14 +185,14 @@ describe('Entries to copy into the books navigation', () => {
     actor.allowed = false;
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     unmount();
 
     actor.allowed = true;
     actor.role = 'client';
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
   });
 });
 

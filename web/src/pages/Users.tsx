@@ -246,20 +246,12 @@ export function Users() {
   // named them), or the person an invite here found under the same email.
   const [personInView, setPersonInView] = useState<number | null>(() => Number(new URLSearchParams(window.location.search).get('person')) || null);
   const [personScrollRequest, setPersonScrollRequest] = useState(0);
-  // Each request (person and request number) scrolls and focuses once, when
-  // the row is there; a later list refresh leaves the page where it is.
+  // The name to use if that person can't be shown, and what we said about it.
+  const [personInViewName, setPersonInViewName] = useState<string | null>(null);
+  const [personMissing, setPersonMissing] = useState<string | null>(null);
+  const [personRefreshTick, setPersonRefreshTick] = useState(0);
   const handledPersonRequest = useRef<string | null>(null);
-  useEffect(() => {
-    if (!personInView || isLoading) return;
-    const request = `${personInView}:${personScrollRequest}`;
-    if (handledPersonRequest.current === request) return;
-    const wide = window.matchMedia?.('(min-width: 640px)').matches ?? true;
-    const target = document.getElementById(`${wide ? 'user-row' : 'user-card'}-${personInView}`);
-    if (!target) return;
-    handledPersonRequest.current = request;
-    target.scrollIntoView?.({ block: 'center' });
-    target.focus({ preventScroll: true });
-  }, [personInView, personScrollRequest, isLoading, users]);
+  const refreshedPersonRequest = useRef<string | null>(null);
   const [isSavingNew, setIsSavingNew] = useState(false);
   const [newClientIds, setNewClientIds] = useState<number[]>([]);
   const [availableCompanies, setAvailableCompanies] = useState<CompanyListItem[]>([]);
@@ -330,6 +322,33 @@ export function Users() {
     }
   }, [setError]);
 
+  // Each request (person and request number) scrolls and focuses once, when
+  // the row is there; a later list refresh leaves the page where it is. A
+  // person not in the loaded list gets one refresh first; if they still
+  // aren't there, the page says so instead of doing nothing.
+  useEffect(() => {
+    if (!personInView || isLoading) return;
+    const request = `${personInView}:${personScrollRequest}`;
+    if (handledPersonRequest.current === request) return;
+    if (!users.some((listed) => listed.id === personInView)) {
+      if (refreshedPersonRequest.current !== request) {
+        refreshedPersonRequest.current = request;
+        void fetchUsers({ keepFeedback: true }).finally(() => setPersonRefreshTick((tick) => tick + 1));
+        return;
+      }
+      handledPersonRequest.current = request;
+      setPersonMissing(`${personInViewName ?? 'That person'} isn’t in the list on this page, so there’s no one to show. Reload the page to check again.`);
+      return;
+    }
+    const wide = window.matchMedia?.('(min-width: 640px)').matches ?? true;
+    const target = document.getElementById(`${wide ? 'user-row' : 'user-card'}-${personInView}`);
+    if (!target) return;
+    handledPersonRequest.current = request;
+    setPersonMissing(null);
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+  }, [personInView, personInViewName, personScrollRequest, personRefreshTick, isLoading, users, fetchUsers]);
+
   const loadCompanies = useCallback(async () => {
     const requestId = companiesRequestIdRef.current + 1;
     companiesRequestIdRef.current = requestId;
@@ -371,6 +390,8 @@ export function Users() {
     setIsAddingNew(true);
     setNewError(null);
     setNewFieldErrors({});
+    setNewEmailExisting(null);
+    setPersonMissing(null);
     setNewClientIds([]);
     // Practice copies finish preparing in the background, so a list loaded
     // earlier can be stale. Refresh whenever the picker opens.
@@ -387,6 +408,8 @@ export function Users() {
     setNewTaxUserId('');
     setNewError(null);
     setNewFieldErrors({});
+    setNewEmailExisting(null);
+    setPersonMissing(null);
     setNewClientIds([]);
   };
 
@@ -1006,11 +1029,12 @@ export function Users() {
                   onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
                   onChange={(e) => { setNewEmail(e.target.value); setNewEmailExisting(null); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
                 {newEmailExisting && newFieldErrors.email && (
-                  <button type="button" onClick={() => { setPersonInView(newEmailExisting.id); setPersonScrollRequest((count) => count + 1); }}
+                  <button type="button" onClick={() => { setPersonInView(newEmailExisting.id); setPersonInViewName(newEmailExisting.name || newEmailExisting.email); setPersonMissing(null); setPersonScrollRequest((count) => count + 1); }}
                     className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">
                     Show {newEmailExisting.name || newEmailExisting.email} in the list
                   </button>
                 )}
+                {personMissing && newEmailExisting && <p role="status" className="text-sm text-neutral-700">{personMissing}</p>}
               </div>
               <Input label="Name (optional)" value={newName} onChange={(e) => setNewName(e.target.value)} />
               <Select label="Role" value={newRole} onChange={(e) => handleNewRoleChange(e.target.value as UserRole)}>
@@ -1080,6 +1104,7 @@ export function Users() {
         )}
 
         {/* User List */}
+        {personMissing && !(isAddingNew && newEmailExisting) && <p role="status" className="mb-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">{personMissing}</p>}
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <div className="text-center">

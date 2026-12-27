@@ -138,6 +138,55 @@ describe('Invite User field errors', () => {
     await waitFor(() => expect(document.activeElement?.id).toMatch(/^user-(row|card)-41$/));
   });
 
+  it('refreshes the list once for a person who isn’t in it, then says so plainly', async () => {
+    apiMocks.users.list.mockImplementation(() => Promise.resolve({ data: [] }));
+    apiMocks.users.create.mockRejectedValueOnce(new ApiError('Mina Cruz already has a login with this email.', 422, undefined, {
+      error: 'Mina Cruz already has a login with this email.', code: 'email_in_use',
+      existing_user: { id: 41, name: 'Mina Cruz', email: 'mina@example.test' },
+    }));
+    const user = await openInvite();
+    await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    const listCalls = apiMocks.users.list.mock.calls.length;
+
+    await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
+
+    const note = await screen.findByText('Mina Cruz isn’t in the list on this page, so there’s no one to show. Reload the page to check again.');
+    expect(note.getAttribute('role')).toBe('status');
+    expect(apiMocks.users.list.mock.calls.length).toBe(listCalls + 1);
+  });
+
+  it('shows a person after the one refresh brings them in', async () => {
+    const existing = { id: 41, name: 'Mina Cruz', email: 'mina@example.test', role: 'client', active: true };
+    apiMocks.users.list.mockResolvedValueOnce({ data: [] }).mockImplementation(() => Promise.resolve({ data: [{ ...existing }] }));
+    apiMocks.users.create.mockRejectedValueOnce(new ApiError('Mina Cruz already has a login with this email.', 422, undefined, {
+      error: 'Mina Cruz already has a login with this email.', code: 'email_in_use',
+      existing_user: { id: 41, name: 'Mina Cruz', email: 'mina@example.test' },
+    }));
+    const user = await openInvite();
+    await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
+
+    await waitFor(() => expect(document.activeElement?.id).toMatch(/^user-(row|card)-41$/));
+    expect(screen.queryByText(/isn’t in the list on this page/)).toBeNull();
+  });
+
+  it('forgets an earlier match when the invite form is cancelled and opened again', async () => {
+    apiMocks.users.create.mockRejectedValueOnce(new ApiError('Mina Cruz already has a login with this email.', 422, undefined, {
+      error: 'Mina Cruz already has a login with this email.', code: 'email_in_use',
+      existing_user: { id: 41, name: 'Mina Cruz', email: 'mina@example.test' },
+    }));
+    const user = await openInvite();
+    await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
+    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await screen.findByRole('button', { name: 'Show Mina Cruz in the list' });
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    expect(screen.queryByRole('button', { name: /in the list$/ })).toBeNull();
+  });
+
   it('moves to the person once per press, and a list refresh leaves focus alone', async () => {
     const existing = { id: 41, name: 'Mina Cruz', email: 'mina@example.test', role: 'client', active: true };
     // A fresh list each time, as the server sends.

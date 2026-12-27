@@ -1434,7 +1434,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'accounting-handoff',
-    label: 'Entries to copy into the books',
+    label: 'Time spent copying into the books',
     formerLabel: 'Re-keying log',
     description: 'Track accounting re-keying time and errors across clients.',
     group: 'firm',
@@ -1442,7 +1442,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => accountingHandoffPath(),
     visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') && ctx.accountingHandoffAvailable,
     icon: Timer,
-    keywords: ['re-keying', 'rekeying', 'accounting handoff', 'quickbooks', 'measurement', 'log', 'reports'],
+    keywords: ['re-keying', 'rekeying', 'accounting handoff', 'quickbooks', 'measurement', 'log', 'reports', 'entries', 'copy'],
   },
   {
     id: 'admin-audit-logs',
