@@ -125,6 +125,7 @@ const TimecardOcrTool = lazyPage(() => import('@/pages/TimecardOcrTool').then((m
 const GeneralTransmittals = lazyPage(() => import('@/pages/GeneralTransmittals').then((module) => ({ default: module.GeneralTransmittals })));
 const InvoiceMaker = lazyPage(() => import('@/pages/InvoiceMaker').then((module) => ({ default: module.InvoiceMaker })));
 const InvoiceCenter = lazyPage(() => import('@/pages/InvoiceCenter').then((module) => ({ default: module.InvoiceCenter })));
+const InvoiceNew = lazyPage(() => import('@/pages/InvoiceNew').then((module) => ({ default: module.InvoiceNew })));
 const InvoiceStyleSettings = lazyPage(() => import('@/pages/InvoiceStyleSettings').then((module) => ({ default: module.InvoiceStyleSettings })));
 const ExpenseLedger = lazyPage(() => import('@/pages/ExpenseLedger').then((module) => ({ default: module.ExpenseLedger })));
 const FinanceOverview = lazyPage(() => import('@/pages/FinanceOverview').then((module) => ({ default: module.FinanceOverview })));
@@ -576,6 +577,7 @@ function AppRoutes() {
         <Route path="tools/finance" element={<AdminOnlyRoute><FinanceBookGate><FinanceOverview /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/finance/agent-access" element={<AdminOnlyRoute><FinanceBookGate><FinanceAgentAccess /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/expenses" element={<AdminOnlyRoute><FinanceBookGate><ExpenseLedger /></FinanceBookGate></AdminOnlyRoute>} />
+        <Route path="tools/invoices/new" element={<AdminOnlyRoute><FinanceBookGate><InvoiceNew /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/assistant" element={<AdminOnlyRoute><FinanceBookGate><InvoiceMaker /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />

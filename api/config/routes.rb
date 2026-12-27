@@ -1937,18 +1937,25 @@ Rails.application.routes.draw do
         resources :finance_api_tokens, only: [ :index, :create, :destroy ]
         resource :finance_overview, only: [ :show ]
         resources :invoice_billing_profiles, except: [ :new, :edit ] do
+          get :firm_details, on: :collection
           member do
             post :logo, action: :upload_logo
             delete :logo, action: :remove_logo
             post :sample_pdf
           end
         end
-        resources :invoice_recipients, except: [ :new, :edit ]
+        resources :invoice_recipients, except: [ :new, :edit ] do
+          collection do
+            get :payroll_clients
+            post :for_payroll_client
+          end
+        end
         resources :invoice_recurrences, only: [ :index, :create, :update ]
         resources :invoice_send_schedules, only: [ :index, :create, :update ]
         resources :invoices, except: [ :new, :edit ] do
           collection do
             post :import
+            post :save_and_send
           end
           member do
             patch :update_status

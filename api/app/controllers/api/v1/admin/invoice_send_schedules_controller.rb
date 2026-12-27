@@ -13,6 +13,7 @@ module Api
 
         def index
           rows = scoped.order(send_at: :desc, id: :desc)
+          rows = rows.where(invoice_id: params[:invoice_id]) if params[:invoice_id].present?
           render json: { invoice_send_schedules: rows.map { |row| payload(row) } }
         end
 

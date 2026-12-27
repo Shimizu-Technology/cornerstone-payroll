@@ -154,6 +154,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tools/finance' },
   { path: '/tools/finance/agent-access' },
   { path: '/tools/expenses' },
+  { path: '/tools/invoices/new' },
   { path: '/tools/invoices/assistant' },
   { path: '/tools/invoices/billing-profiles/:profileId/style' },
   { path: '/settings/users' },

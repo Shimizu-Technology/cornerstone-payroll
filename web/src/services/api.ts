@@ -6757,6 +6757,7 @@ export interface InvoiceRecipientPayload {
 }
 
 export interface InvoicePayload {
+  company_id?: number | null;
   due_date_manual?: boolean;
   service_period_manual?: boolean;
   invoice_recipient_id: number;
@@ -7030,7 +7031,41 @@ export const financeBooksApi = {
     api.patch<{ finance_book: FinanceBook }>(`/admin/finance_books/${id}`, { finance_book: data }),
 };
 
+/** A payroll client the signed-in person can open, with what is on file for billing (nothing saved). */
+export interface InvoicePayrollClient {
+  company_id: number;
+  name: string;
+  email: string | null;
+  address: string | null;
+  /** The customer already made from this client, reused instead of a second one. */
+  customer: InvoiceRecipient | null;
+}
+
+/** What the firm already saved about itself, to fill in its first sender. */
+export interface InvoiceFirmDetails {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+}
+
+/** The answer to Save and send: always the saved invoice, and its email once queued. */
+export interface InvoiceSaveAndSendResult {
+  saved: boolean;
+  invoice: Invoice;
+  send_schedule: InvoiceSendSchedule | null;
+  /** Which step stopped, when one did: confirm (the total changed), issue (no PDF) or email. */
+  step?: 'confirm' | 'issue' | 'email';
+  error?: string;
+}
+
 export const invoiceRecipientsApi = {
+  /** Payroll clients this person can open, checked on the server. */
+  payrollClients: () =>
+    api.get<{ payroll_clients: InvoicePayrollClient[] }>('/admin/invoice_recipients/payroll_clients'),
+  /** The customer for a payroll client: made once, then reused. */
+  forPayrollClient: (companyId: number, data: { name?: string; email?: string | null; address?: string | null }) =>
+    api.post<{ invoice_recipient: InvoiceRecipient; reused: boolean }>('/admin/invoice_recipients/for_payroll_client', { company_id: companyId, invoice_recipient: data }),
   list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
     api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
@@ -7044,6 +7079,8 @@ export const invoiceRecipientsApi = {
 };
 
 export const invoiceBillingProfilesApi = {
+  firmDetails: () =>
+    api.get<{ firm_details: InvoiceFirmDetails }>('/admin/invoice_billing_profiles/firm_details'),
   list: (params?: { active?: boolean }) =>
     api.get<{ invoice_billing_profiles: InvoiceBillingProfile[] }>('/admin/invoice_billing_profiles', params),
   get: (id: number) =>
@@ -7096,6 +7133,9 @@ export const invoicesApi = {
     api.postBlob(`/admin/invoices/${id}/generate_pdf`, {}),
   issue: (id: number) =>
     api.post<{ invoice: Invoice; artifact_id: number }>(`/admin/invoices/${id}/issue`, {}),
+  /** Save, issue and email in one step. The same requestKey never makes or sends a second invoice. */
+  saveAndSend: (data: { request_key: string; invoice: InvoicePayload; recipients?: string[]; confirmed_total?: string; draft_only?: boolean }) =>
+    api.post<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send', data),
   import: (data: {
     file: File;
     invoice_recipient_id: number;
@@ -7147,7 +7187,7 @@ export const invoiceRecurrencesApi = {
 };
 
 export const invoiceSendSchedulesApi = {
-  list: () => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules'),
+  list: (params?: { invoice_id?: number }) => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules', params),
   create: (data: { invoice_id: number; recipients: string[]; send_at?: string; send_now?: boolean; subject?: string; body?: string }) =>
     api.post<{ invoice_send_schedule: InvoiceSendSchedule }>('/admin/invoice_send_schedules', data),
   update: (id: number, data: { recipients?: string[]; send_at?: string; cancel?: boolean; retry?: boolean; subject?: string; body?: string }) =>

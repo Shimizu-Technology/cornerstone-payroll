@@ -65,6 +65,66 @@ module Api
           render json: { errors: [ "Invoice number has already been taken" ] }, status: :unprocessable_entity
         end
 
+        # One "Save and send" from the new-invoice page: saves the draft, issues
+        # it (number and PDF) and queues its email through the normal send
+        # schedule. The page sends one request_key per invoice it is writing,
+        # so a double click, a retry or Back finds the same invoice and never
+        # makes or emails a second one. Each step commits on its own: when
+        # saving works and sending doesn't, the saved invoice stays and the
+        # answer says which step stopped.
+        #
+        # With draft_only, the same page's "Save as draft": it saves (or
+        # updates) the draft under the same key and sends nothing, so a later
+        # "Save and send" sends that draft, not a second invoice.
+        def save_and_send
+          key = save_and_send_key!
+          draft_only = ActiveModel::Type::Boolean.new.cast(params[:draft_only])
+          unless draft_only
+            recipients = InvoiceSendSchedule.normalize_recipients(params[:recipients])
+            raise ArgumentError, "Enter the email address the invoice goes to" if recipients.empty?
+
+            confirmed_total = save_and_send_total!
+          end
+          InvoiceSaveAndSendLock.with(key) do
+            invoice = save_and_send_invoice!(key)
+            return render json: save_and_send_payload(invoice, nil) if draft_only
+            # Already issued by an earlier click: never issue or change it again.
+            return send_saved_invoice(invoice, recipients) unless invoice.draft?
+
+            if invoice.total_amount != confirmed_total
+              return render json: save_and_send_payload(invoice, nil).merge(
+                step: "confirm",
+                error: "The total is now #{ActiveSupport::NumberHelper.number_to_currency(invoice.total_amount)}, not the " \
+                       "#{ActiveSupport::NumberHelper.number_to_currency(confirmed_total)} you confirmed. Nothing was sent. Check the invoice and send again."
+              ), status: :conflict
+            end
+
+            begin
+              InvoiceArtifactStorageService.new.issue_native!(invoice: invoice, actor: current_user)
+            rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, R2StorageService::UploadError,
+                   R2StorageService::DownloadError, Prawn::Errors::CannotFit, ArgumentError => e
+              Rails.logger.warn("Invoice save and send: issue failed for invoice #{invoice.id}: #{e.class}: #{e.message}")
+              reason = e.is_a?(ActiveRecord::RecordInvalid) ? e.record.errors.full_messages.to_sentence.presence : nil
+              reason = "That invoice number is already used" if e.is_a?(ActiveRecord::RecordNotUnique)
+              return render json: save_and_send_payload(invoice.reload, nil).merge(
+                step: "issue",
+                error: "Saved as a draft, but the invoice PDF couldn't be made, so nothing was sent." \
+                       "#{reason ? " #{reason}." : ''} Send again to try once more."
+              ), status: :unprocessable_entity
+            end
+
+            send_saved_invoice(invoice.reload, recipients)
+          end
+        rescue InvoiceSaveAndSendLock::Busy
+          render json: { error: "This invoice is still being saved from your first click. Wait a moment, then check again." }, status: :conflict
+        rescue ActiveRecord::RecordInvalid => e
+          render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+        rescue ArgumentError, ActionController::ParameterMissing => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue ActiveRecord::RecordNotUnique
+          render json: { errors: [ "Invoice number has already been taken" ] }, status: :unprocessable_entity
+        end
+
         def update
           Invoice.transaction do
             @invoice.lock!
@@ -298,6 +358,146 @@ module Api
         end
 
         private
+
+        SAVE_AND_SEND_KEY = /\A[A-Za-z0-9-]{16,64}\z/
+        LIVE_SEND_STATUSES = %w[pending queued sending sent].freeze
+
+        def save_and_send_key!
+          key = params.require(:request_key).to_s
+          raise ArgumentError, "This page lost track of the invoice. Reload the page and try again." unless key.match?(SAVE_AND_SEND_KEY)
+
+          key
+        end
+
+        def save_and_send_total!
+          raw = params.require(:confirmed_total)
+          raise ArgumentError, "The confirmed total is missing" unless raw.is_a?(String) || raw.is_a?(Numeric)
+
+          total = begin
+            BigDecimal(raw.to_s)
+          rescue ArgumentError, TypeError
+            raise ArgumentError, "The confirmed total is not an amount"
+          end
+          raise ArgumentError, "An invoice must be more than $0.00 to send" unless total.finite? && total.positive?
+
+          total.round(2)
+        end
+
+        # The invoice this page already saved under its key, brought up to
+        # date while it is still a draft, or a new draft.
+        def save_and_send_invoice!(key)
+          existing = invoice_scope.payroll_visible.where(created_by_id: current_user&.id)
+            .where("invoices.source_metadata ->> 'save_and_send_key' = ?", key).order(:id).first
+          return update_save_and_send_draft!(existing) if existing
+
+          invoice = Invoice.new(invoice_attributes)
+          invoice.organization_id = current_organization_id
+          invoice.finance_book = current_finance_book
+          invoice.company = save_and_send_company
+          invoice.created_by = current_user
+          invoice.updated_by = current_user
+          invoice.source_metadata = { "save_and_send_key" => key }
+          assign_line_items!(invoice)
+          Invoice.transaction do
+            invoice.save!
+            InvoiceEvent.record!(invoice: invoice, event_type: "draft_created", actor: current_user)
+          end
+          invoice
+        end
+
+        def update_save_and_send_draft!(invoice)
+          @invoice = invoice
+          Invoice.transaction do
+            invoice.lock!
+            next unless invoice.draft?
+
+            invoice.assign_attributes(invoice_attributes)
+            invoice.company = save_and_send_company if params[:invoice].key?(:company_id)
+            invoice.updated_by = current_user
+            assign_line_items!(invoice)
+            if invoice.changed_for_autosave?
+              invoice.save!
+              InvoiceEvent.record!(invoice: invoice, event_type: "draft_updated", actor: current_user)
+            end
+          end
+          invoice.reload
+        end
+
+        # Only a payroll client this person can open.
+        def save_and_send_company
+          company = optional_source_company
+          raise ArgumentError, "Source company not found" if company && !current_user.can_access_company?(company.id)
+
+          company
+        end
+
+        def send_saved_invoice(invoice, recipients)
+          schedule = ensure_invoice_email!(invoice, recipients)
+          render json: save_and_send_payload(invoice.reload, schedule)
+        rescue ActiveRecord::RecordInvalid, ArgumentError => e
+          reason = e.is_a?(ActiveRecord::RecordInvalid) ? e.record.errors.full_messages.to_sentence : e.message
+          render json: save_and_send_payload(invoice.reload, nil).merge(
+            step: "email",
+            error: "Invoice #{invoice.display_number} is saved, but its email wasn't sent: #{reason}. Send again to try once more."
+          ), status: :unprocessable_entity
+        end
+
+        # The rules of the send schedule (InvoiceSendSchedulesController):
+        # a pending, queued, sending or sent email is never doubled; a failed
+        # one to the same address is retried under its own idempotency key
+        # within the provider's 24-hour window.
+        def ensure_invoice_email!(invoice, recipients)
+          schedules = InvoiceSendSchedule.where(invoice_id: invoice.id, finance_book_id: current_finance_book.id)
+          live = schedules.where(status: LIVE_SEND_STATUSES).order(:id).last
+          return live if live
+
+          failed = schedules.where(status: "failed").order(:id).last
+          if failed && failed.recipients == recipients
+            failed.with_lock do
+              raise ArgumentError, "it is already being sent again" unless failed.status == "failed"
+              if failed.first_claimed_at.present? && failed.first_claimed_at <= 24.hours.ago
+                raise ArgumentError, "the provider idempotency window has expired; verify delivery and create a new schedule"
+              end
+
+              failed.update!(status: "pending", last_error: nil)
+              InvoiceEvent.record!(invoice: invoice, event_type: "email_retry_requested", actor: current_user,
+                                   metadata: { send_schedule_id: failed.id })
+            end
+            enqueue_invoice_email(failed)
+            return failed
+          end
+
+          raise ArgumentError, "only unpaid open invoices can be emailed" unless invoice.open? && invoice.balance_due.positive?
+          raise ArgumentError, "an issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
+
+          send_at = Time.current
+          schedule = InvoiceSendSchedule.transaction do
+            row = InvoiceSendSchedule.create!(organization: invoice.organization, finance_book: current_finance_book,
+                                              invoice: invoice, created_by: current_user, recipients: recipients, send_at: send_at)
+            InvoiceEvent.record!(invoice: invoice, event_type: "email_scheduled", actor: current_user,
+                                 metadata: { send_schedule_id: row.id, send_at: send_at.iso8601, recipients: recipients })
+            row
+          end
+          enqueue_invoice_email(schedule)
+          schedule
+        end
+
+        # The pending schedule is durable; the minute dispatcher picks it up
+        # if the queue is down.
+        def enqueue_invoice_email(schedule)
+          InvoiceSendJob.perform_later(schedule.id)
+        rescue StandardError => e
+          Rails.logger.error("Save and send enqueue failed for schedule #{schedule.id}: #{e.class}: #{e.message}")
+        end
+
+        def save_and_send_payload(invoice, schedule)
+          {
+            saved: true,
+            invoice: InvoicePayloadBuilder.call(invoice, detailed: true),
+            send_schedule: schedule && schedule.as_json(only: %i[id organization_id invoice_id recipients send_at status attempts
+                                                                 provider_reference last_error claimed_at sent_at created_at])
+          }
+        end
 
         def invoice_scope
           Invoice
