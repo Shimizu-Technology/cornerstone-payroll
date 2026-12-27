@@ -12,7 +12,7 @@ import { PayrollPeriodsList } from '@/pages/payroll-submissions/PayrollPeriodsLi
 import { clientPeriodState } from './clientPeriodState';
 
 const mocks = vi.hoisted(() => ({ summary: vi.fn(), payPeriods: vi.fn(), list: vi.fn(), get: vi.fn() }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeCompany: { id: 2, payroll_intake_source_types: ['mosa_revel'] } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Tasa Bookkeeping', activeCompany: { id: 2, payroll_intake_source_types: ['mosa_revel'] } }) }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => false }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ description }: { description?: string }) => <p>{description}</p> }));
 vi.mock('@/services/api', async original => ({
@@ -43,19 +43,19 @@ const waiting = { status: 'waiting_for_files', status_label: 'Waiting for files'
 const rows: Row[] = [
   { name: 'not open yet', state: 'not_open', expected: true, badge: 'Not open yet', sentence: 'This period opens for files on Dec 20, 2026.', ...waiting, open: false,
     action: { kind: 'schedule_only', status: 'not_open', status_label: 'Not open yet' } },
-  { name: 'open and waiting', state: 'waiting_for_files', expected: true, badge: 'Waiting for files', sentence: 'Cornerstone is waiting for your payroll files.', ...waiting, action: sendAction },
-  { name: 'files requested', state: 'files_requested', expected: true, badge: 'Files requested', sentence: 'Cornerstone asked for files for this pay period. The request is in Messages.',
+  { name: 'open and waiting', state: 'waiting_for_files', expected: true, badge: 'Waiting for files', sentence: 'Tasa Bookkeeping is waiting for your payroll files.', ...waiting, action: sendAction },
+  { name: 'files requested', state: 'files_requested', expected: true, badge: 'Files requested', sentence: 'Tasa Bookkeeping asked for files for this pay period. The request is in Messages.',
     status: 'received', status_label: 'Received', sent: true, action: { kind: 'send_files', status: 'files_requested', status_label: 'Requested files needed' } },
-  { name: 'files sent', state: 'files_sent', expected: true, badge: 'Sent to Cornerstone', sentence: 'Cornerstone has your files.', status: 'submitted', status_label: 'Sent to Cornerstone', sent: true, action: waitingAction },
-  { name: 'in review', state: 'files_in_review', expected: true, badge: 'In review', sentence: 'Cornerstone has your files and is reviewing them.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
-  { name: 'in review with a real pay period', state: 'files_in_review', expected: false, badge: 'In review', sentence: 'Cornerstone has your files and is reviewing them.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
-  { name: 'draft shared', state: 'draft_shared', expected: true, badge: 'Draft ready', sentence: 'Cornerstone shared a draft of this payroll.', status: 'draft_ready', status_label: 'Draft ready', sent: true, action: waitingAction },
+  { name: 'files sent', state: 'files_sent', expected: true, badge: 'Sent', sentence: 'Sent Dec 21, 11:00 AM ChST. Waiting for Tasa Bookkeeping to confirm they have your files.', status: 'submitted', status_label: 'Sent to Cornerstone', sent: true, action: waitingAction },
+  { name: 'in review', state: 'files_in_review', expected: true, badge: 'In review', sentence: 'Received by Tasa Bookkeeping. Tasa Bookkeeping is checking your files.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
+  { name: 'in review with a real pay period', state: 'files_in_review', expected: false, badge: 'In review', sentence: 'Received by Tasa Bookkeeping. Tasa Bookkeeping is checking your files.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
+  { name: 'draft shared', state: 'draft_shared', expected: true, badge: 'Draft ready', sentence: 'Tasa Bookkeeping shared a draft of this payroll.', status: 'draft_ready', status_label: 'Draft ready', sent: true, action: waitingAction },
   { name: 'payroll preview shared', state: 'pending', expected: false, badge: 'Ready for your review', sentence: 'The payroll preview is ready for review.', status: 'draft_ready', status_label: 'Payroll preview ready for review', client_payroll_status: 'pending', sent: true },
-  { name: 'nothing started, no portal files', state: 'not_started', expected: true, badge: 'Not started yet', sentence: 'Cornerstone hasn’t started this payroll yet.', status: 'waiting_for_files', status_label: 'Messages and drafts', accepts: false,
+  { name: 'nothing started, no portal files', state: 'not_started', expected: true, badge: 'Not started yet', sentence: 'Tasa Bookkeeping hasn’t started this payroll yet.', status: 'waiting_for_files', status_label: 'Messages and drafts', accepts: false,
     action: { kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared' } },
-  { name: 'real period with no files', state: 'preparing', expected: false, badge: 'Being prepared', sentence: 'Cornerstone is preparing this payroll.', status: 'waiting_for_files', status_label: 'Messages and drafts', accepts: false,
+  { name: 'real period with no files', state: 'preparing', expected: false, badge: 'Being prepared', sentence: 'Tasa Bookkeeping is preparing this payroll.', status: 'waiting_for_files', status_label: 'Messages and drafts', accepts: false,
     action: { kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared' } },
-  { name: 'real period still waiting for files', state: 'waiting_for_files', expected: false, badge: 'Waiting for files', sentence: 'Cornerstone is waiting for your payroll files.', ...waiting, action: sendAction },
+  { name: 'real period still waiting for files', state: 'waiting_for_files', expected: false, badge: 'Waiting for files', sentence: 'Tasa Bookkeeping is waiting for your payroll files.', ...waiting, action: sendAction },
   { name: 'committed', state: 'committed', expected: false, badge: 'Finalized', sentence: 'This payroll is finalized.', status: 'paid', status_label: 'Paid', client_payroll_status: 'committed', filesPagesOnly: true },
   { name: 'voided', state: 'voided', expected: false, badge: 'No longer active', sentence: 'This payroll is no longer active. Any replacement shows in Pay periods.', status: 'in_review', status_label: 'In review', sent: true, filesPagesOnly: true },
 ];
@@ -104,7 +104,7 @@ afterEach(cleanup);
 
 describe.each(rows)('$name', row => {
   it('has one wording', () => {
-    expect(clientPeriodState(facts(row))).toEqual({ key: row.state, badge: row.badge, sentence: row.sentence, payDateLabel: row.expected ? 'Expected pay date' : 'Pay date' });
+    expect(clientPeriodState(facts(row), 'Tasa Bookkeeping')).toEqual({ key: row.state, badge: row.badge, sentence: row.sentence, payDateLabel: row.expected ? 'Expected pay date' : 'Pay date' });
   });
 
   const places: Screen[] = [
@@ -137,7 +137,9 @@ describe.each(rows)('$name', row => {
 });
 
 it('says what it said before when the server sends no state yet', () => {
-  expect(clientPeriodState({ client_payroll_status: 'preparing' })).toEqual({ badge: 'Being prepared', sentence: 'Cornerstone is preparing this payroll.', payDateLabel: 'Pay date' });
+  // Without the firm's name it says "your payroll firm", never another firm's name.
+  expect(clientPeriodState({ client_payroll_status: 'preparing' })).toEqual({ badge: 'Being prepared', sentence: 'Your payroll firm is preparing this payroll.', payDateLabel: 'Pay date' });
+  expect(clientPeriodState({ client_payroll_status: 'preparing' }, 'Tasa Bookkeeping').sentence).toBe('Tasa Bookkeeping is preparing this payroll.');
   expect(clientPeriodState({ status_label: 'Files sent' })).toEqual({ badge: 'Files sent', sentence: '', payDateLabel: 'Pay date' });
   expect(clientPeriodState({ client_payroll_status: 'preparing', status_label: 'Waiting for files' }).badge).toBe('Waiting for files');
   expect(clientPeriodState({ client_payroll_status: 'approved', status_label: 'Client approved payroll preview' }).badge).toBe('Client approved');
@@ -154,10 +156,10 @@ it.each([['open and waiting', 'Waiting for files'], ['files sent', 'Sent to Corn
 });
 
 it.each([
-  ['files_sent', 'Cornerstone has your files. You don’t need to do anything right now.'],
-  ['being_prepared', 'Cornerstone is preparing this payroll. You don’t need to do anything right now.'],
-  ['approved', 'This payroll is approved. Cornerstone is finishing it.'],
-  ['changes_requested', 'Cornerstone is updating payroll with the changes you asked for.'],
+  ['files_sent', 'Sent Dec 21, 11:00 AM ChST. Waiting for Tasa Bookkeeping to confirm they have your files. You don’t need to do anything right now.'],
+  ['being_prepared', 'Tasa Bookkeeping is preparing this payroll. You don’t need to do anything right now.'],
+  ['approved', 'This payroll is approved. Tasa Bookkeeping is finishing it.'],
+  ['changes_requested', 'Tasa Bookkeeping is updating payroll with the changes you asked for.'],
 ])('keeps the next step explained on an older server: %s', async (status, body) => {
   show('dashboard with firm dates', { ...named('files sent'), action: { kind: 'waiting_on_cornerstone', status, status_label: 'Older label' } }, olderServer);
   expect(within(await region('dashboard with firm dates')).getByText(body)).toBeTruthy();
@@ -165,11 +167,11 @@ it.each([
 
 // Payroll run before the period ends: the card can't say nothing happens until then.
 it.each([true, false].flatMap(accepts => [
-  ['approved', 'Client approved', 'This payroll is approved. Cornerstone is finishing it.'],
-  ['changes_requested', 'Changes requested', 'Cornerstone is updating payroll with the changes you asked for.'],
-  ['draft_shared', 'Draft ready', 'Cornerstone shared a draft of this payroll.'],
-  ['files_sent', 'Sent to Cornerstone', 'Cornerstone has your files.'],
-  ['preparing', 'Being prepared', 'Cornerstone is preparing this payroll.'],
+  ['approved', 'Client approved', 'This payroll is approved. Tasa Bookkeeping is finishing it.'],
+  ['changes_requested', 'Changes requested', 'Tasa Bookkeeping is updating payroll with the changes you asked for.'],
+  ['draft_shared', 'Draft ready', 'Tasa Bookkeeping shared a draft of this payroll.'],
+  ['files_sent', 'Sent', 'Sent. Waiting for Tasa Bookkeeping to confirm they have your files.'],
+  ['preparing', 'Being prepared', 'Tasa Bookkeeping is preparing this payroll.'],
 ].map(([state, badge, body]) => ({ accepts, state, badge, body }))))('explains an early payroll by its own status: $state (portal files $accepts)', async ({ accepts, state, badge, body }) => {
   show('dashboard with firm dates', { ...named('not open yet'), state, accepts });
   const area = await region('dashboard with firm dates');

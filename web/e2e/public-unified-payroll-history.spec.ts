@@ -105,7 +105,7 @@ test('shows locked QuickBooks payroll beside native payroll and keeps the import
   await page.goto('/companies/1/pay-runs?source=quickbooks&year=2024');
 
   await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
-  await page.getByRole('button', { name: /^Client setup/ }).click();
+  await page.getByRole('button', { name: /^This client's setup/ }).click();
   await expect(page.getByRole('link', { name: 'Import old payroll', exact: true })).toBeVisible();
   const importedRow = page.getByRole('row').filter({ hasText: 'QuickBooks import' });
   await expect(importedRow).toContainText('Locked');

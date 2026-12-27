@@ -317,7 +317,7 @@ RSpec.describe "Pay-period submissions", type: :request do
     it "requires changes or an explicit no-changes answer independently of workbook evidence" do
       send_package(no_changes: false)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("details", "changes")).to include('List the changes this period or choose "No changes this period"')
+      expect(response.parsed_body.dig("details", "changes")).to include('Answer "Anything else changed?": choose No, or choose Yes and add what changed.')
       expect(PayrollSubmission.count).to eq(0)
       send_package(no_changes: true)
       expect(response).to have_http_status(:created), response.body

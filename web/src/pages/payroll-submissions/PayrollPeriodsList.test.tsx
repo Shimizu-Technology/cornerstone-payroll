@@ -2,17 +2,18 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
+import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { PayrollPeriodsList } from './PayrollPeriodsList';
 
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({}) }));
+const company = vi.hoisted(() => ({ name: undefined as string | undefined }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.name }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/services/payrollSubmissions', () => ({
   clientPayrollSubmissionsApi: { list: vi.fn() },
   adminPayrollSubmissionsApi: { list: vi.fn() },
 }));
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); company.name = undefined; });
 
 it('shows outstanding file requests alongside the finalized status', async () => {
   vi.mocked(clientPayrollSubmissionsApi.list).mockResolvedValue({
@@ -48,4 +49,26 @@ it('lists firm schedule dates only when the server sends them', async () => {
   expect(within(withFirm).getByText('Firm schedule: Files due Dec 14, 2026 · Approve by Dec 16, 2026 · Pay date Dec 18, 2026')).toBeTruthy();
   const withoutFirm = screen.getByRole('link', { name: /Payroll Nov 15 – 28, 2026/ });
   expect(within(withoutFirm).queryByText(/Firm schedule/)).toBeNull();
+});
+
+it('tells clients when they sent files and who set the periods up, without revision numbers; staff wording stays', async () => {
+  company.name = 'Tasa Bookkeeping';
+  const rows = {
+    data: [{
+      ref: '9', label: 'Nov 2–15, 2026', start_date: '2026-11-02', end_date: '2026-11-15', pay_date: null, status: 'submitted',
+      status_label: 'Sent to Cornerstone', client_state: 'files_sent', current_revision: 2, last_submitted_at: '2026-11-17T02:00:00Z',
+    }],
+    meta: { derives_from_schedule: false },
+  } as unknown as Awaited<ReturnType<typeof clientPayrollSubmissionsApi.list>>;
+  vi.mocked(clientPayrollSubmissionsApi.list).mockResolvedValue(rows);
+  vi.mocked(adminPayrollSubmissionsApi.list).mockResolvedValue(rows);
+  render(<MemoryRouter><PayrollPeriodsList audience="client" /></MemoryRouter>);
+  const row = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
+  expect(row.textContent).toContain('Pay date set by Tasa Bookkeeping · Sent Nov 17, 12:00 PM ChST');
+  expect(row.textContent).not.toMatch(/Revision|Cornerstone/);
+  expect(screen.getByText(/Periods are the pay periods Tasa Bookkeeping has set up\./)).toBeTruthy();
+  cleanup();
+  render(<MemoryRouter><PayrollPeriodsList audience="staff" /></MemoryRouter>);
+  const staffRow = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
+  expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Revision 2 sent Nov 17, 12:00 PM ChST');
 });

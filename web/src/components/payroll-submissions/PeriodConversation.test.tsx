@@ -9,6 +9,7 @@ import { PeriodConversation } from './PeriodConversation';
 
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
 afterEach(() => { cleanup(); auth.isClientViewer = false; });
 
@@ -25,11 +26,11 @@ function view(status: PortalFileRequest['status']): void {
 
 it('asks the client for a requested file, then shows it as under review once sent', async () => {
   view('requested');
-  expect(await screen.findByText(/Cornerstone asked for a file/)).toBeTruthy();
+  expect(await screen.findByText(/Tasa Bookkeeping asked for a file/)).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Send it in Messages' })).toBeTruthy();
   cleanup();
   view('responded');
-  expect(await screen.findByText(/Cornerstone is reviewing it/)).toBeTruthy();
+  expect(await screen.findByText(/Tasa Bookkeeping is reviewing it/)).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'Send it in Messages' })).toBeNull();
 });
 

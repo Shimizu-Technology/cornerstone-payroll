@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { PayrollPeriodPage } from './PayrollPeriodPage';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
@@ -9,7 +9,7 @@ import type { ClientDocument } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(),
-  threadGet: vi.fn(), message: vi.fn(), mosa: true, viewOnly: false,
+  threadGet: vi.fn(), message: vi.fn(), checkHoursReport: vi.fn(), mosa: true, viewOnly: false,
 }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => mocks.viewOnly }));
 vi.mock('@/services/payrollSubmissions', async original => {
@@ -18,22 +18,24 @@ vi.mock('@/services/payrollSubmissions', async original => {
   const documents = { download: vi.fn(), preview: vi.fn() };
   return {
     ...actual,
-    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, decide: mocks.decide, employees: mocks.employees, message: mocks.message, threads, documents },
+    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, threads, documents },
     adminPayrollSubmissionsApi: { get: mocks.get, acknowledge: mocks.acknowledge, createDraft: mocks.createDraft, seen: mocks.seen, employees: mocks.employees, message: mocks.message, threads, documents },
   };
 });
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeCompany: { payroll_intake_source_types: mocks.mosa ? ['mosa_revel'] : [] } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Tasa Bookkeeping', activeCompany: { payroll_intake_source_types: mocks.mosa ? ['mosa_revel'] : [] } }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title, description }: { title: string; description?: string }) => <header><h1>{title}</h1><p>{description}</p></header> }));
 
 const doc = (id: number, name: string): ClientDocument => ({ id, title: name, file_name: name, content_type: 'application/pdf', file_size: 10, category: 'payroll_source', created_at: '2026-11-17T00:00:00Z', visible_to_client: true, shared_by_staff: false, uploaded_by_id: 1, preview_status: 'not_required', preview_available: true, scan_status: 'clean' } as ClientDocument);
 const revision = (n: number, current: boolean): SubmissionRevision => ({
-  id: n, revision: n, current, superseded: !current, submitted_at: '2026-11-17T02:00:00Z', submitted_by_name: 'Emma Client',
+  // Each update has its own time: revision 1 on Nov 16, revision 2 on Nov 17 (noon in Guam).
+  id: n, revision: n, current, superseded: !current, submitted_at: `2026-11-${15 + n}T02:00:00Z`, submitted_by_name: 'Emma Client',
   acknowledged_at: null, acknowledged_by_name: null, no_changes: n === 1, notes: null, changes_link_url: null,
   changes: n === 2 ? [{ kind: 'paid_leave' as const, label: 'Paid leave', employee_id: 5, employee_name: 'Sam Worker', hours: '35' }] : [],
   documents: [{ role: 'revel_payroll' as const, file_name: `revel-${n}.pdf`, file_size: 10, document: doc(100 + n, `revel-${n}.pdf`) }],
 });
 const period = (overrides: Partial<PeriodDetail> = {}): PeriodDetail => ({
   ref: '9', id: 9, start_date: '2026-11-02', end_date: '2026-11-15', label: 'Nov 2–15, 2026', pay_date: '2026-11-20', status: 'submitted', status_label: 'Sent to Cornerstone',
+  client_state: 'files_sent', client_payroll_status: 'preparing',
   open_for_files: true, opens_on: '2026-11-15', current_revision: 2, last_submitted_at: '2026-11-17T02:00:00Z', status_changed_at: null,
   schedule_note: '', thread_id: null, allowed_actions: ['submit', 'message'], submissions: [revision(2, true), revision(1, false)], drafts: [], history: [], ...overrides,
 });
@@ -49,6 +51,7 @@ beforeEach(() => {
   mocks.viewOnly = false;
   mocks.employees.mockResolvedValue([{ id: 5, name: 'Sam Worker' }]);
   mocks.seen.mockResolvedValue(undefined);
+  mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } });
   mocks.get.mockResolvedValue({ data: period() });
 });
 afterEach(cleanup);
@@ -59,11 +62,14 @@ it('shows the current revision and keeps the superseded one visible', async () =
   expect(screen.getByRole('heading', { name: 'What you sent' })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'What the client sent' })).toBeNull();
   expect(screen.getByText(/Pay date Nov 20, 2026/)).toBeTruthy();
-  const current = screen.getByRole('region', { name: 'Revision 2' });
-  expect(within(current).getByText('Current')).toBeTruthy();
+  const current = screen.getByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  expect(within(current).getByText('In use')).toBeTruthy();
   expect(within(current).getByText(/Sam Worker · 35 hours paid leave/)).toBeTruthy();
-  expect(screen.getByText('Superseded')).toBeTruthy();
-  expect(screen.getByText('Sent to Cornerstone')).toBeTruthy();
+  expect(within(current).queryByText(/Waiting for/)).toBeNull();
+  expect(screen.getByText('Replaced by your Nov 17, 12:00 PM ChST update')).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/[Rr]evision|[Ss]uperseded|opened/);
+  // The Status box says the status in the client's words, with the firm's name.
+  expect(screen.getByText('Sent')).toBeTruthy();
 });
 
 it('links clients to Messages for the period conversation without rendering an inline composer', async () => {
@@ -85,15 +91,15 @@ it('sends an update as a new revision carrying the Revel PDF forward with a stab
   mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Network down'), { data: {} }))
     .mockResolvedValueOnce({ data: period({ current_revision: 3 }), outcome: 'created' });
   renderAt('client');
-  fireEvent.click(await screen.findByRole('button', { name: 'Send an update or replace a file' }));
-  expect(screen.getByText(/becomes revision 3/)).toBeTruthy();
-  expect(screen.getByText(/Keeping revel-2.pdf from revision 2/)).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  expect(screen.getByText('Tasa Bookkeeping will use what you send now instead of what you sent Nov 17, 12:00 PM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
+  expect(screen.getByText(/Keeping revel-2.pdf from what you sent Nov 17, 12:00 PM ChST/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await screen.findByText('Network down');
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
-  await screen.findByText(/Sent. Revision 3 is with Cornerstone\./);
+  await screen.findByText(/Tasa Bookkeeping will confirm here when they have your files\./);
   const [first, second] = mocks.submit.mock.calls.map(call => call[1] as FormData);
   expect(first.get('idempotency_key')).toBe(second.get('idempotency_key'));
   expect(second.getAll('keep_document_ids[]')).toEqual(['102']);
@@ -156,8 +162,8 @@ it('sends none independently of no structured changes and removes hidden workboo
   mocks.get.mockResolvedValue({ data: period({ submissions: [withWorkbook] }) });
   mocks.submit.mockResolvedValue({ data: period({ current_revision: 3 }), outcome: 'created' });
   renderAt('client');
-  fireEvent.click(await screen.findByRole('button', { name: 'Send an update or replace a file' }));
-  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalled());
@@ -172,6 +178,7 @@ it('shows an employee-list failure with a retry instead of an empty picker', asy
   mocks.employees.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([{ id: 5, name: 'Sam Worker' }]);
   mocks.get.mockResolvedValue({ data: period({ submissions: [], current_revision: null, status: 'waiting_for_files', status_label: 'Waiting for files' }) });
   renderAt('client');
+  fireEvent.click(await screen.findByLabelText('Yes, add what changed'));
   expect((await screen.findByRole('alert')).textContent).toContain('employee list did not load');
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await waitFor(() => expect(screen.queryByText(/employee list did not load/)).toBeNull());
@@ -188,19 +195,108 @@ it('keeps a posted draft and approval available without a Send form for clients 
   expect(screen.getByText('Fixed pay draft.pdf')).toBeTruthy();
   expect(screen.queryByRole('form', { name: /Send/ })).toBeNull();
   expect(screen.queryByText(/This period opens for files/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Send an update or replace a file' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send an update' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Approve draft 1' })).toBeNull();
 });
+it('Replace opens the form under the sent files, on that file, and says the old one won’t be used', async () => {
+  renderAt('client');
+  const current = await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
+  const form = await screen.findByRole('form', { name: 'Replace revel-2.pdf' });
+  // Right there: in the same "What you sent" section, not at the bottom of the page.
+  expect(screen.getByRole('heading', { name: 'What you sent' }).closest('section')?.contains(form)).toBe(true);
+  expect(within(form).getByText('revel-2.pdf won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(within(form).getByLabelText('Revel hours report (PDF)')));
+  fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('form', { name: 'Replace revel-2.pdf' })).toBeNull();
+});
+
+it('a second Replace keeps the file already chosen for the first, and both go in the send', async () => {
+  const twoFiles = (n: number, current: boolean): SubmissionRevision => ({ ...revision(n, current), documents: [
+    ...revision(n, current).documents,
+    { role: 'changes_workbook' as const, file_name: `tips-${n}.xlsx`, file_size: 10, document: doc(200 + n, `tips-${n}.xlsx`) },
+  ], workbook_choice: 'attach' } as SubmissionRevision);
+  mocks.get.mockResolvedValue({ data: period({ submissions: [twoFiles(2, true), revision(1, false)] }) });
+  mocks.submit.mockResolvedValue({ data: period({ current_revision: 3 }), outcome: 'created' });
+  renderAt('client');
+  const current = await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
+  const form = await screen.findByRole('form', { name: 'Replace revel-2.pdf' });
+  fireEvent.change(within(form).getByLabelText('Revel hours report (PDF)'), { target: { files: [new File(['%PDF'], 'revel-new.pdf', { type: 'application/pdf' })] } });
+  fireEvent.click(within(current).getByRole('button', { name: 'Replace tips-2.xlsx' }));
+  const both = await screen.findByRole('form', { name: 'Replace files' });
+  expect(within(both).getByText('revel-new.pdf')).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(within(both).getByLabelText('Tips & loans workbook (Excel)')));
+  fireEvent.change(within(both).getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  fireEvent.click(within(both).getByRole('button', { name: 'Send update' }));
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const sent = mocks.submit.mock.calls[0][1] as FormData;
+  expect((sent.get('revel_payroll') as File).name).toBe('revel-new.pdf');
+  expect((sent.get('changes_workbook') as File).name).toBe('tips-new.xlsx');
+  expect(sent.getAll('keep_document_ids[]')).toEqual([]);
+});
+
+it('says it is waiting for the firm only while it really is', async () => {
+  mocks.get.mockResolvedValue({ data: period({ client_state: 'files_received', status: 'received' }) });
+  renderAt('client');
+  const current = await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  expect(within(current).queryByText(/Waiting for/)).toBeNull();
+  expect(screen.getAllByText('Received by Tasa Bookkeeping.')).toHaveLength(1);
+});
+
+it('says it is waiting once, in the Status box, and not again on the files', async () => {
+  renderAt('client');
+  const status = await screen.findByRole('region', { name: 'Status' });
+  expect(within(status).getByText('Sent Nov 17, 12:00 PM ChST. Waiting for Tasa Bookkeeping to confirm they have your files.')).toBeTruthy();
+  expect(screen.getAllByText(/Waiting for Tasa Bookkeeping to confirm they have your files/)).toHaveLength(1);
+});
+
+it('reads out that the old file won’t be used on the field Replace moves to', async () => {
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace revel-2.pdf' }));
+  const input = within(screen.getByRole('form', { name: 'Replace revel-2.pdf' })).getByLabelText('Revel hours report (PDF)');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(document.getElementById(input.getAttribute('aria-describedby') || '')?.textContent)
+    .toBe('revel-2.pdf won’t be used once you send this. Choose the file to use instead.');
+});
+
+it('ticking Keep again takes a file back out of the replaced ones', async () => {
+  const withNote = { ...revision(2, true), documents: [...revision(2, true).documents,
+    { role: 'attachment' as const, file_name: 'support.txt', file_size: 10, document: doc(202, 'support.txt') }] } as SubmissionRevision;
+  mocks.get.mockResolvedValue({ data: period({ submissions: [withNote, revision(1, false)] }) });
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace support.txt' }));
+  const form = screen.getByRole('form', { name: 'Replace support.txt' });
+  fireEvent.click(within(form).getByRole('checkbox', { name: 'Keep support.txt' }));
+  expect(within(form).getByRole('heading', { name: 'Send an update' })).toBeTruthy();
+  expect(within(form).queryByText(/won’t be used once you send this/)).toBeNull();
+});
+
+it('closes an open form when the page moves to another payday', async () => {
+  const NextPayday = () => { const navigate = useNavigate(); return <button type="button" onClick={() => navigate('/payroll-files/10')}>Next payday</button>; };
+  mocks.get.mockImplementation((ref: string) => Promise.resolve({ data: ref === '10'
+    ? period({ ref: '10', id: 10, start_date: '2026-11-16', end_date: '2026-11-29', label: 'Nov 16–29, 2026', pay_date: '2026-12-04' })
+    : period() }));
+  render(<MemoryRouter initialEntries={['/payroll-files/9']}><NextPayday /><Routes>
+    <Route path="/payroll-files/:ref" element={<PayrollPeriodPage audience="client" />} />
+  </Routes></MemoryRouter>, { wrapper: FeedbackProvider });
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  expect(screen.getByRole('form', { name: 'Send an update' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Next payday' }));
+  expect(await screen.findByRole('heading', { name: 'Payroll Nov 16 – 29, 2026' })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole('form', { name: 'Send an update' })).toBeNull());
+});
+
 it('counts explicit skips separately from changes in the sent receipt', async () => {
   const standing = { kind: 'owner_pay' as const, standing_change_id: 1, employee_id: 5, employee_name: 'Sam Worker' };
   mocks.get.mockResolvedValue({ data: period({ standing_changes: [standing] }) });
   mocks.submit.mockResolvedValue({ data: period({ current_revision: 3, submissions: [{ ...revision(3, true), workbook_choice: 'none', no_changes: true, changes: [{ ...standing, skipped: true }] }] }), outcome: 'created' });
   renderAt('client');
-  fireEvent.click(await screen.findByRole('button', { name: 'Send an update or replace a file' }));
-  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
-  await screen.findByText(/0 changes · 1 not this period/);
+  await screen.findByText(/Nothing else changed · 1 skipped this payday/);
 });
 
 it('orders the six staff sections and hides the single-revision picker', async () => {
@@ -281,8 +377,9 @@ it('hides the update button for a client viewer on a period with an existing rev
     }),
   });
   const { container } = renderAt('client');
-  expect(await screen.findByRole('region', { name: 'Revision 2' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Send an update or replace a file' })).toBeNull();
+  expect(await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Send an update' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Replace/ })).toBeNull();
   expect(container.querySelector('form')).toBeNull();
   expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
 });

@@ -151,7 +151,10 @@ RSpec.describe "Certified payroll portal exports", type: :request do
       expect(export_log.record_id).to eq(report.id)
       expect(export_log.metadata).to include("format" => "custom_csv_v1", "rows" => 1, "files" => 1, "pii_included" => false,
         "snapshot_sha256" => report.snapshot_sha256, "download_sha256" => Digest::SHA256.hexdigest(response.body))
-      [ worker.first_name, worker.last_name, "9123", "Quiet Lagoon" ].each { |value| expect(export_log.attributes.to_json).not_to include(value) }
+      [ worker.first_name, worker.last_name, "9123", "Quiet Lagoon" ].each do |value|
+        # Digests are random hex, which can hold "9123" by chance.
+        expect(export_log.attributes.to_json.gsub(/\b\h{64}\b/, "")).not_to include(value)
+      end
       first_body = response.body
 
       get "#{reports_base}/#{report.id}/export", headers: headers

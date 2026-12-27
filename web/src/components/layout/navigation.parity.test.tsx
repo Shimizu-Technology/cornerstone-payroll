@@ -410,7 +410,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
       items: [
         item('Inbox', '/app/client-inbox', 'lucide-inbox'),
         ...(remittance ? [item('Withheld money', '/app/remittance-queue', 'lucide-piggy-bank')] : []),
-        ...(payrollOperations ? [item('Agency notices', '/app/agency-notices', 'lucide-file-exclamation-point')] : []),
+        ...(payrollOperations ? [item('Tax agency letters', '/app/agency-notices', 'lucide-file-exclamation-point')] : []),
         item('Year-end filing', '/year-end', 'lucide-calendar-check'),
         ...(verifyElsewhereHref && payrollOperations ? [item('Updates to verify', verifyElsewhereHref, 'lucide-badge-check')] : []),
       ],
@@ -424,7 +424,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         ...(payrollOperations ? [item('Saved payees & templates', '/checks-payments/saved-payees', 'lucide-contact')] : []),
         item('Check printing setup', '/check-settings', 'lucide-printer'),
         item('Reports', '/reports', 'lucide-file-chart-column'),
-        ...(firmOps ? [item('Payroll transmittals', '/tools/transmittals', 'lucide-send')] : []),
+        ...(firmOps ? [item('Payroll summaries for clients', '/tools/transmittals', 'lucide-send')] : []),
         item('Scan timecards', '/tools/timecard-ocr', 'lucide-scan-line'),
         ...(form941x && payrollOperations ? [item('Form 941-X', '/app/form-941x', 'lucide-receipt-text')] : []),
         ...(w2c && payrollOperations ? [item('W-2c corrections', '/app/w2c-corrections', 'lucide-file-check-corner')] : []),
@@ -488,12 +488,12 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   if (time.length) sections.push({ section: 'Time & shifts', items: time });
 
   sections.push({
-    section: 'Client setup',
+    section: "This client's setup",
     items: [
       ...(company && payrollOperations ? [item('How this client runs', '/companies/7/operating-profile', 'lucide-sliders-horizontal')] : []),
       ...(company && entitlements ? [item('Client plan & features', '/companies/7/package', 'lucide-package')] : []),
       ...(company && payrollOperations ? [item('Pay schedule & workweek', '/pay-schedule-settings', 'lucide-calendar-clock')] : []),
-      ...(clientGrants ? [item('Pay-run checklist', '/companies/7/closeout-checklist', 'lucide-list-checks')] : []),
+      ...(clientGrants ? [item('Payday checklist (this client)', '/companies/7/closeout-checklist', 'lucide-list-checks')] : []),
       ...(clientGrants ? [item('Recurring pay changes', '/standing-changes', 'lucide-repeat')] : []),
       item('Pay items & deductions', '/payroll-fields', 'lucide-list-plus'),
       ...(clientGrants ? [item('Payroll reminders', '/payroll-reminders', 'lucide-bell-ring')] : []),
@@ -521,17 +521,17 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   sections.push({
     section: 'Your firm (all clients)',
     items: [
-      item('All clients', '/settings/clients', 'lucide-building2'),
+      item('Client list', '/settings/clients', 'lucide-building2'),
       ...(admin
         ? [
             item('Users & access', '/settings/users', 'lucide-user-cog'),
             item('Firm plan & defaults', '/settings/organization-package', 'lucide-boxes'),
-            item('Pay-run checklist (all clients)', '/settings/organization-package?tab=checklists', 'lucide-list-todo'),
+            item('Payday checklist (all clients)', '/settings/organization-package?tab=checklists', 'lucide-list-todo'),
             item('Tax rates & tables', '/settings/tax-config', 'lucide-percent'),
           ]
         : []),
-      ...(overridesReport ? [item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert')] : []),
-      ...(accountingHandoff && payrollOperations ? [item('Re-keying log', '/reports/accounting-handoff', 'lucide-timer')] : []),
+      ...(overridesReport ? [item('Rules skipped, and who allowed it', '/reports/overrides', 'lucide-shield-alert')] : []),
+      ...(accountingHandoff && payrollOperations ? [item('Time spent copying into the books', '/reports/accounting-handoff', 'lucide-timer')] : []),
       ...(admin
         ? [
             item('Activity history', '/settings/audit-logs', 'lucide-clipboard-list'),
@@ -684,7 +684,7 @@ function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
   return [
     // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
-    // Exceptions & approvals: the overrides report capability (not accountants).
+    // Rules skipped, and who allowed it: the overrides report capability (not accountants).
     ...(role === 'accountant' ? [] : ['/reports/overrides']),
     // Employee app legal text (added Dec 2026): organization and platform admins.
     ...(role === 'super_admin' || role === 'org_admin' ? ['/settings/employee-legal-text'] : []),
@@ -822,7 +822,7 @@ describe('Sidebar regroup matrix across roles and client types (labels, hrefs, a
 });
 
 describe('Folding: only setup and firm groups fold, with a count, remembered per user', () => {
-  it('starts Client setup, Your firm, Firm finances, and Platform folded with item counts and never folds daily work', () => {
+  it("starts This client's setup, Your firm, Firm finances, and Platform folded with item counts and never folds daily work", () => {
     configureScenario('super_admin', 'normal');
     render(
       <MemoryRouter>
@@ -831,7 +831,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     );
     const folds = screen.getAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'));
     expect(folds.map((button) => button.textContent)).toEqual([
-      'Client setup 11 links',
+      "This client's setup 11 links",
       'Your firm (all clients) 10 links',
       'Firm finances (all clients) 4 links',
       'Platform 1 link',
@@ -849,7 +849,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(screen.getByRole('button', { name: /^Client setup/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: /^This client's setup/ }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByRole('link', { name: 'Recurring pay changes' }).getAttribute('aria-current')).toBe('page');
   });
 
@@ -870,7 +870,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
       </MemoryRouter>,
     );
     expect(screen.getByRole('button', { name: /^Your firm \(all clients\)/ }).getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('button', { name: /^Client setup/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: /^This client's setup/ }).getAttribute('aria-expanded')).toBe('false');
     expect(localStorage.getItem('sidebar-open-groups:1')).toBe(JSON.stringify({ firm: true }));
   });
 
@@ -888,7 +888,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
         <Sidebar />
       </MemoryRouter>,
     );
-    const clientSetup = (): HTMLElement => screen.getByRole('button', { name: /^Client setup/ });
+    const clientSetup = (): HTMLElement => screen.getByRole('button', { name: /^This client's setup/ });
     expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
 
     // Closing it here hides it on this page and stores nothing.
@@ -925,7 +925,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     expect(firm.textContent).toMatch(/^Your firm \(all clients\) \d+ links$/);
   });
 
-  it('keeps Employee app pages from opening Client setup or marking Employee app branding current', () => {
+  it("keeps Employee app pages from opening This client's setup or marking Employee app branding current", () => {
     configureScenario('org_admin', 'normal');
     render(
       <MemoryRouter initialEntries={['/companies/7/employee-app/rollout']}>
@@ -933,7 +933,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
       </MemoryRouter>,
     );
     expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('aria-current')).toBe('page');
-    const clientSetup = screen.getByRole('button', { name: /^Client setup/ });
+    const clientSetup = screen.getByRole('button', { name: /^This client's setup/ });
     expect(clientSetup.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(clientSetup);
     expect(screen.getByRole('link', { name: 'Employee app branding & help' }).getAttribute('aria-current')).toBeNull();
@@ -1014,7 +1014,7 @@ describe('Surfaced pages keep their own route gates', () => {
     expect(screen.queryByRole('link', { name: 'Withheld money' })).toBeNull();
   });
 
-  it('shows Exceptions & approvals only with the overrides report capability', () => {
+  it('shows Rules skipped, and who allowed it only with the overrides report capability', () => {
     configureScenario('org_admin', 'normal');
     const view = render(
       <MemoryRouter>
@@ -1022,7 +1022,7 @@ describe('Surfaced pages keep their own route gates', () => {
       </MemoryRouter>,
     );
     const firm = readSidebarSections().find((section) => section.section === 'Your firm (all clients)');
-    expect(firm?.items).toContainEqual(item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert'));
+    expect(firm?.items).toContainEqual(item('Rules skipped, and who allowed it', '/reports/overrides', 'lucide-shield-alert'));
     view.unmount();
 
     configureScenario('org_admin', 'normal', {
@@ -1034,7 +1034,7 @@ describe('Surfaced pages keep their own route gates', () => {
       </MemoryRouter>,
     );
     readSidebarSections();
-    expect(screen.queryByRole('link', { name: 'Exceptions & approvals' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Rules skipped, and who allowed it' })).toBeNull();
     withoutCapability.unmount();
 
     // Accountants never hold it.
@@ -1045,7 +1045,7 @@ describe('Surfaced pages keep their own route gates', () => {
       </MemoryRouter>,
     );
     readSidebarSections();
-    expect(screen.queryByRole('link', { name: 'Exceptions & approvals' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Rules skipped, and who allowed it' })).toBeNull();
   });
 
   it('keeps View as this client to super admins in ⌘K, found by its old name', async () => {
@@ -1076,10 +1076,10 @@ describe('Surfaced pages keep their own route gates', () => {
     ['check settings', 'Check printing setup'],
     ['My printer & checks', 'Check printing setup'],
     ['W-2', 'Year-end filing'],
-    ['941', 'Agency notices'],
+    ['941', 'Tax agency letters'],
     ['health card', 'Licenses & certificates'],
     ['missed punch', 'Review shifts'],
-    ['override', 'Exceptions & approvals'],
+    ['override', 'Rules skipped, and who allowed it'],
     ['remittance', 'Withheld money'],
     ['Timecard OCR', 'Scan timecards'],
     ['Standing Changes', 'Recurring pay changes'],
@@ -1198,7 +1198,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
     expect(within(frame).queryByRole('link', { name: 'Updates to verify' })).toBeNull();
   });
 
-  it('shows Import old payroll and Go-live checklist in Client setup when historical_payroll_enabled is on for staff', () => {
+  it("shows Import old payroll and Go-live checklist in This client's setup when historical_payroll_enabled is on for staff", () => {
     configureScenario('org_admin', 'normal', { historicalPayrollEnabled: true });
     const adminView = render(
       <MemoryRouter>
@@ -1329,7 +1329,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
     );
     const onSections = readSidebarSections();
     expect(onSections).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, payStubRequests: true }));
-    // It sits under Time & shifts, not Client setup.
+    // It sits under Time & shifts, not This client's setup.
     const sectionOf = (sections: RenderedSidebarSection[], label: string): string | undefined =>
       sections.find((entry) => entry.items.some((link) => link.label === label))?.section;
     expect(sectionOf(onSections, 'Pay stub requests')).toBe('Time & shifts');
@@ -1445,7 +1445,7 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
   it.each([
     { path: '/settings/organization-package', expectedCurrent: ['Firm plan & defaults'] },
     { path: '/settings/organization-package?tab=firm-defaults', expectedCurrent: ['Firm plan & defaults'] },
-    { path: '/settings/organization-package?tab=checklists', expectedCurrent: ['Pay-run checklist (all clients)'] },
+    { path: '/settings/organization-package?tab=checklists', expectedCurrent: ['Payday checklist (all clients)'] },
     { path: '/settings/organization-package?tab=switches', expectedCurrent: ['Firm plan & defaults'] },
   ])('marks only the matching Firm plan & defaults ?tab= link as current for $path', ({ path, expectedCurrent }) => {
     configureScenario('org_admin', 'normal');
@@ -1455,7 +1455,7 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
       </MemoryRouter>,
     );
     // Your firm opens by itself on its own pages.
-    const tabEntries = ['Firm plan & defaults', 'Pay-run checklist (all clients)'];
+    const tabEntries = ['Firm plan & defaults', 'Payday checklist (all clients)'];
     const current = tabEntries.filter(
       (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
     );
@@ -1731,7 +1731,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     await user.type(input, 'client');
     const clientQueryTitles = readCommandTitles(dialog);
     expect(clientQueryTitles).toContain('Inbox');
-    expect(clientQueryTitles).toContain('All clients');
+    expect(clientQueryTitles).toContain('Client list');
     const switchClientMatches = clientQueryTitles.filter((title) =>
       ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
     );
@@ -2045,15 +2045,15 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
   });
 });
 
-describe('Re-keying log navigation parity', () => {
+describe('Time spent copying into the books navigation parity', () => {
   const renderSidebar = () => render(<MemoryRouter initialEntries={['/app']}><Sidebar /></MemoryRouter>);
 
-  it('shows Re-keying log in Your firm and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
+  it('shows Time spent copying into the books in Your firm and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: true });
     const sidebarView = renderSidebar();
     const firm = readSidebarSections().find((section) => section.section === 'Your firm (all clients)');
     expect(firm?.items).toContainEqual({
-      label: 'Re-keying log',
+      label: 'Time spent copying into the books',
       href: '/reports/accounting-handoff',
       icon: 'lucide-timer',
     });
@@ -2067,16 +2067,16 @@ describe('Re-keying log navigation parity', () => {
     );
     const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Re-keying Log');
-    expect(within(dialog).getByRole('button', { name: /^Re-keying log/ })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: /^Time spent copying into the books/ })).toBeTruthy();
     cmdView.unmount();
 
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: false });
     const offView = renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     offView.unmount();
 
     configureScenario('client', 'normal', { accountingHandoffAvailable: true });
     renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
   });
 });

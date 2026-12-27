@@ -65,7 +65,7 @@ const archivedDocument = { id: 8, title: 'revel.pdf', file_name: 'revel.pdf', co
 
 it('shows a client a record-only label for an archived period file, with no Download or Preview', () => {
   render(<ul><FileRow label="Revel payroll PDF" document={archivedDocument} api={{} as PayrollSubmissionsApi} audience="client" /></ul>);
-  expect(screen.getByText('Kept with this period as a record. Ask Cornerstone if you need it.')).toBeTruthy();
+  expect(screen.getByText('Kept with this period as a record. Ask your payroll firm if you need it.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Download revel.pdf' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Preview revel.pdf' })).toBeNull();
 });
