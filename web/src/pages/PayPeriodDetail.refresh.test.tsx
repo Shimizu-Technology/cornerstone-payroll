@@ -2270,6 +2270,26 @@ it('previews holiday hours and a saved per-period salary override using the same
   expect(within(salaryRow).getByText('$725.00')).toBeTruthy();
 });
 
+// Usability 4a-ii: a bonus run is about amounts, so the amount leads and the page says what comes next.
+it('leads a bonus run with the bonus amount, names the worksheet for it and says what comes next', async () => {
+  vi.clearAllMocks();
+  const worker = { id: 30, company_id: 7, first_name: 'Bonus', last_name: 'Worker', employment_type: 'hourly', pay_rate: 15, pay_frequency: 'biweekly', status: 'active' } as Employee;
+  const period = { ...initialPayPeriod, status: 'draft', run_purpose: 'bonus', includes_base_salary: false, includes_recurring_items: false,
+    payroll_items: [{ id: 1, employee_id: 30, employment_type: 'hourly', pay_rate: 15, hours_worked: 0, overtime_hours: 0, gross_pay: 0 }] } as PayPeriod;
+  apiMocks.employeesList.mockResolvedValue({ data: [worker], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} />} /></Routes></MemoryRouter>);
+
+  await screen.findByText('Enter bonus amounts');
+  expect(screen.queryByText('Enter Hours')).toBeNull();
+  expect(screen.getByText('What comes next')).toBeTruthy();
+  expect(screen.getByText(/Choose who gets it/)).toBeTruthy();
+  const bonusHead = screen.getByRole('columnheader', { name: 'Bonus this payroll' });
+  expect(within(bonusHead.closest('tr')!).getAllByRole('columnheader').map(cell => cell.textContent).slice(0, 2)).toEqual(['Employee', 'Bonus this payroll']);
+  expect(screen.queryByRole('button', { name: /Tips & Deductions ✓/ })).toBeNull();
+});
+
 it('includes automatic hidden taxable fields in the estimate without adding worksheet controls', async (): Promise<void> => {
   vi.clearAllMocks();
   const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 15, pay_frequency: 'biweekly', status: 'active' } as Employee;

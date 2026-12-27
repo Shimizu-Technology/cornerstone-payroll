@@ -407,7 +407,7 @@ class CheckGenerator
     pdf.bounding_box([ lx, details_top ], width: left_w) do
       pdf.font_size(6.5) do
         pdf.text "Pay Period", style: :bold
-        pdf.text "#{format_date(pay_period.start_date)} - #{format_date(pay_period.end_date)}"
+        pdf.text DateRangeLabel.join(format_date(pay_period.start_date), format_date(pay_period.end_date))
         pdf.move_down 3
         pdf.text "Pay Date", style: :bold
         pdf.text format_date(payroll_item.check_date || pay_period.pay_date)
@@ -861,7 +861,7 @@ class CheckGenerator
     return payroll_item.check_memo if payroll_item.check_memo.present?
 
     template = company&.check_memo_template.presence
-    return "Payroll #{format_date(pay_period.start_date)} - #{format_date(pay_period.end_date)}" unless template
+    return "Payroll #{DateRangeLabel.join(format_date(pay_period.start_date), format_date(pay_period.end_date))}" unless template
 
     template
       .gsub("{employee_name}", employee.full_name)
