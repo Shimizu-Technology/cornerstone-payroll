@@ -75,8 +75,12 @@ class ClientInboxQuery
     review_packages = PayrollReviewPackage.summary.where(id: rows.select { |row| row["kind"] == "payroll_review" }.map { |row| row["id"] }).index_by(&:id)
     hr_task_ids = rows.select { |row| row["kind"] == "hr_task" }.map { |row| row["id"] }
     hr_tasks = hr_task_ids.any? ? EmployeeHrTask.includes(:employee).where(id: hr_task_ids).index_by(&:id) : {}
-    @received_period_ids = PayrollSubmissionPeriod.where(id: rows.select { |row| row["kind"] == "payroll_submission" && row["waiting"] }.map { |row| row["id"] },
-      status: %w[received in_review]).pluck(:id).to_set
+    received = PayrollSubmissionPeriod.where(id: rows.select { |row| row["kind"] == "payroll_submission" && row["waiting"] }.map { |row| row["id"] },
+      status: %w[received in_review]).to_a
+    @received_period_ids = received.map(&:id).to_set
+    # Unlinked files whose dates match more than one run: staff pick the run.
+    @ambiguous_period_ids = received.select { |period| period.pay_period_id.nil? && PayrollSubmissions::LinkPayPeriod.candidates(period).limit(2).count > 1 }
+      .map(&:id).to_set
     { data: rows.map { |row| serialize(row, requests, review_packages, hr_tasks, today) }, meta: { next_cursor: next_cursor, per_page: per_page } }
   rescue ActiveSupport::MessageVerifier::InvalidSignature, KeyError, ArgumentError => error
     raise ArgumentError, "Invalid inbox cursor" if @params[:cursor].present?
@@ -218,16 +222,23 @@ class ClientInboxQuery
   end
 
   # Confirmed files still wait on staff until they are used in a payroll or
-  # set aside: the latest revision has no applied import and no recorded
-  # reason for not using it, and no finished payroll covers the period.
+  # set aside: the latest revision has no applied import into a live run and
+  # no recorded reason for not using it, and no finished payroll covers the
+  # period. A voided run clears nothing. When the linked run is approved and
+  # its client review already waits in the Inbox, the payday counts once.
   def files_not_in_payroll_sql
     <<~SQL.squish
       EXISTS (SELECT 1 FROM payroll_submissions cur WHERE cur.payroll_submission_period_id = p.id
         AND cur.revision = (SELECT MAX(s2.revision) FROM payroll_submissions s2 WHERE s2.payroll_submission_period_id = p.id)
-        AND NOT EXISTS (SELECT 1 FROM payroll_submission_imports psi WHERE psi.current_submission_id = cur.id AND psi.applied_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM payroll_submission_imports psi JOIN payroll_imports pi ON pi.id = psi.payroll_import_id
+          JOIN pay_periods ip ON ip.id = pi.pay_period_id
+          WHERE psi.current_submission_id = cur.id AND psi.applied_at IS NOT NULL AND ip.correction_status IS DISTINCT FROM 'voided')
         AND NOT EXISTS (SELECT 1 FROM payroll_submission_status_events rs WHERE rs.payroll_submission_period_id = p.id
           AND rs.event = 'resolve_source' AND rs.payroll_submission_id = cur.id))
-      AND NOT EXISTS (SELECT 1 FROM pay_periods lp WHERE lp.id = p.pay_period_id AND lp.status = 'committed')
+      AND NOT EXISTS (SELECT 1 FROM pay_periods lp WHERE lp.id = p.pay_period_id AND lp.correction_status IS DISTINCT FROM 'voided'
+        AND (lp.status = 'committed' OR (lp.status = 'approved' AND EXISTS (SELECT 1 FROM payroll_review_packages rp
+          WHERE rp.pay_period_id = lp.id AND rp.published_at IS NOT NULL AND rp.superseded_at IS NULL
+            AND (rp.approved_at IS NOT NULL OR rp.changes_requested_at IS NOT NULL)))))
     SQL
   end
 
@@ -306,7 +317,8 @@ class ClientInboxQuery
       end
       payload.merge!(pay_period_id: package.pay_period_id, state: state, state_label: state_label)
     elsif row["kind"] == "payroll_submission" && @received_period_ids&.include?(row["id"].to_i)
-      payload.merge!(state: "received", state_label: "Received · not in a payroll yet")
+      payload.merge!(state: "received", state_label: @ambiguous_period_ids.include?(row["id"].to_i) ?
+        "Received · these dates match more than one payroll. Open the right one and use the files there." : "Received · not in a payroll yet")
     elsif (task = hr_tasks[row["id"].to_i]) && row["kind"] == "hr_task"
       definition = HrTaskCatalog.fetch(task.task_key)
       employee_name = task.employee.full_name

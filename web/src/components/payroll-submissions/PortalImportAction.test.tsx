@@ -109,12 +109,18 @@ it('opens a new import when the latest revision returns to previously reviewed f
 it('records a reason against the current revision when staff disposition a wrong-period source', async () => {
   mocks.resolve.mockResolvedValue({ resolved_submission_id: 20 });
   const done = vi.fn();
+  // The Inbox badge re-reads its count as soon as the change is saved.
+  const changed = vi.fn();
+  window.addEventListener('portal-work-changed', changed);
   render(<PortalImportAction period={period} companyId={7} onApplied={done} />);
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
   fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Wrong period; client will resend' } });
+  expect(changed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save: don’t use the latest revision' }));
   await waitFor(() => expect(done).toHaveBeenCalled());
   expect(mocks.resolve).toHaveBeenCalledWith(9, 20, 'Wrong period; client will resend');
+  expect(changed).toHaveBeenCalledTimes(1);
+  window.removeEventListener('portal-work-changed', changed);
 });
 
 
@@ -188,20 +194,25 @@ describe('when no payroll exists for these dates yet', () => {
     expect(screen.queryByRole('button', { name: 'Use the client’s files' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
     expect(await screen.findByRole('dialog')).toBeTruthy();
-    expect(mocks.start).toHaveBeenCalledWith('5', false);
+    expect(mocks.start).toHaveBeenCalledWith('5', undefined);
     expect(mocks.preview).toHaveBeenCalledWith(12, 20, expect.anything());
     expect(started).toHaveBeenCalledWith(expect.objectContaining({ pay_period_id: 12 }));
   });
 
-  it('asks to confirm the pay date, then starts with it', async () => {
-    mocks.start.mockRejectedValueOnce(new ApiError('Confirm the pay date for this payroll.', 422, undefined, { code: 'pay_date_confirmation_required' }))
+  it('asks to confirm the pay date, then sends back the date it showed', async () => {
+    mocks.start.mockRejectedValueOnce(new ApiError('Confirm the pay date for this payroll.', 422, undefined, { code: 'pay_date_confirmation_required', pay_date: '2026-12-18' }))
+      .mockRejectedValueOnce(new ApiError('The payday for these dates is now Dec 19, 2026, not Dec 18, 2026 as you confirmed. Check it, then confirm again.', 422, undefined, { code: 'pay_date_confirmation_required', pay_date: '2026-12-19' }))
       .mockResolvedValueOnce({ data: { ...unstarted, pay_period_id: 12 }, pay_period_id: 12, created: true });
     mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });
     render(<PortalImportAction period={unstarted} companyId={7} onApplied={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('Confirm the pay date');
-    fireEvent.click(screen.getByRole('button', { name: 'Use this pay date and start' }));
-    await waitFor(() => expect(mocks.start).toHaveBeenLastCalledWith('5', true));
+    fireEvent.click(screen.getByRole('button', { name: /^Use Dec 18, 2026 and start$/ }));
+    await waitFor(() => expect(mocks.start).toHaveBeenLastCalledWith('5', '2026-12-18'));
+    // The payday moved: the new date is shown, and confirming sends that one.
+    expect((await screen.findByRole('alert')).textContent).toContain('now Dec 19, 2026');
+    fireEvent.click(screen.getByRole('button', { name: /^Use Dec 19, 2026 and start$/ }));
+    await waitFor(() => expect(mocks.start).toHaveBeenLastCalledWith('5', '2026-12-19'));
     expect(await screen.findByRole('dialog')).toBeTruthy();
   });
 
@@ -210,7 +221,7 @@ describe('when no payroll exists for these dates yet', () => {
     render(<PortalImportAction period={unstarted} companyId={7} onApplied={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: /^Start the .* payroll$/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('More than one payroll has these dates');
-    expect(screen.queryByRole('button', { name: 'Use this pay date and start' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Use .* and start$/ })).toBeNull();
     expect(mocks.preview).not.toHaveBeenCalled();
   });
 

@@ -1053,7 +1053,11 @@ module Api
           previous = source_package.supersedes
           previous_record = previous && PayrollImportRecord.find_by(payroll_intake_session: previous)
           kept = previous_record&.raw_data.to_h
-          if kept.to_h["tip_treatment_confirmed"].present? && workbook_sha.call(previous).present? && workbook_sha.call(previous) == workbook_sha.call(source_package)
+          # An answer staff gave (on upload or in review) carries with the same
+          # workbook. One taken from the client's setup is worked out again
+          # below, so a different staff answer or a changed setup isn't carried.
+          from_setting = kept.to_h.dig("tip_treatment_confirmed", "source") == "client_setting"
+          if kept.to_h["tip_treatment_confirmed"].present? && !from_setting && workbook_sha.call(previous).present? && workbook_sha.call(previous) == workbook_sha.call(source_package)
             return { "tips_paid_out_from_tips" => ActiveModel::Type::Boolean.new.cast(kept["tips_paid_out_from_tips"]),
               "tip_treatment_confirmed" => kept["tip_treatment_confirmed"].merge("carried_from_import_id" => previous_record.id) }
           end

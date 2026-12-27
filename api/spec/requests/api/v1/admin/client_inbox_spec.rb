@@ -46,6 +46,59 @@ RSpec.describe "Staff Client Inbox", type: :request do
     expect(rows(status: "handled").map { |row| row["id"] }).to include(period.id)
   end
 
+  def received_files(start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14))
+    period = PayrollSubmissionPeriod.create!(company: company, source: "pay_period", start_date: start_date, end_date: end_date,
+      pay_date: end_date + 6)
+    submission = period.submissions.create!(company: company, revision: 1, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.transition!("submit", actor: client, submission: submission)
+    period.transition!("acknowledge", actor: staff, submission: submission)
+    [ period, submission ]
+  end
+
+  it "keeps confirmed files waiting when the payroll that covered them was voided" do
+    period, = received_files
+    run = create(:pay_period, company: company, start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date)
+    expect(period.reload.pay_period_id).to eq(run.id)
+    run.update_columns(status: "committed", committed_at: Time.current)
+    expect(rows(status: "waiting")).to be_empty
+    run.update_columns(correction_status: "voided")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state_label" => "Received · not in a payroll yet")
+  end
+
+  it "counts one payday once when its approved payroll's client review is already waiting" do
+    ensure_verified_test_tax_years(2026)
+    company.update!(client_payroll_approval_required: true)
+    create(:company_assignment, user: client, company: company)
+    period, submission = received_files
+    run = create(:pay_period, :calculated, company: company, start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date)
+    expect(period.reload.pay_period_id).to eq(run.id)
+    create(:payroll_item, company: company, pay_period: run, employee: create(:employee, company: company), gross_pay: 1_200, net_pay: 1_000)
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Entered by hand")
+    PayPeriodLifecycleService.new(pay_period: run, actor: staff).approve!
+    PayrollReview::RevisionService.new(pay_period: run, actor: client).approve!(
+      approver: client, recorded_by: client, method: "client_portal",
+      revision_id: run.payroll_review_packages.current.first!.id, acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT)
+    # The client then sends a newer revision that staff have confirmed: the
+    # files and the approved review are the same payday, counted once.
+    period.submissions.create!(company: company, revision: 2, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.update_columns(status: "received")
+    get "/api/v1/admin/client_inbox/counts"
+    expect(response.parsed_body["data"]).to include("waiting_payroll" => 1)
+    expect(rows(status: "waiting").map { |row| row["kind"] }).to eq([ "payroll_review" ])
+  end
+
+  it "says what to do when the files' dates match two payrolls, and clears once staff decide" do
+    2.times { create(:pay_period, company: company, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14), pay_date: Date.new(2026, 11, 20)) }
+    period, submission = received_files
+    expect(period.reload.pay_period_id).to be_nil
+    expect(rows(status: "waiting").sole).to include("id" => period.id,
+      "state_label" => "Received · these dates match more than one payroll. Open the right one and use the files there.")
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Used in the Nov 20 payroll")
+    expect(rows(status: "waiting")).to be_empty
+  end
+
   it "spans clients, ignores selected-company headers, and excludes other organizations/inactive clients" do
     threads = [ message_for(company), message_for(second) ]
     message_for(create(:company))

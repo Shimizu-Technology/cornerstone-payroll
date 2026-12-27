@@ -5,12 +5,15 @@ import { ImportModal } from '@/components/import/ImportModal';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
 import { ApiError, payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
 import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
-import { formatDateRange } from '@/lib/utils';
+import { formatDate, formatDateRange } from '@/lib/utils';
+import type { PayPeriod, PayrollItem } from '@/types';
 
 type ReplacementPackage = { package_id: string; package_revision?: number };
 
 /** The client's files for one period, made into its payroll: start the run when there is none, then use the files without picking them again. */
-export function PortalImportAction({ period, companyId, onApplied, onStarted, onReviewClosed, autoOpen = false }: { period: PeriodDetail; companyId: number; onApplied: () => void; onStarted?: (detail: PeriodDetail) => void; onReviewClosed?: () => void; autoOpen?: boolean }) {
+// onApplied gets the run the import returned, when there is one, so the pay
+// run can show the imported rows instead of what was on screen before.
+export function PortalImportAction({ period, companyId, onApplied, onStarted, onReviewClosed, autoOpen = false }: { period: PeriodDetail; companyId: number; onApplied: (payPeriod?: PayPeriod & { payroll_items?: PayrollItem[] }) => void; onStarted?: (detail: PeriodDetail) => void; onReviewClosed?: () => void; autoOpen?: boolean }) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(companyId);
   const [selectedId, setSelectedId] = useState(period.submissions.find(row => row.current)?.id);
   const [supersededReason, setSupersededReason] = useState('');
@@ -25,7 +28,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   const [tipsPaid, setTipsPaid] = useState(period.intake_descriptor?.tips_default === 'already_paid_out');
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
   const [startedRunId, setStartedRunId] = useState<number | null>(null);
-  const [startError, setStartError] = useState<{ message: string; confirmPayDate: boolean } | null>(null);
+  const [startError, setStartError] = useState<{ message: string; payDate: string | null } | null>(null);
   const selected = period.submissions.find(row => row.id === selectedId);
   const runId = period.pay_period_id || startedRunId;
   // A workbook sent as a link has to be attached by staff before review.
@@ -63,17 +66,20 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not open import review' });
     } finally { setBusy(false); }
   };
-  const start = async (confirmPayDate = false) => {
+  // A confirmed payday sends back the exact date the person saw; the server
+  // refuses, showing the new date, if the payday has since changed.
+  const start = async (confirmedPayDate?: string) => {
     setBusy(true);
     setStartError(null);
     try {
-      const result = await adminPayrollSubmissionsApi.startPayroll(period.id ? String(period.id) : period.ref, confirmPayDate);
+      const result = await adminPayrollSubmissionsApi.startPayroll(period.id ? String(period.id) : period.ref, confirmedPayDate);
       setStartedRunId(result.pay_period_id);
       onStarted?.(result.data);
       if (selected?.current && !needsWorkbook) await open(result.pay_period_id);
     } catch (err) {
-      const code = err instanceof ApiError ? (err.data as { code?: string } | undefined)?.code : undefined;
-      setStartError({ message: err instanceof Error ? err.message : 'Could not start this payroll', confirmPayDate: code === 'pay_date_confirmation_required' });
+      const data = err instanceof ApiError ? (err.data as { code?: string; pay_date?: string } | undefined) : undefined;
+      setStartError({ message: err instanceof Error ? err.message : 'Could not start this payroll',
+        payDate: data?.code === 'pay_date_confirmation_required' && data.pay_date ? data.pay_date : null });
     } finally { setBusy(false); }
   };
   // Opened from the pay run: go straight to the review when nothing else is needed first.
@@ -88,7 +94,14 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
     const current = period.submissions.find(row => row.current);
     if (!current || !runId) return;
     setBusy(true);
-    try { await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim()); setResolve(false); setDispositionReason(''); notify({ tone: 'success', message: 'Reason recorded. This submission is marked as not used.' }); onApplied(); }
+    try {
+      await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim());
+      setResolve(false); setDispositionReason('');
+      notify({ tone: 'success', message: 'Reason recorded. This submission is marked as not used.' });
+      // Saved on the server by now: the Inbox drops these files from waiting right away.
+      window.dispatchEvent(new Event('portal-work-changed'));
+      onApplied();
+    }
     catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not record why this submission is not being used' }); }
     finally { setBusy(false); }
   };
@@ -96,12 +109,14 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   if (!runId) {
     const dates = period.start_date && period.end_date ? formatDateRange(period.start_date, period.end_date) : period.label;
     return <section aria-label="Start this payroll" className="space-y-3">
-      <p className="text-sm text-neutral-700">No payroll exists for these dates yet. Start it here, then the client’s files open for review. You won’t need to pick them again.</p>
-      {period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
-      <Button disabled={busy} loading={busy} loadingLabel="Starting…" onClick={() => void start()}>Start the {dates} payroll</Button>
+      {/* A voided or ambiguous link: starting here would add a run beside the right one. */}
+      {period.pay_period_link_error ? <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p> : <>
+        <p className="text-sm text-neutral-700">No payroll exists for these dates yet. Start it here, then the client’s files open for review. You won’t need to pick them again.</p>
+        <Button disabled={busy} loading={busy} loadingLabel="Starting…" onClick={() => void start()}>Start the {dates} payroll</Button>
+      </>}
       {startError && <div role="alert" className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
         <p className="break-words">{startError.message}</p>
-        {startError.confirmPayDate && <Button variant="outline" disabled={busy} onClick={() => void start(true)}>Use this pay date and start</Button>}
+        {startError.payDate && <Button variant="outline" disabled={busy} onClick={() => void start(startError.payDate!)}>Use {formatDate(startError.payDate)} and start</Button>}
       </div>}
     </section>;
   }

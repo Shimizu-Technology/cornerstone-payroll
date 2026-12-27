@@ -9,31 +9,51 @@ module PayrollSubmissions
   class StartPayroll
     class Refused < StandardError; end
 
+    # The payday needs a yes for this exact date. pay_date is the date the
+    # person is asked about; their retry sends it back as confirmed_pay_date.
+    class PayDateConfirmationRequired < Refused
+      attr_reader :decision, :pay_date
+
+      def initialize(message, decision:, pay_date:)
+        super(message)
+        @decision = decision
+        @pay_date = pay_date
+      end
+    end
+
     Result = Data.define(:pay_period, :created)
 
-    def initialize(period:, actor:, catalog:, confirm_pay_date: false, expected_organization_id: nil)
+    # recheck_access: called with the locked company before anything is
+    # written, so access removed while the request waited is still refused.
+    # confirmed_pay_date: the date the person saw and confirmed. It counts
+    # only if the payday still works out to that same date.
+    def initialize(period:, actor:, catalog:, confirmed_pay_date: nil, expected_organization_id: nil, recheck_access: nil)
+      @recheck_access = recheck_access
       @period = period
       @actor = actor
       @catalog = catalog
-      @confirm_pay_date = confirm_pay_date
+      @confirmed_pay_date = confirmed_pay_date
       @expected_organization_id = expected_organization_id
     end
 
     def call
-      PlatformEntitlements.with_portal_write_locks(@catalog.company, actor: @actor, expected_organization_id: @expected_organization_id) do
+      PlatformEntitlements.with_portal_write_locks(@catalog.company, actor: @actor, expected_organization_id: @expected_organization_id) do |locks|
+        @recheck_access&.call(locks.fetch(:company))
         @period.lock!
         raise Refused, "No files from the client yet." unless @period.current_submission
 
         linked = @period.pay_period
-        next Result.new(pay_period: linked, created: false) if linked && linked.correction_status != "voided"
+        refuse_voided!(linked) if linked&.correction_status == "voided"
+        if linked
+          refuse_other_match!(linked)
+          next existing!(linked)
+        end
 
         matches = LinkPayPeriod.candidates(@period).order(:id).limit(2).to_a
-        if matches.many?
-          raise Refused, "More than one payroll has these dates. Open the right one and use the client's files there."
-        end
+        raise Refused, MORE_THAN_ONE if matches.many?
         if matches.one?
           @period.update!(pay_period: matches.sole)
-          next Result.new(pay_period: matches.sole, created: false)
+          next existing!(matches.sole)
         end
 
         run = create_run!
@@ -41,12 +61,44 @@ module PayrollSubmissions
         raise Refused, "The new payroll couldn't be linked to these files. Open it from Pay runs." unless @period.pay_period_id == run.id
 
         Audit.record!(actor: @actor, period: @period, action: "payroll_submission_periods#start_payroll",
-          metadata: { pay_period_id: run.id, submission_id: @period.current_submission.id, pay_date: run.pay_date.iso8601 })
+          metadata: { pay_period_id: run.id, submission_id: @period.current_submission.id, pay_date: run.pay_date.iso8601,
+            confirmed_pay_date: @confirmed_pay_date&.iso8601 }.compact)
         Result.new(pay_period: run, created: true)
       end
     end
 
+    MORE_THAN_ONE = "More than one payroll has these dates. Open the right one and use the client's files there."
+
     private
+
+    # Staff started this payroll on a run that already existed: recorded, so
+    # the files' history says which run they went to.
+    def existing!(run)
+      Audit.record!(actor: @actor, period: @period, action: "payroll_submission_periods#start_payroll",
+        metadata: { pay_period_id: run.id, submission_id: @period.current_submission.id, linked_existing: true })
+      Result.new(pay_period: run, created: false)
+    end
+
+    # An automatic link follows dates. If another live run now has the same
+    # dates, the files could belong to either, so staff choose. A link kept
+    # by a source selection (files already picked on that run) stays.
+    def refuse_other_match!(linked)
+      return if LinkPayPeriod.retained_selection?(linked)
+      return unless LinkPayPeriod.candidates(@period).where.not(id: linked.id).exists?
+
+      raise Refused, MORE_THAN_ONE
+    end
+
+    # A voided run's files go to its replacement. Making another run here
+    # would sit beside that replacement and could pay people twice.
+    def refuse_voided!(voided)
+      replacement = voided.correction_run
+      if replacement && replacement.correction_status != "voided"
+        raise Refused, "Payroll ##{voided.id} for these dates was voided. Open its replacement, payroll ##{replacement.id}, and use the client's files there."
+      end
+
+      raise Refused, "Payroll ##{voided.id} for these dates was voided. Create its replacement from Pay runs, then use the client's files there."
+    end
 
     def create_run!
       pay_date = pay_date!
@@ -57,7 +109,16 @@ module PayrollSubmissions
       run = PayPeriod.new(company_id: @period.company_id, start_date: @period.start_date, end_date: @period.end_date,
         pay_date: pay_date, status: "draft", cycle: "regular", run_purpose: "regular", run_purpose_source: "operator_selected",
         includes_base_salary: true, includes_recurring_items: true, created_by: @actor)
-      guard = PaydayRule::PayPeriodGuard.prepare!(run, confirmed: @confirm_pay_date)
+      if @confirmed_pay_date && @confirmed_pay_date != pay_date
+        raise PayDateConfirmationRequired.new("The payday for these dates is now #{pay_date.strftime('%b %-d, %Y')}, " \
+          "not #{@confirmed_pay_date.strftime('%b %-d, %Y')} as you confirmed. Check it, then confirm again.",
+          decision: nil, pay_date: pay_date)
+      end
+      guard = begin
+        PaydayRule::PayPeriodGuard.prepare!(run, confirmed: @confirmed_pay_date == pay_date)
+      rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => error
+        raise PayDateConfirmationRequired.new(error.message, decision: error.decision, pay_date: pay_date)
+      end
       run.save!
       guard.record_confirmation!(actor: @actor)
       AuditLog.record!(user: @actor, company_id: run.company_id, action: "pay_periods#create", record_type: "PayPeriod",

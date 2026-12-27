@@ -144,8 +144,8 @@ export const clientPayrollSubmissionsApi = {
 export const adminPayrollSubmissionsApi = {
   ...sharedApi('/admin'),
   acknowledge: (ref: string, submissionId: number) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/acknowledge`, { submission_id: submissionId }),
-  startPayroll: (ref: string, confirmPayDate = false) =>
-    api.post<Detail & { pay_period_id: number; created: boolean }>(`/admin/payroll_submission_periods/${encode(ref)}/start_payroll`, confirmPayDate ? { confirm_pay_date: true } : {}),
+  startPayroll: (ref: string, confirmedPayDate?: string) =>
+    api.post<Detail & { pay_period_id: number; created: boolean }>(`/admin/payroll_submission_periods/${encode(ref)}/start_payroll`, confirmedPayDate ? { confirmed_pay_date: confirmedPayDate } : {}),
   startReview: (ref: string) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/start_review`),
   markPaid: (ref: string, note?: string) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/mark_paid`, { note }),
   createDraft: (ref: string, form: FormData) => api.postForm<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts`, form),

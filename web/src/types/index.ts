@@ -1859,10 +1859,10 @@ export interface NewHireDocumentGap {
 export interface ExpectedEntries {
   fields: { id: number; employee_id: number; employee_wage_rate_id: number | null; wage_rate?: string; wage_rate_label?: string; saved_wage_rate_hours?: PayrollItemWageRateHours[]; label: string; help_text?: string; kind: 'owner_pay' | 'extra_hours'; required: boolean; allow_none: boolean; availability_error?: string; inline_save_error?: string; source_revision?: number; status: 'filled' | 'missing' | 'none' | 'excluded'; value: string; note?: string }[];
   /** salaried: paid a salary on the period's end date. usual_pay: "Add their usual pay" is offered (fixed salary, nothing blocking). */
-  missing_regulars: { employee_id: number; label: string; resolved: boolean; excluded?: boolean; awaiting_hours?: boolean; note?: string; salaried?: boolean; usual_pay?: boolean }[];
+  missing_regulars: { employee_id: number; label: string; resolved: boolean; excluded?: boolean; awaiting_hours?: boolean; note?: string; salaried?: boolean; usual_pay?: boolean; pay_note?: string | null }[];
   outstanding: string[];
-  /** "23 of 25 people are in this payroll": people with pay, against them plus everyone still missing. */
-  people?: { in_run: number; expected: number } | null;
+  /** "23 of 25 people are in this payroll": people with hours or pay, against them plus everyone still missing or owed an entry. */
+  people?: { in_run: number; expected: number; owed?: string[]; no_hours_or_pay?: string[] } | null;
   /** Recent add-backs and what came back, kept until hours are in and nothing is left to enter. */
   added_back?: (AddBackResult & { hours_entered: boolean; no_hours?: boolean })[];
 }

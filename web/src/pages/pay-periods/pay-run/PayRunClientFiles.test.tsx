@@ -48,3 +48,12 @@ it('says why when the files cannot be opened', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   expect((await screen.findByRole('alert')).textContent).toContain('access');
 });
+
+it('never opens another payroll’s review: it says the files belong to that payroll and links to it', async () => {
+  mocks.get.mockResolvedValue({ data: { id: 9, ref: '9', pay_period_id: 3, submissions: [{ id: 22, current: true }] } });
+  show(run);
+  fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
+  expect((await screen.findByText(/These files belong to payroll #3/)).textContent).toContain('Use them there');
+  expect(screen.getByRole('link', { name: 'Open payroll #3' }).getAttribute('href')).toBe('/companies/2/pay-runs/3');
+  expect(mocks.portal).not.toHaveBeenCalled();
+});

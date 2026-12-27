@@ -243,6 +243,35 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
       expect(agrees["tip_treatment_confirmed"]).to include("source" => "client_setting")
     end
 
+    it "doesn't carry an answer from the client's setup when staff now differ or the setup changed, but keeps staff answers" do
+      company.update!(payroll_intake_settings: { "mosa_revel" => { "tips_default" => "already_paid_out" } })
+      controller = Api::V1::Admin::PayrollImportsController.new
+      controller.instance_variable_set(:@pay_period, run)
+      allow(controller).to receive(:current_user).and_return(staff)
+      sha = SecureRandom.hex(32)
+      workbook_doc = instance_double(PayrollIntakeDocument, source_role: "supplemental_workbook", sha256: sha)
+      previous = instance_double(PayrollIntakeSession, documents: [ workbook_doc ])
+      source = instance_double(PayrollIntakeSession, supersedes: previous, documents: [ workbook_doc ], warnings: [ { "code" => "legacy_mosa_workbook" } ])
+      from_setting = { "source" => "client_setting", "tips_default" => "already_paid_out", "user_id" => staff.id, "at" => 1.day.ago.iso8601 }
+      kept = instance_double(PayrollImportRecord, id: 77, raw_data: { "tips_paid_out_from_tips" => true, "tip_treatment_confirmed" => from_setting })
+      allow(PayrollImportRecord).to receive(:find_by).with(payroll_intake_session: previous).and_return(kept)
+      settings = -> { PayrollIntake::EffectiveSettings.for(company: company, pay_period: run, source_type: "mosa_revel") }
+
+      # Staff now send "not paid out": the earlier setup answer isn't carried; the question is open.
+      differs = controller.send(:tip_confirmation_for, source, false, offered: false, effective_settings: settings.call)
+      expect(differs).to eq("tips_paid_out_from_tips" => false, "tip_treatment_confirmed" => nil)
+      # The client's setup changed to "paid in the check": the old answer isn't carried either.
+      company.update!(payroll_intake_settings: { "mosa_revel" => { "tips_default" => "paid_in_check" } })
+      changed = controller.send(:tip_confirmation_for, source, true, offered: false, effective_settings: settings.call)
+      expect(changed).to eq("tips_paid_out_from_tips" => true, "tip_treatment_confirmed" => nil)
+
+      # An answer staff gave on upload is still carried with the same workbook.
+      by_staff = { "source" => "upload", "user_id" => staff.id, "at" => 1.day.ago.iso8601 }
+      allow(kept).to receive(:raw_data).and_return({ "tips_paid_out_from_tips" => false, "tip_treatment_confirmed" => by_staff })
+      carried = controller.send(:tip_confirmation_for, source, true, offered: false, effective_settings: settings.call)
+      expect(carried).to eq("tips_paid_out_from_tips" => false, "tip_treatment_confirmed" => by_staff.merge("carried_from_import_id" => 77))
+    end
+
     it "treats uploading with the fallback offered as a choice" do
       data = preview!(pdf_file: pdf, excel_file: workbook, tips_paid_out_from_tips: false)
       expect(data.dig("preview", "tip_treatment_confirmed")).to be(true)

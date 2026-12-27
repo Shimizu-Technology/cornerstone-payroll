@@ -30,7 +30,7 @@ class PayrollExpectedEntries
     regulars = missing_regulars(fields.select { |field| field[:availability_error].blank? }.map { |field| field[:employee_id] })
     outstanding = fields.select { |field| field[:required] && field[:status] == "missing" && field[:availability_error].blank? }.map { |field| field[:label] } +
       regulars.reject { |row| row[:resolved] }.map { |row| row[:label] }
-    { fields: fields, missing_regulars: regulars, outstanding: outstanding, added_back: added_back, people: people(regulars) }
+    { fields: fields, missing_regulars: regulars, outstanding: outstanding, added_back: added_back, people: people(regulars, fields) }
   end
 
   # The people "Add their usual pay" may calculate, and nobody else.
@@ -53,7 +53,7 @@ class PayrollExpectedEntries
   end
 
   def items
-    @items ||= @period.payroll_items.financially_reportable.to_a
+    @items ||= @period.payroll_items.financially_reportable.preload(employee: :employee_compensation_changes).to_a
   end
 
   def exclusions
@@ -133,31 +133,96 @@ class PayrollExpectedEntries
     end.map(&:id)
   end
 
-  # "23 of 25 people are in this payroll": who has pay in it, against
-  # them plus everyone still listed as missing and not yet answered.
-  def people(regulars)
-    open_rows = regulars.reject { |row| row[:resolved] }
-    in_run = (items.map(&:employee_id).uniq - open_rows.map { |row| row[:employee_id] }).size
-    { in_run: in_run, expected: in_run + open_rows.size }
+  # "23 of 25 people are in this payroll": who has hours or pay in it,
+  # against them plus everyone still missing or still owed a required entry
+  # (owner pay, say). A row with no hours or pay is named, not counted in.
+  def people(regulars, fields)
+    open_ids = regulars.reject { |row| row[:resolved] }.map { |row| row[:employee_id] }
+    owed = fields.select { |field| field[:required] && field[:status] == "missing" && field[:availability_error].blank? }
+    owed_ids = owed.map { |field| field[:employee_id] }.uniq - open_ids
+    by_employee = items.group_by(&:employee_id).except(*open_ids, *owed_ids)
+    with_pay, without_pay = by_employee.partition { |_id, rows| rows.any? { |item| counts_as_paid?(item) } }
+    names = without_pay.map { |_id, rows| rows.first.employee&.full_name }.compact.sort
+    { in_run: with_pay.size, expected: with_pay.size + without_pay.size + open_ids.size + owed_ids.size,
+      owed: owed.reject { |field| open_ids.include?(field[:employee_id]) }.map { |field| field[:label] }, no_hours_or_pay: names }
+  end
+
+  # Hours, pay or a fixed salary this run will pay. Before calculation a
+  # salaried row has no amounts yet, so its salary is what counts.
+  def counts_as_paid?(item)
+    return true if hours_or_pay?(item) || %i[gross_pay non_taxable_pay bonus reported_tips].any? { |field| item.public_send(field).to_d.positive? }
+
+    item.employment_type == "salary" && @period.includes_base_salary? && item.employee.present? && fixed_salary?(item.employee)
   end
 
   def compensation(employee)
     (@compensation ||= {})[employee.id] ||= employee.payroll_compensation_on(@period.end_date)
   end
 
+  # A salary above zero that isn't set per payroll. A $0 salary pays
+  # nothing, so nobody expects it.
   def fixed_salary?(employee)
     pay = compensation(employee)
-    pay.employment_type == "salary" && pay.salary_type != "variable"
+    pay.employment_type == "salary" && pay.salary_type != "variable" && pay.pay_rate.to_d.positive?
   end
 
   # Active staff on a fixed salary on the period's end date who can be paid
-  # in it. They are expected on every run that pays base salary, even before
-  # their first payroll, so a run made from hourly files can't leave them out.
+  # in it. They are expected on every calculated run that pays base salary,
+  # even before their first payroll, so a run made from hourly files can't
+  # leave them out. A draft not yet calculated lists nobody new: its first
+  # calculation adds salaried staff from the default roster. Someone already
+  # in another payroll for these dates isn't expected here.
   def fixed_salary_ids
     return [] unless @period.includes_base_salary?
+    return [] if @period.draft? && @period.calculated_at.nil?
 
     @period.company.employees.where(status: "active").eligible_for_period(@period.start_date, @period.end_date)
+      .where.not(id: paid_elsewhere.keys)
       .preload(:employee_compensation_changes).select { |employee| fixed_salary?(employee) }.map(&:id)
+  end
+
+  # Employee => the other live regular payroll that already has them for
+  # any of these dates. Drafts count too: paying them here as well would pay
+  # them twice once both are committed.
+  def paid_elsewhere
+    @paid_elsewhere ||= begin
+      runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", run_purpose: %w[regular correction],
+        parallel_run: false, test_workspace_role: nil, status: %w[draft calculated approved committed])
+        .where.not(id: @period.id).where("correction_status IS DISTINCT FROM 'voided'")
+        .where("start_date <= ? AND end_date >= ?", @period.end_date, @period.start_date)
+      PayrollItem.financially_reportable.where(pay_period_id: runs.select(:id)).order(:pay_period_id)
+        .pluck(:employee_id, :pay_period_id).each_with_object({}) { |(employee_id, run_id), found| found[employee_id] ||= run_id }
+    end
+  end
+
+  # Hired after the first day or leaving before the last: a full salary
+  # would overpay, so staff enter the amount for the days worked.
+  def partial_period_note(employee)
+    if employee.hire_date && employee.hire_date > @period.start_date
+      "Started #{employee.hire_date.strftime('%b %-d')}. Enter the amount for the days worked."
+    elsif employee.termination_date && employee.termination_date < @period.end_date
+      "Last day #{employee.termination_date.strftime('%b %-d')}. Enter the amount for the days worked."
+    end
+  end
+
+  def pay_note(employee)
+    other = paid_elsewhere[employee.id]
+    return "Already in payroll ##{other} for these dates. Check it before paying them here." if other
+    return unless compensation(employee).employment_type == "salary"
+
+    partial_period_note(employee) || (TIME_RECORDS_NOTE if fixed_salary?(employee) && time_records_step_open?)
+  end
+
+  TIME_RECORDS_NOTE = "This period's time records aren't linked yet. Bring them in, or answer the \"no time records linked\" " \
+    "question when you calculate, and enter their pay there."
+
+  # A scheduled time-tracking run with no records linked asks staff, on every
+  # calculation, to confirm hourly people will be missing. "Add their usual
+  # pay" doesn't ask, so it isn't offered there.
+  def time_records_step_open?
+    return @time_records_step_open if defined?(@time_records_step_open)
+
+    @time_records_step_open = PayrollSourceCoverage.acknowledgement_required?(@period)
   end
 
   # "Add their usual pay" runs the standard calculation with this person's
@@ -166,8 +231,9 @@ class PayrollExpectedEntries
   # nobody already paid or answered, and nothing in their setup blocking pay.
   def usual_pay?(employee, resolved)
     return false if resolved || !@period.includes_base_salary? || !@period.status.in?(%w[draft calculated]) || !@period.can_edit?
-    return false unless fixed_salary?(employee) && compensation(employee).pay_rate.to_d.positive?
+    return false unless fixed_salary?(employee)
     return false if @period.payroll_items.exists?(employee_id: employee.id)
+    return false if paid_elsewhere.key?(employee.id) || partial_period_note(employee) || time_records_step_open?
 
     usual_pay_eligible_ids.include?(employee.id)
   end
@@ -197,7 +263,8 @@ class PayrollExpectedEntries
         resolved = resolution.present? || exclusion.present?
         { employee_id: employee.id, label: employee.full_name, resolved: resolved, excluded: exclusion.present?,
           awaiting_hours: awaiting.include?(employee.id), note: exclusion&.reason || resolution&.note,
-          salaried: compensation(employee).employment_type == "salary", usual_pay: usual_pay?(employee, resolved) }
+          salaried: compensation(employee).employment_type == "salary", usual_pay: usual_pay?(employee, resolved),
+          pay_note: resolved ? nil : pay_note(employee) }
       end
   end
 end

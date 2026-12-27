@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 
 import { Alert } from '@/components/ui/alert';
 
-import type { PayPeriod } from '@/types';
+import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
@@ -18,7 +18,7 @@ import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrol
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
-export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { payPeriod: PayPeriod; canEdit?: boolean; onApplied?: () => void }) {
+export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { payPeriod: PayPeriod; canEdit?: boolean; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
   const files = payPeriod.client_files;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -40,7 +40,11 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
       <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
-    {period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: period.pay_period_id || payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={() => onApplied?.()} onReviewClosed={() => setPeriod(null)} />}
+    {/* Files linked to another payroll are used there, never reviewed from this run. */}
+    {period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
+      These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
+      <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
+    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => setPeriod(null)} />}
   </section>;
 }
 

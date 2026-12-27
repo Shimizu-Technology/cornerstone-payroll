@@ -194,7 +194,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           ) : state.sentence && (
             <p className="text-sm text-neutral-700">{state.sentence}</p>
           )}
-          {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
+          {/* With no run, Next step shows this where Start would be. */}
+          {audience === 'staff' && period.pay_period_link_error && !(current && (companyId || activeCompanyId) && !period.pay_period_id) && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}
           {audience === 'staff' && <StaffActions busy={staffBusy} setBusy={setStaffBusy} period={period} onDone={detail => { setNotice(null); accept(detail); }} />}
 
