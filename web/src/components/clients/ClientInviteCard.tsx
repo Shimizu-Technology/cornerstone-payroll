@@ -121,7 +121,7 @@ export function ClientInviteCard({ companyId, companyName }: { companyId: number
     setSaving(true);
     try {
       const response = await clientInvitesApi.create(companyId, { name: name.trim(), email: cleanEmail, access });
-      const notSent = invitationNotSent(response) || response.invitation_delivery_status === 'not_requested'
+      const notSent = invitationNotSent(response) || response.invitation_delivery_status === 'not_requested' || response.invitation_delivery_status === 'captured'
         ? invitationOutcomeMessage(response, 'Users & access') || 'The invitation email didn’t go out. Resend it from Users & access.'
         : null;
       setSent({ name: response.data.name || name.trim(), email: cleanEmail, personId: response.data.id, notSent });
