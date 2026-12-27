@@ -574,14 +574,18 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
     end
   end
 
-  it "says when the next tax form is due: 2026 forms by Monday, February 1, 2027" do
-    run = create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 11, 20))
-    create(:payroll_item, pay_period: run, employee: employee, company: company, gross_pay: 500, net_pay: 500)
-    # Only the business date is fixed: the sign-in link is made on the real clock.
-    allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 27))
+  # The dates themselves are in spec/services/employee_profiles/tax_forms_due_spec.rb.
+  it "says when the worker's next tax form is due, once they have been paid that year" do
+    today = PayrollBusinessClock.today
+    year = today > YearEnd::FilingProgress.due_date(today.year - 1) ? today.year : today.year - 1
     get "#{base}/context", headers: employee_headers
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.fetch("tax_forms_due")).to eq("tax_year" => 2026, "due_on" => "2027-02-01")
+    expect(response.parsed_body.fetch("tax_forms_due")).to be_nil
+
+    run = create(:pay_period, :committed, company: company, pay_date: Date.new(year, 1, 2))
+    create(:payroll_item, pay_period: run, employee: employee, company: company, gross_pay: 500, net_pay: 500)
+    get "#{base}/context", headers: employee_headers
+    expect(response.parsed_body.fetch("tax_forms_due")).to eq("tax_year" => year, "due_on" => YearEnd::FilingProgress.due_date(year).iso8601)
   end
 
   it "replaces an edited address, sends fresh notices, and refuses stale decisions from client and staff reviewers" do
