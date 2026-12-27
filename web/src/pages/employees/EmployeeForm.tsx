@@ -2232,6 +2232,11 @@ export function EmployeeForm() {
                     <option value="flat_fee">Flat Fee per Period</option>
                     <option value="hourly">Hourly Rate</option>
                   </Select>
+                  {(form.contractor_pay_type || 'flat_fee') === 'flat_fee' && (
+                    <p className="mt-1 text-xs text-gray-500" data-testid="flat-fee-clock-note">
+                      If this company uses clock assignments, the time clock shows in their app only once they have one.
+                    </p>
+                  )}
                 </div>
               )}
               {!supportsMultipleHourlyRates && !(form.employment_type === 'salary' && form.salary_type === 'variable') && (

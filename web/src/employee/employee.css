@@ -1356,6 +1356,20 @@ html:has(.emp-shell) {
   gap: 8px;
 }
 
+/* A contact's phone and email, printed so they can be read or copied without the buttons. */
+.emp-contact-text {
+  margin-top: 2px;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+/* "Something looks wrong?" at the end of a pay stub. */
+.emp-stub-problem {
+  border-top: 1px solid #eef2f6;
+  padding-top: 16px;
+}
+
 .emp-details {
   border-radius: 12px;
 }
@@ -1465,6 +1479,13 @@ select.emp-input {
 .emp-input[aria-invalid="true"] {
   border-color: #b91c1c;
   box-shadow: 0 0 0 1px #b91c1c;
+}
+
+/* The W-9 taxpayer number: drawn as dots without type="password", so no
+   password manager offers a saved password or to save the number. A browser
+   that can't draw dots gets a password box instead (w9-form.tsx). */
+.emp-field-masked .emp-input {
+  -webkit-text-security: disc;
 }
 
 .emp-field-error {

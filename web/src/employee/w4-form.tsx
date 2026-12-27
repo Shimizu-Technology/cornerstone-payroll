@@ -14,6 +14,10 @@ import {
   type W4DraftState, type W4Entries, type W4Receipt, type W4Step,
 } from './w4-contracts';
 import { IrsText, W4References } from './w4-worksheets';
+import { useWhoToTell } from './helpContacts';
+
+/** Notice 1392: a treaty exemption is claimed on Form 8233, given to the employer, not on Form W-4. */
+const FORM_8233_URL = 'https://www.irs.gov/pub/irs-pdf/f8233.pdf';
 
 type Screen = W4Step | 'confirm' | 'sign' | 'receipt';
 
@@ -160,6 +164,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
 
 function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => void }): ReactElement {
   const { api, state, memory, reportError } = useReadySession();
+  const who = useWhoToTell();
   const { stepUp } = useEmployeeAuth();
   const linkId = state.link.id;
   const [draft, setDraft] = useState(initial.draft);
@@ -326,10 +331,15 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
                 onChange={(event) => setEntry(key, event.target.value)} />)}
               <Field label="Social Security number" id="w4-ssn" type="password" inputMode="numeric" required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
                 autoComplete="off" maxLength={16} aria-invalid={errorCode === 'w4_ssn_mismatch' || undefined}
-                hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.' : 'Enter all nine digits so we can match your employer’s record.'} />
+                hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.'
+                  : `Why we ask: Form W-4 needs it, and we check it matches the number ${state.link.companyName} has on file, so only you can sign your W-4. Enter all nine digits. After this, the app shows only the last four.`} />
               <YesNo field="nonresident_alien" label="Are you a nonresident alien for tax purposes?"
                 value={typeof entries.nonresident_alien === 'boolean' ? entries.nonresident_alien : null} onChange={(answer) => setEntry('nonresident_alien', answer)} />
-              <p>See <IrsText text="Notice 1392" nra={nra} /> if you’re unsure. A treaty exemption uses paper Form 8233.</p>
+              <div className="space-y-2 text-neutral-700" data-testid="w4-nra-help">
+                <p>Answer No if you’re a U.S. citizen or have a green card. If you’re neither, the IRS “substantial presence test” (how many days you’ve been here) usually decides it.</p>
+                <p><IrsText text="Notice 1392" nra={nra} /> is the IRS’s extra set of <span className="emp-nowrap">W-4</span> instructions for nonresident aliens. If you answer Yes, read it before you go on.</p>
+                <p>If a tax treaty says some or all of your pay isn’t taxed, don’t use this <span className="emp-nowrap">W-4</span>. Fill out paper <a href={FORM_8233_URL} className="emp-link-inline" target="_blank" rel="noreferrer">Form 8233</a> instead and give it to {who}.</p>
+              </div>
               {!nra && <label className="flex min-h-11 items-start gap-3">
                 <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
                   onChange={(event) => setEntry('exempt_intent', event.target.checked)} />

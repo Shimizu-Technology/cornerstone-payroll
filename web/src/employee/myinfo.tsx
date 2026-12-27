@@ -21,6 +21,9 @@ import { securityLinkState } from './routing';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { useWhoToTell } from './helpContacts';
+import { Link } from 'react-router';
+import { focusHeadingOnNextScreen } from './focus';
 
 /** The company by name, or "your employer" (a contractor: "the company") when the app has no branding. */
 function companyFor(brand: EmployeeBrand, contractor: boolean, capital = false): string {
@@ -399,7 +402,7 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <RequestStatus request={pending} />
-                {pending.submittedAt && <span className="emp-hint">Sent {longDate(pending.submittedAt)}</span>}
+                <span className="emp-hint">{pending.submittedAt ? `You asked for this on ${longDate(pending.submittedAt)}` : 'You asked for this'}</span>
               </div>
               <p className="text-neutral-700">{company} will review it. You'll see the decision here.</p>
               {editable && (
@@ -434,13 +437,31 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
                 </div>
               )}
               {editable && (profile.otherRequestPending
-                ? <p className="text-neutral-700">A change is already being reviewed. You can request a new address after it's decided.</p>
+                ? <OtherRequestNote request={profile.otherRequest} brand={brand} contractor={contractor} />
                 : <EmpButton variant="secondary" className="emp-narrow-button" block onClick={() => setMode('new')}>Request a change</EmpButton>)}
             </div>
           )
         )}
       </div>
     </Card>
+  );
+}
+
+/**
+ * A change already waiting on this record that isn't this sign-in's own
+ * address request: who asked (a role, never a name) and the day. What it
+ * changes stays private (round 1, M1: "who sent it?").
+ */
+export function OtherRequestNote({ request, brand, contractor }: { request: EmployeeProfile['otherRequest']; brand: EmployeeBrand; contractor: boolean }): ReactElement {
+  const what = request?.address ? 'a change to your address' : 'a change to your details';
+  // A contractor has no manager there: the company itself asked.
+  const manager = contractor ? companyFor(brand, true, true) : brand.isFallback ? 'A manager' : `A manager at ${brand.name}`;
+  const who = request?.from === 'you' ? 'You' : request?.from === 'manager' ? manager : request?.from === 'payroll' ? 'Your payroll office' : null;
+  const when = request?.sentOn ? ` on ${longDate(request.sentOn)}` : '';
+  return (
+    <p className="text-neutral-700" data-testid="other-request-note">
+      {who ? `${who} asked for ${what}${when}. It's waiting for review.` : 'A change is already being reviewed.'} You can request a new address after it's decided.
+    </p>
   );
 }
 
@@ -878,6 +899,12 @@ function ProfileCards(): ReactElement {
   );
 }
 
+/** With contact updates off, who to tell about a new address, phone or email. */
+export function ContactUpdatesOff(): ReactElement {
+  const who = useWhoToTell();
+  return <p>Your address, phone and email can't be changed in this app. If any of them change, tell {who}. <Link to="/help" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>See Help</Link></p>;
+}
+
 export function MyInfoTab(): ReactElement {
   const { state } = useReadySession();
   return (
@@ -887,8 +914,8 @@ export function MyInfoTab(): ReactElement {
         <KioskPinCard />
         {state.info.features.profileRequests ? <ProfileCards /> : (
           <Card>
-            <Placeholder icon={UserRound} title="Your contact details will show here">
-              <p>Your phone number, email and home address will be listed here.</p>
+            <Placeholder icon={UserRound} title="Your contact details">
+              <ContactUpdatesOff />
             </Placeholder>
           </Card>
         )}

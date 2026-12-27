@@ -248,6 +248,16 @@ describe('Client employee form payload', () => {
     expect(mocks.update.mock.calls[0][1].date_of_birth).toBe('');
   });
 
+  it('tells a flat-fee contractor setup that the clock shows only once they have a clock assignment', async () => {
+    mocks.company = { id: 1, active: true };
+    mocks.get.mockResolvedValue({ data: business });
+    view(8);
+    const note = await screen.findByTestId('flat-fee-clock-note');
+    expect(note.textContent).toBe('If this company uses clock assignments, the time clock shows in their app only once they have one.');
+    fireEvent.change(screen.getByDisplayValue('Flat Fee per Period'), { target: { value: 'hourly' } });
+    expect(screen.queryByTestId('flat-fee-clock-note')).toBeNull();
+  });
+
   it('prevents clearing a saved legal business name', async () => {
     mocks.company = { id: 1, employee_lifecycle_mode: 'client_managed' };
     mocks.get.mockResolvedValue({ data: business });

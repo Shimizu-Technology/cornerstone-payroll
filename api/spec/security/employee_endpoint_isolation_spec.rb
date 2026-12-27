@@ -97,6 +97,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :tax_forms, resource: :w4_upload },
     [ "GET",    "/api/v1/employee/w9" ] =>
       { kind: :link, access: :read, feature: :tax_forms, contractor_only: true },
+    # Writes nothing, but answers only the contractor who could sign, like preview.
+    [ "POST",   "/api/v1/employee/w9/check_tin" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
     [ "POST",   "/api/v1/employee/w9/preview" ] =>
       { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
     [ "POST",   "/api/v1/employee/w9/sign" ] =>
@@ -637,7 +640,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       {}
     when "/api/v1/employee/terms_acceptance"
       { terms_version: EmployeeTermsVersion.current.version }
-    when "/api/v1/employee/w9/preview"
+    when "/api/v1/employee/w9/preview", "/api/v1/employee/w9/check_tin"
       { w9: w9_isolation_entries }
     when "/api/v1/employee/w9/sign"
       built = W9PayloadBuilder.new(w9_isolation_entries).call!
@@ -1342,6 +1345,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       },
       [ "POST", "/api/v1/employee/delivery_consents/withdraw" ] => lambda {
         expect(DeliveryConsent.where(employee_id: emp_a.id, kind: "pay_statements").sole.withdrawn_at).to be_present
+      },
+      # The number step answers and writes nothing, for A or B.
+      [ "POST", "/api/v1/employee/w9/check_tin" ] => lambda {
+        expect(response.parsed_body).to eq("data" => { "ok" => true })
+        expect(EmployeeAccountLink.where(id: [ contractor_link_a.id, contractor_link_b.id ]).where.not(w9_signing_preview: nil)).to be_empty
+        expect(EmployeeW9Submission.where(employee_id: [ contractor_a.id, contractor_b.id ])).to be_empty
       },
       [ "POST", "/api/v1/employee/w9/preview" ] => lambda {
         expect(response.parsed_body.dig("data", "payload_sha256")).to be_present

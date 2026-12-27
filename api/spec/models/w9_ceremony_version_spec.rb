@@ -44,4 +44,16 @@ RSpec.describe W9CeremonyVersion do
     expect { described_class.transaction(requires_new: true) { row.save!(validate: false) } }
       .to raise_error(ActiveRecord::StatementInvalid, /w9_ceremony_in_house_check/)
   end
+
+  it "answers usable_now_for? as ensure_draft! then usable_for_company? would, without writing a row" do
+    demo = create(:company, demo: true)
+    expect { expect(described_class.usable_now_for?(demo)).to be(true) }.not_to change(described_class, :count).from(0)
+    expect(described_class.usable_now_for?(company)).to be(false)
+    expect(described_class.count).to eq(0)
+
+    described_class.ensure_draft!
+    expect([ described_class.usable_now_for?(demo), described_class.usable_now_for?(company) ]).to eq([ true, false ])
+    create_approved_w9_ceremony!
+    expect { expect(described_class.usable_now_for?(company)).to be(true) }.not_to change(described_class, :count)
+  end
 end

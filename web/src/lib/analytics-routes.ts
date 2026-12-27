@@ -216,6 +216,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/taxes' },
   { path: '/taxes/withholding' },
   { path: '/taxes/withholding/form' },
+  { path: '/taxes/w9' },
   { path: '/my-info' },
   { path: '/help' },
   { path: '/go-paperless' },

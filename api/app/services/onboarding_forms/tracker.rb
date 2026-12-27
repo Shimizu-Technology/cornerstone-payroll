@@ -88,6 +88,10 @@ module OnboardingForms
     # wording is what the email said; submitted is true while their signed
     # W-4 waits for staff review.
     OpenW4Request = Data.define(:requested_on, :wording, :submitted)
+    # The W-9 a contractor sees in the employee app (open_w9_request). One of
+    # the two dates is set: requested_on while it waits on them, signed_on
+    # once they signed and it waits for review.
+    OpenW9Request = Data.define(:requested_on, :signed_on)
 
     attr_reader :company, :today
 
@@ -126,6 +130,29 @@ module OnboardingForms
 
       OpenW4Request.new(requested_on: send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date,
         wording: send.wording, submitted: pending_w4_review_ids.include?(employee.id))
+    end
+
+    # The W-9 a contractor sees in the employee app (piece 3b), or nil:
+    # signed_on while a W-9 they signed waits for review, otherwise
+    # requested_on while the company still waits for one from them. Waiting
+    # means an open W-9 request (hr.form_requests), or a W-9 link that reached
+    # them and isn't answered (w9_awaiting_worker?, the tracker's own rule).
+    # A paper W-9 staff uploaded answers the request; it never reads as
+    # "signed" here. Reads only, like the rest of the tracker.
+    def open_w9_request(employee)
+      return unless employee.contractor? && employees.any? { |listed| listed.id == employee.id }
+
+      pending = pending_w9_review(employee)
+      if pending
+        submission = pending.submission
+        return OpenW9Request.new(requested_on: nil, signed_on: submission.received_on) if submission.source == "contractor_esigned"
+
+        return
+      end
+
+      requested_on = [ open_w9_form_request_on(employee),
+        (w9_open_request_on(employee, nil) if w9_awaiting_worker?(employee, nil, latest_w9_review(employee))) ].compact.min
+      OpenW9Request.new(requested_on: requested_on, signed_on: nil) if requested_on
     end
 
     def app_enabled?
@@ -612,6 +639,14 @@ module OnboardingForms
 
       invite = open_w9_invites[employee.id]
       invite&.created_at&.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE)&.to_date
+    end
+
+    # The Guam date of this contractor's open W-9 request (OnboardingFormRequest),
+    # or nil. Opened only while hr.form_requests is on; signing or paper closes it.
+    def open_w9_form_request_on(employee)
+      requested_at = only_listed(OnboardingFormRequest.open_requests.w9.where(company_id: company.id), :employee_id)
+        .where(employee_id: employee.id).minimum(:requested_at)
+      requested_at&.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE)&.to_date
     end
 
     def w9_unavailable
