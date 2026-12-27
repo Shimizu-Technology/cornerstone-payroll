@@ -293,21 +293,31 @@ export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolea
 
 /**
  * A break flagged as long (it ran past the company's limit, so it was saved paid) that no reviewer has
- * settled yet: no real lunch time saved inside it, and no correction saved since it was flagged.
+ * settled yet. It's settled by a real lunch time saved inside it, by marking that lunch paid, or, when
+ * it's the shift's only flagged break, by a correction saved since the flag that keeps it paid.
+ * "Mark lunch paid" on another lunch says nothing about this one, and with several flagged breaks a
+ * correction doesn't say which it looked at, so those stay unsettled.
  * Bulk Approve leaves such a shift out; the reviewer opens it and enters the real lunch or keeps it paid.
  */
 export function hasUnsettledLongBreak(shift: TimekeepingShiftReviewItem): boolean {
   const sources = shift.long_break_corrections ?? [];
   if (sources.length === 0) return false;
-  const savedBreakIds = new Set((shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)));
-  const lastCorrectionAt = Math.max(...shift.corrections.map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite), -Infinity);
+  const corrections = [...shift.corrections].sort((a, b) => a.revision_number - b.revision_number);
+  const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
+  const settledBreakIds = new Set([
+    ...(shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)),
+    ...markedPaid(corrections.length - 1).map(String),
+  ]);
+  const keptPaidAt = corrections
+    .filter((_, index) => markedPaid(index).length <= markedPaid(index - 1).length)
+    .map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite);
   return sources.some((source) => {
-    if (savedBreakIds.has(String(source.source_break_id))) return false;
-    const flaggedAt = Math.max(
-      ...shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id)).map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite),
-      -Infinity,
-    );
-    return !(lastCorrectionAt >= flaggedAt && lastCorrectionAt > -Infinity);
+    if (settledBreakIds.has(String(source.source_break_id))) return false;
+    const flaggedAt = shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id))
+      .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
+    // No flag time to compare with: leave it for a person.
+    if (sources.length > 1 || flaggedAt.length === 0) return true;
+    return !keptPaidAt.some((at) => at >= Math.max(...flaggedAt));
   });
 }
 

@@ -2126,7 +2126,7 @@ function TimekeepingShiftReviewContent({
                   disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
                   title={
                     selectedBulkItems.length > 0 && selectedBulkApproveItems.length === 0
-                      ? 'Only waiting shifts can be approved in bulk.'
+                      ? approveSkipNote
                       : undefined
                   }
                   onClick={() => setBulkStatus('approved')}
