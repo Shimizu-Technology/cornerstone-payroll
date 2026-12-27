@@ -255,6 +255,16 @@ it('says why usual pay is not offered, and names who is owed an entry or has no 
   expect(screen.getByRole('button', { name: 'Not paid this time: Grace Steady' })).toBeTruthy();
 });
 
+it('offers only "Not paid this time" for someone this payroll cannot pay', () => {
+  const note = 'Starts Jan 20, after these dates. Choose "Not paid this time".';
+  const away = { ...imported, expected_entries: { ...imported.expected_entries!,
+    missing_regulars: [{ employee_id: 21, label: 'Grace Steady', resolved: false, salaried: true, usual_pay: false, can_enter_pay: false, pay_note: note }] } } as PayPeriod;
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={away} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  expect(screen.getByText(note)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Enter pay: Grace Steady' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Not paid this time: Grace Steady' })).toBeTruthy();
+});
+
 it('says "Not in this payroll yet" and hides the headline once everyone is answered', () => {
   const manual = { ...imported, client_files: null };
   const view = render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={manual} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);

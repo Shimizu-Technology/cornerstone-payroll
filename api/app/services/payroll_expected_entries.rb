@@ -187,46 +187,35 @@ class PayrollExpectedEntries
   # The other live payrolls (drafts too: both would pay once committed) for
   # any of these dates, by who is in them. What each one means is in
   # OtherRun; the table is in the specs ("paid in another payroll").
-  # purposes: the run's own and, for a correction, those of the runs it
-  # replaces, since "correction" says nothing about what is being paid.
-  OtherRun = Data.define(:id, :purposes, :includes_base_salary) do
+  OtherRun = Data.define(:id, :includes_base_salary, :extra_only) do
     # It pays base salary, whatever its purpose: the salary calculation pays
     # it on any run that includes base salary.
     def pays_salary? = includes_base_salary
 
-    # Someone in it may still be owed a full salary here: a one-time payment,
-    # or a regular run that leaves base salary out. Anything else (a final
-    # paycheck, or a correction whose original can't be told) may already
-    # settle what they're owed, so staff decide.
-    def leaves_salary_owed? = !pays_salary? && purposes.any? && purposes.all? { |purpose| purpose.in?(ONE_TIME_PURPOSES + %w[regular]) }
-
-    def pays_hours? = purposes.empty? || purposes.any? { |purpose| purpose.in?(%w[regular final]) }
+    # A bonus, commission or tips payment, so the pay for these dates is still
+    # owed. Every other run may already hold it (staff can type an amount into
+    # a final, adjustment or second regular run, and a correction holds
+    # whatever the runs before it did), so staff decide.
+    def extra_only? = extra_only
   end
-  ONE_TIME_PURPOSES = %w[bonus commission adjustment off_cycle_tips].freeze
+  EXTRA_PAY_PURPOSES = %w[bonus commission off_cycle_tips].freeze
 
   def other_runs
     @other_runs ||= begin
       runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", parallel_run: false, test_workspace_role: nil,
         status: %w[draft calculated approved committed])
         .where.not(id: @period.id).where("correction_status IS DISTINCT FROM 'voided'")
-        .where("start_date <= ? AND end_date >= ?", @period.end_date, @period.start_date)
-        .to_h { |run| [ run.id, OtherRun.new(id: run.id, purposes: paid_purposes(run), includes_base_salary: run.includes_base_salary) ] }
+        .where("start_date <= ? AND end_date >= ?", @period.end_date, @period.start_date).to_h { |run| [ run.id, other_run(run) ] }
       PayrollItem.financially_reportable.where(pay_period_id: runs.keys).order(:pay_period_id).pluck(:employee_id, :pay_period_id)
         .each_with_object(Hash.new { |hash, key| hash[key] = [] }) { |(employee_id, run_id), found| found[employee_id] << runs.fetch(run_id) }
     end
   end
 
-  # Every purpose from the run back to the one its chain of corrections
-  # started from, without "correction" itself.
-  def paid_purposes(run)
-    seen = []
-    purposes = []
-    while run && seen.exclude?(run.id)
-      seen << run.id
-      purposes << run.run_purpose
-      run = run.source_pay_period
-    end
-    purposes.uniq - %w[correction]
+  # A correction is one by its link too: staff can change a draft's purpose.
+  def other_run(run)
+    correction = run.correction_status.present? || run.source_pay_period_id.present?
+    OtherRun.new(id: run.id, includes_base_salary: run.includes_base_salary,
+      extra_only: run.run_purpose.in?(EXTRA_PAY_PURPOSES) && !run.includes_base_salary && !correction)
   end
 
   # Employee => the first other payroll that pays their salary.
@@ -237,18 +226,11 @@ class PayrollExpectedEntries
     end.to_h
   end
 
-  # The other payroll to name on someone's row, if any. For a fixed salary:
-  # one that pays their salary, else one that may already settle it, such as
-  # a final paycheck (kept listed, so staff decide). For anyone else: one
-  # that pays hours.
+  # The other payroll to name on someone's row, if any: for a fixed salary,
+  # the one that pays it; otherwise the first that isn't only extra pay.
   def elsewhere_for(employee)
     runs = other_runs.fetch(employee.id, [])
-    run = if fixed_salary?(employee)
-      runs.find(&:pays_salary?) || runs.find { |other| !other.leaves_salary_owed? }
-    else
-      runs.find(&:pays_hours?) || runs.find(&:pays_salary?)
-    end
-    run&.id
+    ((runs.find(&:pays_salary?) if fixed_salary?(employee)) || runs.reject(&:extra_only?).first)&.id
   end
 
   # Hired, brought back or leaving partway through, or paid differently
@@ -318,10 +300,28 @@ class PayrollExpectedEntries
   def pay_note(employee)
     other = elsewhere_for(employee)
     return "Already in payroll ##{other} for these dates. Check it before paying them here." if other
+    return not_on_payroll_note(employee) unless on_payroll_ids.include?(employee.id)
     return unless compensation(employee).employment_type == "salary"
 
     partial_period_note(employee) || (TIME_RECORDS_NOTE if fixed_salary?(employee) && time_records_step_open?) ||
       (SETUP_NOTE if fixed_salary?(employee) && !usual_pay_eligible_ids.include?(employee.id))
+  end
+
+  # This payroll can't pay someone who wasn't on payroll for its dates (the
+  # calculation refuses them), so the row doesn't offer Enter pay either.
+  def not_on_payroll_note(employee)
+    return SETUP_NOTE if employee.intake_exception.present? &&
+      !(employee.intake_payroll_confirmed_at && employee.intake_payroll_eligible_from && employee.intake_payroll_eligible_from <= @period.end_date)
+    return "Starts #{employee.hire_date.strftime('%b %-d')}, after these dates. Choose \"Not paid this time\"." if employee.hire_date && employee.hire_date > @period.end_date
+
+    NOT_ON_PAYROLL_NOTE
+  end
+  NOT_ON_PAYROLL_NOTE = "They weren't on payroll for these dates, so this payroll can't pay them. Choose \"Not paid this time\". " \
+    "If they're still owed pay, use an adjustment payroll."
+
+  def on_payroll_ids
+    @on_payroll_ids ||= Employee.where(company_id: @period.company_id, status: "active")
+      .eligible_for_period(@period.start_date, @period.end_date).pluck(:id).to_set
   end
 
   TIME_RECORDS_NOTE = "This period's time records aren't linked yet. Bring them in, or answer the \"no time records linked\" " \
@@ -380,7 +380,7 @@ class PayrollExpectedEntries
         { employee_id: employee.id, label: employee.full_name, resolved: resolved, excluded: exclusion.present?,
           awaiting_hours: awaiting.include?(employee.id), note: exclusion&.reason || resolution&.note,
           salaried: compensation(employee).employment_type == "salary", usual_pay: usual_pay?(employee, resolved),
-          pay_note: resolved ? nil : pay_note(employee) }
+          can_enter_pay: on_payroll_ids.include?(employee.id), pay_note: resolved ? nil : pay_note(employee) }
       end
   end
 end
