@@ -11,6 +11,11 @@ const labels: Record<string, string> = {
   w4_election_received: 'Withholding form received',
   pay_statements_delivery: 'Pay statements delivery',
   w2gu_delivery: 'Form W-2GU delivery',
+  payment_delivery_method: 'How they are paid',
+};
+
+const valueLabels: Record<string, Record<string, string>> = {
+  payment_delivery_method: { paper_check: 'Paper check', direct_deposit: 'Direct deposit' },
 };
 
 // Stored changes come back in database key order (short keys first), so ZIP
@@ -71,7 +76,8 @@ export function ChangeComparison({ before = {}, after = {}, requested = false, c
             <th scope="row" className="break-words p-2 font-medium text-neutral-900">{fieldLabel(field)}</th>
             {[before[field], after[field]].map((value, index) => (
               <td key={index} className="whitespace-pre-line break-words p-2 text-neutral-700">
-                {field === 'phone' && typeof value === 'string' && value ? formatPhone(value) : displayValue(value)}
+                {field === 'phone' && typeof value === 'string' && value ? formatPhone(value)
+                  : typeof value === 'string' && valueLabels[field]?.[value] ? valueLabels[field][value] : displayValue(value)}
               </td>
             ))}
           </tr>

@@ -1127,6 +1127,8 @@ export const clientEmployeesApi = {
      * client viewers or companies without payroll submissions enabled receive 403.
      */
     rates_on?: string;
+    /** With status "active": also list new hires waiting for (or not given) approval. Employees page only. */
+    include_new_hires?: boolean;
   }) => api.get<{ data: Employee[]; meta: PaginationMeta }>('/client/employees', params),
   get: (id: number) =>
     api.get<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }>(`/client/employees/${id}`),
@@ -1218,6 +1220,13 @@ function sendUserWriteWithToken(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 }
+
+/** "Invite someone" on a client's overview: the server makes it a client login for this one client. */
+export type ClientInviteAccess = 'manager' | 'viewer';
+export const clientInvitesApi = {
+  create: (companyId: number, invite: { name: string; email: string; access: ClientInviteAccess }) =>
+    api.post<UserCreateResponse>('/admin/client_invites', { company_id: companyId, invite }),
+};
 
 export const usersApi = {
   list: (params?: { search?: string }) =>

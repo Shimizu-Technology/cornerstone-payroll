@@ -3,6 +3,7 @@ import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
+import { inviteEmailClash, type ExistingLogin } from '@/lib/invite-email-clash';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -168,6 +169,8 @@ async function stepUpResponseError(response: Response, fallback: string): Promis
 
 // Server refusals that name one field go under that field.
 function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
+  const clash = inviteEmailClash(err);
+  if (clash) return { email: clash.message };
   const code = errorCode(err);
   if (code === 'client_required') return { clients: CLIENT_REQUIRED_MESSAGE };
   if (code === 'tax_user_id_required' || code === 'invalid_tax_user_id' || code === 'tax_user_already_bound') {
@@ -177,7 +180,7 @@ function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   const messages = (Array.isArray(raw) ? raw : [raw]).filter((value): value is string => typeof value === 'string');
   if (messages.length === 0 || !messages.every((message) => /^Email\b/.test(message))) return {};
   if (messages.some((message) => /already been taken/i.test(message))) {
-    return { email: 'This email already has an account. Find it in the list below.' };
+    return { email: 'This email can’t be invited right now. Try another email or contact support.' };
   }
   return { email: emailErrorText(messages) };
 }
@@ -238,6 +241,17 @@ export function Users() {
   const [newError, setNewError, newErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // Errors that belong to one field are shown under that field, not as a notice.
   const [newFieldErrors, setNewFieldErrors] = useState<InviteFieldErrors>({});
+  const [newEmailExisting, setNewEmailExisting] = useState<ExistingLogin | null>(null);
+  // ?person=<id>: open with that person's row in view (from an invite that
+  // named them), or the person an invite here found under the same email.
+  const [personInView, setPersonInView] = useState<number | null>(() => Number(new URLSearchParams(window.location.search).get('person')) || null);
+  const [personScrollRequest, setPersonScrollRequest] = useState(0);
+  // The name to use if that person can't be shown, and what we said about it.
+  const [personInViewName, setPersonInViewName] = useState<string | null>(null);
+  const [personMissing, setPersonMissing] = useState<string | null>(null);
+  const [personRefreshTick, setPersonRefreshTick] = useState(0);
+  const handledPersonRequest = useRef<string | null>(null);
+  const refreshedPersonRequest = useRef<string | null>(null);
   const [isSavingNew, setIsSavingNew] = useState(false);
   const [newClientIds, setNewClientIds] = useState<number[]>([]);
   const [availableCompanies, setAvailableCompanies] = useState<CompanyListItem[]>([]);
@@ -308,6 +322,33 @@ export function Users() {
     }
   }, [setError]);
 
+  // Each request (person and request number) scrolls and focuses once, when
+  // the row is there; a later list refresh leaves the page where it is. A
+  // person not in the loaded list gets one refresh first; if they still
+  // aren't there, the page says so instead of doing nothing.
+  useEffect(() => {
+    if (!personInView || isLoading) return;
+    const request = `${personInView}:${personScrollRequest}`;
+    if (handledPersonRequest.current === request) return;
+    if (!users.some((listed) => listed.id === personInView)) {
+      if (refreshedPersonRequest.current !== request) {
+        refreshedPersonRequest.current = request;
+        void fetchUsers({ keepFeedback: true }).finally(() => setPersonRefreshTick((tick) => tick + 1));
+        return;
+      }
+      handledPersonRequest.current = request;
+      setPersonMissing(`${personInViewName ?? 'That person'} isn’t in the list on this page, so there’s no one to show. Reload the page to check again.`);
+      return;
+    }
+    const wide = window.matchMedia?.('(min-width: 640px)').matches ?? true;
+    const target = document.getElementById(`${wide ? 'user-row' : 'user-card'}-${personInView}`);
+    if (!target) return;
+    handledPersonRequest.current = request;
+    setPersonMissing(null);
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+  }, [personInView, personInViewName, personScrollRequest, personRefreshTick, isLoading, users, fetchUsers]);
+
   const loadCompanies = useCallback(async () => {
     const requestId = companiesRequestIdRef.current + 1;
     companiesRequestIdRef.current = requestId;
@@ -349,6 +390,8 @@ export function Users() {
     setIsAddingNew(true);
     setNewError(null);
     setNewFieldErrors({});
+    setNewEmailExisting(null);
+    setPersonMissing(null);
     setNewClientIds([]);
     // Practice copies finish preparing in the background, so a list loaded
     // earlier can be stale. Refresh whenever the picker opens.
@@ -365,6 +408,8 @@ export function Users() {
     setNewTaxUserId('');
     setNewError(null);
     setNewFieldErrors({});
+    setNewEmailExisting(null);
+    setPersonMissing(null);
     setNewClientIds([]);
   };
 
@@ -420,8 +465,12 @@ export function Users() {
         return;
       }
       const serverFieldErrors = err instanceof ApiError ? inviteServerFieldErrors(err) : {};
-      if (Object.keys(serverFieldErrors).length > 0) setNewFieldErrors(serverFieldErrors);
-      else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
+      if (Object.keys(serverFieldErrors).length > 0) {
+        setNewFieldErrors(serverFieldErrors);
+        setNewEmailExisting(inviteEmailClash(err)?.existing ?? null);
+        // The message sits beside its field, so move there: it may be out of view.
+        document.getElementById(serverFieldErrors.email ? inviteEmailId : serverFieldErrors.taxUserId ? inviteTaxUserIdId : inviteClientsId)?.focus();
+      } else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
     } finally {
       setIsSavingNew(false);
     }
@@ -973,11 +1022,20 @@ export function Users() {
               <ActionFeedback retryKey={newErrorFeedbackAttempt} tone="error" message={newError}><p className="text-sm text-danger-600">{newError}</p></ActionFeedback>
             )}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:items-start">
-              <Input id={inviteEmailId} label="Email address" type="email" autoComplete="off" required aria-required="true"
-                value={newEmail} error={newFieldErrors.email} className="min-h-11"
-                onPaste={(e) => pasteCleanEmail(e, (value) => { setNewEmail(value); setNewFieldErrors((current) => ({ ...current, email: undefined })); })}
-                onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
-                onChange={(e) => { setNewEmail(e.target.value); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
+              <div>
+                <Input id={inviteEmailId} label="Email address" type="email" autoComplete="off" required aria-required="true"
+                  value={newEmail} error={newFieldErrors.email} className="min-h-11"
+                  onPaste={(e) => pasteCleanEmail(e, (value) => { setNewEmail(value); setNewFieldErrors((current) => ({ ...current, email: undefined })); })}
+                  onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
+                  onChange={(e) => { setNewEmail(e.target.value); setNewEmailExisting(null); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
+                {newEmailExisting && newFieldErrors.email && (
+                  <button type="button" onClick={() => { setPersonInView(newEmailExisting.id); setPersonInViewName(newEmailExisting.name || newEmailExisting.email); setPersonMissing(null); setPersonScrollRequest((count) => count + 1); }}
+                    className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">
+                    Show {newEmailExisting.name || newEmailExisting.email} in the list
+                  </button>
+                )}
+                {personMissing && newEmailExisting && <p role="status" className="text-sm text-neutral-700">{personMissing}</p>}
+              </div>
               <Input label="Name (optional)" value={newName} onChange={(e) => setNewName(e.target.value)} />
               <Select label="Role" value={newRole} onChange={(e) => handleNewRoleChange(e.target.value as UserRole)}>
                 {invitationRoleOptions.map((role) => (
@@ -1046,6 +1104,7 @@ export function Users() {
         )}
 
         {/* User List */}
+        {personMissing && !(isAddingNew && newEmailExisting) && <p role="status" className="mb-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">{personMissing}</p>}
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <div className="text-center">
@@ -1057,7 +1116,8 @@ export function Users() {
           <>
             <div className="space-y-3 sm:hidden">
               {users.map((user) => (
-                <MobileRecordCard key={user.id}>
+                <div key={user.id} id={`user-card-${user.id}`} tabIndex={-1} className={personInView === user.id ? 'rounded-2xl outline-none ring-2 ring-primary-500' : 'outline-none'}>
+                <MobileRecordCard>
                   <div className="flex items-start gap-3">
                     <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary-50 text-primary-700">
                       <UserCircle className="h-5 w-5" />
@@ -1133,6 +1193,7 @@ export function Users() {
                     </div>
                   </div>
                 </MobileRecordCard>
+                </div>
               ))}
             </div>
             <Card className="hidden sm:block">
@@ -1149,7 +1210,7 @@ export function Users() {
               <TableBody>
                 {users.map((user) => (
                   <Fragment key={user.id}>
-                    <TableRow>
+                    <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}>
                       <TableCell className="min-w-[11rem] whitespace-normal">
                         {editingId === user.id ? (
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />

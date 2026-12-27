@@ -106,7 +106,7 @@ test('ignores a previous client source response after switching client settings'
     await page.goto('/time-tracking-sources');
     await started;
     await page.getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
-    await page.getByRole('link', { name: 'All clients', exact: true }).click();
+    await page.getByRole('link', { name: 'Client list', exact: true }).click();
     await page.getByRole('button', { name: 'Time tracking settings for Second Client' }).filter({ visible: true }).click();
     await expect(page.getByRole('textbox', { name: 'Source name', exact: true })).toHaveValue('Second client source');
     const response = page.waitForResponse((res) => res.url().endsWith('/admin/time_tracking_sources') && res.request().headers()['x-company-id'] === '1');
