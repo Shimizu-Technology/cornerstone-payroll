@@ -194,7 +194,7 @@ const imported = { id: 1, status: 'calculated', client_files: { period_id: 3, re
   expected_entries: { fields: [], missing_regulars: [
     { employee_id: 21, label: 'Grace Steady', resolved: false, salaried: true, usual_pay: true },
     { employee_id: 22, label: 'Mia Variable', resolved: false, salaried: true, usual_pay: false },
-  ], outstanding: ['Grace Steady', 'Mia Variable'], people: { in_run: 23, expected: 25 } } } as PayPeriod;
+  ], outstanding: ['Grace Steady', 'Mia Variable'], people: { in_run: 23, expected: 25 } } } as unknown as PayPeriod;
 
 it('says who is missing from the files at the top, and adds usual pay only where offered', async () => {
   mocks.addUsualPay.mockResolvedValue({ pay_period: imported, results: { success: [], skipped: [], errors: [] } });

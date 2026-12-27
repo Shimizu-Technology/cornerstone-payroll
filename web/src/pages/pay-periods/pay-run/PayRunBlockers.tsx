@@ -25,7 +25,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
   const [error, setError] = useState('');
   if (!files) return null;
   // The client's files are already linked to this run, so they open here without picking them again.
-  const useFiles = async () => {
+  const openFiles = async () => {
     setLoading(true); setError('');
     try { setPeriod((await adminPayrollSubmissionsApi.get(String(files.period_id))).data); }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not open the client’s files'); }
@@ -36,11 +36,11 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
     <h3 className="font-semibold">Files from the client</h3>
     <p>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · Sent {formatGuam(files.submitted_at)}</p>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-      {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void useFiles()}>Use the client’s files</Button>}
+      {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
       <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
-    {period && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: period.pay_period_id || payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={() => onApplied?.()} onReviewClosed={() => setPeriod(null)} />}
+    {period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: period.pay_period_id || payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={() => onApplied?.()} onReviewClosed={() => setPeriod(null)} />}
   </section>;
 }
 
