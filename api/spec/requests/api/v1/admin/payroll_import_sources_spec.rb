@@ -228,6 +228,21 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
       expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(reported_tips: 25, tips_paid_out: 0)
     end
 
+    it "asks again when staff sent a different answer than the client's setup" do
+      # The portal review sends the tips checkbox without offering the upload
+      # fallback, so a staff answer that disagrees with the setup stays open.
+      company.update!(payroll_intake_settings: { "mosa_revel" => { "tips_default" => "already_paid_out" } })
+      controller = Api::V1::Admin::PayrollImportsController.new
+      controller.instance_variable_set(:@pay_period, run)
+      allow(controller).to receive(:current_user).and_return(staff)
+      source = instance_double(PayrollIntakeSession, supersedes: nil, warnings: [ { "code" => "legacy_mosa_workbook" } ])
+      settings = PayrollIntake::EffectiveSettings.for(company: company, pay_period: run, source_type: "mosa_revel")
+      differs = controller.send(:tip_confirmation_for, source, false, offered: false, effective_settings: settings)
+      expect(differs).to eq("tips_paid_out_from_tips" => false, "tip_treatment_confirmed" => nil)
+      agrees = controller.send(:tip_confirmation_for, source, true, offered: false, effective_settings: settings)
+      expect(agrees["tip_treatment_confirmed"]).to include("source" => "client_setting")
+    end
+
     it "treats uploading with the fallback offered as a choice" do
       data = preview!(pdf_file: pdf, excel_file: workbook, tips_paid_out_from_tips: false)
       expect(data.dig("preview", "tip_treatment_confirmed")).to be(true)

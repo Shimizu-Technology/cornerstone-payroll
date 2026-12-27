@@ -1060,9 +1060,10 @@ module Api
 
           # An older workbook doesn't say per person. When the client's setup
           # saves how they pay tips, that answers it: the review shows the
-          # answer and where it came from, and staff can still change it.
+          # answer and where it came from, and staff can still change it. A
+          # different answer sent by staff leaves the question open instead.
           saved = effective_settings && legacy_workbook?(source_package) && saved_client_tips_default(effective_settings)
-          if saved
+          if saved && uploaded_flag == (saved == "already_paid_out")
             return { "tips_paid_out_from_tips" => saved == "already_paid_out",
               "tip_treatment_confirmed" => { "source" => "client_setting", "tips_default" => saved,
                 "setting_source" => effective_settings.source, "user_id" => current_user.id, "at" => Time.current.iso8601 } }
