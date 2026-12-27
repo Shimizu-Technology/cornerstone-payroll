@@ -2547,7 +2547,7 @@ export const clientDashboardApi = {
 };
 
 export const clientPayPeriodsApi = {
-  list: (params?: { status?: string; year?: number; page?: number; per_page?: number }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
+  list: (params?: { status?: string; year?: number; page?: number; per_page?: number; sort?: string; direction?: 'asc' | 'desc'; source?: 'cornerstone'; register_eligible?: boolean }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
     api.get<ClientPayrollHistoryResponse>('/client/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/client/pay_periods/${id}`, undefined, { companyId }),

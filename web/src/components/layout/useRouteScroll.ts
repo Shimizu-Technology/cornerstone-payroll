@@ -4,6 +4,8 @@ import { appScroller, onAppScroll } from '@/lib/app-scroll';
 
 /** How long a restore or a section link waits for the page's data to arrive. */
 const SETTLE_MS = 3000;
+/** Frames a restored place must hold, with the page's height unchanged, before it counts as settled. */
+const HELD_FRAMES = 8;
 const STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 // Where each history entry was scrolled to, by location key, for this tab.
@@ -26,7 +28,8 @@ function hashTarget(hash: string): HTMLElement | null {
  *
  * - Opening another page starts at the top, unless the link asks not to
  *   (preventScrollReset, as the workspace tabs do).
- * - Back and Forward return to where that page was left.
+ * - Back and Forward return to where that page was left, or its top when
+ *   nothing was saved for it (it was never scrolled, or the tab reloaded).
  * - A link to a section (#id) goes to it once it has rendered.
  * - A change to the query string alone (filters, a chosen row) keeps the place.
  */
@@ -35,7 +38,8 @@ export function useRouteScroll(): void {
   const navigationType = useNavigationType();
   const preventScrollReset = useContext(UNSAFE_DataRouterStateContext)?.preventScrollReset === true;
   const seen = useRef<Seen | null>(null);
-  const settling = useRef<(() => void) | null>(null);
+  // Stops a restore in progress; `save` keeps where it got to as the entry's place.
+  const settling = useRef<((save: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (!('scrollRestoration' in window.history)) return undefined;
@@ -49,31 +53,44 @@ export function useRouteScroll(): void {
     positions.set(seen.current.key, appScroller().scrollTop);
   }), []);
 
-  useEffect(() => () => settling.current?.(), []);
+  useEffect(() => () => settling.current?.(false), []);
 
   useLayoutEffect(() => {
-    // Ends any restore still running; it saves where the page it was for was left.
-    settling.current?.();
     const previous = seen.current;
+    // The same entry again (the effect re-ran for another reason): a restore still running carries on.
+    if (previous?.key === location.key) return;
+    // Another entry: a restore still running stops, and its page keeps the place saved for it.
+    settling.current?.(false);
     seen.current = { key: location.key, pathname: location.pathname, hash: location.hash };
 
-    // Tries `step` each frame until it reports done, the page settles, or the person scrolls.
+    // Tries `step` now and each frame after, until it has held while the page's
+    // height stayed the same for a few frames (a page still loading can grow
+    // past the place and then shift, moving it), the time runs out, or the
+    // person scrolls.
     const settle = (step: () => boolean): void => {
-      if (step()) return;
+      let held = step() ? 1 : 0;
+      let height = appScroller().scrollHeight;
       let frame = 0;
       const started = performance.now();
-      const stop = (): void => {
+      const key = location.key;
+      const stop = (save: boolean): void => {
         window.cancelAnimationFrame(frame);
-        STOP_EVENTS.forEach(name => window.removeEventListener(name, stop, true));
+        STOP_EVENTS.forEach(name => window.removeEventListener(name, stoppedByPerson, true));
         if (settling.current === stop) settling.current = null;
-        if (seen.current) positions.set(seen.current.key, appScroller().scrollTop);
+        if (save) positions.set(key, appScroller().scrollTop);
       };
+      // The person scrolled or pressed something: where they are now is the place.
+      const stoppedByPerson = (): void => stop(true);
       const tick = (): void => {
-        if (step() || performance.now() - started > SETTLE_MS) stop();
+        const done = step();
+        const now = appScroller().scrollHeight;
+        held = done && now === height ? held + 1 : 0;
+        height = now;
+        if (held >= HELD_FRAMES || performance.now() - started > SETTLE_MS) stop(true);
         else frame = window.requestAnimationFrame(tick);
       };
       settling.current = stop;
-      STOP_EVENTS.forEach(name => window.addEventListener(name, stop, { capture: true, passive: true }));
+      STOP_EVENTS.forEach(name => window.addEventListener(name, stoppedByPerson, { capture: true, passive: true }));
       frame = window.requestAnimationFrame(tick);
     };
 
@@ -94,6 +111,9 @@ export function useRouteScroll(): void {
         });
       } else if (location.hash) {
         settle(toHash);
+      } else if (!previous || previous.pathname !== location.pathname) {
+        // Nothing saved for this entry (never scrolled, or the tab was reloaded): its top.
+        appScroller().scrollTop = 0;
       }
       return;
     }

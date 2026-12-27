@@ -34,7 +34,8 @@ export function ClientMissingCheck(): ReactElement {
     let active = true;
     setPaydays(null);
     setListFailed(false);
-    void clientPayPeriodsApi.list({ status: 'committed', per_page: 25 }).then(response => {
+    // The register's list: finished paydays, a practice copy's copied history, no voided runs.
+    void clientPayPeriodsApi.list({ register_eligible: true, source: 'cornerstone', sort: 'pay_date', direction: 'desc', per_page: 25 }).then(response => {
       if (!active) return;
       const rows = finished(response.pay_periods);
       setPaydays(rows);
@@ -61,7 +62,7 @@ export function ClientMissingCheck(): ReactElement {
 
   return (
     <div>
-      <Header title="A check didn't arrive?" description="Choose the payday, then the person, to see how they were paid." />
+      <Header title="A check didn't arrive?" description="Choose the payday, then the person, to see how their pay was sent." />
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {listFailed ? (
           <p role="alert" className="text-sm text-neutral-700">This page didn&apos;t load. Reload to try again.</p>

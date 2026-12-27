@@ -658,7 +658,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];
   const linkedRequest = clientRequests.find(request => request.id === urlRequestId);
-  const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
+  // A reply already drafted here (say, from "A check didn't arrive?") opens in the reply box, not behind a request.
+  const replyDrafted = Boolean(selectedThread) && hasDraft(`${draftScope}:thread:${selectedThread?.id}`);
+  const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest
+    : replyDrafted ? null : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
   const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
   const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
   const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };

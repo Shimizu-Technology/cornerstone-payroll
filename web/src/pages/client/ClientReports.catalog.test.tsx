@@ -125,6 +125,6 @@ it('replaces accountant QuickBooks snapshot jargon with plain client copy', asyn
     },
   });
   render(<ClientReports />);
-  expect(await screen.findByText('Payroll from before Cornerstone is shown exactly as it was in QuickBooks. Any corrections are listed separately.')).toBeTruthy();
+  expect(await screen.findByText('Payroll from before your payroll firm ran your payroll is shown exactly as it was in QuickBooks. Any corrections are listed separately.')).toBeTruthy();
   expect(screen.queryByText(/authoritative locked snapshots/)).toBeNull();
 });

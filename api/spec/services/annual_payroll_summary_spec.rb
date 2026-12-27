@@ -135,10 +135,16 @@ RSpec.describe AnnualPayrollSummary do
     )
     pre_tax = persist_legacy_configuration(DeductionType, company: company, category: "pre_tax", name: "Health", active: true)
     loan = DeductionType.create!(company: company, category: "post_tax", sub_category: "loan", name: "Loan", active: true)
-    employer_match = DeductionType.create!(company: company, category: "employer_contribution", name: "401(k) Match", active: true)
+    # The calculator's copy of the 40.00 match, recorded as a copy: counted once.
+    employer_match = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "retirement",
+      name: "401(k) Employer Match", active: true)
+    native_item.update_columns(calculation_context_snapshot: { "built_in_employer_match_mirrors" => {
+      "version" => 1, "sources" => { "employer_retirement_match" => employer_match.id }
+    } })
     PayrollItemDeduction.create!(payroll_item: native_item, deduction_type: pre_tax, category: "pre_tax", label: "Health", amount: 20)
     PayrollItemDeduction.create!(payroll_item: native_item, deduction_type: loan, category: "post_tax", label: "Loan", amount: 30)
-    PayrollItemDeduction.create!(payroll_item: native_item, deduction_type: employer_match, category: "employer_contribution", label: "401(k) Match", amount: 40)
+    PayrollItemDeduction.create!(payroll_item: native_item, deduction_type: employer_match, category: "employer_contribution",
+      label: "401(k) Employer Match", amount: 40)
 
     _batch, _period, imported = historical_paycheck(
       status: "locked", suffix: "linked-2025", year: 2025, employee: employee, gross_pay: 500, net_pay: 350
@@ -263,6 +269,68 @@ RSpec.describe AnnualPayrollSummary do
     reconciled_net = year[:gross_pay] + year[:non_taxable_pay] - year[:pretax_deductions] -
       year[:employee_taxes] - year[:after_tax_deductions]
     expect(reconciled_net).to eq(year[:net_pay])
+  end
+
+  describe "employer contributions" do
+    let(:run) { create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 7, 1)) }
+    let(:item) do
+      create(:payroll_item, company: company, employee: employee, pay_period: run, gross_pay: 1_000, net_pay: 800,
+        employer_social_security_tax: 62, employer_medicare_tax: 14.5, employer_retirement_match: 25)
+    end
+
+    def year_row
+      described_class.new(company: company).call.fetch(:years).sole
+    end
+
+    it "counts the retirement match next to another employer contribution, and a contribution field with no copy" do
+      health = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "benefit", name: "Employer health", active: true)
+      PayrollItemDeduction.create!(payroll_item: item, deduction_type: health, category: "employer_contribution", label: "Employer health", amount: 100)
+      hsa = create(:payroll_field_definition, :employer_contribution, company: company, name: "Employer HSA")
+      create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: hsa, amount: 30)
+
+      expect(year_row).to include(employer_contributions: 155.0, total_payroll_cost: 1_231.5)
+      expect(year_row[:employer_contributions]).to eq(PayrollRunTotals.call(run).fetch("employer_contributions").to_f)
+    end
+
+    # An older paycheck whose "401(k) Employer Match" row has no record of
+    # being the calculator's copy of the match: the payday page can't tell
+    # whether it's the same money, so the year keeps its earlier figure.
+    it "keeps the earlier figure for a paycheck whose match copy can't be told apart" do
+      match = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "retirement",
+        name: "401(k) Employer Match", active: true)
+      PayrollItemDeduction.create!(payroll_item: item, deduction_type: match, category: "employer_contribution",
+        label: "401(k) Employer Match", amount: 25)
+      expect { PayrollRunTotals.call(run) }.to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+
+      expect(year_row).to include(employer_contributions: 25.0, total_payroll_cost: 1_101.5)
+    end
+
+    it "reads older runs' postings once for the year, not once per paycheck" do
+      match = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "retirement",
+        name: "401(k) Employer Match", active: true)
+      runs = [ run, create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 7, 15)) ]
+      runs.each do |pay_run|
+        2.times do
+          # A saved calculation old enough that the postings decide whether the row is the match's copy.
+          snapshot = { "version" => PayrollCalculationContext::VERSION, "employee_deductions" => [], "payroll_field_assignments" => [],
+            "employee" => PayrollCalculationContext::REQUIRED_FOR_CORRECTION.index_with { nil } }
+          paycheck = create(:payroll_item, company: company, employee: create(:employee, company: company), pay_period: pay_run,
+            gross_pay: 1_000, net_pay: 800, employer_retirement_match: 25, calculation_context_snapshot: snapshot)
+          PayrollItemDeduction.create!(payroll_item: paycheck, deduction_type: match, category: "employer_contribution",
+            label: "401(k) Employer Match", amount: 25)
+        end
+      end
+      allow(PayrollLegacyEmployerComponents).to receive(:eligible?).and_call_original
+      posting_reads = 0
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        posting_reads += 1 if payload[:name] != "SCHEMA" && payload[:sql].include?("payroll_liability_postings")
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { year_row }
+
+      expect(PayrollLegacyEmployerComponents).to have_received(:eligible?).at_least(4).times
+      expect(posting_reads).to eq(1)
+    end
   end
 
   it "returns a stable empty report when no payroll is available" do

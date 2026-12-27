@@ -10,8 +10,14 @@ const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 7 }, isClientViewer: auth.isClientViewer }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
-beforeEach(() => { auth.isClientViewer = false; clearAllDrafts(); });
-afterEach(cleanup);
+// Jan 2, 2027 in Guam, after the Dec 31 payday.
+beforeEach(() => {
+  auth.isClientViewer = false;
+  clearAllDrafts();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-02T00:00:00Z'));
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const line = (id: number, name: string, extra: Partial<PayrollItem>): PayrollItem =>
   ({ id, employee_name: name, effective_check_date: '2026-12-31', ...extra }) as PayrollItem;
@@ -47,25 +53,27 @@ function renderPanel(threadId: number | null = null) {
 
 const choose = (name: string) => fireEvent.change(screen.getByLabelText('Who?'), { target: { value: String(payday.payroll_items.find(item => item.employee_name === name)!.id) } });
 
-it('says a person was paid by paper check, and its date', () => {
+it('says a person gets a paper check, and its date, without saying it was paid', () => {
   renderPanel();
   choose('Mia Sample');
-  expect(screen.getByText('Paid by paper check')).toBeTruthy();
+  expect(screen.getByText('Paper check')).toBeTruthy();
+  expect(screen.queryByText(/Paid by/)).toBeNull();
+  expect(screen.queryByText(/isn't due yet/)).toBeNull();
   expect(screen.getByText('Check date: Dec 31, 2026')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' })).toBeTruthy();
 });
 
-it('says a person was paid by bank deposit, and its date', () => {
+it('says a person gets a bank deposit, and its date', () => {
   renderPanel();
   choose('Leo Example');
-  expect(screen.getByText('Paid by bank deposit')).toBeTruthy();
+  expect(screen.getByText('Bank deposit')).toBeTruthy();
   expect(screen.getByText('Deposit date: Dec 31, 2026')).toBeTruthy();
 });
 
 it('reads right for a voided or a replaced check, and when there was no pay', () => {
   renderPanel();
   choose('Ana Voided');
-  expect(screen.getByText(/This check was voided, so it can't be cashed\. Ask Tasa Bookkeeping whether a new check is coming\./)).toBeTruthy();
+  expect(screen.getByText(/This check shows as voided, so it can't be cashed\. Ask Tasa Bookkeeping whether a new check is coming\./)).toBeTruthy();
   choose('Kai Replaced');
   expect(screen.getByText('The first check was replaced with a new one. Only the new check can be cashed.')).toBeTruthy();
   choose('Noa Nothing');
@@ -97,7 +105,28 @@ it('tells a view-only person who can write, and offers no message', () => {
   auth.isClientViewer = true;
   renderPanel();
   choose('Mia Sample');
-  expect(screen.getByText('Paid by paper check')).toBeTruthy();
+  expect(screen.getByText('Paper check')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Tell / })).toBeNull();
   expect(screen.getByText(/A manager at your company \(someone who can send files and approve payroll\) can tell Tasa Bookkeeping from Messages\./)).toBeTruthy();
+});
+
+it("says a check or deposit isn't due yet before its date, and still lets them write", () => {
+  vi.setSystemTime(new Date('2026-12-29T00:00:00Z'));
+  renderPanel();
+  choose('Mia Sample');
+  expect(screen.getByText("This check isn't due yet. It's dated Dec 31, 2026.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' })).toBeTruthy();
+  choose('Leo Example');
+  expect(screen.getByText("This deposit isn't due yet. It's due Dec 31, 2026.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' })).toBeTruthy();
+});
+
+it('asks whether a new check is coming when the check shows as voided', () => {
+  renderPanel();
+  choose('Ana Voided');
+  fireEvent.click(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' }));
+  expect(readDraft('7:3:new')).toMatchObject({
+    subject: 'Paper check shows as voided: Ana Voided, Dec 31, 2026 payday',
+    body: "Ana Voided's paper check from the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) shows as voided. Is a new check coming?",
+  });
 });

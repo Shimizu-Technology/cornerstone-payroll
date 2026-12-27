@@ -22,8 +22,22 @@ RSpec.describe "Client year payroll cost", type: :request do
   end
 
   def sign_in_as(user, company_for_request)
-    allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_user).and_return(user)
-    allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_company_id).and_return(company_for_request.id)
+    [ Api::V1::Client::ReportsController, Api::V1::Client::PayPeriodsController ].each do |controller|
+      allow_any_instance_of(controller).to receive(:current_user).and_return(user)
+      allow_any_instance_of(controller).to receive(:current_company_id).and_return(company_for_request.id)
+    end
+  end
+
+  # "Total payroll cost" on the finished payday page.
+  def payday_cost(run)
+    get "/api/v1/client/pay_periods/#{run.id}"
+    expect(response).to have_http_status(:ok)
+    response.parsed_body.dig("pay_period", "totals", "total_payroll_cost") || response.parsed_body.dig("totals", "total_payroll_cost")
+  end
+
+  # "Total payroll cost" as the payroll receipt PDF records it.
+  def receipt_cost(run)
+    PayrollRunReceipts::Generator.new(pay_period: run, run_kind: "regular").send(:build_totals).fetch("total_payroll_cost")
   end
 
   def committed_run(pay_date:, **attributes)
@@ -136,6 +150,57 @@ RSpec.describe "Client year payroll cost", type: :request do
     service = AnnualPayrollSummary.new(company: company, pay_period_scope: PayPeriod.client_finished).period_row(period)
 
     expect(home_cost).to eq(service.fetch(:total_payroll_cost))
+  end
+
+  # The lead's meaning: every dollar that leaves the business for payroll,
+  # each employer contribution once, as the payday page and receipt count it.
+  it "counts every employer contribution once, the same as the payday page and the receipt" do
+    run = committed_run(pay_date: Date.new(2026, 4, 18))
+    item = paycheck(run, non_taxable_pay: 0)
+    mileage = create(:payroll_field_definition, company: company, name: "Mileage", tax_treatment: "non_taxable_addition")
+    create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: mileage, amount: 40)
+    health = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "benefit", name: "Employer health", active: true)
+    PayrollItemDeduction.create!(payroll_item: item, deduction_type: health, category: "employer_contribution", label: "Employer health", amount: 100)
+    hsa = create(:payroll_field_definition, :employer_contribution, company: company, name: "Employer HSA")
+    create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: hsa, amount: 30)
+
+    # 1,000 pay + 40 mileage + 76.50 employer taxes + 25 match + 100 health + 30 HSA.
+    expect_home_and_reports(1271.5)
+    expect(payday_cost(run)).to eq("1271.50")
+    expect(receipt_cost(run)).to eq("1271.50")
+  end
+
+  it "is the sum of the year's finished paydays" do
+    first = committed_run(pay_date: Date.new(2026, 3, 6))
+    original = paycheck(first)
+    paycheck(first, worker: create(:employee, company: company, department: department), gross_pay: 1500, net_pay: 1200,
+      non_taxable_pay: 0, employer_social_security_tax: 93, employer_medicare_tax: 21.75, employer_retirement_match: 0)
+    contractor = create(:employee, :contractor, company: company, department: department)
+    paycheck(first, worker: contractor, employment_type: "contractor", gross_pay: 650, net_pay: 650, non_taxable_pay: 0,
+      employer_social_security_tax: 0, employer_medicare_tax: 0, employer_retirement_match: 0)
+    paycheck(first, worker: create(:employee, company: company, department: department), payroll_reversed_at: Time.current, payroll_reversed_by_id: client_user.id,
+      payroll_reversal_reason: "Entered twice")
+
+    second = committed_run(pay_date: Date.new(2026, 3, 20))
+    paycheck(second)
+    create(:payroll_item, :voided, pay_period: second, company: company, employee: create(:employee, company: company, department: department),
+      gross_pay: 700, net_pay: 560, employer_social_security_tax: 43.4, employer_medicare_tax: 10.15)
+
+    corrections = %w[2026-04-03 2026-04-17].map do |pay_date|
+      create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction", corrects_pay_period: first,
+        start_date: first.start_date, end_date: first.end_date, pay_date: Date.parse(pay_date))
+    end
+    paycheck(corrections.first, correction_for_payroll_item: original, gross_pay: 120, net_pay: 96, total_deductions: 24,
+      non_taxable_pay: 0, employer_social_security_tax: 7.44, employer_medicare_tax: 1.74, employer_retirement_match: 3)
+    paycheck(corrections.second, correction_for_payroll_item: original, gross_pay: -200, net_pay: -160, total_deductions: -40,
+      non_taxable_pay: 0, employer_social_security_tax: -12.4, employer_medicare_tax: -2.9, employer_retirement_match: -5)
+
+    paydays = PayPeriod.client_finished.where(company: company, pay_date: Date.new(2026, 1, 1)..Date.new(2026, 12, 31))
+    expect(paydays.count).to eq(4)
+    sum = paydays.sum(0.to_d) { |run| BigDecimal(payday_cost(run)) }
+
+    expect(sum).to be_positive
+    expect_home_and_reports(sum.to_f)
   end
 
   describe "who can see it" do

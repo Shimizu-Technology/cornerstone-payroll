@@ -477,7 +477,7 @@ it('asks "A check didn\'t arrive?" on a finished payroll only', async () => {
   renderDetail();
   expect(await screen.findByRole('heading', { name: "A check didn't arrive?" })).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Who?'), { target: { value: '2' } });
-  expect(screen.getByText('Paid by bank deposit')).toBeTruthy();
+  expect(screen.getByText('Bank deposit')).toBeTruthy();
   cleanup();
 
   apiMocks.getPayPeriod.mockResolvedValue({ pay_period: reviewPeriod() });

@@ -72,6 +72,8 @@ const annualRow = (year: number, cost: number, imported = 0) => ({
 });
 
 async function mockClient(page: Page): Promise<void> {
+  // Noon on the Dec 31 payday in Guam: the checks and deposits are due today.
+  await page.clock.setFixedTime(new Date('2026-12-31T02:00:00Z'));
   // Anything else the screens load answers empty. Registered first, so the routes below take precedence.
   await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, stats: {} }));
   await page.route('**/api/v1/auth/me', route => json(route, { user: {
@@ -132,15 +134,25 @@ for (const viewport of VIEWPORTS) {
 
       // Opening a payroll from far down Home starts at its top.
       const row = page.getByRole('button', { name: /Dec 31, 2026/ }).last();
-      await page.evaluate(() => {
+      // Home briefly runs taller while it loads; take its place once its height holds still.
+      const toBottom = () => page.evaluate(() => {
         const main = document.querySelector('main');
         const scroller = main && ['auto', 'scroll'].includes(getComputedStyle(main).overflowY) ? main : document.scrollingElement!;
         scroller.scrollTop = scroller.scrollHeight;
+        return scroller.scrollHeight;
       });
+      let height = await toBottom();
+      await expect.poll(async () => {
+        const before = height;
+        await page.waitForTimeout(200);
+        height = await toBottom();
+        return height === before;
+      }).toBe(true);
       const homeScroll = await scrolled(page);
       // A phone scrolls far down Home to reach it; a computer may fit Home on one screen.
       if (viewport.width < 1024) expect(homeScroll).toBeGreaterThan(0);
-      await row.click();
+      // A plain click: Playwright's click() would scroll the row into view first and move the place being left.
+      await row.dispatchEvent('click');
       await expect(page.getByRole('heading', { name: 'Dec 31, 2026 payday' }).first()).toBeVisible();
       await page.waitForTimeout(300);
       if (after) expect(await scrolled(page)).toBe(0);
@@ -160,11 +172,12 @@ for (const viewport of VIEWPORTS) {
       const panel = page.locator('#missing-check');
       await panel.scrollIntoViewIfNeeded();
       await panel.getByLabel('Who?').selectOption({ label: 'Ana Voided' });
-      await expect(panel).toContainText('Paid by paper check');
+      await expect(panel).toContainText('Paper check');
       await expect(panel).toContainText('Check date: Dec 31, 2026');
-      await expect(panel).toContainText(`This check was voided, so it can't be cashed. Ask ${FIRM} whether a new check is coming.`);
+      await expect(panel).toContainText(`This check shows as voided, so it can't be cashed. Ask ${FIRM} whether a new check is coming.`);
       await panel.getByLabel('Who?').selectOption({ label: 'Mia Sample' });
-      await expect(panel).toContainText('Paid by paper check');
+      await expect(panel).toContainText('Paper check');
+      await expect(panel).not.toContainText('Paid by');
       await panel.scrollIntoViewIfNeeded();
       await shot(page, 'payday-missing-check', viewport.width);
       await panel.getByRole('button', { name: `Tell ${FIRM}` }).click();
@@ -194,7 +207,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page).toHaveURL(/\/missing-check$/);
       await expect(page.getByLabel('Which payday?')).toBeVisible();
       await page.getByLabel('Who?').selectOption({ label: 'Leo Example' });
-      await expect(page.locator('#missing-check')).toContainText('Paid by bank deposit');
+      await expect(page.locator('#missing-check')).toContainText('Bank deposit');
       await expect(page.locator('#missing-check')).toContainText('Deposit date: Dec 31, 2026');
       await shot(page, 'find-missing-check-page', viewport.width);
     });

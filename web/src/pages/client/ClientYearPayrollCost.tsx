@@ -20,6 +20,10 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
 }): ReactElement {
   const row = years?.find(candidate => candidate.year === currentYear) ?? null;
   const earlierRecords = row ? row.quickbooks_record_count + row.adjustment_count > 0 : false;
+  const leftOut = row?.excluded_unlinked_paycheck_count ?? 0;
+  const paydays = !row ? 'No finished paydays yet this year'
+    : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
+      : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';
 
   return (
     <Card id={YEAR_COST_ANCHOR} className="scroll-mt-24">
@@ -29,12 +33,17 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
           <>
             <p className="text-3xl font-semibold tracking-tight text-neutral-950 tabular-nums sm:text-4xl">{formatCurrency(row?.total_payroll_cost ?? 0)}</p>
             <p className="text-sm text-neutral-600">
-              {currentYear} · {row ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}` : 'No finished paydays yet this year'}
+              {currentYear} · {paydays}
             </p>
             <p className="max-w-3xl text-sm leading-6 text-neutral-700">
               What the business paid for payroll: pay before taxes, untaxed pay like reimbursements, the business&apos;s share of Social Security and Medicare, and what it put toward benefits like a retirement match.
               {earlierRecords && ' For paydays from your earlier payroll records, it uses the total cost those records show.'}
             </p>
+            {leftOut > 0 && (
+              <p className="max-w-3xl text-sm leading-6 text-neutral-700">
+                It leaves out {leftOut === 1 ? '1 earlier paycheck' : `${leftOut} earlier paychecks`} not matched to a person. See every year for {leftOut === 1 ? 'it' : 'them'}.
+              </p>
+            )}
             <a href={`#${ANNUAL_TOTALS_ANCHOR}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2">See every year</a>
           </>
         ) : failed ? (

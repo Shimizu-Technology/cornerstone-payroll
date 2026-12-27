@@ -34,6 +34,7 @@ class AnnualPayrollSummary
   def native_items_for(period)
     PayrollItem.joins(:pay_period)
                .includes(:payroll_item_field_entries, payroll_item_deductions: :deduction_type)
+               .preload(:pay_period) # a separate query: includes would join it, as the filter names pay_periods
                .financially_reportable.reportable
                .where(company_id: company.id, pay_periods: {
                  id: @pay_period_scope.where(company_id: company.id, pay_date: period.range).select(:id)
@@ -79,13 +80,15 @@ class AnnualPayrollSummary
     costs = Hash.new { |hash, key| hash[key] = { pay: 0.to_d, employer_taxes: 0.to_d, employer_contributions: 0.to_d, total: 0.to_d } }
     unified = UnifiedPayrollReporting.new(company_id: company.id, period: period)
 
-    native = work_period ? native_items_worked_in(period) : native_items_for(period).includes(:pay_period)
-    native.each do |item|
-      cost = native_item_cost(item)
-      pay_period = item.pay_period
-      add_parts(costs[item.employee_id], period, work_period && [ pay_period.start_date, pay_period.end_date, pay_period.pay_date ],
-                pay: cost[:gross_pay] + cost[:non_taxable_pay], employer_taxes: cost[:employer_taxes],
-                employer_contributions: cost[:employer_contributions], total: cost[:total])
+    native = (work_period ? native_items_worked_in(period) : native_items_for(period)).to_a
+    with_legacy_postings(native) do
+      native.each do |item|
+        cost = native_item_cost(item)
+        pay_period = item.pay_period
+        add_parts(costs[item.employee_id], period, work_period && [ pay_period.start_date, pay_period.end_date, pay_period.pay_date ],
+                  pay: cost[:gross_pay] + cost[:non_taxable_pay], employer_taxes: cost[:employer_taxes],
+                  employer_contributions: cost[:employer_contributions], total: cost[:total])
+      end
     end
     paychecks = work_period ? unified.historical_paychecks_worked_in(linked: true) : unified.historical_paychecks
     paychecks.each do |row|
@@ -240,29 +243,39 @@ class AnnualPayrollSummary
   def native_totals(items)
     totals = TOTAL_FIELDS.index_with { 0.to_d }
 
-    items.each do |item|
-      pretax = native_pretax_deductions(item)
-      employee_taxes = native_employee_taxes(item)
-      after_tax = native_after_tax_deductions(item, pretax:, employee_taxes:)
-      cost = native_item_cost(item)
-      non_taxable = cost[:non_taxable_pay]
-      employer_taxes = cost[:employer_taxes]
-      employer_contributions = cost[:employer_contributions]
-
-      totals[:hours] += item.total_hours.to_d
-      totals[:gross_pay] += item.gross_pay.to_d
-      totals[:non_taxable_pay] += non_taxable
-      totals[:adjusted_gross] += item.gross_pay.to_d - pretax
-      totals[:pretax_deductions] += pretax
-      totals[:employee_taxes] += employee_taxes
-      totals[:after_tax_deductions] += after_tax
-      totals[:net_pay] += item.net_pay.to_d
-      totals[:employer_taxes] += employer_taxes
-      totals[:employer_contributions] += employer_contributions
-      totals[:total_payroll_cost] += cost[:total]
+    with_legacy_postings(items) do
+      items.each { |item| add_native_item(totals, item) }
     end
 
     totals
+  end
+
+  def add_native_item(totals, item)
+    pretax = native_pretax_deductions(item)
+    employee_taxes = native_employee_taxes(item)
+    after_tax = native_after_tax_deductions(item, pretax:, employee_taxes:)
+    cost = native_item_cost(item)
+    non_taxable = cost[:non_taxable_pay]
+    employer_taxes = cost[:employer_taxes]
+    employer_contributions = cost[:employer_contributions]
+
+    totals[:hours] += item.total_hours.to_d
+    totals[:gross_pay] += item.gross_pay.to_d
+    totals[:non_taxable_pay] += non_taxable
+    totals[:adjusted_gross] += item.gross_pay.to_d - pretax
+    totals[:pretax_deductions] += pretax
+    totals[:employee_taxes] += employee_taxes
+    totals[:after_tax_deductions] += after_tax
+    totals[:net_pay] += item.net_pay.to_d
+    totals[:employer_taxes] += employer_taxes
+    totals[:employer_contributions] += employer_contributions
+    totals[:total_payroll_cost] += cost[:total]
+  end
+
+  # Postings are read once for all the runs these paychecks belong to, not
+  # once per paycheck, when older history needs them to tell sources apart.
+  def with_legacy_postings(items, &)
+    PayrollLegacyEmployerComponents.with_postings_for(items.map(&:pay_period_id), &)
   end
 
   def native_pretax_deductions(item)
@@ -301,7 +314,25 @@ class AnnualPayrollSummary
     item.non_taxable_pay.to_d + item.non_taxable_payroll_adjustments_total.to_d + item.non_taxable_payroll_field_entries_total.to_d
   end
 
+  # Every employer contribution once, counted as the payday page and the
+  # payroll receipt count it (PayrollRunTotals, PayrollRunReceipts): the
+  # retirement matches, employer contribution fields, and employer
+  # contribution deductions that aren't a copy of one of those. So a year is
+  # the sum of its paydays.
+  #
+  # Some older paychecks were saved before it was recorded which deduction
+  # copies which field or match, and PayrollComponentMirrors can't tell them
+  # apart (it raises AmbiguousHistoryError; the payday page can't show a total
+  # for them either). For those alone the year keeps the figure it always
+  # used: the itemized employer contribution deductions, or else the
+  # retirement matches.
   def native_employer_contributions(item)
+    PayrollEmployerContributions.total(item)
+  rescue PayrollComponentMirrors::AmbiguousHistoryError
+    ambiguous_history_employer_contributions(item)
+  end
+
+  def ambiguous_history_employer_contributions(item)
     itemized = deduction_total(item, "employer_contribution")
     return itemized if itemized.nonzero?
 

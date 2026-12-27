@@ -15,14 +15,12 @@ import { PayrollSourceNotice } from '@/components/reports/PayrollSourceNotice';
 import { clientPayPeriodsApi, clientReportsApi, clientEmployeesApi, type PayrollHistoryRecord } from '@/services/api';
 import { comparePayPeriodsByPeriod, formatCurrency } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
+import { useFirmName } from '@/hooks/useFirmName';
 import { ANNUAL_TOTALS_ANCHOR, ClientYearPayrollCost } from './ClientYearPayrollCost';
 
-const CLIENT_QUICKBOOKS_SOURCE_STATEMENT =
-  'Payroll from before Cornerstone is shown exactly as it was in QuickBooks. Any corrections are listed separately.';
-
-function clientSourceStatement(statement?: string | null): string {
+function clientSourceStatement(firm: string, statement?: string | null): string {
   if (!statement || statement.includes('QuickBooks source values remain authoritative')) {
-    return CLIENT_QUICKBOOKS_SOURCE_STATEMENT;
+    return `Payroll from before ${firm} ran your payroll is shown exactly as it was in QuickBooks. Any corrections are listed separately.`;
   }
   return statement;
 }
@@ -33,6 +31,7 @@ function finiteAmount(value: number | string | null | undefined): number {
 }
 
 export function ClientReports() {
+  const firm = useFirmName();
   const [employees, setEmployees] = useState<{ id: number; first_name: string; last_name: string }[]>([]);
   const [employeeError, setEmployeeError] = useState<string | null>(null);
   const [employeesLoading, setEmployeesLoading] = useState(true);
@@ -309,7 +308,7 @@ export function ClientReports() {
 
   const annualSourceLabel = (row: NonNullable<typeof annualSummary>['years'][number]) => [
     row.cornerstone_payroll_count > 0
-      ? `${row.cornerstone_payroll_count} Cornerstone payroll${row.cornerstone_payroll_count === 1 ? '' : 's'}`
+      ? `${row.cornerstone_payroll_count} payroll${row.cornerstone_payroll_count === 1 ? '' : 's'} run by ${firm}`
       : null,
     row.quickbooks_payroll_count > 0
       ? `${row.quickbooks_payroll_count} QuickBooks payroll${row.quickbooks_payroll_count === 1 ? '' : 's'}`
@@ -407,7 +406,7 @@ export function ClientReports() {
                   ? `Selected pay period: ${payPeriodOptions.find((option) => option.value === selectedPayPeriodId)?.label ?? ''}`
                   : 'Select a pay period at the top of the page to view or export the payroll register.'}
               </p>
-              <p className="text-sm leading-6 text-gray-500">The payroll register is available for Cornerstone payrolls. Open an imported payroll from Pay periods to review its locked QuickBooks records.</p>
+              <p className="text-sm leading-6 text-gray-500">The payroll register is available for payrolls {firm} ran. Open an imported payroll from Pay periods to review its locked QuickBooks records.</p>
               <div className="flex flex-wrap gap-3">
                 <Button variant="outline" disabled={!selectedPayPeriodId} onClick={() => void loadPayrollRegister()}>
                   <Eye className="mr-2 h-4 w-4" />
@@ -439,7 +438,7 @@ export function ClientReports() {
               <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div>
                   <CardTitle>Annual payroll totals</CardTitle>
-                  <p className="mt-2 text-sm leading-6 text-gray-500">Year-by-year totals across QuickBooks records and committed Cornerstone payroll.</p>
+                  <p className="mt-2 text-sm leading-6 text-gray-500">Year-by-year totals across QuickBooks records and finished payrolls {firm} ran.</p>
                 </div>
                 <ReportDownloadMenu formats={annualSummaryFormats} disabled={!annualSummary || exporting !== null} ariaLabel="Export annual payroll totals" />
               </CardHeader>
@@ -447,8 +446,8 @@ export function ClientReports() {
                 {annualSummary && (
                   <>
                     <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-4 text-sm leading-6 text-blue-900">
-                      <p className="font-semibold">Payroll from before Cornerstone</p>
-                      <p className="mt-2">{clientSourceStatement(annualSummary.source_statement)}</p>
+                      <p className="font-semibold">Payroll from before {firm}</p>
+                      <p className="mt-2">{clientSourceStatement(firm, annualSummary.source_statement)}</p>
                     </div>
                     <div className="grid gap-4 md:grid-cols-4">
                       <Metric label="All-Year Gross Pay" value={formatCurrency(annualSummary.totals.gross_pay)} />
@@ -541,7 +540,7 @@ export function ClientReports() {
                 />
               </div>
               <PayrollSourceNotice
-                summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(ytdSummary.source_summary.source_statement) } : null}
+                summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(firm, ytdSummary.source_summary.source_statement) } : null}
                 mentionFieldScope
               />
               {ytdSummary?.historical_deductions?.source_bucket_totals.length ? (
@@ -632,7 +631,7 @@ export function ClientReports() {
                 <div className="space-y-4 rounded-xl border border-gray-200 p-4">
                   <div>
                     <p className="font-semibold text-gray-900">Payroll field reconciliation</p>
-                    <p className="text-sm text-gray-500">Field values from finalized Cornerstone payroll snapshots in this period. Imported QuickBooks totals are included above but do not have Cornerstone payroll-field detail.</p>
+                    <p className="text-sm text-gray-500">Field values from finished payrolls {firm} ran in this period. Imported QuickBooks totals are included above but don&apos;t have this field detail.</p>
                   </div>
                     <div className="overflow-hidden rounded-lg border border-gray-200">
                       <div className="divide-y">{ytdSummary!.payroll_fields.totals.map((field, index) => <div key={`${field.label}-${index}`} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm"><span className="min-w-0"><span className="block font-medium text-gray-900">{field.label}</span><span className="mt-1 block text-gray-500">{field.tax_treatment.replaceAll('_', ' ')} · {field.employer_paid ? 'employer' : 'employee'} · {field.employee_count ?? 0} employee{field.employee_count === 1 ? '' : 's'}</span></span><span className="font-semibold tabular-nums">{formatCurrency(field.amount)}</span></div>)}</div>

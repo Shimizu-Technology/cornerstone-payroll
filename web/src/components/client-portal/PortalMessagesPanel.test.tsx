@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import type { ClientPortalThread } from '@/services/api';
 import { PortalMessagesPanel } from './PortalMessagesPanel';
-import { clearAllDrafts } from './messageDrafts';
+import { clearAllDrafts, EMPTY_DRAFT, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
@@ -492,6 +492,18 @@ it('answers a file request outside the conversation, with one upload button and 
   fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
   expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
   respond.mockRestore();
+});
+
+it('opens a reply already drafted for the conversation in the reply box, even with a file request open', async () => {
+  mocks.firm = 'Tasa Bookkeeping';
+  writeDraft('5:2:thread:2', { ...EMPTY_DRAFT, body: "Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived." });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="Tasa Bookkeeping" description="Client messages" />));
+  await waitFor(() => expect((screen.getByPlaceholderText('Reply Tasa Bookkeeping') as HTMLTextAreaElement).value)
+    .toBe("Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived."));
+  expect(screen.queryByRole('button', { name: 'Write a message instead' })).toBeNull();
+  // The request is still there to answer.
+  expect(screen.getAllByText(/Riley timesheet/).length).toBeGreaterThan(0);
 });
 
 it('marks an earlier file for a request Replaced and keeps it in the conversation', async () => {

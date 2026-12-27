@@ -7,6 +7,7 @@ import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { formatDate, formatDateRange } from '@/lib/display-date';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { supportToken } from '@/support/grant';
 import type { PayrollItem } from '@/types';
 import { messageDraftScope, startDraft } from './messageDrafts';
@@ -20,30 +21,56 @@ type Payday = {
   payroll_items?: PayrollItem[];
 };
 
+const isDeposit = (item: PayrollItem): boolean => item.payment_method === 'direct_deposit';
+const voided = (item: PayrollItem): boolean => item.payment_method === 'paper_check' && item.check_state === 'voided';
+
+/** The day the money is due: a check's own date, or the payday for a deposit. */
+function dueDate(item: PayrollItem, payday: Payday): string {
+  return (!isDeposit(item) && item.effective_check_date) || payday.pay_date;
+}
+
 /** What the message to the firm says: who, which payday, paper or bank. */
 function missingCheckMessage(item: PayrollItem, payday: Payday): { subject: string; body: string } {
   const name = item.employee_name || 'This person';
-  const paid = item.payment_method === 'direct_deposit' ? 'bank deposit' : 'paper check';
+  const paid = isDeposit(item) ? 'bank deposit' : 'paper check';
   const date = formatDate(payday.pay_date);
+  const period = `pay period ${formatDateRange(payday.start_date, payday.end_date)}`;
+  if (voided(item)) {
+    return {
+      subject: `Paper check shows as voided: ${name}, ${date} payday`,
+      body: `${name}'s paper check from the ${date} payday (${period}) shows as voided. Is a new check coming?`,
+    };
+  }
   return {
     subject: `${sentenceStart(paid)} didn't arrive: ${name}, ${date} payday`,
-    body: `${name}'s ${paid} from the ${date} payday (pay period ${formatDateRange(payday.start_date, payday.end_date)}) hasn't arrived. Can you look into it?`,
+    body: `${name}'s ${paid} from the ${date} payday (${period}) hasn't arrived. Can you look into it?`,
   };
 }
 
-function paymentLines(item: PayrollItem, firm: string): { how: string; date: string | null; note: string | null } {
-  const date = item.effective_check_date ? formatDate(item.effective_check_date) : null;
+/**
+ * How the money was meant to reach them and when. A finished payroll doesn't
+ * prove a check was printed or a deposit landed, so this says what was set up
+ * and its date, and says so when that date hasn't come yet.
+ */
+function paymentLines(item: PayrollItem, payday: Payday, firm: string, today: string): { how: string; date: string | null; note: string | null } {
+  const due = dueDate(item, payday);
+  const date = formatDate(due);
+  const notYet = due > today;
   switch (item.payment_method) {
     case 'direct_deposit':
-      return { how: 'Paid by bank deposit', date: date && `Deposit date: ${date}`, note: null };
+      return { how: 'Bank deposit', date: `Deposit date: ${date}`, note: notYet ? `This deposit isn't due yet. It's due ${date}.` : null };
     case 'paper_check':
       if (item.check_state === 'voided') {
-        return { how: 'Paid by paper check', date: date && `Check date: ${date}`, note: `This check was voided, so it can't be cashed. Ask ${firm} whether a new check is coming.` };
+        return { how: 'Paper check', date: `Check date: ${date}`, note: `This check shows as voided, so it can't be cashed. Ask ${firm} whether a new check is coming.` };
       }
-      if (item.check_state === 'replaced') {
-        return { how: 'Paid by paper check', date: date && `Check date: ${date}`, note: 'The first check was replaced with a new one. Only the new check can be cashed.' };
-      }
-      return { how: 'Paid by paper check', date: date && `Check date: ${date}`, note: null };
+      return {
+        how: 'Paper check',
+        date: `Check date: ${date}`,
+        note: [
+          item.check_state === 'replaced' ? 'The first check was replaced with a new one. Only the new check can be cashed.' : null,
+          notYet ? `This check isn't due yet. It's dated ${date}.` : null,
+        ].filter(Boolean).join(' ') || null,
+      };
     case 'none':
       return { how: 'No pay this time', date: null, note: 'Nothing was owed on this payday, so there is no check or deposit.' };
     case 'correction':
@@ -54,8 +81,8 @@ function paymentLines(item: PayrollItem, firm: string): { how: string; date: str
 }
 
 /**
- * "A check didn't arrive?" on a finished payday: how one person was paid and
- * when, and a message to the firm already about that person and payday. The
+ * "A check didn't arrive?" on a finished payday: how one person's pay was sent
+ * and its date, and a message to the firm already about that person and payday. The
  * message opens in Messages unsent. View-only people are told who can write.
  * It shows nothing the payday page doesn't already have: no check numbers and
  * no bank details.
@@ -70,7 +97,7 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
   const people = [...(payday.payroll_items ?? [])].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
   const [chosenId, setChosenId] = useState<number | null>(null);
   const chosen = people.find(item => item.id === chosenId) ?? null;
-  const lines = chosen ? paymentLines(chosen, firm) : null;
+  const lines = chosen ? paymentLines(chosen, payday, firm, guamBusinessDate()) : null;
   const canTell = chosen?.payment_method === 'paper_check' || chosen?.payment_method === 'direct_deposit';
 
   const tellFirm = (): void => {
@@ -91,7 +118,7 @@ export function MissingCheckPanel({ payday, threadId = null }: { payday: Payday;
       <CardContent className="space-y-4 p-4 sm:p-6">
         <div>
           <h2 className="text-lg font-semibold text-neutral-950">A check didn&apos;t arrive?</h2>
-          <p className="mt-1 text-sm text-neutral-600">Choose the person to see how they were paid on this payday.</p>
+          <p className="mt-1 text-sm text-neutral-600">Choose the person to see how their pay was sent on this payday, and its date.</p>
         </div>
         <label htmlFor={selectId} className="block max-w-sm text-sm font-medium text-neutral-800">
           Who?
