@@ -14,6 +14,7 @@ const companyState = vi.hoisted(() => ({
   companyId: 7,
   firmOpsEnabled: true,
   practicePortal: false,
+  lifecycleMode: 'approval_first' as 'approval_first' | 'client_managed',
   loading: false,
 }));
 
@@ -44,7 +45,10 @@ vi.mock('@/contexts/CompanyContext', () => ({
       name: 'Harbor Finch Bakery',
       firm_ops_enabled: companyState.firmOpsEnabled,
       practice_portal: companyState.practicePortal,
+      employee_lifecycle_mode: companyState.lifecycleMode,
+      organization_name: 'Tasa Bookkeeping',
     },
+    activeOrganizationName: 'Tasa Bookkeeping',
     loading: companyState.loading,
   }),
 }));
@@ -114,6 +118,7 @@ beforeEach(() => {
   companyState.companyId = 7;
   companyState.firmOpsEnabled = true;
   companyState.practicePortal = false;
+  companyState.lifecycleMode = 'approval_first';
   companyState.loading = false;
   apiMocks.get.mockReset();
   apiMocks.createChangeRequest.mockReset();
@@ -126,6 +131,15 @@ afterEach(() => {
 });
 
 describe('ClientTeamAccess', () => {
+  it('says managers add and update employees themselves when the client manages its own staff', async () => {
+    companyState.lifecycleMode = 'client_managed';
+    renderPage();
+    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    const roles = screen.getByTestId('team-access-roles').textContent;
+    expect(roles).toContain('Managers can send files and messages, approve payroll, and add and update employees, which Tasa Bookkeeping then checks.');
+    expect(roles).not.toContain('ask for employee changes');
+  });
+
   it('renders desktop table and mobile cards with plain-English roles, statuses, and ChST last sign-in for a manager', async () => {
     renderPage();
 

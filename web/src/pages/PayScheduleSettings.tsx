@@ -1006,6 +1006,7 @@ export function PayScheduleSettings() {
       weekRange={shape.period_rule === 'weekly' ? 7 : 14}
       effectiveOn={effectiveOn}
       scheduleChanged={changed}
+      refreshKey={response}
       turnOnLink={activeCompanyId != null ? (
         <AppLink to={companyOperatingProfilePath(activeCompanyId)} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">
           Open How this client runs

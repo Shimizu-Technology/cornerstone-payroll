@@ -14,6 +14,7 @@ export const CLIENT_DEADLINES_ANCHOR = 'client-deadlines';
 export const COMING_PAYDAYS_ANCHOR = 'coming-paydays';
 const PREVIEW_COUNT = 4;
 const PREVIEW_DEBOUNCE_MS = 300;
+const NO_PAYDAYS_MESSAGE = 'No coming paydays are set yet.';
 
 export type DeadlineDefaults = { client_files_due_days_before_payday: number; client_approval_due_days_before_payday: number; max_days_before_payday: number };
 
@@ -35,18 +36,24 @@ function weekdayLabel(days: number, paydayWeekday: number): string {
   const back = weekday === 0 ? 2 : weekday === 6 ? 1 : 0;
   const shown = SCHEDULE_WEEKDAYS[weekdayOf(paydayWeekday, days + back)];
   const reason = back ? ` is a ${SCHEDULE_WEEKDAYS[weekday]}` : '';
-  return `${shown}${days + back >= 7 ? ' the week before' : ''} (${daysBefore(days)}${reason})`;
+  const weeksBack = Math.floor((days + back) / 7);
+  const week = weeksBack === 1 ? ' the week before' : weeksBack === 2 ? ' two weeks before' : weeksBack > 2 ? ` ${weeksBack} weeks before` : '';
+  return `${shown}${week} (${daysBefore(days)}${reason})`;
 }
 
-/** The weekday most of these paydays fall on, or null when there are none. */
-function usualWeekday(rows: UpcomingPayday[]): number | null {
+/**
+ * The weekday most of these paydays fall on. A holiday can move some of them
+ * (Christmas and New Year on Fridays move two to Thursday), so on a tie the
+ * schedule's own payday weekday wins.
+ */
+function usualWeekday(rows: UpcomingPayday[], scheduled: number): number {
   const tally = new Map<number, number>();
   rows.forEach(row => {
     const day = new Date(`${row.pay_date}T00:00:00Z`).getUTCDay();
     tally.set(day, (tally.get(day) ?? 0) + 1);
   });
-  let best: number | null = null;
-  let bestCount = 0;
+  let best = scheduled;
+  let bestCount = tally.get(scheduled) ?? 0;
   for (const [day, count] of tally) {
     if (count > bestCount) { best = day; bestCount = count; }
   }
@@ -135,6 +142,8 @@ interface ClientDeadlinesCardProps {
   scheduleChanged: boolean;
   /** Where an admin turns the tools on; shown while they are off. */
   turnOnLink: ReactNode;
+  /** Changes whenever the saved settings load again (a save or a conflict reload), so the preview refetches. */
+  refreshKey: unknown;
 }
 
 /**
@@ -144,7 +153,7 @@ interface ClientDeadlinesCardProps {
  * always a count of days before payday, so a client who changes nothing
  * keeps the same value and the same dates.
  */
-export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, onChange, paydayWeekday, weekRange, effectiveOn, scheduleChanged, turnOnLink }: ClientDeadlinesCardProps): ReactElement {
+export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, onChange, paydayWeekday, weekRange, effectiveOn, scheduleChanged, turnOnLink, refreshKey }: ClientDeadlinesCardProps): ReactElement {
   const [preview, setPreview] = useState<UpcomingPayday[] | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
@@ -159,7 +168,7 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
         .then(response => {
           if (controller.signal.aborted) return;
           setPreview(response.upcoming_paydays);
-          setPreviewError(response.upcoming_paydays.length ? null : response.reason);
+          setPreviewError(response.upcoming_paydays.length ? null : response.reason || NO_PAYDAYS_MESSAGE);
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
@@ -168,9 +177,9 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [firmOps, filesDue, approvalDue, effectiveOn]);
+  }, [firmOps, filesDue, approvalDue, effectiveOn, refreshKey]);
 
-  const weekday = paydayWeekday !== null && !scheduleChanged && preview?.length ? usualWeekday(preview) : paydayWeekday;
+  const weekday = paydayWeekday !== null && !scheduleChanged && preview?.length ? usualWeekday(preview, paydayWeekday) : paydayWeekday;
 
   return <Card id={CLIENT_DEADLINES_ANCHOR} tabIndex={-1} className="min-w-0 scroll-mt-24 xl:col-span-2">
     <CardHeader>
@@ -224,7 +233,7 @@ export function ComingPaydaysCard({ companyId, refreshKey }: { companyId: number
         if (controller.signal.aborted) return;
         setRows(response.upcoming_paydays);
         setDeadlines(response.firm_ops_enabled);
-        if (!response.upcoming_paydays.length) setMessage(response.reason ?? 'No coming paydays are set yet.');
+        if (!response.upcoming_paydays.length) setMessage(response.reason || NO_PAYDAYS_MESSAGE);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;

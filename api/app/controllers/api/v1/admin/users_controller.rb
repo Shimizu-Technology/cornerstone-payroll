@@ -12,6 +12,7 @@ module Api
         # "Can send files and approve" and "Can only look" on the invite form.
         CLIENT_INVITE_ACCESS = { "manager" => "manager", "viewer" => "viewer" }.freeze
         EMAIL_UNAVAILABLE_MESSAGE = "This email can't be invited right now. Try another email or contact support."
+        EMAIL_NOT_TEXT_MESSAGE = "Enter an email address like name@example.com."
         # The unique index on users.email. It compares exact text, so the
         # case-insensitive check in create_invited_user runs before it.
         USERS_EMAIL_INDEX = "index_users_on_email"
@@ -62,6 +63,7 @@ module Api
           unless role_manageable?(requested_role)
             return render json: { error: "Cannot assign that role" }, status: :forbidden
           end
+          return render_email_not_text if email_sent_as_list_or_object?(:user)
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
@@ -136,10 +138,12 @@ module Api
           access = CLIENT_INVITE_ACCESS[invite[:access].to_s]
           field_errors = {}
           field_errors[:name] = "Enter their name." if name.blank?
-          if email.blank?
+          if email_sent_as_list_or_object?(:invite)
+            field_errors[:email] = EMAIL_NOT_TEXT_MESSAGE
+          elsif email.blank?
             field_errors[:email] = "Enter their email address."
           elsif !email.match?(URI::MailTo::EMAIL_REGEXP)
-            field_errors[:email] = "Enter an email address like name@example.com."
+            field_errors[:email] = EMAIL_NOT_TEXT_MESSAGE
           end
           field_errors[:access] = "Choose what they can do." unless access
           if field_errors.any?
@@ -160,6 +164,7 @@ module Api
         # PATCH /api/v1/admin/users/:id
         def update
           return if reject_platform_owner_mutation!
+          return render_email_not_text if email_sent_as_list_or_object?(:user)
 
           permitted = user_params
           role_provided = params.dig(:user, :role).present?
@@ -1172,6 +1177,20 @@ module Api
             company_ids: [],
             tax_staff_access_grant: [ :tax_role, :tax_user_id, :expected_updated_at ]
           ))
+        end
+
+        # A list or an object sent as the email would be dropped by the
+        # permitted fields, so it is refused before that, with the address message.
+        def email_sent_as_list_or_object?(scope)
+          raw = params[scope]
+          return false unless raw.is_a?(ActionController::Parameters) && raw.key?(:email)
+
+          raw[:email].is_a?(Array) || raw[:email].is_a?(ActionController::Parameters)
+        end
+
+        def render_email_not_text
+          render json: { error: EMAIL_NOT_TEXT_MESSAGE, code: "invalid_email", field_errors: { email: EMAIL_NOT_TEXT_MESSAGE } },
+            status: :unprocessable_entity
         end
 
         # JSON can send the email as a number or true; it is checked as the

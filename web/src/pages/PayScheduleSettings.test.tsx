@@ -478,6 +478,67 @@ describe('C-01 firm schedule dates', () => {
     });
   });
 
+  it('keeps the schedule’s Friday payday when Christmas and New Year move two of four paydays to Thursday', async () => {
+    // Weekly from Monday, paid five days after the period ends: Fridays.
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ frequency: 'weekly', period_rule: 'weekly', period_anchor_date: null }), params));
+    const row = (start: string, end: string, pay: string) => ({
+      start_date: start, end_date: end, pay_date: pay, files_due_on: null, approval_due_on: null,
+      files_due_overridden: false, approval_due_overridden: false, warnings: [],
+    });
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve({
+      upcoming_paydays: [
+        row('2026-12-14', '2026-12-20', '2026-12-24'), // Fri Dec 25 is Christmas
+        row('2026-12-21', '2026-12-27', '2026-12-31'), // Fri Jan 1 is New Year's Day
+        row('2026-12-28', '2027-01-03', '2027-01-08'),
+        row('2027-01-04', '2027-01-10', '2027-01-15'),
+      ],
+      firm_ops_enabled: true, reason: null,
+    }));
+    await openPage();
+    expect((await screen.findAllByText('Thu, Dec 24, 2026')).length).toBeGreaterThan(0);
+    expect(select('Files due').options[0].text).toBe('Usual: Monday (4 days before payday)');
+    expect(screen.getAllByText('Payday is usually a Friday.').length).toBe(2);
+  });
+
+  it('names a deadline two weeks before payday as two weeks, not the week before', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ client_files_due_days_before_payday: 13, client_approval_due_days_before_payday: 8 }), params));
+    await openPage();
+    await screen.findAllByText('Mon, Dec 14, 2026');
+    const files = select('Files due');
+    expect(files.options[files.selectedIndex].text).toBe('Friday two weeks before (13 days before payday is a Saturday)');
+    const approval = select('Approve by');
+    expect(approval.options[approval.selectedIndex].text).toBe('Thursday the week before (8 days before payday)');
+  });
+
+  it('says why there are no dates, in both lists, when the server gives no reason', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve({ upcoming_paydays: [], firm_ops_enabled: true, reason: null }));
+    await openPage();
+    // The deadline preview waits a moment before it asks, so wait for both lists.
+    await waitFor(() => expect(screen.getAllByText('No coming paydays are set yet.').length).toBe(2));
+    expect(screen.queryByText(/Loading the coming dates|Loading coming paydays/)).toBeNull();
+  });
+
+  it('refreshes the deadline dates after a conflict reload, though the draft keeps the same days', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    mocks.update.mockImplementationOnce(async () => { throw Object.assign(new Error('Conflict'), { status: 409 }); });
+    const previewCalls = () => (mocks.upcomingPaydays.mock.calls as unknown as [{ count: number; effective_on?: string }][])
+      .filter(([params]) => params.count === 4 && params.effective_on === '2099-02-01').length;
+    const user = userEvent.setup();
+    await openPage();
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
+    await waitFor(() => expect(previewCalls()).toBe(1));
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    const reload = await screen.findByRole('button', { name: 'Reload latest settings' });
+    expect(previewCalls()).toBe(1);
+    await user.click(reload);
+    await screen.findByText(/Latest settings loaded/);
+    expect(select('Files due').value).toBe('');
+    await waitFor(() => expect(previewCalls()).toBe(2));
+  });
+
   it('asks for days before payday when payday is not on a set weekday', async () => {
     mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({
       frequency: 'semimonthly', period_rule: 'semimonthly', period_start_weekday: null, period_anchor_date: null,

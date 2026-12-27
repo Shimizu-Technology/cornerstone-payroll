@@ -91,7 +91,7 @@ module Api
           firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
           catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
           entries = upcoming_entries(catalog, count)
-          reason = "No automatic pay schedule is set up, so paydays are set one pay period at a time." if entries.empty?
+          catalog.preload_live_pay_periods(entries)
           saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
             .index_by { |record| [ record.start_date, record.end_date ] }
 
@@ -108,7 +108,7 @@ module Api
               files_due_on: entry.record&.files_due_on, approval_due_on: entry.record&.approval_due_on)
             row.merge(deadlines.as_json.except(:pay_date))
           end
-          render json: { upcoming_paydays: rows, firm_ops_enabled: firm_ops, reason: reason }
+          render json: { upcoming_paydays: rows, firm_ops_enabled: firm_ops, reason: (no_upcoming_paydays_reason(entries) if rows.empty?) }
         rescue ArgumentError, TypeError, Date::Error
           render json: { error: "Enter whole days from 0 to #{PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY}, and a valid date." },
             status: :unprocessable_entity
@@ -135,6 +135,14 @@ module Api
             days
           end
           DeadlinePreview.new(files, approval)
+        end
+
+        # Why the list is empty: no automatic periods at all, or periods whose
+        # pay date is set by hand and not set yet.
+        def no_upcoming_paydays_reason(entries)
+          return "No automatic pay schedule is set up, so paydays are set one pay period at a time." if entries.empty?
+
+          "The pay date is set by hand on each pay period, so coming paydays show here once their pay periods have a pay date."
         end
 
         # The next count scheduled cycles from today, each with its own

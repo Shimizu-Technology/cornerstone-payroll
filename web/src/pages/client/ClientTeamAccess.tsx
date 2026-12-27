@@ -71,6 +71,8 @@ export function ClientTeamAccess(): ReactElement {
 
   const isManager = isClient && !isClientViewer && user?.client_access_level === 'manager';
   const firmOpsEnabled = activeCompany?.firm_ops_enabled === true && !activeCompany?.practice_portal;
+  // Clients who manage their own staff add and update employees themselves.
+  const managesOwnStaff = activeCompany?.employee_lifecycle_mode === 'client_managed';
 
   const [directory, setDirectory] = useState<ClientTeamAccessResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -359,7 +361,9 @@ export function ClientTeamAccess(): ReactElement {
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <p className="max-w-3xl text-sm leading-6 text-neutral-700" data-testid="team-access-roles">
-          <strong className="font-semibold text-neutral-900">Managers</strong> can send files and messages, approve payroll and ask for employee changes.{' '}
+          <strong className="font-semibold text-neutral-900">Managers</strong> {managesOwnStaff
+            ? `can send files and messages, approve payroll, and add and update employees, which ${firm} then checks.`
+            : 'can send files and messages, approve payroll and ask for employee changes.'}{' '}
           <strong className="font-semibold text-neutral-900">View-only</strong> people can see payroll, pay stubs and files, but can’t send, approve or change anything, and don’t see birth dates.
         </p>
         {directory && (

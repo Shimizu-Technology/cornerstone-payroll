@@ -112,6 +112,15 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/upcoming_paydays", type:
     expect(response.parsed_body).to include("upcoming_paydays" => [], "reason" => a_string_including("No automatic pay schedule"))
   end
 
+  it "says why there are none when the periods are automatic but the pay date is set by hand" do
+    firm_ops_on!
+    company.company_pay_schedules.create!(frequency: "weekly", period_rule: "weekly", period_start_weekday: 0, pay_date_rule: "manual",
+      timezone: "Pacific/Guam", effective_on: Date.new(2026, 11, 1))
+    upcoming
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("upcoming_paydays" => [], "reason" => a_string_including("pay date is set by hand"))
+  end
+
   it "refuses days outside 0 to 31 and dates that aren't dates" do
     firm_ops_on!
     biweekly!
