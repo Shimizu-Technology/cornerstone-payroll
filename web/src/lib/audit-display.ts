@@ -1,4 +1,5 @@
 import type { AuditLogEntry } from '@/services/api';
+import { formatDate } from '@/lib/display-date';
 
 export interface AuditChange {
   field: string;
@@ -32,7 +33,9 @@ const FIELD_LABELS: Record<string, string> = {
   address_line2: 'Address line 2',
   date_of_birth: 'Date of birth',
   hire_date: 'Hire date',
-  termination_date: 'Termination date',
+  termination_date: 'Last day on payroll',
+  contractor_pay_type: 'Contractor paid by',
+  effective_on: 'Starts',
   ssn_encrypted: 'SSN',
   ssn: 'SSN',
   run_purpose: 'Run purpose',
@@ -106,7 +109,76 @@ function valuesDiffer(before: unknown, after: unknown): boolean {
   return JSON.stringify(before) !== JSON.stringify(after);
 }
 
+const COMPENSATION_ACTION = 'employee#compensation_changed';
+const COMPENSATION_FIELDS = ['pay_rate', 'employment_type', 'salary_type', 'pay_frequency', 'contractor_pay_type'] as const;
+
+function money(value: unknown): string {
+  const amount = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(amount)) return formatAuditValue(value);
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(amount);
+}
+
+function rateLines(value: unknown): string {
+  if (!Array.isArray(value)) return '—';
+  const active = value.filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null && row.active !== false);
+  if (active.length === 0) return 'None';
+  return active.map((row) => `${typeof row.label === 'string' && row.label ? row.label : 'Rate'}: ${money(row.rate)}`).join('\n');
+}
+
+/** A pay change records before and after snapshots, not changed_fields: read them field by field. */
+function compensationChanges(log: AuditLogEntry): AuditChange[] {
+  const before = objectValue(log.metadata?.before);
+  const after = objectValue(log.metadata?.after);
+  const changes: AuditChange[] = COMPENSATION_FIELDS
+    .filter((field) => (owns(before, field) || owns(after, field)) && valuesDiffer(before[field], after[field]))
+    .map((field) => ({
+      field,
+      before: field === 'pay_rate' ? money(before[field]) : humanizeValue(before[field]),
+      after: field === 'pay_rate' ? money(after[field]) : humanizeValue(after[field]),
+      redacted: false,
+    }));
+  const beforeRates = rateLines(before.wage_rates);
+  const afterRates = rateLines(after.wage_rates);
+  if ((owns(before, 'wage_rates') || owns(after, 'wage_rates')) && beforeRates !== afterRates) {
+    changes.push({ field: 'wage_rates', before: beforeRates, after: afterRates, redacted: false });
+  }
+  return changes;
+}
+
+function humanizeValue(value: unknown): unknown {
+  return typeof value === 'string' ? value.replace(/_/g, ' ').replace(/^\w/, (letter) => letter.toUpperCase()) : value;
+}
+
+/**
+ * One plain line for a list row: what changed, without opening the details.
+ * "Pay rate: $18.00 → $20.00 · starts Dec 1, 2026", or "Changed: Phone, Address line 1".
+ */
+export function auditChangeSummary(log: AuditLogEntry): string | null {
+  if (log.action === COMPENSATION_ACTION) {
+    const changes = compensationChanges(log);
+    const effective = typeof log.metadata?.effective_on === 'string' ? log.metadata.effective_on : null;
+    const parts = changes.slice(0, 2).map((change) => change.field === 'wage_rates'
+      ? `${humanizeAuditKey(change.field)} changed`
+      : `${humanizeAuditKey(change.field)}: ${formatAuditValue(change.before)} → ${formatAuditValue(change.after)}`);
+    if (changes.length > 2) parts.push(`${changes.length - 2} more`);
+    if (log.metadata?.cancelled === true) parts.unshift('Cancelled a scheduled change');
+    if (effective) parts.push(`starts ${formatDate(effective)}`);
+    return parts.length > 0 ? parts.join(' · ') : null;
+  }
+  const lines = Array.isArray(log.detail_lines) ? log.detail_lines.filter((line) => typeof line === 'string' && line.trim()) : [];
+  if (lines.length > 0) return lines.slice(0, 2).join(' · ');
+  const changes = meaningfulAuditChanges(log);
+  if (changes.length === 0) return null;
+  const single = changes.length === 1 ? changes[0] : null;
+  if (single && !single.redacted && typeof single.before !== 'object' && typeof single.after !== 'object') {
+    return `${humanizeAuditKey(single.field)}: ${formatAuditValue(single.before)} → ${formatAuditValue(single.after)}`;
+  }
+  const names = changes.slice(0, 4).map((change) => humanizeAuditKey(change.field));
+  return `Changed: ${names.join(', ')}${changes.length > 4 ? ` and ${changes.length - 4} more` : ''}`;
+}
+
 export function meaningfulAuditChanges(log: AuditLogEntry): AuditChange[] {
+  if (log.action === COMPENSATION_ACTION && !Array.isArray(log.metadata?.changed_fields)) return compensationChanges(log);
   const beforeValues = objectValue(log.metadata?.before_values);
   const afterValues = objectValue(log.metadata?.after_values);
   const redactedFields = new Set(stringList(log.metadata?.redacted_fields));

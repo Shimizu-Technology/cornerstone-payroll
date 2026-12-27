@@ -22,13 +22,13 @@ module Api
 
         skip_before_action :enforce_company_access!, only: [ :index ]
         skip_before_action :enforce_test_workspace_access!, only: %i[
-          index create migration_rehearsal_preview create_migration_rehearsal retry_migration_rehearsal
+          index create new_client payday_preview migration_rehearsal_preview create_migration_rehearsal retry_migration_rehearsal
           training_replay_preview create_training_replay retry_training_replay
           test_workspace_preview create_test_workspace retry_test_workspace archive_test_workspace restore_test_workspace
           migration_promotion_preview create_migration_promotion_backup apply_migration_promotion
         ]
         skip_before_action :enforce_contained_company_safety!, only: %i[
-          index create migration_rehearsal_preview create_migration_rehearsal retry_migration_rehearsal
+          index create new_client payday_preview migration_rehearsal_preview create_migration_rehearsal retry_migration_rehearsal
           training_replay_preview create_training_replay retry_training_replay
           test_workspace_preview create_test_workspace retry_test_workspace archive_test_workspace restore_test_workspace
           migration_promotion_preview create_migration_promotion_backup apply_migration_promotion
@@ -82,11 +82,52 @@ module Api
           render json: PayrollIntake::ProfileBuilder.new(company: company, on: as_of).call
         end
 
+        # GET /api/v1/admin/companies/new_client
+        # What the New client form says before anything is typed: how many
+        # clients the firm has against its plan's limit, and who raises it.
+        def new_client
+          unless current_user&.organization_admin?
+            return render json: { error: "Only admins can create companies" }, status: :forbidden
+          end
+          return render json: { error: "Your login isn't part of a firm." }, status: :unprocessable_entity unless current_user.organization
+
+          render json: { client_capacity: NewClientCapacity.call(current_user.organization, viewer: current_user) }
+        end
+
+        # POST /api/v1/admin/companies/payday_preview
+        # The first paydays the New client form's choices make, with the
+        # firm's weekend and holiday rule. Nothing is saved.
+        def payday_preview
+          unless current_user&.organization_admin?
+            return render json: { error: "Only admins can create companies" }, status: :forbidden
+          end
+          return render json: { error: "Your login isn't part of a firm." }, status: :unprocessable_entity unless current_user.organization
+
+          plan = NewClientPaydays.plan(params.fetch(:pay_schedule, {}))
+          company = Company.new(organization: current_user.organization, name: "New client")
+          render json: {
+            payday_preview: {
+              summary: NewClientPaydays.summary(plan),
+              first_period_start: plan.effective_on.iso8601,
+              paydays: NewClientPaydays.preview(plan, company: company, actor: current_user)
+            }
+          }
+        rescue NewClientPaydays::Invalid => e
+          render json: { error: e.message, code: "pay_schedule_invalid" }, status: :unprocessable_entity
+        rescue BusinessCalendar::UnsupportedYearError => e
+          render json: { error: e.message, code: "pay_schedule_invalid" }, status: :unprocessable_entity
+        end
+
         # POST /api/v1/admin/companies
+        # With pay_schedule (frequency, first_pay_date, pay_date_offset_days),
+        # the client and its confirmed pay schedule are saved together or not
+        # at all.
         def create
           unless current_user&.organization_admin?
             return render json: { error: "Only admins can create companies" }, status: :forbidden
           end
+
+          payday_plan = NewClientPaydays.plan(params[:pay_schedule]) if params[:pay_schedule].present?
 
           requested_entitlements = requested_company_entitlement_params
           elevated_entitlements = elevated_company_entitlement_requested?(requested_entitlements)
@@ -125,6 +166,7 @@ module Api
             return render json: { errors: company.errors.full_messages }, status: :unprocessable_entity
           end
 
+          company.pay_frequency = payday_plan.frequency if payday_plan
           company.organization.save_company_within_client_limit!(company) do |locked_org, saved_company|
             assign_initial_company_entitlements!(
               locked_org: locked_org,
@@ -132,9 +174,12 @@ module Api
               requested: requested_entitlements,
               elevated: elevated_entitlements
             )
+            create_initial_pay_schedule!(saved_company, payday_plan) if payday_plan
           end
           @created_company_for_audit = company
           render json: { company: company_payload(company, detailed: true) }, status: :created
+        rescue NewClientPaydays::Invalid, CompanyPayScheduleChangeService::ChangeError => e
+          render json: { error: e.message, code: "pay_schedule_invalid" }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render_company_record_invalid(e)
         rescue ActiveRecord::RecordNotUnique => e
@@ -423,13 +468,31 @@ module Api
           "Company administration spans authorized source and target companies"
         end
 
+        # Inside the client's own transaction, under the firm lock: a schedule
+        # the rules refuse raises, and nothing of the client is kept.
+        def create_initial_pay_schedule!(company, plan)
+          CompanyPayScheduleChangeService.call!(
+            company: company,
+            actor: current_user,
+            effective_on: plan.effective_on,
+            schedule_attributes: plan.schedule_attributes,
+            workweek_attributes: plan.workweek_attributes
+          )
+        rescue ActiveRecord::RecordInvalid => e
+          raise NewClientPaydays::Invalid, e.record.errors.full_messages.to_sentence if e.record.is_a?(CompanyPaySchedule) || e.record.is_a?(CompanyWorkweek)
+
+          raise
+        end
+
         def render_company_record_invalid(error)
           messages = error.record.errors.full_messages
           if messages.include?(Organization::CLIENT_LIMIT_REACHED_MESSAGE)
+            capacity, refusal = error.record.organization ? NewClientCapacity.refusal(error.record.organization, viewer: current_user) : [ nil, Organization::CLIENT_LIMIT_REACHED_MESSAGE ]
             render json: {
-              error: Organization::CLIENT_LIMIT_REACHED_MESSAGE,
+              error: refusal,
               errors: messages,
-              code: "client_limit_reached"
+              code: "client_limit_reached",
+              client_capacity: capacity
             }, status: :unprocessable_entity
           else
             render json: { errors: messages }, status: :unprocessable_entity

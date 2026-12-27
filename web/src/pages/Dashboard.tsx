@@ -16,6 +16,7 @@ import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
 import { ClientInviteCard } from '@/components/clients/ClientInviteCard';
+import { ClientSetupChecklist } from '@/components/clients/ClientSetupChecklist';
 import { clientInviteAllowed } from '@/lib/client-invite';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -91,6 +92,8 @@ export function Dashboard(): ReactElement {
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
       {!readOnlyWorkspace && <NextPayPeriodReadiness companyId={activeCompanyId} onNavigate={(_alert, path) => navigate(path)} />}
+      {!readOnlyWorkspace && activeCompanyId && stats && <ClientSetupChecklist companyId={activeCompanyId} companyName={activeCompany?.name}
+        employeeCount={stats.total_employees} hasPayroll={Boolean(stats.current_pay_period || stats.recent_payrolls?.length || stats.ytd_totals?.payroll_count)} />}
       <Card>
         <CardHeader><div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg font-bold text-neutral-950">Current pay period</h2>
