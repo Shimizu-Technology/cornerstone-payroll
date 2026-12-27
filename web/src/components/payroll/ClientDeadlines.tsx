@@ -159,6 +159,10 @@ interface ClientDeadlinesCardProps {
 export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, savedFilesDue, savedApprovalDue, onChange, paydayWeekday, weekRange, effectiveOn, scheduleChanged, turnOnLink, refreshKey }: ClientDeadlinesCardProps): ReactElement {
   const [preview, setPreview] = useState<UpcomingPayday[] | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  // Unchanged deadlines read the saved dates: a preview would put these
+  // offsets on a later saved schedule's paydays too, which have their own.
+  const changed = filesDue !== savedFilesDue || approvalDue !== savedApprovalDue;
+  const previewFrom = changed ? effectiveOn || undefined : undefined;
 
   useEffect(() => {
     if (!firmOps) return;
@@ -166,12 +170,9 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
     setPreview(null);
     setPreviewError(null);
     const controller = new AbortController();
-    // Unchanged deadlines read the saved dates: a preview would put these
-    // offsets on a later saved schedule's paydays too, which have their own.
-    const changed = filesDue !== savedFilesDue || approvalDue !== savedApprovalDue;
     const timer = window.setTimeout(() => {
       payScheduleSettingsApi.upcomingPaydays(changed ? {
-        count: PREVIEW_COUNT, effective_on: effectiveOn || undefined,
+        count: PREVIEW_COUNT, effective_on: previewFrom,
         files_due_days: filesDue ?? '', approval_due_days: approvalDue ?? '',
       } : { count: PREVIEW_COUNT }, { signal: controller.signal })
         .then(response => {
@@ -186,7 +187,7 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [firmOps, filesDue, approvalDue, savedFilesDue, savedApprovalDue, effectiveOn, refreshKey]);
+  }, [firmOps, filesDue, approvalDue, changed, previewFrom, refreshKey]);
 
   const weekday = paydayWeekday !== null && !scheduleChanged && preview?.length ? usualWeekday(preview, paydayWeekday) : paydayWeekday;
 

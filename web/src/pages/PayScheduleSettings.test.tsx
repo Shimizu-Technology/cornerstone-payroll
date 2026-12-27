@@ -542,6 +542,16 @@ describe('C-01 firm schedule dates', () => {
     await waitFor(() => expect(previewCalls()).toBe(2));
   });
 
+  it('keeps the saved deadline dates on screen when only the effective date changes', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    await openPage();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    await within(deadlineCard).findByText('Mon, Dec 14, 2026');
+    change('Effective date', '2099-02-01');
+    expect(within(deadlineCard).getByText('Mon, Dec 14, 2026')).toBeTruthy();
+    expect(within(deadlineCard).queryByText('Loading the coming dates…')).toBeNull();
+  });
+
   it('clears the dates for the last choices as soon as Files due changes, until the new dates arrive', async () => {
     mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
     await openPage();

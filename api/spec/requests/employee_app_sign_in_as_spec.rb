@@ -130,6 +130,21 @@ RSpec.describe "Employee app changes during Sign in as", type: :request do
     end
   end
 
+  it "offers no printed codes or phone login replacement during Sign in as, and keeps them for staff's own sign-in" do
+    invite!(employee, actor: staff, delivery: "email")
+    owner = create(:user, company: company, organization: organization, role: :org_admin, clerk_id: "user_sia_owner")
+    paths = [ "/api/v1/admin/employee_app_rollout/#{company.id}", "/api/v1/admin/employees/#{employee.id}/employee_app" ]
+    { true => false, false => true }.each do |sign_in_as, offered|
+      page, person = paths.map do |path|
+        get path, headers: headers(owner, sign_in_as: sign_in_as)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("data")
+      end
+      expect(page).to include("can_print_codes" => offered, "can_manage_invites" => offered)
+      expect(person).to include("can_print_codes" => offered, "can_replace_phone_login" => offered, "staff_actions" => true)
+    end
+  end
+
   it "still lets staff and a client manager send invites under their own sign-in" do
     change(staff, "invite", sign_in_as: false, delivery: "email")
     expect(response).to have_http_status(:ok), response.body

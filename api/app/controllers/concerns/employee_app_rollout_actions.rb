@@ -42,7 +42,7 @@ module EmployeeAppRolloutActions
 
   def show
     summary = rollout.summary(actor: current_user)
-    render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: staff_actions?,
+    render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: can_print_codes?,
       max_wave_size: MAX_WAVE_SIZE, max_batch_size: EmployeeAppInviteBatch::MAX_SIZE,
       invite_batch: batch_payload(EmployeeAppInviteBatch.latest(current_company))) }
   end
@@ -196,6 +196,11 @@ module EmployeeAppRolloutActions
     EmployeeLinks.staff_management_allowed?(current_user, current_company)
   end
 
+  # A support session makes no printed sign-up codes either.
+  def can_print_codes?
+    !Current.impersonated_session? && staff_actions?
+  end
+
   # Invites are always sent to the address on the employee's record; a
   # request naming any other address is refused rather than ignored.
   def refuse_other_address!(email_on_file)
@@ -215,8 +220,9 @@ module EmployeeAppRolloutActions
       EmployeeLinks.access_management_allowed?(current_user, current_company)
     rollout.employee_status(record, access, include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
-      staff_actions: staff_actions?, can_print_codes: staff_actions?,
-      can_replace_phone_login: staff_actions? && StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
+      staff_actions: staff_actions?, can_print_codes: can_print_codes?,
+      can_replace_phone_login: !Current.impersonated_session? && staff_actions? &&
+        StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
       can_unlock: manages_access,
       can_revoke: manages_access && (staff_actions? || !access&.former?),
       # A client manager can't re-invite an employee whose own app login was
