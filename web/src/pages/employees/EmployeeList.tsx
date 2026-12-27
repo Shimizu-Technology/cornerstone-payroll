@@ -35,11 +35,12 @@ import {
 } from '@/components/ui/table';
 import {
   formatCurrency,
-  employeeStatusConfig,
+  employeeStatusBadge,
   employmentTypeLabels,
   getInitials,
 } from '@/lib/utils';
 import { clientEmployeesApi, employeesApi, departmentsApi, clientDepartmentsApi } from '@/services/api';
+import { useUrlSearchText } from '@/hooks/useUrlSearchText';
 import { clientEmployeeLifecycleApi } from '@/services/clientEmployeeLifecycle';
 import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
@@ -167,6 +168,8 @@ export function EmployeeList() {
             sort_by: sortBy,
             sort_direction: sortDirection,
             ...(needsAttention ? { needs_attention: true } : {}),
+            // Someone the manager just added shows on the default list, marked as waiting.
+            ...(listStatus === 'active' ? { include_new_hires: true } : {}),
           })
         : await employeesApi.list({
             company_id: companyId,
@@ -299,9 +302,7 @@ export function EmployeeList() {
     setSearchParams(newParams, { replace });
   };
 
-  const handleSearch = (value: string): void => {
-    updateFilter('search', value, true);
-  };
+  const [searchText, handleSearch] = useUrlSearchText('search');
 
   const toggleSort = (column: 'name' | 'department' | 'rate' | 'status') => {
     const nextDirection = sortBy === column && sortDirection === 'asc' ? 'desc' : 'asc';
@@ -451,7 +452,7 @@ export function EmployeeList() {
               type="text"
               aria-label="Search employees"
               placeholder="Search employees..."
-              value={search}
+              value={searchText}
               onChange={(e) => handleSearch(e.target.value)}
               className="pl-10"
             />
@@ -628,7 +629,6 @@ export function EmployeeList() {
                                 onToggle={toggleSort}
                                 stickyLeft
                                 sentenceCase
-                                className="bg-gray-50"
                               />
                               <SortableHead
                                 label="Department"
@@ -637,7 +637,6 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
                               <SortableHead
                                 label="Pay rate"
@@ -646,9 +645,8 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
-                              <TableHead className="bg-gray-50">Paid by</TableHead>
+                              <TableHead><span className="inline-flex min-h-11 items-center">Paid by</span></TableHead>
                               <SortableHead
                                 label="Status"
                                 column="status"
@@ -656,9 +654,8 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
-                              <TableHead className="text-right">Actions</TableHead>
+                              <TableHead className="text-right"><span className="inline-flex min-h-11 items-center">Actions</span></TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
@@ -752,7 +749,7 @@ function EmployeeMobileCard({
   onOpen: () => void;
   showReadiness: boolean;
 }) {
-  const statusConfig = employeeStatusConfig[employee.status];
+  const status = employeeStatusBadge(employee);
   const deptName = departments.find(d => d.id === employee.department_id)?.name;
   const activeWageRates = (employee.wage_rates || []).filter((rate) => rate.active !== false);
   const supportsHourlyMultiRate =
@@ -788,11 +785,7 @@ function EmployeeMobileCard({
               {employee.email && <p className="truncate text-sm text-neutral-500">{employee.email}</p>}
             </div>
             <div className="flex flex-col items-end gap-2">
-              <Badge
-                variant={employee.status === 'active' ? 'success' : employee.status === 'inactive' ? 'default' : 'danger'}
-              >
-                {statusConfig.label}
-              </Badge>
+              <Badge variant={status.variant}>{status.label}</Badge>
               {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
               {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
               {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
@@ -838,7 +831,7 @@ function EmployeeTableRow({
   onOpen: () => void;
   showReadiness: boolean;
 }) {
-  const statusConfig = employeeStatusConfig[employee.status];
+  const status = employeeStatusBadge(employee);
   const deptName = departments.find(d => d.id === employee.department_id)?.name;
   const activeWageRates = (employee.wage_rates || []).filter((rate) => rate.active !== false);
   const supportsHourlyMultiRate =
@@ -909,15 +902,7 @@ function EmployeeTableRow({
       </TableCell>
       <TableCell>
         <div className="flex flex-col items-start gap-2">
-          <Badge
-            variant={
-              employee.status === 'active' ? 'success' :
-              employee.status === 'inactive' ? 'default' :
-              'danger'
-            }
-          >
-            {statusConfig.label}
-          </Badge>
+          <Badge variant={status.variant}>{status.label}</Badge>
           {showReadiness && employee.readiness && <EmployeeReadinessBadge status={employee.readiness.status} />}
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
