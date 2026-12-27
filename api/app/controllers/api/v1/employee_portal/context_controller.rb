@@ -34,6 +34,7 @@ module Api
           open_features[:clock_rules] = true if open_features[:phone_clock] && clock_rules_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           request = open_w4_request if open_features[:w4_drafts] && Current.view_as_grant.nil?
+          w9 = open_w9_request if contractor
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
@@ -51,6 +52,7 @@ module Api
             features: open_features,
             **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
             **(request ? { w4_request: request } : {}),
+            **(w9 ? { w9_request: w9 } : {}),
             **terms_status,
             **supervisor_workspace
           }
@@ -66,6 +68,39 @@ module Api
           return unless request
 
           { state: request.submitted ? "submitted" : "open", wording: request.wording, requested_on: request.requested_on.iso8601 }
+        end
+
+        # The W-9 the company waits for from this contractor, or the one they
+        # signed while it waits for review (piece 3b), so Home and Tax forms
+        # say so. Only the signed-in contractor's own, in this company; never
+        # in a support view. Reads only: the form itself (W9Controller#show,
+        # which can add a draft signing version) opens only when the app is
+        # told signing online is available here and the contractor opens it.
+        def open_w9_request
+          return if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          employee = @employee_link.employee
+          return unless employee.contractor? && employee.company_id == employee_access_context.company.id
+
+          request = OnboardingForms::Tracker.new(employee.company, employee_ids: [ employee.id ]).open_w9_request(employee)
+          return unless request
+
+          if request.signed_on
+            { state: "signed", signed_on: request.signed_on.iso8601, can_sign_online: false }
+          else
+            { state: "open", requested_on: request.requested_on.iso8601, can_sign_online: w9_signing_online?(employee) }
+          end
+        end
+
+        # The same gates the signing endpoints check (W9Controller,
+        # W9SigningService), read without writing: the app shows the button
+        # only when signing can work, and the paper form otherwise.
+        def w9_signing_online?(employee)
+          company = employee_access_context.company
+          @employee_link.active? && !@employee_link.activation_locked? &&
+            employee.status != "terminated" && !employee.w9_intake_closed? &&
+            CompanyFeatures.for(company).employee_portal_feature?(:tax_forms) &&
+            ModuleSwitch.on?(company, W9Digital::KEY) && W9CeremonyVersion.usable_now_for?(company)
         end
 
         # The Terms and Privacy Notice in effect, and whether this link agreed
