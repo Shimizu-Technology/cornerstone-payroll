@@ -1381,7 +1381,8 @@ module Api
         end
 
         def annual_payroll_summary
-          render json: { report: build_annual_payroll_summary }
+          # current_year picks "this year" by the payroll business clock, as the home page does.
+          render json: { report: build_annual_payroll_summary, current_year: PayrollBusinessClock.today.year }
         end
 
         def annual_payroll_summary_xlsx
@@ -2798,7 +2799,7 @@ module Api
         # older build's numbers (Render sets RENDER_GIT_COMMIT on every deploy; a
         # host without it must bump the version below when the arithmetic changes).
         # The TTL only bounds how long unused entries live.
-        YTD_COMPANY_TOTALS_CACHE_VERSION = "v1"
+        YTD_COMPANY_TOTALS_CACHE_VERSION = "v2"
         YTD_COMPANY_TOTALS_CACHE_TTL = 1.hour
 
         def ytd_company_totals(year = PayrollBusinessClock.today.year)
@@ -2830,7 +2831,15 @@ module Api
             historical_paychecks,
             historical_adjustments,
             unified: unified
-          )
+          ).merge(total_payroll_cost: year_payroll_cost(period))
+        end
+
+        # This year's payroll cost is the year's row of the annual payroll
+        # summary (the same runs and imported history), so the home page and
+        # Reports always show one number.
+        def year_payroll_cost(period)
+          AnnualPayrollSummary.new(company: Company.find(current_company_id), pay_period_scope: annual_report_pay_periods)
+            .period_row(period).fetch(:total_payroll_cost)
         end
 
         def recent_payroll_summary

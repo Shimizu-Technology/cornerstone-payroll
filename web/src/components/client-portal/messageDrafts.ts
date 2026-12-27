@@ -26,6 +26,26 @@ function storageKey(key: string): string {
   return `${STORAGE_PREFIX}${key}`;
 }
 
+/** One person's drafts for one client; conversations add ":new" or ":thread:<id>". */
+export function messageDraftScope(userId: number | null | undefined, companyId: number | null | undefined): string {
+  return `${userId ?? 'anonymous'}:${companyId}`;
+}
+
+/**
+ * Starts a message somewhere else in the app (it opens in Messages, unsent).
+ * Text already being written there is kept, with the new text added after it.
+ */
+export function startDraft(key: string, text: { subject?: string; body: string }): void {
+  const current = readDraft(key);
+  if (current.body.includes(text.body)) return;
+  writeDraft(key, {
+    ...current,
+    subject: current.subject || text.subject || '',
+    body: current.body.trim() ? `${current.body.trimEnd()}\n\n${text.body}` : text.body,
+    sendKey: undefined,
+  });
+}
+
 export function readDraft(key: string): MessageDraft {
   const cached = memory.get(key);
   if (cached) return cached;

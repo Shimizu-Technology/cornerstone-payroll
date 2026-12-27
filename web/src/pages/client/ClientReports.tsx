@@ -15,6 +15,7 @@ import { PayrollSourceNotice } from '@/components/reports/PayrollSourceNotice';
 import { clientPayPeriodsApi, clientReportsApi, clientEmployeesApi, type PayrollHistoryRecord } from '@/services/api';
 import { comparePayPeriodsByPeriod, formatCurrency } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
+import { ANNUAL_TOTALS_ANCHOR, ClientYearPayrollCost } from './ClientYearPayrollCost';
 
 const CLIENT_QUICKBOOKS_SOURCE_STATEMENT =
   'Payroll from before Cornerstone is shown exactly as it was in QuickBooks. Any corrections are listed separately.';
@@ -49,6 +50,8 @@ export function ClientReports() {
   const [payrollRegister, setPayrollRegister] = useState<Awaited<ReturnType<typeof clientReportsApi.payrollRegister>>['report'] | null>(null);
   const [ytdSummary, setYtdSummary] = useState<Awaited<ReturnType<typeof clientReportsApi.ytdSummary>>['report'] | null>(null);
   const [annualSummary, setAnnualSummary] = useState<Awaited<ReturnType<typeof clientReportsApi.annualPayrollSummary>>['report'] | null>(null);
+  const [annualYear, setAnnualYear] = useState<number | null>(null);
+  const [annualFailed, setAnnualFailed] = useState(false);
   const [startDate, setStartDate] = useState(`${currentYear}-01-01`);
   const [endDate, setEndDate] = useState(today);
   const [includeZeroPay, setIncludeZeroPay] = useState(true);
@@ -132,7 +135,9 @@ export function ClientReports() {
     try {
       const response = await clientReportsApi.annualPayrollSummary();
       setAnnualSummary(response.report);
+      setAnnualYear(response.current_year ?? null);
     } catch (err) {
+      setAnnualFailed(true);
       setError(err instanceof Error ? err.message : 'Failed to load annual payroll totals');
     }
   }, [setError]);
@@ -324,6 +329,8 @@ export function ClientReports() {
       <div className="space-y-8 p-4 sm:p-6 lg:p-8">
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
+        <ClientYearPayrollCost years={annualSummary?.years ?? null} currentYear={annualYear ?? currentYear} failed={annualFailed} />
+
         {loading ? (
           <div className="py-12 text-center text-sm text-gray-500">Loading reports...</div>
         ) : (
@@ -428,7 +435,7 @@ export function ClientReports() {
             </CardContent>
             </Card>
 
-            <Card>
+            <Card id={ANNUAL_TOTALS_ANCHOR} className="scroll-mt-24">
               <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div>
                   <CardTitle>Annual payroll totals</CardTitle>

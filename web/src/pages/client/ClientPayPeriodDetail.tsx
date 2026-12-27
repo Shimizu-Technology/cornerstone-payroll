@@ -18,6 +18,7 @@ import { ClientPayrollReview } from '@/components/client-portal/ClientPayrollRev
 import { ClientPayStubButton } from '@/components/client-portal/ClientPayStubButton';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import { ClientPayrollTotalsCard } from '@/components/client-portal/ClientPayrollTotals';
+import { MissingCheckPanel } from '@/components/client-portal/MissingCheckPanel';
 import {
   getVisibleOptionalColumns,
   itemInsurance,
@@ -272,6 +273,10 @@ export function ClientPayPeriodDetail(): ReactElement {
                 )}
               </CardContent>
             </Card>
+
+            {resolvedPayPeriod.can_download_payroll === true && (
+              <MissingCheckPanel payday={resolvedPayPeriod} threadId={periodFiles?.threadId ?? null} />
+            )}
 
             {!showReviewAboveTable && (
               <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles)} onDone={() => load(true)} />

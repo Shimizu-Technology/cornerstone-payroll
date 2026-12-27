@@ -471,3 +471,17 @@ it('calls a take-back a correction, not a person with no pay', async () => {
   expect(screen.getByText('Correction not paid out')).toBeTruthy();
   expect(screen.queryByText('No pay this time')).toBeNull();
 });
+
+it('asks "A check didn\'t arrive?" on a finished payroll only', async () => {
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: reviewPeriod({ status: 'committed', can_download_payroll: true }) });
+  renderDetail();
+  expect(await screen.findByRole('heading', { name: "A check didn't arrive?" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Who?'), { target: { value: '2' } });
+  expect(screen.getByText('Paid by bank deposit')).toBeTruthy();
+  cleanup();
+
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: reviewPeriod() });
+  renderDetail();
+  expect(await screen.findByRole('row', { name: /Ana Check/ })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: "A check didn't arrive?" })).toBeNull();
+});

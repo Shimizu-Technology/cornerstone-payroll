@@ -63,6 +63,7 @@ const Form941xCorrections = lazyPage(() => import('@/pages/Form941xCorrections')
 const W2cCorrections = lazyPage(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
 const RemittanceQueue = lazyPage(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
 const ClientMessages = lazyPage(() => import('@/pages/client/ClientMessages').then(module => ({ default: module.ClientMessages })));
+const ClientMissingCheck = lazyPage(() => import('@/pages/client/ClientMissingCheck').then(module => ({ default: module.ClientMissingCheck })));
 const PayrollPeriodsList = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodsList').then(module => ({ default: module.PayrollPeriodsList })));
 const PayrollPeriodPage = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodPage').then(module => ({ default: module.PayrollPeriodPage })));
 const Dashboard = lazyPage(() => import('@/pages/Dashboard').then((module) => ({ default: module.Dashboard })));
@@ -468,6 +469,7 @@ function AppRoutes() {
         <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
+        <Route path="/missing-check" element={<ClientOnlyRoute><ClientMissingCheck /></ClientOnlyRoute>} />
         <Route path="/payroll-files" element={<PayrollFilesRoute><PayrollPeriodsList audience="client" /></PayrollFilesRoute>} />
         <Route path="/payroll-files/:ref" element={<PayrollFilesRoute><PayrollPeriodPage audience="client" /></PayrollFilesRoute>} />
         <Route path="/app/notifications" element={<NotificationSettings />} />

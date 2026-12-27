@@ -2439,6 +2439,8 @@ export interface PayrollItem {
   effective_check_date?: string | null;
   /** Client pay period page: how this person is paid this time ("none" when net pay is $0). */
   payment_method?: 'paper_check' | 'direct_deposit' | 'none' | 'correction';
+  /** Client pay lines: a paper check that was voided, or replaced by a new check. */
+  check_state?: 'voided' | 'replaced' | null;
   /** Client pay period page: tips already paid in cash, and the part paid in this check. */
   tips_paid_in_cash?: number | string;
   tips_in_check?: number | string;

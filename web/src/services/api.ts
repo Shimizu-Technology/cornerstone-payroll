@@ -3312,6 +3312,8 @@ export interface DashboardResponse {
       payroll_count: number;
       imported_payroll_count: number;
       imported_opening_summary_count: number;
+      /** This year's payroll cost: the annual summary's row for this year (older servers leave it out). */
+      total_payroll_cost?: number;
     };
     recent_payrolls: {
       key?: string;
@@ -3872,6 +3874,8 @@ export interface AnnualPayrollSummaryReport {
     years: AnnualPayrollSummaryRow[];
     totals: Omit<AnnualPayrollSummaryRow, 'year'> & { year_count: number };
   };
+  /** "This year" by the payroll business clock, as the home page uses it. */
+  current_year?: number;
 }
 
 export interface OfficialFormTemplateStatus {

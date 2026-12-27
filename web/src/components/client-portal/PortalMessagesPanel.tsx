@@ -16,7 +16,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
 import { stepLabel, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
-import { hasDraft } from './messageDrafts';
+import { hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFirmName } from '@/hooks/useFirmName';
@@ -110,7 +110,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // A Client viewer, or staff in View As, reads conversations but can't start or answer them.
   const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
   // Drafts belong to one person and one client.
-  const draftScope = `${user?.id ?? 'anonymous'}:${companyId}`;
+  const draftScope = messageDraftScope(user?.id, companyId);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const filter = FILTERS.some(option => option.value === searchParams.get('conversations')) ? searchParams.get('conversations') || '' : '';
