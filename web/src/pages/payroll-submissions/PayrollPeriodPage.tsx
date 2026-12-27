@@ -106,10 +106,15 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   }, [api, ref, accept]);
   useEffect(() => { void load(); }, [load]);
   // An open update belongs to one payday and the files it changes; moving to
-  // another payday, or newer files arriving, closes it.
+  // another payday, or newer files arriving, closes it. Closed while rendering,
+  // not after: an effect could close a form opened as the page finished loading.
   const payday = period ? `${period.start_date}_${period.end_date}` : null;
   const currentId = period?.submissions.find(s => s.current)?.id ?? null;
-  useEffect(() => { setEditing(false); }, [payday, currentId]);
+  const [editingFor, setEditingFor] = useState({ payday, currentId });
+  if (editingFor.payday !== payday || editingFor.currentId !== currentId) {
+    setEditingFor({ payday, currentId });
+    setEditing(false);
+  }
   // Links from the pay run point at a revision; bring it into view once loaded.
   const loaded = Boolean(period);
   useEffect(() => {
