@@ -100,12 +100,12 @@ RSpec.describe PayrollExpectedEntries do
       hire
       create(:payroll_item, pay_period: period, employee: employee, gross_pay: 400)
       expect(data[:missing_regulars].sole).to include(employee_id: hire.id, salaried: true, usual_pay: true, resolved: false)
-      expect(data[:people]).to eq(in_run: 1, expected: 2)
+      expect(data[:people]).to include(in_run: 1, expected: 2, owed: [], no_hours_or_pay: [])
       expect { PayPeriodLifecycleService.new(pay_period: period, actor: nil).approve! }
         .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Noel Newhire/)
       PayrollEntryResolution.create!(pay_period: period, employee: hire, note: "Starts next payday")
       expect(data[:missing_regulars].sole).to include(resolved: true, usual_pay: false)
-      expect(data[:people]).to eq(in_run: 1, expected: 1)
+      expect(data[:people]).to include(in_run: 1, expected: 1, owed: [], no_hours_or_pay: [])
       expect(data[:outstanding]).to be_empty
     end
 
