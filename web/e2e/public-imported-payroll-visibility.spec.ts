@@ -81,7 +81,9 @@ test('client reviews imported payroll beside Cornerstone payroll without staff-o
 
   await page.goto('/companies/1/pay-runs');
 
-  const importedRow = page.getByRole('row').filter({ hasText: 'QuickBooks import' });
+  // Clients see no Source column (payroll usability Lane 5); the imported row still says Locked.
+  await expect(page.getByRole('columnheader', { name: 'Source' })).toHaveCount(0);
+  const importedRow = page.getByRole('row').filter({ hasText: 'Jan 1 – 14, 2024' });
   await expect(importedRow).toContainText('Locked');
   await importedRow.getByRole('button', { name: 'View' }).click();
 
