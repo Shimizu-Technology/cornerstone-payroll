@@ -2281,6 +2281,8 @@ export const payPeriodsApi = {
     api.delete<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, { data }),
   runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/run_payroll`, data),
+  addUsualPay: (id: number, employeeIds: number[]) =>
+    api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/add_usual_pay`, { employee_ids: employeeIds }),
   refreshSetup: (id: number, data: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; includes_recurring_items?: boolean; includes_base_salary?: boolean }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/refresh_setup`, data),
   correctedHours: (id: number): Promise<{ corrected_hours: CorrectedHoursPreview }> =>
@@ -3212,6 +3214,8 @@ export interface ImportPreviewResponse {
     tips_paid_out_from_tips: boolean;
     // True once a tip choice is saved for an older MoSa workbook (at upload or in the review).
     tip_treatment_confirmed?: boolean;
+    /** client_setting: answered by the client's saved tips setting; review or upload: chosen by staff. */
+    tip_treatment_confirmed_source?: string | null;
     source_warnings?: { code: string; message: string; severity: string }[];
     source_rows: MosaSourceRow[];
   };

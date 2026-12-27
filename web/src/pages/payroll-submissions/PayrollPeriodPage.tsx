@@ -206,7 +206,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'staff' && <section aria-labelledby="next-step" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="next-step" className="text-base font-semibold">Next step</h2>
-          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} />
+          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} />
             : <p className="text-sm text-neutral-700">{canSendFiles ? 'Client files are needed before import review.' : 'Open the payroll preview review or exchange a message below.'}</p>}
         </section>}
         <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
@@ -214,7 +214,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {audience === 'staff' && (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
           )}
-          {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
+          {/* With no run, Next step shows this where Start would be. */}
+          {audience === 'staff' && period.pay_period_link_error && !(current && (companyId || activeCompanyId) && !period.pay_period_id) && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}
           {audience === 'staff' && <StaffActions busy={staffBusy} setBusy={setStaffBusy} period={period} onDone={detail => { setNotice(null); accept(detail); }} />}
 
