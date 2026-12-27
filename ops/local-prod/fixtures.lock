@@ -229,6 +229,7 @@ code - api/app/services/company_features.rb
 code - api/app/services/company_policies/task_seeder.rb
 code - api/app/services/contractor_payroll_calculator.rb
 code - api/app/services/dedicated_advisory_lock.rb
+code - api/app/services/date_range_label.rb
 code - api/app/services/demo_company/convert_to_flag.rb
 code - api/app/services/demo_company/create.rb
 code - api/app/services/demo_company/entitlements.rb
