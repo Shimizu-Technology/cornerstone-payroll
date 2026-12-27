@@ -59,4 +59,13 @@ describe('HelpTab', () => {
       stableSession.state.info.workerType = 'w2';
     }
   });
+
+  it('links a help contact’s email as exactly one encoded address', async () => {
+    stableSession.api.helpContacts.mockResolvedValueOnce([
+      { name: 'Example Office', role: null, phone: null, email: 'first.last+payroll@harbor-books.example', textOk: false },
+    ]);
+    render(<HelpTab />);
+    const link = await screen.findByRole('link', { name: 'Email Example Office, first.last+payroll@harbor-books.example' });
+    expect(link.getAttribute('href')).toBe('mailto:first.last%2Bpayroll@harbor-books.example');
+  });
 });

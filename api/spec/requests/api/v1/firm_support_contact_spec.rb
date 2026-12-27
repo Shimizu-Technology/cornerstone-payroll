@@ -107,7 +107,7 @@ RSpec.describe "Firm support contact", type: :request do
 
           it "#{allowed ? 'lets' : 'refuses'} a #{role} change their own firm's contact" do
             expect {
-              patch settings_path, params: new_contact, as: :json, headers: headers(roles.fetch(role))
+              patch settings_path, params: new_contact.merge(expected: values), as: :json, headers: headers(roles.fetch(role))
             }.to change { AuditLog.where(action: "organization_support_contact#update").count }.by(allowed ? 1 : 0)
 
             if allowed
@@ -130,7 +130,7 @@ RSpec.describe "Firm support contact", type: :request do
             expect(response).to have_http_status(:forbidden)
             expect(response.body).not_to include("reef-ledger", "0199")
 
-            patch settings_path(other_firm), params: new_contact, as: :json, headers: headers(user)
+            patch settings_path(other_firm), params: new_contact.merge(expected: other_contact), as: :json, headers: headers(user)
             expect(response).to have_http_status(:forbidden)
             expect(contact_of(other_firm)).to eq(other_contact)
           end
@@ -144,7 +144,7 @@ RSpec.describe "Firm support contact", type: :request do
             # unavailable"); the controller would refuse it anyway (403).
             expect(response.status).to be_in([ 403, 404 ])
             expect(response.body).not_to include("0100", "harbor-books")
-            patch settings_path, params: new_contact, as: :json, headers: session
+            patch settings_path, params: new_contact.merge(expected: values), as: :json, headers: session
             expect(response.status).to be_in([ 403, 404 ])
           end
           expect(contact_of(firm)).to eq(values)
@@ -156,32 +156,126 @@ RSpec.describe "Firm support contact", type: :request do
       set_contact!(firm, contact_states.fetch("both set"))
       owner = roles.fetch("firm owner")
 
-      patch settings_path, params: { support_phone: "  ", support_email: "help@harbor-books.example" }, as: :json, headers: headers(owner)
+      # The form opened with the email in another case and the phone padded:
+      # still the same values.
+      opened = { support_phone: " 671-555-0100 ", support_email: "Help@Harbor-Books.example" }
+      patch settings_path, params: { support_phone: "  ", support_email: "help@harbor-books.example", expected: opened }, as: :json, headers: headers(owner)
       expect(response).to have_http_status(:ok), response.body
       expect(contact_of(firm)).to eq(support_phone: nil, support_email: "help@harbor-books.example")
 
       expect {
-        patch settings_path, params: { support_phone: "", support_email: "help@harbor-books.example" }, as: :json, headers: headers(owner)
+        patch settings_path, params: { support_phone: "", support_email: "help@harbor-books.example", expected: { support_phone: "", support_email: "help@harbor-books.example" } },
+          as: :json, headers: headers(owner)
       }.not_to change(AuditLog, :count)
       expect(response).to have_http_status(:ok)
     end
 
-    it "uses the help contact checks for the phone number and email" do
+    it "checks the phone number and email, and takes only one plain address" do
       owner = roles.fetch("firm owner")
+      none = { support_phone: nil, support_email: nil }
+      email_rule = "Support email can use only letters, digits and . _ + - before the @"
       {
         { support_phone: "call us", support_email: nil } => "Support phone can use only digits",
         { support_phone: "12345", support_email: nil } => "Support phone needs 7 to 15 digits",
-        { support_phone: nil, support_email: "not an address" } => "Support email doesn't look like an email address"
+        { support_phone: "6#{'-' * 39}7", support_email: nil } => "Support phone is too long (maximum is 40 characters)",
+        { support_phone: nil, support_email: "not an address" } => email_rule,
+        # Anything that would add a recipient, subject or body to the mailto: link.
+        { support_phone: nil, support_email: "help@harbor-books.example?bcc=someone@stranger.example" } => email_rule,
+        { support_phone: nil, support_email: "help@harbor-books.example&subject=hi" } => email_rule,
+        { support_phone: nil, support_email: "help@harbor-books.example#x" } => email_rule,
+        { support_phone: nil, support_email: "help@harbor-books.example,someone@stranger.example" } => email_rule,
+        { support_phone: nil, support_email: "help;x@harbor-books.example" } => email_rule,
+        { support_phone: nil, support_email: "help%3F@harbor-books.example" } => email_rule,
+        { support_phone: nil, support_email: "help=x@harbor-books.example" } => email_rule,
+        { support_phone: nil, support_email: "he\nlp@harbor-books.example" } => email_rule,
+        { support_phone: nil, support_email: "he\u0007lp@harbor-books.example" } => email_rule,
+        { support_phone: nil, support_email: "help@harbor_books.example" } => email_rule,
+        { support_phone: nil, support_email: "help@localhost" } => email_rule
       }.each do |params, message|
-        patch settings_path, params: params, as: :json, headers: headers(owner)
-        expect(response).to have_http_status(:unprocessable_content)
+        patch settings_path, params: params.merge(expected: none), as: :json, headers: headers(owner)
+        expect(response).to have_http_status(:unprocessable_content), params.inspect
         expect(response.parsed_body["error"]).to include(message)
+        expect(response.parsed_body.dig("details", params[:support_phone] ? "support_phone" : "support_email")).to be_present
       end
-      patch settings_path, params: { support_phone: 6715550100, support_email: nil }, as: :json, headers: headers(owner)
+      patch settings_path, params: { support_phone: 6715550100, support_email: nil, expected: none }, as: :json, headers: headers(owner)
       expect(response).to have_http_status(:unprocessable_content)
-      patch settings_path, params: { support_phone: "671-555-0100" }, as: :json, headers: headers(owner)
+      patch settings_path, params: { support_phone: "671-555-0100", expected: none }, as: :json, headers: headers(owner)
       expect(response).to have_http_status(:unprocessable_content)
-      expect(contact_of(firm)).to eq(support_phone: nil, support_email: nil)
+      # The values the form opened with are required, so a stale form can't save blind.
+      patch settings_path, params: { support_phone: "671-555-0100", support_email: nil }, as: :json, headers: headers(owner)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("the form opened with")
+      expect(contact_of(firm)).to eq(none)
+
+      patch settings_path, params: { support_phone: "+1 (671) 555-0100", support_email: "first.last+payroll_desk-2@mail.harbor-books.example", expected: none },
+        as: :json, headers: headers(owner)
+      expect(response).to have_http_status(:ok), response.body
+      expect(contact_of(firm)).to eq(support_phone: "+1 (671) 555-0100", support_email: "first.last+payroll_desk-2@mail.harbor-books.example")
+    end
+
+    it "refuses a Clerk Sign in as session, reading or writing, even as the firm's own owner" do
+      set_contact!(firm, contact_states.fetch("both set"))
+      impersonator = { "sub" => "user_fsc_support" }
+      [ "firm owner", "firm admin" ].each do |role|
+        session = headers(roles.fetch(role), act: impersonator)
+        get settings_path, headers: session
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+        expect(response.body).not_to include("0100", "harbor-books")
+
+        expect {
+          patch settings_path, params: new_contact.merge(expected: contact_states.fetch("both set")), as: :json, headers: session
+        }.not_to change { AuditLog.where(action: "organization_support_contact#update").count }
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+      end
+      # Another firm's contact is no closer.
+      patch settings_path(other_firm), params: new_contact.merge(expected: { support_phone: nil, support_email: nil }), as: :json,
+        headers: headers(roles.fetch("firm owner"), act: impersonator)
+      expect(response).to have_http_status(:forbidden)
+      expect(contact_of(firm)).to eq(contact_states.fetch("both set"))
+      expect(contact_of(other_firm)).to eq(support_phone: nil, support_email: nil)
+
+      # The service refuses it too, whatever calls it.
+      Current.set(clerk_impersonated: true) do
+        expect {
+          FirmSupportContact.update!(firm, actor: roles.fetch("firm owner"), **new_contact, expected: contact_states.fetch("both set").transform_keys(&:to_s))
+        }.to raise_error(FirmSupportContact::Forbidden, /signed in as someone else/)
+      end
+      expect(contact_of(firm)).to eq(contact_states.fetch("both set"))
+    end
+
+    it "keeps another admin's change: a form opened before it answers 409 with what is saved now" do
+      set_contact!(firm, support_phone: "671-555-0100", support_email: nil)
+      opened = { support_phone: "671-555-0100", support_email: nil }
+
+      # Admin A adds the email.
+      patch settings_path, params: { support_phone: "671-555-0100", support_email: "help@harbor-books.example", expected: opened },
+        as: :json, headers: headers(roles.fetch("firm owner"))
+      expect(response).to have_http_status(:ok), response.body
+
+      # Admin B's form still shows no email; saving it would wipe A's.
+      expect {
+        patch settings_path, params: { support_phone: "671-555-0177", support_email: "", expected: opened }, as: :json, headers: headers(roles.fetch("firm admin"))
+      }.not_to change { AuditLog.where(action: "organization_support_contact#update").count }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "support_contact_changed")
+      expect(response.parsed_body["error"]).to include("Someone else just changed")
+      expect(response.parsed_body["current"]).to include("support_phone" => "671-555-0100", "support_email" => "help@harbor-books.example")
+      expect(contact_of(firm)).to eq(support_phone: "671-555-0100", support_email: "help@harbor-books.example")
+    end
+
+    it "answers 409, not 500, when the row is locked too long or Postgres breaks a deadlock" do
+      owner = roles.fetch("firm owner")
+      none = { support_phone: nil, support_email: nil }
+      [ ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked ].each do |error|
+        allow(OrganizationLock).to receive(:acquire!).and_raise(error)
+        patch settings_path, params: new_contact.merge(expected: none), as: :json, headers: headers(owner)
+        expect(response).to have_http_status(:conflict), error.name
+        expect(response.parsed_body).to include("code" => "support_contact_busy")
+        expect(response.parsed_body["error"]).to include("Try again in a moment")
+      end
+      expect(contact_of(firm)).to eq(none)
     end
   end
 

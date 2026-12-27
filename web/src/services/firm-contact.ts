@@ -1,4 +1,4 @@
-import api from '@/services/api';
+import api, { ApiError } from '@/services/api';
 
 // Who a firm's clients call or write to with a question (piece 2e).
 
@@ -21,6 +21,16 @@ export interface FirmSupportContactSettings {
 export interface FirmSupportContactChange {
   support_phone: string | null;
   support_email: string | null;
+  /** What the form opened with. If someone else saved since, the server answers 409 with `current`. */
+  expected: { support_phone: string | null; support_email: string | null };
+}
+
+/** The 409 body when someone else saved since the form opened. */
+export function changedFirmSupportContact(error: unknown): FirmSupportContactSettings | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const body = error.data as { code?: unknown; current?: unknown } | undefined;
+  if (body?.code !== 'support_contact_changed' || !body.current || typeof body.current !== 'object') return null;
+  return body.current as FirmSupportContactSettings;
 }
 
 const settingsPath = (organizationId: number) => `/admin/organizations/${organizationId}/support_contact`;

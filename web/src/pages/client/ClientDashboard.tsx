@@ -190,7 +190,7 @@ export function ClientDashboard(): ReactElement {
     <div>
       <Header
         title="Dashboard"
-        description="Manage employees, review payroll, and securely share documents."
+        description={viewOnly ? 'See employees, payroll and shared documents.' : 'Manage employees, review payroll, and securely share documents.'}
         mobileSticky={false}
         actions={!supportToken && !viewOnly && (
           <div className="hidden sm:block">

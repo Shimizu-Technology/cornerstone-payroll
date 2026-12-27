@@ -9,7 +9,7 @@ import { useEmployeeTerms } from './terms';
 import type { HelpContact } from './contracts';
 import { useBrand, useReadySession } from './contexts';
 import { formatPhone } from '@/lib/display-phone';
-import { smsHref, telHref } from './format';
+import { mailtoHref, smsHref, telHref } from './format';
 import { Card, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, type LoadErrorKind } from './useEmployeeData';
 
@@ -64,7 +64,7 @@ function ContactCard({ contact }: { contact: HelpContact }): ReactElement {
           </a>
         )}
         {contact.email && (
-          <a className="emp-btn emp-btn-secondary emp-btn-small" href={`mailto:${contact.email}`} aria-label={`Email ${contact.name}, ${contact.email}`}>
+          <a className="emp-btn emp-btn-secondary emp-btn-small" href={mailtoHref(contact.email)} aria-label={`Email ${contact.name}, ${contact.email}`}>
             <Mail aria-hidden="true" className="size-5" />Email
           </a>
         )}

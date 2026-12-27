@@ -3,7 +3,7 @@ import { Mail, Phone } from 'lucide-react';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useFirmContact } from '@/hooks/useFirmContact';
 import { cn } from '@/lib/utils';
-import { telHref } from '@/employee/format';
+import { mailtoHref, telHref } from '@/employee/format';
 
 const LINK = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2 hover:text-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:min-h-9';
 
@@ -51,7 +51,7 @@ export function WhoToCall({ question = 'Questions?', quiet = false, className = 
         <span className="flex min-w-0 flex-wrap items-center gap-x-2">
           <Mail className="h-4 w-4 shrink-0 text-neutral-500" aria-hidden="true" />
           <span className="min-w-0 font-medium text-neutral-900 [overflow-wrap:anywhere]">{email}</span>
-          <a className={LINK} href={`mailto:${email}`} aria-label={`Email ${firm}`}>Email</a>
+          <a className={LINK} href={mailtoHref(email)} aria-label={`Email ${firm}`}>Email</a>
         </span>
       )}
     </>

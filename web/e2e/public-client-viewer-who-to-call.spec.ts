@@ -35,13 +35,15 @@ type Contact = { support_phone: string | null; support_email: string | null };
 const BOTH: Contact = { support_phone: PHONE, support_email: EMAIL };
 const NONE: Contact = { support_phone: null, support_email: null };
 
-const company = (level: Level) => ({
+const company = (level: Level, practice = false) => ({
   id: 97, organization_id: 4, organization_name: FIRM, name: COMPANY, active: true,
   active_employees: 2, total_employees: 2, pay_frequency: 'biweekly', payroll_intake_source_types: ['manual_entry'],
   portal_payroll_files_enabled: true, historical_payroll_enabled: false, client_capabilities: [], client_management: true,
   client_payroll_approval_required: true, client_view_only: level === 'viewer', employee_portal_enabled: true,
   // The server sends a viewer workspace_can_write: false (CompaniesController#company_write_allowed?).
   payroll_environment: 'live', test_workspace: false, practice_portal: false, workspace_can_write: level !== 'viewer', workspace_write_permissions: null,
+  // A practice copy: the client's own sandbox, where a manager may edit employee details.
+  ...(practice ? { payroll_environment: 'migration_rehearsal', test_workspace: true, test_workspace_purpose: 'sandbox', practice_portal: true } : {}),
 });
 
 const review = {
@@ -81,6 +83,16 @@ const thread = {
       author_audience: 'staff', created_at: '2026-12-28T01:00:00Z', file_request: request },
   ],
 };
+// A conversation with no file request: nothing to answer, so its footer is where who to call goes.
+const quietThread = {
+  id: 12, company_id: 97, subject: 'Is the Dec 31 pay date firm?', status: 'open', created_by_id: 51, created_by_name: 'Wren Example',
+  unread: false, open_file_request_count: 0, created_at: '2026-12-27T00:00:00Z', updated_at: '2026-12-27T01:00:00Z',
+  messages: [
+    { id: 13, thread_id: 12, body: 'Is Dec 31 still the pay date with the holiday?', author_id: 51, author_name: 'Wren Example',
+      author_audience: 'client', created_at: '2026-12-27T00:00:00Z' },
+    { id: 14, thread_id: 12, body: 'Yes, Dec 31 stays.', author_name: 'Dafne Example', author_audience: 'staff', created_at: '2026-12-27T01:00:00Z' },
+  ],
+};
 const employee = {
   id: 801, first_name: 'Rosa', last_name: 'Taitano', full_name: 'Rosa Taitano', employment_type: 'hourly', status: 'active',
   pay_rate: '14.00', pay_frequency: 'biweekly', payment_method: 'paper_check', department_id: null, company_id: 97, hire_date: '2025-03-01',
@@ -96,7 +108,7 @@ const changeRequest = {
   original_values: { address_line1: '1 Old Road' }, proposed_changes: { address_line1: '2 New Road' },
 };
 
-async function mockClient(page: Page, { level = 'viewer', contact = BOTH }: { level?: Level; contact?: Contact } = {}): Promise<void> {
+async function mockClient(page: Page, { level = 'viewer', contact = BOTH, practice = false }: { level?: Level; contact?: Contact; practice?: boolean } = {}): Promise<void> {
   // Anything else a screen loads answers empty.
   await page.route('**/api/v1/**', (route) => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, stats: {} }));
   await page.route('**/api/v1/auth/me', (route) => json(route, { user: {
@@ -105,7 +117,7 @@ async function mockClient(page: Page, { level = 'viewer', contact = BOTH }: { le
     home_company_id: 97, assigned_company_ids: [97], capabilities: [], company_capabilities: { 97: [] },
   }, roles: { staff: false, client: true, employee_links_count: 0 } }));
   await page.route('**/api/v1/companies', (route) => json(route, {
-    companies: [company(level)], can_manage_clients: false, can_view_client_management: false, can_switch_company: false,
+    companies: [company(level, practice)], can_manage_clients: false, can_view_client_management: false, can_switch_company: false,
     billing_company_ids: [], current_company_id: 97,
   }));
   await page.route('**/api/v1/client/firm_contact', (route) => json(route, { firm_name: FIRM, company_name: COMPANY, ...contact }));
@@ -122,16 +134,17 @@ async function mockClient(page: Page, { level = 'viewer', contact = BOTH }: { le
   await page.route('**/api/v1/client/portal_threads**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/unread_count')) return json(route, { count: 0 });
-    if (path.endsWith('/client/portal_threads')) return json(route, { data: [thread], meta: { total_count: 1 } });
-    return json(route, { data: thread });
+    if (path.endsWith('/client/portal_threads')) return json(route, { data: [thread, quietThread], meta: { total_count: 2 } });
+    return json(route, { data: /\/portal_threads\/12(\/|$)/.test(path) ? quietThread : thread });
   });
   await page.route('**/api/v1/client/documents**', (route) => json(route, { data: [document], meta: { total_count: 1 } }));
-  await page.route('**/api/v1/client/employees', (route) => json(route, { data: [employee], meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 25 } }));
+  await page.route(/\/api\/v1\/client\/employees(\?.*)?$/, (route) => json(route, { data: [employee], meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 25 } }));
   await page.route('**/api/v1/client/employee_change_requests**', (route) =>
-    json(route, new URL(route.request().url()).pathname.endsWith('/31') ? { data: changeRequest } : { data: [changeRequest] }));
+    json(route, new URL(route.request().url()).pathname.endsWith('/31') ? { data: changeRequest } : { data: practice ? [] : [changeRequest] }));
   await page.route('**/api/v1/client/employees/801', (route) => json(route, { data: employee }));
   await page.route('**/api/v1/client/pay_stubs/employee/801', (route) => json(route, { pay_stubs: [] }));
-  await page.route('**/api/v1/client/departments**', (route) => json(route, { data: [{ id: 3, company_id: 97, name: 'Kitchen', active: true,
+  // A practice copy here starts empty, so the sweep also reads the empty states.
+  await page.route('**/api/v1/client/departments**', (route) => json(route, { data: practice ? [] : [{ id: 3, company_id: 97, name: 'Kitchen', active: true,
     employee_count: 1, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }] }));
   // The rest answer the way the server answers a viewer: read flags off.
   const viewer = level === 'viewer';
@@ -178,7 +191,12 @@ const WRITE_CONTROL = new RegExp('^(new conversation|hide new conversation|start
   + 'delete|remove|archive|edit( .*)?|invite( .+)?|terminate|rehire|someone.s leaving|mark (as )?resolved|resolve|reopen|ask again|withdraw|accept|'
   + 'start (this|a) .*conversation.*|send .*files.*)$', 'i');
 // Words that invite a viewer to write.
-const INVITATION = /Start this period’s conversation|Ask a question|Send a message|Write a message|Select or start a conversation|A new message reopens it/;
+const INVITATION = new RegExp([
+  'Start this period’s conversation', 'Ask a question', 'Send a message', 'Write a message', 'Select or start a conversation', 'A new message reopens it',
+  // Page descriptions and empty states that tell a viewer to do the work.
+  'Send timesheets', 'Manage employees', 'Upload and store', "Manage your company's departments", 'Get started by creating',
+  'To ask for a change', 'When you add an employee', 'Review address requests', 'Add and update employee', 'Store company and employee',
+].join('|'));
 // The viewer's own preferences and sign-in, which the server lets them change.
 const OWN_SETTINGS = ['/app/notifications', '/app/account-security'];
 
@@ -227,9 +245,9 @@ test.describe('A view-only login is never offered what the server refuses', () =
   test.use({ viewport: { width: 1280, height: 900 }, timezoneId: 'Pacific/Guam', colorScheme: 'light' });
   test.skip(!after, 'Main still offers these; the before run only takes pictures.');
 
-  test('every client page, including every sidebar link', async ({ page }) => {
+  for (const practice of [false, true]) test(`every client page, including every sidebar link${practice ? ', on a practice copy' : ''}`, async ({ page }) => {
     test.setTimeout(240_000);
-    await mockClient(page);
+    await mockClient(page, { practice });
     await page.goto('/app');
     await expect(page.getByText(`Your login can look but not change anything. A manager at ${COMPANY} can.`)).toBeVisible();
     const pages = Array.from(new Set([...CLIENT_PAGES, ...(await sidebarLinks(page))]));
@@ -304,6 +322,29 @@ for (const viewport of VIEWPORTS) {
       await card.scrollIntoViewIfNeeded();
       await shot(page, 'viewer-file-request', viewport.width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+
+    test('a viewer opening a conversation with no file request sees who to call below it, never an empty box', async ({ page }) => {
+      await mockClient(page);
+      await page.goto('/messages');
+      await page.getByRole('button', { name: /Is the Dec 31 pay date firm/ }).first().click();
+      await expect(page.getByText('Yes, Dec 31 stays.')).toBeVisible();
+      if (after) {
+        const footer = page.getByTestId('who-to-call').filter({ hasText: 'Questions about this conversation?' });
+        if (phone) {
+          // The list (and its box) is hidden while a conversation is open on a phone.
+          await expect(footer).toBeVisible();
+          await expectContact(footer);
+        } else {
+          // Beside the list, which already shows who to call: no second box, no empty footer.
+          await expect(footer).toBeHidden();
+          await expect(page.getByTestId('who-to-call').filter({ hasText: 'Questions about anything here?' })).toBeVisible();
+        }
+        await expect(page.locator('main textarea')).toHaveCount(0);
+      }
+      await page.getByText('Yes, Dec 31 stays.').scrollIntoViewIfNeeded();
+      if (phone) await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await shot(page, 'viewer-conversation', viewport.width);
     });
 
     test('a viewer’s payday page and draft payroll say who to call, never “start a conversation”', async ({ page }) => {
@@ -429,8 +470,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('Phone number').fill(PHONE);
       await page.getByLabel('Email').fill(EMAIL);
       await page.getByRole('button', { name: 'Save' }).click();
-      await expect(page.getByText(/Saved\. Your clients see the new phone number and email/)).toBeVisible();
-      expect(saved).toEqual([{ support_phone: PHONE, support_email: EMAIL, organization: '4' }]);
+      await expect(page.getByText(/Saved\. Your clients see this phone number and email/)).toBeVisible();
+      expect(saved).toEqual([{ support_phone: PHONE, support_email: EMAIL, expected: { support_phone: null, support_email: null }, organization: '4' }]);
       await expect(page.getByText('Your clients have no number to call.')).toHaveCount(0);
       // Let the toast finish sliding in, so the picture isn't half faded.
       if (process.env.CAPTURE_EVIDENCE === '1') await page.waitForTimeout(800);

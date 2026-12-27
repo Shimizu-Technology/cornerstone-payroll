@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetFirmContactCache } from '@/hooks/useFirmContact';
 import { firmContactApi, type FirmContact } from '@/services/firm-contact';
-import { telHref } from '@/employee/format';
+import { mailtoHref, telHref } from '@/employee/format';
 import { WhoToCall } from './WhoToCall';
 
 const auth = vi.hoisted(() => ({ isClient: true, user: { id: 5 } as { id: number } | null }));
@@ -101,5 +101,16 @@ describe('WhoToCall', () => {
   it('dials what was typed', () => {
     expect(telHref('(671) 555-0100')).toBe('tel:6715550100');
     expect(telHref('+81 3-5555-0100')).toBe('tel:+81355550100');
+  });
+
+  it('can’t be made to copy in a stranger or fill in a subject by an old or odd email', async () => {
+    const odd = 'help@harbor-books.example?bcc=someone@stranger.example&subject=Hi#x,also@stranger.example';
+    vi.mocked(firmContactApi.get).mockResolvedValue(contact({ support_email: odd }));
+    render(<WhoToCall />);
+    const href = (await screen.findByRole('link', { name: 'Email Harbor Books Example' })).getAttribute('href')!;
+    expect(href).toBe(`mailto:help@${encodeURIComponent('harbor-books.example?bcc=someone@stranger.example&subject=Hi#x,also@stranger.example')}`);
+    expect(href.slice('mailto:'.length)).not.toMatch(/[?&#,;=]/);
+    expect(href.match(/@/g)).toHaveLength(1);
+    expect(mailtoHref('first.last+payroll@tasa-books.example')).toBe('mailto:first.last%2Bpayroll@tasa-books.example');
   });
 });

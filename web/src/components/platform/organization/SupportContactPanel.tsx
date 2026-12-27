@@ -9,8 +9,9 @@ import { Input } from '@/components/ui/input';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { FIRM_CLIENT_CONTACT_TAB, organizationPackagePath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
-import { firmSupportContactApi, type FirmSupportContactSettings } from '@/services/firm-contact';
+import { changedFirmSupportContact, firmSupportContactApi, type FirmSupportContactSettings } from '@/services/firm-contact';
 import type { OrganizationAccess, OrganizationPanelProps } from './access';
+import { describeContact, savedMessage } from './supportContactWords';
 
 const fieldError = (problem: unknown, field: string): string | undefined => {
   const value = problem instanceof ApiError ? problem.details?.[field] : undefined;
@@ -29,6 +30,7 @@ export function SupportContactPanel({ access }: OrganizationPanelProps) {
   const [email, setEmail] = useState('');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
+  const [overwritten, setOverwritten] = useState<FirmSupportContactSettings | null>(null);
 
   useEffect(() => {
     if (!access.canReadSupportContact) return;
@@ -73,11 +75,19 @@ export function SupportContactPanel({ access }: OrganizationPanelProps) {
     try {
       const saved = await firmSupportContactApi.update(access.organizationId, {
         support_phone: phone.trim() || null, support_email: email.trim() || null,
+        expected: { support_phone: data.support_phone, support_email: data.support_email },
       });
-      setData(saved); setPhone(saved.support_phone ?? ''); setEmail(saved.support_email ?? '');
-      notify({ tone: 'success', message: 'Saved. Your clients see the new phone number and email the next time they open a page.' });
+      setData(saved); setPhone(saved.support_phone ?? ''); setEmail(saved.support_email ?? ''); setOverwritten(null);
+      notify({ tone: 'success', message: savedMessage(saved) });
     } catch (error) {
-      setProblem(error);
+      const current = changedFirmSupportContact(error);
+      if (current) {
+        // Someone else saved first. Show what is there now and keep what this
+        // person typed, so saving again is their choice.
+        setData(current); setOverwritten(current);
+      } else {
+        setProblem(error);
+      }
     } finally {
       setSaving(false);
     }
@@ -90,7 +100,11 @@ export function SupportContactPanel({ access }: OrganizationPanelProps) {
       {header}
       <CardContent>
         <form onSubmit={save} className="max-w-xl space-y-4" noValidate>
-          {!data.support_phone && !data.support_email && <SupportContactMissing />}
+          {overwritten && <Alert tone="warning" role="alert">
+            Someone else just changed the phone number or email. Saved now: {describeContact(overwritten)}. What you typed is still in the
+            boxes; save again to use it instead.
+          </Alert>}
+          {!overwritten && !data.support_phone && !data.support_email && <SupportContactMissing />}
           <Input label="Phone number" type="tel" autoComplete="off" inputMode="tel" value={phone} maxLength={40}
             onChange={(event) => setPhone(event.target.value)} disabled={!access.canManageSupportContact || saving}
             error={phoneError} helperText="Digits, spaces, dashes, dots and brackets, with a leading + for another country." />

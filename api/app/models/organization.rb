@@ -57,10 +57,15 @@ class Organization < ApplicationRecord
     allow_nil: true
   validates :status, inclusion: { in: STATUSES }
   validates :client_limit, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
-  # Who the firm's clients call or write to (FirmSupportContact). The same
-  # checks as an employee app help contact (CompanyHelpContact).
+  # Who the firm's clients call or write to (FirmSupportContact). The address
+  # becomes a mailto: link, so it is one plain address: letters, digits and
+  # . _ + - before the @, and a plain domain after. Nothing that could add a
+  # recipient, subject or body (? & # , ; % =), and no spaces or control
+  # characters. The phone uses an employee app help contact's checks.
+  FIRM_CONTACT_EMAIL_PATTERN = /\A[a-z0-9._+-]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\z/i
   validates :support_email, length: { maximum: 254 },
-    format: { with: CompanyHelpContact::EMAIL_PATTERN, message: "doesn't look like an email address" }, allow_nil: true
+    format: { with: FIRM_CONTACT_EMAIL_PATTERN, message: "can use only letters, digits and . _ + - before the @, and a name like example.com after it" }, allow_nil: true
+  validates :support_phone, length: { maximum: 40 }, allow_nil: true
   validate :support_phone_is_dialable
   validate :primary_company_must_belong_to_organization
   # A demo organization is chosen at creation and stays one (#970); the
@@ -143,7 +148,7 @@ class Organization < ApplicationRecord
   end
 
   def support_phone_is_dialable
-    return if support_phone.nil?
+    return if support_phone.nil? || support_phone.length > 40
     return errors.add(:support_phone, "can use only digits, spaces, dashes, dots, brackets and a leading +") unless support_phone.match?(CompanyHelpContact::PHONE_PATTERN)
 
     errors.add(:support_phone, "needs 7 to 15 digits") unless support_phone.gsub(/\D/, "").length.between?(7, 15)

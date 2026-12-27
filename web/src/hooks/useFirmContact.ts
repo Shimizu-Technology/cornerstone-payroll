@@ -26,7 +26,7 @@ function read(key: string, companyId: number): Promise<FirmContact | null> {
   return pending;
 }
 
-/** Forget every answer (tests, and a sign-out that keeps the page). */
+/** Forget every answer: on sign-out and when another user signs in (AuthContext, beside the brand logo cache), and in tests. */
 export function resetFirmContactCache(): void {
   cache.clear();
 }

@@ -847,7 +847,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   </div>
                 )}
                 <ResourceActivity key={selectedThread.id} id={selectedThread.id} api={api} revision={selectedThread.updated_at} />
-                <div className="border-t border-neutral-200 p-4">
+                {/* A login that can only look gets who to call here instead of a
+                    reply box. On a wide screen the list beside it already shows it. */}
+                <div className={`border-t border-neutral-200 p-4${viewOnly ? ' lg:hidden' : ''}`}>
+                  {viewOnly && <WhoToCall question="Questions about this conversation?" />}
                   {!viewOnly && (answeringId ? (
                     <Button type="button" variant="ghost" onClick={() => chooseAnswer(null)}>
                       <MessageSquare className="mr-2 h-4 w-4" aria-hidden />Write a message instead

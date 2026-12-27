@@ -7,8 +7,12 @@ import { ApiError } from '@/services/api';
 import { firmSupportContactApi, type FirmSupportContactSettings } from '@/services/firm-contact';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from './access';
 import { SupportContactPanel, SupportContactReminder } from './SupportContactPanel';
+import { savedMessage } from './supportContactWords';
 
-vi.mock('@/services/firm-contact', () => ({ firmSupportContactApi: { get: vi.fn(), update: vi.fn() } }));
+vi.mock('@/services/firm-contact', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/firm-contact')>()),
+  firmSupportContactApi: { get: vi.fn(), update: vi.fn() },
+}));
 
 const settings = (overrides: Partial<FirmSupportContactSettings> = {}): FirmSupportContactSettings => ({
   organization_id: 1, organization_name: 'Harbor Books Example', support_phone: null, support_email: null, ...overrides,
@@ -42,8 +46,9 @@ describe('Who clients call', () => {
 
     await waitFor(() => expect(firmSupportContactApi.update).toHaveBeenCalledWith(1, {
       support_phone: '671-555-0100', support_email: 'help@harbor-books.example',
+      expected: { support_phone: null, support_email: null },
     }));
-    expect(await screen.findByText(/Saved. Your clients see the new phone number and email/)).toBeTruthy();
+    expect(await screen.findByText('Saved. Your clients see this phone number and email the next time they open a page.')).toBeTruthy();
     expect(screen.queryByText(/Your clients have no number to call/)).toBeNull();
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -54,7 +59,58 @@ describe('Who clients call', () => {
     open({ role: 'org_admin' });
     fireEvent.change(await screen.findByLabelText('Phone number'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(firmSupportContactApi.update).toHaveBeenCalledWith(1, { support_phone: null, support_email: 'help@harbor-books.example' }));
+    await waitFor(() => expect(firmSupportContactApi.update).toHaveBeenCalledWith(1, {
+      support_phone: null, support_email: 'help@harbor-books.example',
+      expected: { support_phone: '671-555-0100', support_email: 'help@harbor-books.example' },
+    }));
+    expect(await screen.findByText('Saved. Your clients see this email, and no phone number, the next time they open a page.')).toBeTruthy();
+  });
+
+  it('keeps another admin’s change: shows what is saved now, keeps what was typed, and saves over it only when asked again', async () => {
+    vi.mocked(firmSupportContactApi.get).mockResolvedValue(settings({ support_phone: '671-555-0100' }));
+    const current = settings({ support_phone: '671-555-0100', support_email: 'help@harbor-books.example' });
+    vi.mocked(firmSupportContactApi.update)
+      .mockRejectedValueOnce(new ApiError('Someone else just changed the phone number or email.', 409, undefined,
+        { code: 'support_contact_changed', current }))
+      .mockResolvedValueOnce(settings({ support_phone: '671-555-0177', support_email: 'help@harbor-books.example' }));
+    open();
+    fireEvent.change(await screen.findByLabelText('Phone number'), { target: { value: '671-555-0177' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Someone else just changed the phone number or email. Saved now: phone 671-555-0100, email help@harbor-books.example.');
+    expect((screen.getByLabelText('Phone number') as HTMLInputElement).value).toBe('671-555-0177');
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByText(/^Saved\./)).toBeNull();
+
+    // Saving again is a choice made knowing what is there, and is checked against it.
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'help@harbor-books.example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(firmSupportContactApi.update).toHaveBeenLastCalledWith(1, {
+      support_phone: '671-555-0177', support_email: 'help@harbor-books.example',
+      expected: { support_phone: '671-555-0100', support_email: 'help@harbor-books.example' },
+    }));
+    expect(await screen.findByText('Saved. Your clients see this phone number and email the next time they open a page.')).toBeTruthy();
+    expect(screen.queryByText(/Someone else just changed/)).toBeNull();
+  });
+
+  it('says a busy save can be tried again, without losing what was typed', async () => {
+    vi.mocked(firmSupportContactApi.update).mockRejectedValue(new ApiError('Someone else is saving the phone number and email right now. Try again in a moment.', 409,
+      undefined, { code: 'support_contact_busy' }));
+    open();
+    fireEvent.change(await screen.findByLabelText('Phone number'), { target: { value: '671-555-0100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Try again in a moment/)).toBeTruthy();
+    expect((screen.getByLabelText('Phone number') as HTMLInputElement).value).toBe('671-555-0100');
+  });
+
+  it('says exactly what was saved: phone only, email only, both or neither', () => {
+    const phone = '671-555-0100';
+    const email = 'help@harbor-books.example';
+    expect(savedMessage({ support_phone: phone, support_email: email })).toBe('Saved. Your clients see this phone number and email the next time they open a page.');
+    expect(savedMessage({ support_phone: phone, support_email: null })).toBe('Saved. Your clients see this phone number, and no email, the next time they open a page.');
+    expect(savedMessage({ support_phone: null, support_email: email })).toBe('Saved. Your clients see this email, and no phone number, the next time they open a page.');
+    expect(savedMessage({ support_phone: null, support_email: null })).toBe('Saved. Your clients see no phone number or email; logins that can only look are told to ask a manager at their company.');
   });
 
   it('shows the server’s check beside the box it is about', async () => {

@@ -31,14 +31,24 @@ module Api
             unless params.key?(:support_phone) && params.key?(:support_email)
               return render json: { error: "Send both the phone number and the email (empty to leave one out)." }, status: :unprocessable_content
             end
+            expected = params[:expected]
+            unless expected.respond_to?(:key?) && FirmSupportContact::FIELDS.all? { |field| expected.key?(field) }
+              return render json: { error: "Send the phone number and email the form opened with, so a change someone else just made isn't lost." }, status: :unprocessable_content
+            end
 
             updated = FirmSupportContact.update!(
               organization,
               actor: current_user,
               support_phone: params[:support_phone],
-              support_email: params[:support_email]
+              support_email: params[:support_email],
+              expected: FirmSupportContact::FIELDS.index_with { |field| expected[field] }
             )
             render json: FirmSupportContact.status_for(updated)
+          rescue FirmSupportContact::Conflict => error
+            render json: { error: error.message, code: "support_contact_changed", current: error.current }, status: :conflict
+          rescue ActiveRecord::LockWaitTimeout, ActiveRecord::Deadlocked
+            render json: { error: "Someone else is saving the phone number and email right now. Try again in a moment.", code: "support_contact_busy" },
+              status: :conflict
           rescue FirmSupportContact::Forbidden => error
             render json: { error: error.message }, status: :forbidden
           rescue FirmSupportContact::Invalid => error
@@ -53,13 +63,17 @@ module Api
             "Manage the firm's client support contact"
           end
 
+          # View As and Clerk "Sign in as" (an `act` claim) alike, for reading
+          # and writing, like the organization module switches.
           def forbid_view_as!
-            return unless Current.view_as_grant
-
-            render json: {
-              error: "The phone number and email clients see can't be opened while viewing as another user.",
-              code: "view_as_forbidden"
-            }, status: :forbidden
+            if Current.view_as_grant
+              render json: {
+                error: "The phone number and email clients see can't be opened while viewing as another user.",
+                code: "view_as_forbidden"
+              }, status: :forbidden
+            elsif Current.impersonated_session?
+              render json: { error: FirmSupportContact::IMPERSONATION_REFUSAL, code: "impersonation_forbidden" }, status: :forbidden
+            end
           end
 
           def forbid_write_maintenance!

@@ -14,8 +14,11 @@ export function isBillingClient(company: CompanyListItem | null | undefined, bil
 
 // The practice-portal flag is scoped by the server to the client's own copy.
 // Client profile changes use client endpoints and their approval flow, not the
-// staff payroll permission represented by workspace_can_write.
+// staff payroll permission represented by workspace_can_write. A login that
+// can only look (client_view_only) never edits, practice copy or not: the
+// server refuses a viewer every client write.
 export function canWriteClientEmployeeProfile(company: CompanyListItem | null | undefined): boolean {
+  if (company?.client_view_only) return false;
   if (!company?.practice_portal) return canWriteCompany(company);
   return company.active !== false && !company.test_workspace_read_only && !company.test_workspace_expired
     && !company.test_workspace_archived_at && !company.test_workspace_sealed_at
