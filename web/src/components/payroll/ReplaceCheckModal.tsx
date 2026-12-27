@@ -145,8 +145,14 @@ export function ReplaceCheckModal({
   const isMultiRate = useMemo(() => isMultiRateItem(payrollItem), [payrollItem]);
 
   const [form, setForm] = useState<FormState>(() => initialForm(payrollItem));
-  // The last preview, with the exact inputs it was calculated from.
-  const [previewed, setPreviewed] = useState<{ inputs: Record<string, unknown>; result: ReplaceCheckPreview } | null>(null);
+  // What the preview is worked out from on the recorded side: if any of it
+  // changes while this window is open, the preview on screen no longer counts.
+  const recordKey = JSON.stringify([
+    payrollItem.id, payrollItem.check_number, payrollItem.check_prepared_at, payrollItem.check_printed_at,
+    payrollItem.gross_pay, payrollItem.net_pay, initialForm(payrollItem),
+  ]);
+  // The last preview, with the exact record and inputs it was calculated from.
+  const [previewed, setPreviewed] = useState<{ recordKey: string; inputs: Record<string, unknown>; result: ReplaceCheckPreview } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError, previewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // Only the newest preview may show; an older one can answer late.
@@ -201,9 +207,6 @@ export function ReplaceCheckModal({
     form.reported_tips,
     form.tips_paid_out,
   ]);
-  // A preview counts only for the inputs on screen, never for earlier ones.
-  const preview = previewed?.inputs === correctedInputs ? previewed.result : null;
-
   const inputsChanged = useMemo(() => {
     const o = payrollItem;
     if (isMultiRate) {
@@ -243,19 +246,22 @@ export function ReplaceCheckModal({
   const recordedHours = isMultiRate ? hoursAcrossEntries(bucketsToForm(payrollItem.wage_rate_hours)) : payrollItem;
   const hoursError = tooManyHoursMessage(enteredHours, recordedHours, payPeriod.start_date, payPeriod.end_date);
 
+  // A preview counts only for the inputs and record on screen, never for earlier ones.
+  const previewWanted = inputsChanged && !hoursError;
+  const preview = previewWanted && previewed?.recordKey === recordKey && previewed.inputs === correctedInputs ? previewed.result : null;
+
   // Debounced preview fetch — same pattern as CorrectivePaycheckModal so the
   // UI doesn't fire on every keystroke. Any change retires the preview before it,
   // including one still on its way.
   useEffect(() => {
-    if (!open) return;
     const generation = ++previewGeneration.current;
-    const wanted = inputsChanged && !hoursError;
+    const wanted = open && previewWanted;
     setPreviewError(null);
     setPreviewLoading(wanted);
     if (!wanted) return;
     const handle = setTimeout(() => {
       checksApi.replaceCheckPreview(payrollItem.id, { corrected_inputs: correctedInputs })
-        .then(result => { if (generation === previewGeneration.current) setPreviewed({ inputs: correctedInputs, result }); })
+        .then(result => { if (generation === previewGeneration.current) setPreviewed({ recordKey, inputs: correctedInputs, result }); })
         .catch((err: unknown) => { if (generation === previewGeneration.current) setPreviewError(err instanceof Error ? err.message : 'Preview failed'); })
         .finally(() => { if (generation === previewGeneration.current) setPreviewLoading(false); });
     }, 350);
@@ -263,7 +269,7 @@ export function ReplaceCheckModal({
       clearTimeout(handle);
       previewGeneration.current += 1;
     };
-  }, [open, inputsChanged, hoursError, setPreviewError, payrollItem.id, correctedInputs]);
+  }, [open, previewWanted, setPreviewError, payrollItem.id, recordKey, correctedInputs]);
 
   const reasonValid = form.reason.trim().length >= MIN_REASON_LENGTH;
   // For single-rate, the gating used to ensure pay_rate stayed non-negative.

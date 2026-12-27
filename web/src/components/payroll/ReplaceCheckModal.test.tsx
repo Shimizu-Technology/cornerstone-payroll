@@ -70,7 +70,8 @@ it('never shows or submits a preview made for earlier inputs, even one that answ
   const answers: ((value: unknown) => void)[] = [];
   mocks.replaceCheckPreview.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
   mocks.replaceCheck.mockResolvedValue({});
-  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  const modal = (payrollItem: PayrollItem) => <ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={payrollItem} onReplaced={vi.fn()} />;
+  const { rerender } = render(modal(item));
   await user.type(screen.getByPlaceholderText(/./), 'Hours were entered wrong');
   const submit = screen.getAllByRole('button').at(-1) as HTMLButtonElement;
   const hours = screen.getByDisplayValue('80');
@@ -91,8 +92,22 @@ it('never shows or submits a preview made for earlier inputs, even one that answ
   expect(document.body.textContent).toContain('1,222.00');
 
   // A preview already on screen goes away with the next change, before the new one is asked for.
-  await user.type(hours, '1');
+  await user.click(screen.getByDisplayValue('15'));
+  await user.keyboard('16');
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(document.body.textContent).not.toContain('1,222.00');
   expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview.mock.calls.at(-1)![1]).toEqual({ corrected_inputs: expect.objectContaining({ pay_rate: 16 }) }));
+  await act(async () => { answers.at(-1)!(result(1333)); });
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+
+  // The same paycheck again, unchanged, keeps it; its check printed meanwhile, and it goes.
+  const asked = answers.length;
+  rerender(modal({ ...item }));
+  expect(submit.disabled).toBe(false);
+  rerender(modal({ ...item, check_printed_at: '2026-12-27T10:00:00Z' }));
+  expect(document.body.textContent).not.toContain('1,333.00');
+  expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(answers.length).toBeGreaterThan(asked));
   expect(mocks.replaceCheck).not.toHaveBeenCalled();
 });
