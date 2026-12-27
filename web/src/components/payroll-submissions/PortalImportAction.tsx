@@ -96,7 +96,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   if (!runId) {
     const dates = period.start_date && period.end_date ? formatDateRange(period.start_date, period.end_date) : period.label;
     return <section aria-label="Start this payroll" className="space-y-3">
-      <p className="text-sm text-neutral-700">No payroll exists for these dates yet. Start it here, then the client's files open for review. You won't need to pick them again.</p>
+      <p className="text-sm text-neutral-700">No payroll exists for these dates yet. Start it here, then the client’s files open for review. You won’t need to pick them again.</p>
       {period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
       <Button disabled={busy} loading={busy} loadingLabel="Starting…" onClick={() => void start()}>Start the {dates} payroll</Button>
       {startError && <div role="alert" className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
