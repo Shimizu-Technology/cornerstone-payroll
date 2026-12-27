@@ -19,6 +19,7 @@ import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRuns
 import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
+import { OpenFileRequestsCard } from './OpenFileRequestsCard';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
 /** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -203,6 +204,10 @@ export function ClientDashboard(): ReactElement {
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
 
+        {/* Files the firm asked for, whether or not the firm's dashboard is on. */}
+        <OpenFileRequestsCard requests={currentSummary?.summary?.open_file_requests ?? []}
+          readOnly={viewOnly || Boolean(supportToken) || (firmOps ? !firmOps.can_act : false)} />
+
         {summaryPending ? (
           <Card aria-busy="true">
             <CardHeader>
@@ -259,7 +264,10 @@ export function ClientDashboard(): ReactElement {
                     );
                   })}
                 </ul>
-              ) : <p>No payroll needs your approval right now.</p>
+              ) : open?.client_state === 'changes_requested'
+                // The Next payroll line below says the firm is working on the change.
+                ? null
+                : <p>No payroll needs your approval right now.</p>
             )}
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">

@@ -216,3 +216,16 @@ it('shows a non-regular run purpose badge on recent payroll rows so off-cycle ru
   expect(regularButton.textContent).not.toContain('Bonus');
   expect(regularButton.textContent).not.toContain('Regular');
 });
+
+it('after the client asks for a change, says the firm is working on it, not that nothing needs approval', async () => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
+    ...emptyPayroll,
+    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24',
+      review_pay_period_id: 702, client_payroll_status: 'changes_requested', client_state: 'changes_requested' },
+  } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+
+  expect(await screen.findByText('You asked for a change. Cornerstone is working on it. This payroll isn’t approved yet.')).toBeTruthy();
+  expect(screen.queryByText('No payroll needs your approval right now.')).toBeNull();
+  expect(screen.queryByText(/send (updated|payroll) files/i)).toBeNull();
+});

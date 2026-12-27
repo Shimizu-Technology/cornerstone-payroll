@@ -30,7 +30,6 @@ function actionLabel(period: PeriodSummary, viewOnly: boolean): string {
   if (period.review_pay_period_id) return 'Open pay period files';
   if (period.status === 'draft_ready') return 'Review the draft';
   if (period.status === 'waiting_for_files') return period.open_for_files ? 'Send payroll files' : 'Open pay period files';
-  if (period.status === 'changes_requested') return 'Send updated payroll files';
   return 'Open pay period files';
 }
 
@@ -61,6 +60,9 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
   useEffect(() => { void load(); }, [load]);
 
   const period = rows ? currentSubmissionPeriod(rows) : null;
+  // After the client asks for a change, the firm has their files: nothing asks for them again.
+  const periodState = period ? clientPeriodState(period, firm) : null;
+  const changeAsked = periodState?.key === 'changes_requested';
   const target = period ? `/payroll-files/${encodeURIComponent(period.ref)}` : '/payroll-files';
   return (
     <Card aria-labelledby="send-payroll-files-heading" role="region" className={viewOnly ? 'border-neutral-200 bg-white' : 'border-primary-300 bg-primary-50/60'}>
@@ -71,8 +73,9 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />Pay period files
             </p>
             <h2 id="send-payroll-files-heading" className="mt-2 text-xl font-semibold tracking-tight text-neutral-900">
-              {viewOnly ? 'View pay period files' : 'Send payroll files for this pay period'}
+              {viewOnly || changeAsked ? 'View pay period files' : 'Send payroll files for this pay period'}
             </h2>
+            {changeAsked && <p className="mt-2 text-sm font-medium text-neutral-900">{periodState?.sentence}</p>}
             {!rows && !error && <p role="status" className="mt-2 text-sm text-neutral-600">Checking your current pay period…</p>}
             {error && <p role="alert" className="mt-2 text-sm text-danger-700">We could not load your current pay period. You can still open Pay period files.</p>}
             {rows && !period && <p className="mt-2 text-sm text-neutral-700">No pay period is open for files yet. {sentenceStart(firm)} will set up the next one.</p>}

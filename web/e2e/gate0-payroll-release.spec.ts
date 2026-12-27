@@ -1923,8 +1923,11 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     });
     const page = await context.newPage();
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
-    const importedRow = page.getByRole('row').filter({ hasText: 'QuickBooks import' });
-    await expect(importedRow).toContainText('Locked');
+    // Clients see no Source column (payroll usability Lane 5); the imported row is the one marked Locked.
+    // The URL check below proves it's the right payroll.
+    await expect(page.getByRole('columnheader', { name: 'Source' })).toHaveCount(0);
+    const importedRow = page.getByRole('row').filter({ hasText: 'Locked' });
+    await expect(importedRow).toHaveCount(1);
     await importedRow.getByRole('button', { name: 'View' }).click();
     await expect(page).toHaveURL(new RegExp(`/companies/${fixture.company_id}/pay-runs/imported/${fixture.historical_pay_period_id}`));
     await expect(page.getByText('This finalized payroll came from QuickBooks')).toBeVisible();

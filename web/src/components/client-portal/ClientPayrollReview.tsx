@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -6,17 +7,30 @@ import { Textarea } from '@/components/ui/textarea';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { clientPayPeriodsApi } from '@/services/api';
-import { formatCurrency } from '@/lib/utils';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
-const TIME_CHANGED_MESSAGE = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+const REVIEW_STATUS: Record<string, string> = {
+  pending: 'Waiting for approval',
+  approved: 'Approved',
+  changes_requested: 'Change asked for',
+  superseded: 'No longer current',
+};
 
-export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
-  payPeriod: PayPeriod; companyId: number; onDone: () => Promise<void>;
+/**
+ * The client's draft of a payroll: view it, then approve it or ask for a
+ * change. questionHref is where a question about this payday goes (its
+ * conversation in Messages); asking one doesn't stop the client approving.
+ */
+export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref = '/messages' }: {
+  payPeriod: PayPeriod; companyId: number; onDone: () => Promise<void>; questionHref?: string;
 }) {
+  const firm = useFirmName();
+  const Firm = sentenceStart(firm);
+  const timeChangedMessage = `Employee time changed after this payroll was prepared. ${Firm} needs to recheck the updated time before you can approve it.`;
   const viewOnly = useClientViewOnly();
   const run = useRunWithFeedback();
   const active = useRef(true);
@@ -39,13 +53,13 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
     // rechecks it; reloading here would only show the same preview again.
     if (code === 'payroll_time_changed') {
       setConfirmed(false);
-      setError(cause instanceof Error && cause.message ? cause.message : TIME_CHANGED_MESSAGE);
+      setError(cause instanceof Error && cause.message ? cause.message : timeChangedMessage);
       return;
     }
     const stale = code === 'stale_payroll_review_revision';
     if (stale) {
       setConfirmed(false); setArtifact(null);
-      setError('This payroll was updated. Review the latest preview.');
+      setError('This payroll was updated. Look over the latest draft.');
       try { await onDone(); } catch { /* Keep the recovery message if reload fails. */ }
     } else setError(cause instanceof Error ? cause.message : fallback);
   };
@@ -59,14 +73,14 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
         ? await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id, 'all_stubs')
         : await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id);
       const filename = file.filename || `Payroll_PREVIEW_rev${review.revision}.pdf`;
-      if (view) setArtifact({ blob: file.blob, filename, title: `PREVIEW · revision ${review.revision}` });
+      if (view) setArtifact({ blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
       else {
         const url = URL.createObjectURL(file.blob);
         const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename;
         document.body.appendChild(anchor); anchor.click(); anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
-    } catch (cause) { await handleFailure(cause, 'Could not open the preview. Try again.'); }
+    } catch (cause) { await handleFailure(cause, 'Could not open the draft. Try again.'); }
     finally { setBusy(false); }
   };
   const decide = async (approve: boolean) => {
@@ -80,8 +94,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
       else await clientPayPeriodsApi.requestChanges(payPeriod.id, companyId, { revision_id: review.id, note: note.trim() });
     }, {
       success: approve
-        ? `Payroll approved. Cornerstone has your approval of revision ${review.revision}.`
-        : 'Change request sent to Cornerstone. They will post an updated preview.',
+        ? `Payroll approved. ${Firm} has your approval.`
+        : `Sent. ${Firm} is working on your change.`,
       error: 'Could not send your decision. Your note is still here.',
       silent: () => true,
       refresh: async () => {
@@ -94,59 +108,59 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
   };
   if (payPeriod.client_payroll_approval_required === false || (!review?.published_at && !payPeriod.payroll_review_history?.length)) return null;
   const decisionNotificationCopy = review?.notification_status === 'sent'
-    ? 'Your Cornerstone account team was notified by email.'
-    : review?.notification_status === 'queued' || (review?.notification_status == null && review?.notification_queued)
-      ? 'Notification requested for your Cornerstone account team.'
-      : 'Recorded. Your Cornerstone payroll team has it.';
+    ? `${Firm} was notified by email.`
+    // A queued email can still be held back, so only the saved decision is promised.
+    : `Recorded. ${Firm} has it.`;
   return <Card className="border-primary-200">
     <CardContent className="space-y-4 pt-6 [&_button]:min-h-11">
       <div>
-        <h2 className="text-xl font-semibold text-neutral-950">Review preview</h2>
-        <p className="mt-1 text-sm text-neutral-700">{canReview ? `Revision ${review?.revision} · Review ID ${review?.checksum_short}${canDecide ? '. Review the preview checks and pay stubs, then approve or request changes.' : '.'}` : 'Payroll preview review is closed. See the revision history below.'}</p>
+        <h2 className="text-xl font-semibold text-neutral-950">Draft payroll</h2>
+        <p className="mt-1 text-sm text-neutral-700">{canReview
+          ? `${review?.published_at ? `Shared ${formatGuam(review.published_at)}. ` : ''}${canDecide ? 'Look it over, then approve it or ask for a change.' : 'Not final yet.'}`
+          : 'This draft is closed. See what happened so far below.'}</p>
       </div>
       {canReview && <>
-        <p className="text-sm font-medium">Gross pay {formatCurrency(payPeriod.total_gross ?? 0)} · Net pay {formatCurrency(payPeriod.total_net ?? 0)}</p>
         <div className="flex flex-wrap gap-3">
-          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>View preview</Button>
-          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>Download preview</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>View draft</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>Download draft</Button>
         </div>
-        <p className="text-sm text-neutral-600">The preview includes paper checks, plus separate stubs for direct deposit and statement-only employees.</p>
+        <p className="text-sm text-neutral-600">The draft shows the paper checks, plus pay stubs for people paid by bank deposit.</p>
         <Button variant="outline" className="h-auto whitespace-normal text-left" disabled={busy} onClick={() => void preview(false, true)}>All pay stubs (including paper-check employees)</Button>
       </>}
       {review?.approval_method === 'cornerstone_override' && <div role="status" className="text-success-800">
-        <p className="font-semibold">Approved by Cornerstone on your behalf</p>
+        <p className="font-semibold">Approved by {firm} on your behalf</p>
         <p className="whitespace-pre-wrap break-words">{review.override_reason}</p>
         {review.notification_status && <p>{decisionNotificationCopy}</p>}
       </div>}
-      {review?.status === 'approved' && review.approval_method !== 'cornerstone_override' && <p role="status" className="font-semibold text-success-800">Revision {review.revision} approved by {review.approved_by_name}. {decisionNotificationCopy}</p>}
-      {review?.change_request_note && <div role="status" className="space-y-1 rounded-lg bg-warning-50 p-4 text-warning-950">
-        <p className="font-semibold">Changes requested by {review.changes_requested_by_name}</p>
-        <p className="whitespace-pre-wrap break-words">{review.change_request_note}</p>
-        <p>{decisionNotificationCopy} You’ll receive a new revision to review after the changes.</p>
+      {review?.status === 'approved' && review.approval_method !== 'cornerstone_override' && <p role="status" className="font-semibold text-success-800">Approved by {review.approved_by_name}. {decisionNotificationCopy}</p>}
+      {review?.change_request_note && <div role="status" className="space-y-2 rounded-lg bg-warning-50 p-4 text-warning-950">
+        <p className="font-semibold">You asked for a change. {Firm} is working on it. This payroll isn’t approved yet.</p>
+        <p className="whitespace-pre-wrap break-words">“{review.change_request_note}”</p>
+        <p className="text-sm">Asked by {review.changes_requested_by_name}{review.changes_requested_at ? `, ${formatGuam(review.changes_requested_at)}` : ''}. {decisionNotificationCopy} You don’t need to send your files again. {Firm} will share a new draft for you to look over.</p>
       </div>}
       {canDecide && <div className="max-w-3xl space-y-4">
-        <label className="block text-sm font-medium" htmlFor="review-note">Note for Cornerstone (required to request changes)</label>
+        <label className="block text-sm font-medium" htmlFor="review-note">Note for {firm} (needed to request changes)</label>
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />
         <label className="flex items-start gap-3 text-sm leading-6">
           <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />
-          <span>I reviewed the preview. {review.acknowledgement}</span>
+          <span>I looked over this draft. {review.acknowledgement}</span>
         </label>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Button disabled={busy || !confirmed} onClick={() => void decide(true)}>Approve this revision</Button>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Button disabled={busy || !confirmed} onClick={() => void decide(true)}>Approve this payroll</Button>
           <Button variant="outline" disabled={busy || !note.trim()} onClick={() => void decide(false)}>Request changes</Button>
+          <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
         </div>
       </div>}
       {error && <ActionFeedback tone="error" message={error} />}
       {!!payPeriod.payroll_review_history?.length && <details>
-        <summary className="min-h-11 cursor-pointer py-3 font-semibold">Revision and request history</summary>
+        <summary className="min-h-11 cursor-pointer py-3 font-semibold">What happened so far</summary>
         <ol className="space-y-4">
           {payPeriod.payroll_review_history.map(entry => <li key={entry.id} className="space-y-1 border-t border-neutral-200 pt-3 text-sm">
-            <p className="font-semibold">Revision {entry.revision} · {entry.status.replace('_', ' ')}</p>
-            {entry.published_at && <p>Published {formatGuam(entry.published_at)}</p>}
-            {entry.approved_at && <p>{entry.approval_method === 'cornerstone_override' ? 'Approved by Cornerstone on your behalf' : `Approved by ${entry.approved_by_name}`} · {formatGuam(entry.approved_at)}</p>}
+            <p className="font-semibold">{entry.published_at ? `Draft shared ${formatGuam(entry.published_at)}` : 'Draft'} · {REVIEW_STATUS[entry.status] ?? entry.status.replace('_', ' ')}</p>
+            {entry.approved_at && <p>{entry.approval_method === 'cornerstone_override' ? `Approved by ${firm} on your behalf` : `Approved by ${entry.approved_by_name}`} · {formatGuam(entry.approved_at)}</p>}
             {entry.override_reason && <p className="whitespace-pre-wrap break-words">{entry.override_reason}</p>}
             {entry.approval_notes && <p className="whitespace-pre-wrap break-words">{entry.approval_notes}</p>}
-            {entry.changes_requested_at && <p>Changes requested by {entry.changes_requested_by_name} · {formatGuam(entry.changes_requested_at)}</p>}
+            {entry.changes_requested_at && <p>Change asked for by {entry.changes_requested_by_name} · {formatGuam(entry.changes_requested_at)}</p>}
             {entry.change_request_note && <p className="whitespace-pre-wrap break-words">{entry.change_request_note}</p>}
             {entry.supersession_reason && <p>{entry.supersession_reason}</p>}
           </li>)}

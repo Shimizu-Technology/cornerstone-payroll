@@ -87,8 +87,14 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const api = audience === 'client' ? clientPayrollSubmissionsApi : adminPayrollSubmissionsApi;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // false, or an open update; replace is the latest Replace pressed in it.
-  const [editing, setEditing] = useState<false | { replace?: ReplaceRequest }>(false);
+  // An open update belongs to one payday and the files it changes; moving to
+  // another payday, or newer files arriving, closes it. replace is the latest
+  // Replace pressed in it.
+  const editingFor = period ? `${period.start_date}_${period.end_date}:${period.submissions.find(s => s.current)?.id ?? ''}` : null;
+  const [editing, setEditing] = useState<{ belongsTo: string | null; replace?: ReplaceRequest } | null>(null);
+  // While drawing, not in an effect: an effect runs a moment after the page
+  // appears, and would close a form the person had already opened.
+  if (editing && editing.belongsTo !== editingFor) setEditing(null);
   const firm = useFirmName();
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
@@ -105,16 +111,6 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
   }, [api, ref, accept]);
   useEffect(() => { void load(); }, [load]);
-  // An open update belongs to one payday and the files it changes; moving to
-  // another payday, or newer files arriving, closes it. Closed while rendering,
-  // not after: an effect could close a form opened as the page finished loading.
-  const payday = period ? `${period.start_date}_${period.end_date}` : null;
-  const currentId = period?.submissions.find(s => s.current)?.id ?? null;
-  const [editingFor, setEditingFor] = useState({ payday, currentId });
-  if (editingFor.payday !== payday || editingFor.currentId !== currentId) {
-    setEditingFor({ payday, currentId });
-    setEditing(false);
-  }
   // Links from the pay run point at a revision; bring it into view once loaded.
   const loaded = Boolean(period);
   useEffect(() => {
@@ -195,16 +191,16 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="revisions" className="text-base font-semibold text-neutral-950">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
-            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({})}>Send an update</Button>}
+            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ replace: { role, documentId, seq: ((open && open.replace?.seq) || 0) + 1 } })) : undefined} />)
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
             {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
-            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(false)}
-              onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)}
+              onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
           </div>}
         </section>
 
@@ -238,7 +234,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>
 
         {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
-          <SubmissionForm period={period} onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+          <SubmissionForm period={period} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

@@ -194,6 +194,9 @@ module Api
             json[:payroll_review_history] = [] unless pay_period.client_payroll_approval_required?
             json[:payroll_items] = items.map { |item| pay_item_summary(item, pay_period) }
             json[:can_decide_payroll_review] = false if json[:payroll_items].any? { |item| item.key?(:details_error) }
+            json[:totals] = run_totals(pay_period)
+            # A finished payroll's official copy is the payroll register (older runs have no receipt).
+            json[:can_download_payroll] = pay_period.client_finished?
           end
 
           json
@@ -215,7 +218,13 @@ module Api
             gross_pay: item.gross_pay,
             net_pay: item.net_pay,
             # The date the check and its stub print; the run's pay date unless this check has its own.
-            effective_check_date: (item.check_date || pay_period.pay_date)&.iso8601
+            effective_check_date: (item.check_date || pay_period.pay_date)&.iso8601,
+            # Paper check, bank deposit, none ($0 this time) or a correction not paid out, as the run totals count it.
+            payment_method: PayrollRunTotals.payment_method(item),
+            # All tips in pay before taxes; the part already paid in cash; the part paid in this check.
+            reported_tips: item.reported_tips.to_d.round(2),
+            tips_paid_in_cash: item.tips_paid_out.to_d.round(2),
+            tips_in_check: (item.reported_tips.to_d - item.tips_paid_out.to_d).round(2)
           }
           summary.merge(pay_item_breakdown(item))
         rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError => error
@@ -248,11 +257,14 @@ module Api
           insurance_total = deduction_rows
             .select { |row| row.semantic == :insurance }
             .sum(0.to_d, &:current).round(2)
+          # Tips already paid in cash come back out of the check; the page shows them on their own.
           other_deductions_total = (
-            item.total_deductions.to_d - (taxes_total + retirement_total + loans_total + insurance_total)
+            item.total_deductions.to_d - (taxes_total + retirement_total + loans_total + insurance_total + item.tips_paid_out.to_d)
           ).round(2)
 
           {
+            taxes_total: taxes_total,
+            retirement_total: retirement_total,
             non_taxable_additions_total: non_taxable_additions_total,
             retirement_payment: traditional_retirement_total,
             roth_retirement_payment: roth_retirement_total,
@@ -270,6 +282,15 @@ module Api
             payroll_adjustments: item.payroll_adjustments || [],
             total_deductions: item.total_deductions
           }
+        end
+
+        # The run's totals, the numbers its commit receipt records (PayrollRunTotals).
+        # nil when a pay line's saved history can't be read; pay_item_summary
+        # already reported it and that line says so.
+        def run_totals(pay_period)
+          PayrollRunTotals.call(pay_period)
+        rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError
+          nil
         end
 
         def client_visible_period?(pay_period)

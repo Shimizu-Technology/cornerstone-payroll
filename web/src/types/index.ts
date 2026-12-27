@@ -1938,6 +1938,29 @@ export interface PayRunWorksheetDraftState {
   worksheet_draft: PayRunWorksheetDraft | null;
 }
 
+/** PayrollRunTotals on the server. Money is a string with two decimals. */
+export interface ClientPayrollTotals {
+  paycheck_count: number;
+  gross_pay: string;
+  non_taxable_pay: string;
+  employee_taxes: string;
+  other_employee_deductions: string;
+  loan_repayments: string;
+  tips_paid_out: string;
+  net_pay: string;
+  check_count: number;
+  check_disbursement_total: string;
+  direct_deposit_count: number;
+  direct_deposit_disbursement_total: string;
+  non_disbursed_adjustment: string;
+  employer_taxes: string;
+  employer_contributions: string;
+  total_payroll_cost: string;
+  no_pay_count: number;
+  reported_tips: string;
+  tips_in_checks: string;
+}
+
 export interface PayPeriod {
   // The schedule's nominal payday and why the payday rule moved it, when
   // staff created or edited the period after the rule existed.
@@ -2025,6 +2048,10 @@ export interface PayPeriod {
   payroll_review?: PayrollReviewPackage | null;
   can_decide_payroll_review?: boolean;
   payroll_review_history?: PayrollReviewPackage[];
+  /** Client pay period page: the run's totals from the server (the commit receipt's numbers). */
+  totals?: ClientPayrollTotals | null;
+  /** Client pay period page: a finished payroll offers its official payroll register. */
+  can_download_payroll?: boolean;
   last_preview_download?: { revision: number; downloaded_at: string } | null;
   time_tracking?: {
     connected_payroll?: { mode: 'enabled' | 'paused'; enabled: boolean; message: string | null };
@@ -2413,6 +2440,15 @@ export interface PayrollItem {
   check_date?: string | null;
   /** The date the check and its stub print: check_date, else the run's pay date. */
   effective_check_date?: string | null;
+  /** Client pay period page: how this person is paid this time ("none" when net pay is $0). */
+  payment_method?: 'paper_check' | 'direct_deposit' | 'none' | 'correction';
+  /** Client pay period page: tips already paid in cash, and the part paid in this check. */
+  tips_paid_in_cash?: number | string;
+  tips_in_check?: number | string;
+  /** Client pay period page: income tax, Social Security and Medicare taken out, added up by the server. */
+  taxes_total?: number | string;
+  /** Client pay period page: retirement taken out (traditional and Roth), added up by the server. */
+  retirement_total?: number | string;
   check_memo?: string | null;
   check_printed_at?: string | null;
   check_prepared_at?: string | null;

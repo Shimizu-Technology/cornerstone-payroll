@@ -2517,10 +2517,22 @@ export interface ClientNextPayday {
   expected: boolean;
 }
 
+/** A file the firm asked for that the client hasn't sent yet; answered in its conversation in Messages. */
+export interface ClientOpenFileRequest {
+  id: number;
+  title: string;
+  due_on: string | null;
+  thread_id: number;
+  employee_name?: string | null;
+  payroll_submission_period_label?: string | null;
+  requested_at: string;
+}
+
 export type ClientDashboardSummary =
-  | { enabled: false; next_payday?: ClientNextPayday | null }
+  | { enabled: false; next_payday?: ClientNextPayday | null; open_file_requests?: ClientOpenFileRequest[] }
   | {
     enabled: true;
+    open_file_requests?: ClientOpenFileRequest[];
     can_act: boolean;
     pending_changes: number;
     attention_items: ClientAttentionItem[];
@@ -4748,8 +4760,8 @@ export const clientReportsApi = {
     api.get<PayrollRegisterReport>('/client/reports/payroll_register', { pay_period_id: payPeriodId }),
   payrollRegisterCsv: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_csv', { pay_period_id: payPeriodId }),
-  payrollRegisterPdf: (payPeriodId: number) =>
-    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }),
+  payrollRegisterPdf: (payPeriodId: number, companyId?: number) =>
+    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }, { companyId }),
   payrollRegisterXlsx: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_xlsx', { pay_period_id: payPeriodId }),
   taxSummary: (params: { year: number; quarter: string }) =>

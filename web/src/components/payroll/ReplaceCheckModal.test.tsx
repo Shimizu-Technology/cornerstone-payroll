@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ReplaceCheckModal } from './ReplaceCheckModal';
@@ -31,4 +31,85 @@ it.each([{ rates: [25] }, { rates: [25, 25] }, { rates: [10, 25] }])('describes 
   expect(mocks.replaceCheckPreview).not.toHaveBeenCalled();
   expect(mocks.replaceCheck).not.toHaveBeenCalled();
   expect(JSON.stringify(buckets)).toBe(original);
+});
+
+it('refuses hours the period does not have, and asks for no preview', async () => {
+  const user = userEvent.setup();
+  const item = { id: 9, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 80, overtime_hours: 0, gross_pay: 1200, net_pay: 1000, check_number: '1002' } as PayrollItem;
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  await user.click(screen.getByDisplayValue('80'));
+  await user.keyboard('9080');
+  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is too many for one paycheck');
+  await new Promise(resolve => { setTimeout(resolve, 500); });
+  expect(mocks.replaceCheckPreview).not.toHaveBeenCalled();
+});
+
+it('adds hours up across earning entries, and still lets a tip be fixed on a paycheck that already has many hours', async () => {
+  const user = userEvent.setup();
+  const entry = (label: string, regular_hours: number) => ({ employee_wage_rate_id: 1, source_bucket_key: label, label, rate: 15, regular_hours, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, active: true });
+  const item = { id: 10, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 340, overtime_hours: 0, gross_pay: 5100, net_pay: 4000, reported_tips: 11, check_number: '1003',
+    wage_rate_hours: [entry('One', 170), entry('Two', 169)] } as PayrollItem;
+  mocks.replaceCheckPreview.mockRejectedValue(new Error('No preview in this test'));
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.click(screen.getByDisplayValue('11'));
+  await user.keyboard('12');
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview).toHaveBeenCalledOnce());
+  await user.click(screen.getByDisplayValue('169'));
+  await user.keyboard('172');
+  expect(screen.getByText(/342 hours is too many for one paycheck/)).toBeTruthy();
+  await new Promise(resolve => { setTimeout(resolve, 500); });
+  expect(mocks.replaceCheckPreview).toHaveBeenCalledOnce();
+});
+
+it('never shows or submits a preview made for earlier inputs, even one that answers late', async () => {
+  const user = userEvent.setup();
+  const item = { id: 11, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 80, overtime_hours: 0, gross_pay: 1200, net_pay: 1000, check_number: '1004' } as PayrollItem;
+  const result = (net_pay: number) => ({ mode: 'replace', original: { gross_pay: 1200, net_pay: 1000 }, corrected: { gross_pay: net_pay, net_pay }, deltas: {}, meta: { is_zero_change: false } });
+  const answers: ((value: unknown) => void)[] = [];
+  mocks.replaceCheckPreview.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+  mocks.replaceCheck.mockResolvedValue({});
+  const modal = (payrollItem: PayrollItem) => <ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={payrollItem} onReplaced={vi.fn()} />;
+  const { rerender } = render(modal(item));
+  await user.type(screen.getByPlaceholderText(/./), 'Hours were entered wrong');
+  const submit = screen.getAllByRole('button').at(-1) as HTMLButtonElement;
+  const hours = screen.getByDisplayValue('80');
+  await user.click(hours);
+  await user.keyboard('90');
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  expect(submit.disabled).toBe(true);
+
+  // The hours change while the first preview is still on its way, then it answers.
+  await user.clear(hours);
+  await user.type(hours, '100');
+  await act(async () => { answers[0](result(1111)); });
+  expect(document.body.textContent).not.toContain('1,111.00');
+  expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview.mock.calls.at(-1)![1]).toEqual({ corrected_inputs: expect.objectContaining({ hours_worked: 100 }) }));
+  await act(async () => { answers.at(-1)!(result(1222)); });
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+  expect(document.body.textContent).toContain('1,222.00');
+
+  // A preview already on screen goes away with the next change, before the new one is asked for.
+  await user.click(screen.getByDisplayValue('15'));
+  await user.keyboard('16');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(document.body.textContent).not.toContain('1,222.00');
+  expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview.mock.calls.at(-1)![1]).toEqual({ corrected_inputs: expect.objectContaining({ pay_rate: 16 }) }));
+  await act(async () => { answers.at(-1)!(result(1333)); });
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+
+  // The same paycheck again, unchanged, keeps it; its check printed meanwhile, and it goes.
+  const asked = answers.length;
+  rerender(modal({ ...item }));
+  expect(submit.disabled).toBe(false);
+  rerender(modal({ ...item, check_printed_at: '2026-12-27T10:00:00Z' }));
+  expect(document.body.textContent).not.toContain('1,333.00');
+  expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(answers.length).toBeGreaterThan(asked));
+  expect(mocks.replaceCheck).not.toHaveBeenCalled();
 });
