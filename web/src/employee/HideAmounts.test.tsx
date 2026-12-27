@@ -385,6 +385,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(stubWithCurrencyText.textContent).toContain('Check #1088');
     expect(stubWithCurrencyText.textContent).toContain('36.5 hrs');
     expect(stubWithCurrencyText.textContent).toContain('2026-08-28');
+    await within(stubWithCurrencyText).findByText('Rina Calvo');
     expectMaskedDomClean(second.container, ['45.00', '45.67', '.50', '12.50']);
   });
 
