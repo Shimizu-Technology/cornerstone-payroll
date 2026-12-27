@@ -2820,7 +2820,9 @@ module Api
             end_date: Date.new(year, 12, 31),
             year: year
           )
-          items = reportable_payroll_items(period).to_a
+          # In id order, as AnnualPayrollSummary reads the same paychecks, so the
+          # query cache answers its lines instead of reading the year twice.
+          items = reportable_payroll_items(period).reorder(:id).to_a
           unified = UnifiedPayrollReporting.new(company_id: current_company_id, period: period)
           historical_paychecks = unified.historical_paychecks
           historical_adjustments = unified.historical_adjustments

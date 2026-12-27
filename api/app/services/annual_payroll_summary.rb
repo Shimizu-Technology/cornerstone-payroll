@@ -39,6 +39,7 @@ class AnnualPayrollSummary
                .where(company_id: company.id, pay_periods: {
                  id: @pay_period_scope.where(company_id: company.id, pay_date: period.range).select(:id)
                })
+               .order(:id)
   end
 
   # What one paycheck cost the employer, as counted in total_payroll_cost:
