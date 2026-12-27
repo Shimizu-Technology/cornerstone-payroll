@@ -12,6 +12,8 @@ import { CATEGORY_LABELS } from './portalFiles';
 const REQUEST_CATEGORIES = ['payroll_source', 'employee_onboarding', 'tax_notice', 'direct_deposit', 'identity', 'insurance', 'misc'];
 // No type is chosen for staff: a wrong guess would file the client's answer
 // in the wrong place. The server also requires one.
+const NAME_THE_FILE = 'Say which file you need.';
+const CHOOSE_TYPE = 'Choose a file type.';
 const EMPTY = { title: '', category: '', employeeId: '', periodRef: '', dueOn: '', body: '' };
 
 // Enter in a one-line field never sends the request; only the button does.
@@ -57,12 +59,16 @@ export function RequestFileDialog({ open, onOpenChange, threadId, threadSubject,
   }, [employees, employeeSearch, form.employeeId]);
 
   const { notify } = useFeedback();
-  const set = (field: keyof typeof EMPTY, value: string): void => setForm(current => ({ ...current, [field]: value }));
+  const set = (field: keyof typeof EMPTY, value: string): void => {
+    setForm(current => ({ ...current, [field]: value }));
+    if (field === 'category' && value) setError(current => (current === CHOOSE_TYPE ? null : current));
+    if (field === 'title' && value.trim()) setError(current => (current === NAME_THE_FILE ? null : current));
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!form.title.trim()) { setError('Say which file you need.'); return; }
-    if (!form.category) { setError('Choose a file type.'); return; }
+    if (!form.title.trim()) { setError(NAME_THE_FILE); return; }
+    if (!form.category) { setError(CHOOSE_TYPE); return; }
     const payload = {
       title: form.title.trim(), category: form.category,
       employee_id: form.employeeId ? Number(form.employeeId) : undefined,

@@ -519,9 +519,27 @@ it('opens a linked request in view, and a view-only client sees it without a for
   await waitFor(() => expect(document.activeElement).toBe(heading));
   cleanup();
 
+  // On a phone too, where opening a conversation focuses its subject first.
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const phoneHeading = await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' });
+  await waitFor(() => expect(document.activeElement).toBe(phoneHeading));
+  cleanup();
+
+  // An old email for a request that is now closed still lands on that request.
+  const closed = { ...riley, status: 'accepted' as const, status_label: 'Accepted' };
+  api.get.mockResolvedValue({ data: requestThread(closed) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const closedCard = await screen.findByRole('region', { name: 'File request: Riley timesheet' });
+  await waitFor(() => expect(document.activeElement).toBe(closedCard));
+  expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  cleanup();
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+
   auth.isClientViewer = true;
   render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
   expect(await screen.findByText(/view-only/i)).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('region', { name: 'File request: Riley timesheet' })));
   expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
   cleanup();

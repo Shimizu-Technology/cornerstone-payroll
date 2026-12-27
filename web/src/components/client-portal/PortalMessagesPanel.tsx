@@ -289,6 +289,21 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     if (!desktop && mobileConversationOpen && selectedThreadId) conversationHeading.current?.focus({ preventScroll: true });
   }, [desktop, mobileConversationOpen, selectedThreadId]);
 
+  // A link to one request brings that request into view once, after the
+  // conversation heading above has had focus: the answer form when this person
+  // can answer it, otherwise the request in the conversation (view-only people,
+  // or a request that is already closed).
+  const followedRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!urlRequestId || followedRequest.current === urlRequestId) return;
+    const target = panelRef.current?.querySelector<HTMLElement>(`[data-file-request-answer="${urlRequestId}"]`)
+      ?? panelRef.current?.querySelector<HTMLElement>(`[data-file-request="${urlRequestId}"]`);
+    if (!target) return;
+    followedRequest.current = urlRequestId;
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+  }, [selectedThread, urlRequestId]);
+
   const fetchThread = useCallback(async (id: number): Promise<{ data: ClientPortalThread } | null> => {
     const version = (threadFetchVersions.current.get(id) ?? 0) + 1;
     threadFetchVersions.current.set(id, version);
@@ -814,7 +829,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 {clientRequests.length > 0 && (
                   <div className="space-y-3 border-t border-neutral-200 p-4">
                     {clientRequests.map(request => (
-                      <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id} focus={request.id === urlRequestId}
+                      <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id}
                         draftScope={draftScope} documentsApi={documentsApi} onOpen={() => chooseAnswer(request.id)} onClose={() => chooseAnswer(null)} onSent={() => closeSentAnswer(selectedThread.id, request.id)}
                         onChanged={() => refreshSelected(selectedThread.id)} />
                     ))}

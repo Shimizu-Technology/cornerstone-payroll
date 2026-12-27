@@ -55,6 +55,7 @@ it('chooses no file type for staff, asks for one, and never sends on Enter', asy
   expect(create).not.toHaveBeenCalled();
 
   fireEvent.change(type, { target: { value: 'identity' } });
+  expect(screen.queryByText('Choose a file type.')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Send request' }));
   await waitFor(() => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ title: 'Timesheet', category: 'identity' }));

@@ -102,7 +102,7 @@ export function FileRequestCard({ request, audience, onChanged }: {
   const details = requestDetails(request);
 
   return (
-    <section aria-label={`File request: ${request.title}`} className="mt-4 rounded-lg border border-warning-200 bg-warning-50/60 p-4 text-sm">
+    <section data-file-request={request.id} tabIndex={-1} aria-label={`File request: ${request.title}`} className="mt-4 rounded-lg border border-warning-200 bg-warning-50/60 p-4 text-sm focus:outline-none">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="flex min-w-0 items-start gap-2 font-semibold text-neutral-950">
           <FileQuestion className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -153,12 +153,10 @@ export function FileRequestCard({ request, audience, onChanged }: {
 // The client's answer to one request, kept outside the scrolling conversation
 // so its Send button is always in view. One upload button; after a file is
 // sent: "Sent <date, time>" and "Wrong file? Send a different one".
-export function FileRequestAnswer({ request, active, focus = false, draftScope, documentsApi, onOpen, onClose, onSent, onChanged }: {
+export function FileRequestAnswer({ request, active, draftScope, documentsApi, onOpen, onClose, onSent, onChanged }: {
   request: PortalFileRequest;
   /** The form for this request is open. */
   active: boolean;
-  /** Opened from a link to this request: bring it into view. */
-  focus?: boolean;
   draftScope: string;
   documentsApi: PortalDocumentsApi;
   onOpen: () => void;
@@ -169,7 +167,6 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
 }): ReactElement {
   const firm = useFirmName();
   const { notify } = useFeedback();
-  const heading = useRef<HTMLHeadingElement>(null);
   const headingId = `file-request-answer-${request.id}`;
   const sent = request.status === 'responded' && request.responded_at ? formatGuam(request.responded_at) : null;
   // An opened form comes fully into view, so Send is on screen with the file.
@@ -177,16 +174,11 @@ export function FileRequestAnswer({ request, active, focus = false, draftScope, 
   useEffect(() => {
     if (active) form.current?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
-  useEffect(() => {
-    if (!focus) return;
-    heading.current?.scrollIntoView?.({ block: 'center' });
-    heading.current?.focus({ preventScroll: true });
-  }, [focus]);
 
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-warning-200 bg-warning-50/60 p-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3 ref={heading} id={headingId} tabIndex={-1} className="min-w-0 break-words font-semibold text-neutral-950 focus:outline-none [overflow-wrap:anywhere]">
+        <h3 id={headingId} data-file-request-answer={request.id} tabIndex={-1} className="min-w-0 break-words font-semibold text-neutral-950 focus:outline-none [overflow-wrap:anywhere]">
           {sentenceStart(firm)} asked for: {request.title}
         </h3>
         <Badge variant={badgeVariant(request.status)} wrap>{CLIENT_BADGE[request.status]}</Badge>

@@ -880,7 +880,9 @@ module PortalNotifications
       return :pay_runs if event.event_type.start_with?("payroll_review_")
 
       return :payroll if event.subject_type == "PayrollSubmissionPeriod"
-      return :general if event.message_event? && !FILE_REQUEST_EVENTS.include?(event.event_type)
+      # Before each request had its own email, they shared one that opened Messages.
+      return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
+      return :general if event.message_event?
 
       self.class.destination_group(event)
     end
