@@ -93,8 +93,8 @@ function problemMessage(error: unknown, who: string): string {
 
 function Radio({ name, checked, onChange, children }: { name: string; checked: boolean; onChange: () => void; children: ReactNode }): ReactElement {
   return (
-    <label className="flex min-h-11 items-start gap-3">
-      <input type="radio" name={name} className="mt-1.5" required checked={checked} onChange={onChange} />
+    <label className="flex min-h-11 items-start gap-3 py-2.5">
+      <input type="radio" name={name} className="mt-1" required checked={checked} onChange={onChange} />
       <span>{children}</span>
     </label>
   );
