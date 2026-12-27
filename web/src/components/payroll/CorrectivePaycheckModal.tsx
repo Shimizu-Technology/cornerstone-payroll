@@ -15,6 +15,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { payPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { tooManyHoursMessage } from '@/lib/periodHours';
 import type {
   CorrectivePaycheckInputs,
   CorrectivePaycheckPreview,
@@ -176,9 +177,11 @@ export function CorrectivePaycheckModal({
     return () => { previewGeneration.current += 1; baselineLoaded.current = false; };
   }, [open, originalItem.id, originalItem.employee_id, originalPayPeriod.id, setIssueError, setPreviewError]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const precisionError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
+  const inputError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
     .some(([, value]) => value !== '' && (!Number.isFinite(Number(value)) || !/^-?\d+(?:\.\d{1,2})?$/.test(value)))
-    ? 'Hours and money must use no more than two decimal places. Review the value before requesting a preview or issuing.' : null;
+    ? 'Hours and money must use no more than two decimal places. Review the value before requesting a preview or issuing.'
+    // Until the recorded hours load, nothing can be typed and there is nothing to compare with.
+    : baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
 
   const payDateError = form.pay_date && form.pay_date.slice(0, 4) !== originalPayPeriod.pay_date.slice(0, 4)
     ? 'Prior-year corrections require a separately reviewed prior-year process; this paycheck cannot move wages between tax years.'
@@ -215,7 +218,7 @@ export function CorrectivePaycheckModal({
 
   // Debounced preview fetch when corrected inputs change.
   const fetchPreview = useCallback(async (force = false) => {
-    if (precisionError || payDateError) return;
+    if (inputError || payDateError) return;
     if ((!baseline || !inputsChanged) && !force) {
       setPreview(null);
       setPreviewError(null);
@@ -248,11 +251,11 @@ export function CorrectivePaycheckModal({
     } finally {
       if (generation === previewGeneration.current) setPreviewLoading(false);
     }
-  }, [baseline, inputsChanged, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, precisionError, form.pay_date, payDateError]);
+  }, [baseline, inputsChanged, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, inputError, form.pay_date, payDateError]);
 
   useEffect(() => {
     if (!open || !baseline || !baselineLoaded.current) return;
-    if (precisionError || payDateError) {
+    if (inputError || payDateError) {
       previewGeneration.current += 1;
       setPreview(null);
       setPreviewLoading(false);
@@ -268,11 +271,11 @@ export function CorrectivePaycheckModal({
     setPreviewLoading(inputsChanged);
     const handle = setTimeout(fetchPreview, 350);
     return () => clearTimeout(handle);
-  }, [open, baseline, baselinePreview, inputsChanged, fetchPreview, precisionError, payDateError]);
+  }, [open, baseline, baselinePreview, inputsChanged, fetchPreview, inputError, payDateError]);
 
   const canSubmit =
     !!baseline &&
-    !precisionError && !payDateError &&
+    !inputError && !payDateError &&
     !!preview &&
     /^[0-9a-f]{64}$/.test(preview.meta.review_digest ?? '') &&
     Object.entries(correctedInputs).every(([key, value]) => preview.corrected[key as keyof CorrectivePaycheckSnapshot] === value) &&
@@ -354,7 +357,7 @@ export function CorrectivePaycheckModal({
               </p>
             )}
 
-            {precisionError && <p role="alert" className="text-sm text-red-700">{precisionError}</p>}
+            {inputError && <p role="alert" className="text-sm text-red-700">{inputError}</p>}
 
             <FieldRow label="Regular hours" original={originalItem.hours_worked}>
               <NumericInput

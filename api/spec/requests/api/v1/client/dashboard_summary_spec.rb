@@ -79,7 +79,7 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       create(:employee_change_request, company: company, employee: employee, requested_by: manager)
 
       # The schedule isn't confirmed, so there's no next payday to show.
-      expect(summary).to eq("enabled" => false, "next_payday" => nil)
+      expect(summary).to eq("enabled" => false, "next_payday" => nil, "open_file_requests" => [])
       expect(summary(fields: "counts")).to eq("enabled" => false)
     end
 
@@ -87,7 +87,7 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       turn_on_firm_ops!
       allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
 
-      expect(summary).to eq("enabled" => false, "next_payday" => nil)
+      expect(summary).to eq("enabled" => false, "next_payday" => nil, "open_file_requests" => [])
     end
 
     it "agrees with the client's next payroll on payday, once that day's run is paid" do
@@ -108,11 +108,11 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
     it "gives the confirmed schedule's expected payday while firm_ops is off, until a real pay period exists" do
       schedule.update!(source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: staff,
         confirmed_at: Time.current, notes: "Confirmed biweekly calendar")
-      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-18", "expected" => true })
+      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-18", "expected" => true }, "open_file_requests" => [])
 
       create(:pay_period, company: company, company_pay_schedule: schedule, status: "draft",
         start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12), pay_date: Date.new(2026, 12, 17))
-      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-17", "expected" => false })
+      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-17", "expected" => false }, "open_file_requests" => [])
     end
 
     it "refuses a company the client cannot access and never counts its records" do
@@ -128,6 +128,66 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
 
       as(manager)
       expect(summary).to include("enabled" => true, "pending_changes" => 0, "attention_items" => [])
+    end
+  end
+
+  describe "open file requests" do
+    def file_request!(title:, target: company, status: "requested", due_on: nil, period: nil)
+      thread = create(:client_portal_thread, company: target)
+      PortalFileRequest.create!(company: target, client_portal_thread: thread, payroll_submission_period: period, title: title,
+        category: "payroll_source", requested_by: staff, status: status, due_on: due_on,
+        resolved_at: (Time.current if %w[accepted withdrawn].include?(status)), resolved_by: (staff if %w[accepted withdrawn].include?(status)))
+    end
+
+    def listed
+      summary.fetch("open_file_requests").pluck("title")
+    end
+
+    it "lists what the firm asked for, soonest due first, with or without a pay period, whether or not firm_ops is on" do
+      record = PayrollSubmissionPeriod.create!(company: company, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), source: "schedule")
+      undated = file_request!(title: "Signed W-4 for the new cook")
+      later = file_request!(title: "Signed timesheet", due_on: Date.new(2026, 12, 30), period: record)
+      sooner = file_request!(title: "Insurance card", due_on: Date.new(2026, 12, 9))
+      file_request!(title: "Already sent", status: "responded")
+      file_request!(title: "Closed", status: "accepted")
+      file_request!(title: "Not needed", status: "withdrawn")
+      file_request!(title: "Another company's file", target: other_company)
+
+      expect(listed).to eq([ "Insurance card", "Signed timesheet", "Signed W-4 for the new cook" ])
+      expect(summary.fetch("open_file_requests").first).to eq(
+        "id" => sooner.id, "title" => "Insurance card", "due_on" => "2026-12-09", "thread_id" => sooner.client_portal_thread_id,
+        "employee_name" => nil, "payroll_submission_period_label" => nil, "requested_at" => sooner.created_at.as_json
+      )
+      expect(summary.fetch("open_file_requests").second).to include("id" => later.id, "payroll_submission_period_label" => record.label)
+      expect(summary.fetch("open_file_requests").third).to include("id" => undated.id, "due_on" => nil)
+
+      turn_on_firm_ops!
+      expect(listed).to eq([ "Insurance card", "Signed timesheet", "Signed W-4 for the new cook" ])
+      # The portal badge refresh stays as it was.
+      expect(summary(fields: "counts")).not_to have_key("open_file_requests")
+
+      # Asked again: back on the list.
+      PortalFileRequest.find_by!(title: "Already sent").update_columns(status: "requested")
+      expect(listed).to include("Already sent")
+    end
+
+    it "shows a view-only client the same list, refuses another company, and refuses an employee" do
+      file_request!(title: "Signed timesheet")
+      file_request!(title: "Another company's file", target: other_company)
+
+      as(viewer)
+      expect(listed).to eq([ "Signed timesheet" ])
+
+      as(manager, other_company)
+      get path
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).not_to have_key("data")
+
+      employee_user = create(:user, company: company, organization: organization, role: "employee")
+      as(employee_user)
+      get path
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).not_to have_key("data")
     end
   end
 
