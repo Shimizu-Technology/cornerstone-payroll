@@ -556,6 +556,23 @@ describe('Undo counted from the saved punch (round 1, N2)', () => {
     await flush(1);
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
+
+  it('never offers Undo past the end of the session that has to take it', async () => {
+    await boot();
+    // The session ends 30 s after sign-in and can't be extended; the punch is recorded and answered 20 s after the tap.
+    const ends = { expires_at: at(30_000), session_max_expires_at: at(30_000) };
+    await signIn(session(working(), ends));
+    const answered = INPUT_LOCK_MS + 20_000;
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(answered)), 20_000));
+    await tap('Clock out');
+    await flush(20_000);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(30_000 - answered - INPUT_LOCK_MS - 1);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(INPUT_LOCK_MS + 1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
+  });
 });
 
 // Review 2, point 3: a failed Undo that leaves nothing to undo ends the tablet's server session once,

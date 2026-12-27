@@ -10,8 +10,10 @@ module Parity
 
       TWO_AMOUNT_ROW = /\A(.+?)\s+(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\z/
       ONE_AMOUNT_ROW = /\A(.+?)\s+(-?\$[\d,]+\.\d{2})\z/
-      # A contractor's statement with no hours on any line prints no Hours column.
-      EARNING_ROW = /\A(.+?)\s+(?:(—|-?[\d,]+\.\d{2})\s+)?(—|-?\$[\d,]+\.\d{2}(?:\/yr)?)\s+(-?\$[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2})\z/
+      EARNING_ROW = /\A(.+?)\s+(—|-?[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2}(?:\/yr)?)\s+(-?\$[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2})\z/
+      # A contractor's statement with no hours on any line prints no Hours column, so its header says which
+      # pattern applies: a line named "Project 20.00" must not read as 20 hours. The empty group is the hours.
+      EARNING_ROW_NO_HOURS = /\A(.+?)()\s+(—|-?\$[\d,]+\.\d{2}(?:\/yr)?)\s+(-?\$[\d,]+\.\d{2})\s+(—|-?\$[\d,]+\.\d{2})\z/
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
@@ -162,14 +164,18 @@ module Parity
         overtime = money(0)
         pto = money(0)
         holiday = money(0)
+        row_pattern = EARNING_ROW
 
         lines.each do |line|
-          next if line.start_with?("Description ")
+          if line.start_with?("Description ")
+            row_pattern = line.include?("Hours") ? EARNING_ROW : EARNING_ROW_NO_HOURS
+            next
+          end
 
           if (match = line.match(/\AGROSS PAY\s+(-?\$[\d,]+\.\d{2})\s+(-?\$[\d,]+\.\d{2})\z/))
             gross_current = money(match[1])
             gross_ytd = money(match[2])
-          elsif (match = line.match(EARNING_ROW))
+          elsif (match = line.match(row_pattern))
             label = match[1].strip
             hrs = hours(match[2])
             row = {

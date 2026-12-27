@@ -518,7 +518,7 @@ describe('the pay stub PDF on a phone (round 1, I2 and R1)', () => {
     render(<EmployeeApp />);
     const user = userEvent.setup();
     const open = await screen.findByRole('link', { name: /Open PDF/ });
-    expect(open.getAttribute('href')).toBe('/pay/701?year=2026&pdf=1');
+    expect(open.getAttribute('href')).toBe('/pay/701?year=2026&pdf=own');
     await user.click(open);
     expect(await screen.findByRole('heading', { level: 1, name: 'Pay stub PDF' })).toBeTruthy();
     expect((await screen.findByTestId('pdf-pages')).textContent).toBe('PDF of 13 bytes');
@@ -541,19 +541,19 @@ describe('the pay stub PDF on a phone (round 1, I2 and R1)', () => {
     window.history.pushState({}, '', '/pay/701');
     const fetchMock = routes('1099', {
       '/employee/statements/701': () => Response.json({ ...DETAIL, corrected: true,
-        earlier_versions: [{ id: '701_orig', status: 'replaced', posted_at: '2026-11-19T08:00:00Z', payment_line: null }] }),
-      '/employee/statements/701_orig/pdf': () => new Response('%PDF-1.4 orig', { headers: { 'Content-Type': 'application/pdf' } }),
+        earlier_versions: [{ id: '1', status: 'replaced', posted_at: '2026-11-19T08:00:00Z', payment_line: null }] }),
+      '/employee/statements/1/pdf': () => new Response('%PDF-1.4 orig', { headers: { 'Content-Type': 'application/pdf' } }),
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     const user = userEvent.setup();
     // Amounts are hidden by default: the warning stays on the Open link.
     const open = await screen.findByRole('link', { name: 'Open original PDF (shows amounts)' });
-    expect(open.getAttribute('href')).toBe('/pay/701?pdf=701_orig');
+    expect(open.getAttribute('href')).toBe('/pay/701?pdf=1');
     expect(screen.queryByText(/Download original PDF/)).toBeNull();
     await user.click(open);
     expect((await screen.findByTestId('pdf-pages')).textContent).toBe('PDF of 13 bytes');
-    expect(calledPaths(fetchMock)).toContain('/employee/statements/701_orig/pdf');
+    expect(calledPaths(fetchMock)).toContain('/employee/statements/1/pdf');
     await user.click(screen.getByRole('button', { name: /Download PDF/ }));
     expect(saved).toEqual(['original-pay-stub-2026-11-20.pdf']);
     await user.click(screen.getByRole('link', { name: 'Back to pay stub' }));

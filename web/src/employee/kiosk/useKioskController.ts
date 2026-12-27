@@ -1395,8 +1395,9 @@ export function useKioskController({
           && event.result.action !== 'leaving',
         );
         // Undo is offered only well inside the server's 15 s limit, counted from the time it recorded the punch.
-        const undoUntil = pending
-          ? undoOfferEnds(event.result, sessionServerNow(session, modelRef.current.config.serverClock), monotonicNow(), pending.countdownStartedAt)
+        // The session has to be there to take it, so never past the session's end either.
+        const undoUntil = pending && session
+          ? Math.min(session.deadline, undoOfferEnds(event.result, sessionServerNow(session, modelRef.current.config.serverClock), monotonicNow(), pending.countdownStartedAt))
           : null;
         const canUndo = undoable && undoUntil !== null && monotonicNow() < undoUntil;
         // "Worked during lunch? Tell your manager" needs the live session, so it keeps it open too (W-B v2.1).

@@ -332,7 +332,7 @@ export function possessive(name: string): string {
  * A 1099 contractor has no manager there: "Ask Harbor Finch Kitchen.", or "Ask the company." unbranded.
  */
 export function askManager(brand: EmployeeBrand, prefix = 'Ask your manager', contractor = false): string {
-  if (contractor) return `${prefix.replace(/\byour manager\b/, brand.isFallback ? 'the company' : brand.name)}.`;
+  if (contractor) return `${prefix.replace(/\byour manager\b/, () => (brand.isFallback ? 'the company' : brand.name))}.`;
   return brand.isFallback ? `${prefix}.` : `${prefix} at ${brand.name}.`;
 }
 
