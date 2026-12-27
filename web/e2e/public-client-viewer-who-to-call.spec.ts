@@ -9,10 +9,10 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 // server refuses a viewer: a message box, a file picker, or a button that
 // sends, saves, uploads, approves or changes something.
 //
-// Set CAPTURE_EVIDENCE=1 to write screenshots to docs/evidence/firm-contact-for-viewers/
+// Set CAPTURE_EVIDENCE=1 to write screenshots to evidence/firm-contact-for-viewers/
 // (CAPTURE_PREFIX=before- with this spec run against main's screens only
 // takes the pictures).
-const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? '../docs/evidence/firm-contact-for-viewers';
+const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? '../evidence/firm-contact-for-viewers';
 const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
 const after = PREFIX !== 'before-';
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
@@ -432,6 +432,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/Saved\. Your clients see the new phone number and email/)).toBeVisible();
       expect(saved).toEqual([{ support_phone: PHONE, support_email: EMAIL, organization: '4' }]);
       await expect(page.getByText('Your clients have no number to call.')).toHaveCount(0);
+      // Let the toast finish sliding in, so the picture isn't half faded.
+      if (process.env.CAPTURE_EVIDENCE === '1') await page.waitForTimeout(800);
       await shot(page, 'firm-settings-saved', viewport.width, true);
     });
   });
