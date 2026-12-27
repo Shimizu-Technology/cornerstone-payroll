@@ -1,4 +1,4 @@
-import { forwardRef, useMemo, useRef, useState, type InputHTMLAttributes, type WheelEvent } from 'react';
+import { forwardRef, useMemo, useRef, useState, type InputHTMLAttributes, type MouseEvent, type WheelEvent } from 'react';
 import { controlClassName } from './field-styles';
 
 type BaseProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange'>;
@@ -52,6 +52,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
       fixedDecimalsOnBlur,
       onFocus,
       onBlur,
+      onMouseDown,
+      onMouseUp,
       onWheel,
       inputMode = 'decimal',
       ...props
@@ -61,6 +63,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
     const [draft, setDraft] = useState(() => formatDraftValue(value, fixedDecimalsOnBlur));
     const [focused, setFocused] = useState(false);
     const valueAtFocus = useRef<number | null>(null);
+    const selectOnMouseUp = useRef(false);
     const allowsNegative = useMemo(() => (typeof min === 'number' ? min < 0 : true), [min]);
     const displayValue = focused ? draft : formatDraftValue(value, fixedDecimalsOnBlur);
 
@@ -93,6 +96,20 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
       onWheel?.(event);
     };
 
+    // Clicking into the field places the cursor after focus selected the number, so select it
+    // again when the click ends, unless the person dragged over part of it.
+    const handleMouseDown = (event: MouseEvent<HTMLInputElement>) => {
+      selectOnMouseUp.current = !props.readOnly && document.activeElement !== event.currentTarget;
+      onMouseDown?.(event);
+    };
+
+    const handleMouseUp = (event: MouseEvent<HTMLInputElement>) => {
+      const input = event.currentTarget;
+      if (selectOnMouseUp.current && input.selectionStart === input.selectionEnd) input.select();
+      selectOnMouseUp.current = false;
+      onMouseUp?.(event);
+    };
+
     return (
       <input
         {...props}
@@ -105,6 +122,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
           setFocused(true);
           valueAtFocus.current = normalizeNumericValue(value);
           setDraft(formatDraftValue(value, fixedDecimalsOnBlur));
+          // Typing replaces the number instead of adding to it (80 became 9080).
+          if (!props.readOnly) event.currentTarget.select();
           onFocus?.(event);
         }}
         onBlur={(event) => {
@@ -112,6 +131,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
           commitDraft(event.target.value);
           onBlur?.(event);
         }}
+        onMouseDown={handleMouseDown}
+        onMouseUp={handleMouseUp}
         onWheel={handleWheel}
         onChange={(event) => {
           const next = event.target.value;

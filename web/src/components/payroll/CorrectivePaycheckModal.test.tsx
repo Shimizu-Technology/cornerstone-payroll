@@ -274,3 +274,20 @@ it('holds a cross-year pay date before a baseline or unchanged target can be iss
   expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
   expect(api.issue).not.toHaveBeenCalled();
 });
+
+it('replaces the old hours when you click and type, and refuses hours the period does not have', async () => {
+  const { user } = setup();
+  const hours = await screen.findByRole('textbox', { name: 'Regular hours' }) as HTMLInputElement;
+  await waitFor(() => expect(hours.disabled).toBe(false));
+  await user.click(hours);
+  await user.keyboard('90');
+  expect(hours.value).toBe('90');
+  await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ hours_worked: 90 }) })));
+
+  const calls = api.preview.mock.calls.length;
+  await user.keyboard('80');
+  expect(hours.value).toBe('9080');
+  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is more than this pay period has (336)');
+  await new Promise(resolve => { setTimeout(resolve, 500); });
+  expect(api.preview.mock.calls.length).toBe(calls);
+});

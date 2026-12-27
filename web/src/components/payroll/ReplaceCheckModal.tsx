@@ -14,6 +14,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { checksApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { tooManyHoursMessage } from '@/lib/periodHours';
 import type {
   PayPeriod,
   PayrollItem,
@@ -232,10 +233,15 @@ export function ReplaceCheckModal({
     );
   }, [form, payrollItem, isMultiRate]);
 
+  const workedHours = isMultiRate
+    ? form.wage_rate_hours.reduce((sum, row) => sum + num(row.regular_hours) + num(row.overtime_hours), 0)
+    : num(form.hours_worked) + num(form.overtime_hours);
+  const hoursError = tooManyHoursMessage(workedHours, payPeriod.start_date, payPeriod.end_date);
+
   // Debounced preview fetch — same pattern as CorrectivePaycheckModal so the
   // UI doesn't fire on every keystroke.
   const fetchPreview = useCallback(async () => {
-    if (!inputsChanged) {
+    if (!inputsChanged || hoursError) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -253,7 +259,7 @@ export function ReplaceCheckModal({
     } finally {
       setPreviewLoading(false);
     }
-  }, [inputsChanged, setPreviewError, payrollItem.id, correctedInputs]);
+  }, [inputsChanged, hoursError, setPreviewError, payrollItem.id, correctedInputs]);
 
   useEffect(() => {
     if (!open) return;
@@ -280,7 +286,8 @@ export function ReplaceCheckModal({
     !preview.meta.is_zero_change &&
     reasonValid &&
     !submitting &&
-    numericValid;
+    numericValid &&
+    !hoursError;
 
   const handleSubmit = async () => {
     setSubmitting(true);
@@ -345,6 +352,8 @@ export function ReplaceCheckModal({
                 rate is editable in case the original used the wrong rate.
               </p>
             )}
+
+            {hoursError && <p role="alert" className="text-sm text-red-700">{hoursError}</p>}
 
             {isMultiRate ? (
               <div className="space-y-3">

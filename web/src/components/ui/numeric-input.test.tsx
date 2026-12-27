@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NumericInput } from './numeric-input';
@@ -30,4 +31,25 @@ it('restores the value from before editing when a restoreOnEmpty field is cleare
   expect(onValueChange).toHaveBeenLastCalledWith(2026);
   fireEvent.blur(input);
   expect(input.value).toBe('2026');
+});
+
+it.each([['a click', (user: ReturnType<typeof userEvent.setup>, input: HTMLElement) => user.click(input)], ['Tab', (user: ReturnType<typeof userEvent.setup>) => user.tab()]])('replaces the old number when typing after %s', async (_how, enter) => {
+  const user = userEvent.setup();
+  const onValueChange = vi.fn();
+  render(<Controlled initial={80} onValueChange={onValueChange} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await enter(user, input);
+  await user.keyboard('90');
+  expect(input.value).toBe('90');
+  expect(onValueChange).toHaveBeenLastCalledWith(90);
+});
+
+it('lets a second click place the cursor to edit part of the number', async () => {
+  const user = userEvent.setup();
+  render(<Controlled initial={80} onValueChange={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await user.click(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+  await user.click(input);
+  expect(input.selectionStart).toBe(input.selectionEnd);
 });
