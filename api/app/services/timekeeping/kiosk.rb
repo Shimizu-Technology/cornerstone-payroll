@@ -2831,7 +2831,12 @@ module Timekeeping
           "shift" => clock_out_payload ? clock_out_payload["shift"] : serialize_shift(shift),
           "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
         }
-        payload["punch"] = clock_out_payload["punch"] if clock_out_payload
+        if clock_out_payload
+          payload["punch"] = clock_out_payload["punch"]
+          # An automatic approval ended the Undo window (record_kiosk_clock_evidence!).
+          # Saved with the action, so a replay says so too.
+          payload["undo_available"] = clock_out_payload["undo_available"] if clock_out_payload.key?("undo_available")
+        end
         result = record_kiosk_break_action!(
           action_type: "break_end",
           response_status: 200,

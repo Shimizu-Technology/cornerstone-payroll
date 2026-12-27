@@ -1007,6 +1007,8 @@ export function PayScheduleSettings() {
       defaults={firmDefaults}
       filesDue={filesDue}
       approvalDue={approvalDue}
+      savedFilesDue={current?.pay_schedule.client_files_due_days_before_payday ?? null}
+      savedApprovalDue={current?.pay_schedule.client_approval_due_days_before_payday ?? null}
       onChange={onChange}
       paydayWeekday={setPaydayWeekday(shape)}
       weekRange={shape.period_rule === 'weekly' ? 7 : 14}

@@ -433,6 +433,17 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(heading('Were you fully off duty for your whole lunch?')).toBeTruthy();
   });
 
+  it('Go home offers no Undo once an automatic approval ended the undo window', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false },
+      { action: 'break_end_clock_out', undo_available: false }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Go home, End my lunch and clock out');
+    await tap('Yes, completely off duty');
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('a retry that crossed 30:00 is refused with meal_relief_required: the over-30 line replaces the eyebrow, and the answer goes out with a new key', async () => {
     await boot();
     api.endBreak

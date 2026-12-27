@@ -649,7 +649,7 @@ describe('Payroll runs tab (C-03)', () => {
     const note = await screen.findByTestId('inbox-coverage-note');
     expect(note.textContent).toMatch(/^This page shows messages/);
     expect(note.textContent).toContain('It can’t see your clients’ paydays or missing files');
-    expect(screen.queryByText(/No payroll is late or due/)).toBeNull();
+    expect(screen.queryByText(/No regular payroll is late or due/)).toBeNull();
     expect(screen.queryByRole('button', { name: /payroll run is late/ })).toBeNull();
 
     fireEvent.change(screen.getByLabelText('Client'), { target: { value: '5' } });
@@ -667,6 +667,18 @@ describe('Payroll runs tab (C-03)', () => {
       meta: { as_of: '2026-12-07', enabled_company_count: 0, live_company_count: 0, demo_run_count: 0 } });
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     expect(await screen.findByText('Payroll runs aren’t on for your clients right now, so paydays and missing files don’t show here.')).toBeTruthy();
+    expect(screen.queryByText(/No regular payroll is late or due/)).toBeNull();
+  });
+
+  it('says only regular payrolls are counted when nothing is late or due, and where extra payrolls are', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    const none = { total_active_runs: 0, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 0,
+      awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 0 };
+    mocks.runBoard.mockResolvedValue({ enabled: true, data: [], summary: none,
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText('No regular payroll is late or due in the next 7 days. Bonus and other extra payrolls are in each client’s Pay periods.')).toBeTruthy();
     expect(screen.queryByText(/No payroll is late or due/)).toBeNull();
   });
 

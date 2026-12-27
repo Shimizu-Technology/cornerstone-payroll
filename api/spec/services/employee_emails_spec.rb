@@ -264,6 +264,28 @@ RSpec.describe "Employee emails" do
       end
       expect(subtitle_of(invite[:html])).to eq("Employee app")
     end
+
+    def receipt
+      described_class.deliver_receipt(company: company, email: "contractor@example.net", received_on: Date.new(2026, 12, 2), submission_id: 9)
+      sent.last
+    end
+
+    it "names the company's own firm as the one reviewing a received W-9" do
+      company.organization.update!(name: "Example Ledger Partners")
+      mail = receipt
+
+      expect(mail[:text]).to include("Example Ledger Partners is reviewing it.")
+      expect(mail[:html]).to include("Example Ledger Partners is reviewing it.")
+      expect(mail[:text]).not_to include("Cornerstone Payroll is reviewing it.")
+    end
+
+    it "says your payroll firm when the company's firm has no name to show" do
+      company.organization.update_columns(name: " \u200B ")
+      mail = receipt
+
+      expect(mail[:text]).to include("Your payroll firm is reviewing it.")
+      expect(mail[:text]).not_to include("Cornerstone Payroll is reviewing it.")
+    end
   end
 
   describe EmployeeEmails::Brand do
