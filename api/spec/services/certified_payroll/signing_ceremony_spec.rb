@@ -69,7 +69,9 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
     log = AuditLog.where(action: "certified_payroll_report#sign").sole
     expect(log.metadata).to include("signature_id" => signature.id, "pdf_sha256" => signature.pdf_sha256,
       "payload_sha256" => signature.payload_sha256)
-    logged = log.metadata.to_json
+    # A SHA-256 is 64 random hex characters, so the worker's random last four
+    # digits can turn up inside one by chance: leave the hashes out first.
+    logged = log.metadata.to_json.gsub(/\h{64}/, "")
     [ official.phone, official.email, "Pat Example", worker.last_name, worker.ssn_last_four ].each { |value| expect(logged).not_to include(value) }
   end
 
