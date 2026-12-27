@@ -141,7 +141,7 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
           ) : !boardCovers ? (
             <p className="text-sm text-neutral-700">Payroll runs aren’t on for {selected ? selected.name : 'your clients'} right now, so paydays and missing files don’t show here.</p>
           ) : (
-            <p className="text-sm text-neutral-700">{demo}{demo ? 'no' : 'No'} payroll is late or due in the next {PAYROLL_DUE_WINDOW_DAYS} days{filesLater ? `. ${plural(filesLater, 'client', 'clients')} still to send files for later paydays` : ''}.</p>
+            <p className="text-sm text-neutral-700">{demo}{demo ? 'no' : 'No'} regular payroll is late or due in the next {PAYROLL_DUE_WINDOW_DAYS} days{filesLater ? `. ${plural(filesLater, 'client', 'clients')} still to send files for later paydays` : ''}. Bonus and other extra payrolls are in each client’s Pay periods.</p>
           ))}
           {board && !failed && payrollItems.length > 0 && filesLater > 0 && (
             <p className="text-xs text-neutral-600">{demo}{plural(filesLater, 'client', 'clients')} still to send files for later paydays.</p>

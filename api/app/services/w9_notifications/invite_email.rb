@@ -77,13 +77,15 @@ module W9Notifications
 
       brand = EmployeeEmails::Brand.for(company)
       formatted_date = received_on.strftime("%b %-d, %Y")
+      # The firm by its own name, as the portal's file-request email does.
+      firm = company.organization&.name.to_s.gsub(EmployeeEmails::Message::UNSAFE_HEADER_CHARACTERS, " ").squish.presence
       message = EmployeeEmails::Message.new(
         brand: brand,
         subject: "Form W-9 received — #{brand.name}",
         heading: "We received your Form W-9",
         paragraphs: [
           "We received your signed Form W-9 (Rev. March 2024) for #{brand.name} on #{formatted_date}.",
-          "Cornerstone Payroll is reviewing it. For your security, this email does not include your TIN or form entries."
+          "#{firm || 'Your payroll firm'} is reviewing it. For your security, this email does not include your TIN or form entries."
         ],
         preheader: "Form W-9 received on #{formatted_date}.",
         ignorable: false,

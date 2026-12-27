@@ -70,6 +70,15 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     setStatus('');
   }, [draftKey]);
 
+  // A send started before the person left and came back finishes in the
+  // composer they left, which writes its files' results to the draft. Read
+  // the draft again once that send is over, so a failed file says so.
+  const wasDisabled = useRef(disabled);
+  useEffect(() => {
+    if (wasDisabled.current && !disabled) setDraft(readDraft(keyRef.current));
+    wasDisabled.current = disabled;
+  }, [disabled]);
+
   // Writes to the draft for `key`, even after the person moved to another
   // conversation, so an upload that finishes late still lands in its draft.
   const mutate = useCallback((key: string, change: (current: MessageDraft) => MessageDraft): MessageDraft => {

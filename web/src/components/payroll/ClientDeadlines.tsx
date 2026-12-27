@@ -133,6 +133,9 @@ interface ClientDeadlinesCardProps {
   defaults: DeadlineDefaults;
   filesDue: number | null;
   approvalDue: number | null;
+  /** The saved Files due and Approve by. While the form matches them, the dates shown are the saved ones. */
+  savedFilesDue: number | null;
+  savedApprovalDue: number | null;
   onChange: (values: { filesDue: number | null; approvalDue: number | null }) => void;
   /** Weekly or every two weeks with a payday on a set weekday; null otherwise. */
   paydayWeekday: number | null;
@@ -153,7 +156,7 @@ interface ClientDeadlinesCardProps {
  * always a count of days before payday, so a client who changes nothing
  * keeps the same value and the same dates.
  */
-export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, onChange, paydayWeekday, weekRange, effectiveOn, scheduleChanged, turnOnLink, refreshKey }: ClientDeadlinesCardProps): ReactElement {
+export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, savedFilesDue, savedApprovalDue, onChange, paydayWeekday, weekRange, effectiveOn, scheduleChanged, turnOnLink, refreshKey }: ClientDeadlinesCardProps): ReactElement {
   const [preview, setPreview] = useState<UpcomingPayday[] | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
@@ -163,11 +166,14 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
     setPreview(null);
     setPreviewError(null);
     const controller = new AbortController();
+    // Unchanged deadlines read the saved dates: a preview would put these
+    // offsets on a later saved schedule's paydays too, which have their own.
+    const changed = filesDue !== savedFilesDue || approvalDue !== savedApprovalDue;
     const timer = window.setTimeout(() => {
-      payScheduleSettingsApi.upcomingPaydays({
+      payScheduleSettingsApi.upcomingPaydays(changed ? {
         count: PREVIEW_COUNT, effective_on: effectiveOn || undefined,
         files_due_days: filesDue ?? '', approval_due_days: approvalDue ?? '',
-      }, { signal: controller.signal })
+      } : { count: PREVIEW_COUNT }, { signal: controller.signal })
         .then(response => {
           if (controller.signal.aborted) return;
           setPreview(response.upcoming_paydays);
@@ -180,7 +186,7 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [firmOps, filesDue, approvalDue, effectiveOn, refreshKey]);
+  }, [firmOps, filesDue, approvalDue, savedFilesDue, savedApprovalDue, effectiveOn, refreshKey]);
 
   const weekday = paydayWeekday !== null && !scheduleChanged && preview?.length ? usualWeekday(preview, paydayWeekday) : paydayWeekday;
 
