@@ -478,8 +478,11 @@ module Api
           company_id = params[:company_id].presence
           return nil unless company_id
 
-          Company.find_by(id: company_id, organization_id: current_organization_id) ||
-            raise(ArgumentError, "Source company not found")
+          company = Company.find_by(id: company_id, organization_id: current_organization_id)
+          # Only a payroll client this person can open, as everywhere else.
+          raise ArgumentError, "Source company not found" unless company && current_user.can_access_company?(company.id)
+
+          company
         end
 
         def import_issued_at

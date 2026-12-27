@@ -6895,6 +6895,8 @@ export interface InvoiceSendSchedule {
   claimed_at?: string | null;
   /** When the provider first got this send; a failed one can be tried again for a day after. */
   first_claimed_at?: string | null;
+  /** Failed after the email service had it, or stopped mid-send: it may have gone out. */
+  delivery_unknown?: boolean;
   sent_at?: string | null;
   /** Text reviewed before sending; null sends the invoice's email as it stands when claimed. */
   subject?: string | null;

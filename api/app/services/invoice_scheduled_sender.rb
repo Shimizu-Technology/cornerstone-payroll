@@ -8,6 +8,7 @@ class InvoiceScheduledSender
     schedule = InvoiceSendSchedule.find(id)
     InvoiceSendSchedule.with_active_send_lock(id) do
       claimed = false
+      handed_over = false
       begin
         schedule.with_lock do
           return unless schedule.status.in?(%w[pending queued]) && schedule.send_at <= Time.current
@@ -16,6 +17,11 @@ class InvoiceScheduledSender
           if schedule.invoice.tax_practice_restricted?
             schedule.update_columns(status: "cancelled", last_error: "Tax Practice invoices are never emailed on a schedule",
                                     updated_at: Time.current)
+            return
+          end
+          # A deleted invoice is never emailed, whatever its status says.
+          if schedule.invoice.archived?
+            schedule.update!(status: "cancelled", last_error: "Invoice was deleted")
             return
           end
           unless schedule.invoice.open? && schedule.invoice.balance_due.positive?
@@ -42,8 +48,8 @@ class InvoiceScheduledSender
           claimed = true
         end
 
-        # The session advisory lock remains held during I/O. Recovery checks it,
-        # while the row lock and database transaction are released.
+        # The send lock remains held during I/O. Recovery checks it, while the
+        # row lock and database transaction are released.
         invoice = schedule.invoice
         artifact = invoice.primary_artifact
         raise ArgumentError, "An issued PDF is required before sending" unless artifact&.content_type == "application/pdf"
@@ -62,6 +68,9 @@ class InvoiceScheduledSender
         }
         message[:reply_to] = schedule.reply_to_email if schedule.reply_to_email.present?
 
+        # From here the email service may have it: a failure no longer means
+        # it didn't go.
+        handed_over = true
         response = StagingMailTransport.deliver(message, options: { idempotency_key: "invoice-send-#{schedule.id}" })
         reference = response[:id] || response["id"]
         raise "Invoice email provider did not return a message ID" if reference.blank?
@@ -110,7 +119,9 @@ class InvoiceScheduledSender
         schedule.restore_attributes
         schedule.with_lock do
           if schedule.status == "sending" || (!claimed && schedule.status.in?(%w[pending queued]))
-            schedule.update_columns(status: "failed", last_error: "#{e.class}: #{e.message}".truncate(500), updated_at: Time.current)
+            reason = "#{e.class}: #{e.message}"
+            reason = "#{InvoiceSendSchedule::UNCONFIRMED_ERROR}, so it may have been sent (#{reason})" if handed_over
+            schedule.update_columns(status: "failed", last_error: reason.truncate(500), updated_at: Time.current)
           end
         end
         raise

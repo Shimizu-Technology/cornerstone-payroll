@@ -21,19 +21,18 @@ module Api
           invoice = tax_visible(Invoice.find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id))
           return render json: { error: "Invoice not found" }, status: :not_found unless invoice
           return refuse_tax_practice_automation!(invoice) if invoice.tax_practice_restricted?
-          raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?
-          raise ArgumentError, "An issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
 
-          recipients = InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || invoice.invoice_recipient.email)
           content = email_content_params
           send_now = ActiveModel::Type::Boolean.new.cast(params[:send_now])
           send_at = send_now ? Time.current : Time.iso8601(params.require(:send_at))
           schedule = Invoice.transaction do
             # The same lock the one-page "Save and send" takes, so two screens
-            # never email one invoice twice at the same time.
+            # never email one invoice twice at the same time. Everything about
+            # the invoice is checked after it, as it is now.
             invoice.lock!
-            active = InvoiceSendSchedule.where(invoice_id: invoice.id, status: %w[pending queued sending]).order(:id).last
-            raise ArgumentError, active_send_message(invoice, active) if active
+            refuse_unsendable!(invoice)
+            recipients = InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || invoice.invoice_recipient.email)
+            refuse_active_send!(invoice)
 
             row = InvoiceSendSchedule.create!(
               organization: invoice.organization,
@@ -68,12 +67,18 @@ module Api
 
         def update
           schedule = scoped.find(params[:id])
-          schedule.with_lock do
+          # The invoice first, then its send, in the same order as every other
+          # path (save and send, create), so two screens never deadlock.
+          Invoice.transaction do
+            invoice = Invoice.lock.find(schedule.invoice_id)
+            schedule.lock!
             if params[:retry] == true || params[:retry] == "true"
               raise ArgumentError, "Only failed invoice emails can be retried" unless schedule.status == "failed"
               if schedule.first_claimed_at.present? && schedule.first_claimed_at <= 24.hours.ago
                 raise ArgumentError, "The provider idempotency window has expired; verify delivery and create a new schedule"
               end
+              refuse_unsendable!(invoice)
+              refuse_active_send!(invoice, except: schedule)
 
               schedule.update!(status: "pending", last_error: nil)
               InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_retry_requested", actor: current_user,
@@ -123,6 +128,20 @@ module Api
           content
         end
 
+        def refuse_unsendable!(invoice)
+          raise ArgumentError, "Invoice #{invoice.display_number} was deleted, so it can't be emailed" if invoice.archived?
+          raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?
+          raise ArgumentError, "An issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
+        end
+
+        # One waiting email per invoice: pending, queued or sending.
+        def refuse_active_send!(invoice, except: nil)
+          active = InvoiceSendSchedule.where(invoice_id: invoice.id, status: %w[pending queued sending])
+          active = active.where.not(id: except.id) if except
+          active = active.order(:id).last
+          raise ArgumentError, active_send_message(invoice, active) if active
+        end
+
         def active_send_message(invoice, schedule)
           to = schedule.recipients.join(", ")
           if schedule.status == "pending" && schedule.send_at > Time.current
@@ -138,7 +157,7 @@ module Api
         def payload(row)
           row.as_json(only: %i[id organization_id invoice_id recipients send_at status attempts provider_reference
                                last_error claimed_at first_claimed_at sent_at created_at])
-             .merge("subject" => row.rendered_subject, "body" => row.rendered_body)
+             .merge("subject" => row.rendered_subject, "body" => row.rendered_body, "delivery_unknown" => row.delivery_unknown?)
         end
       end
     end

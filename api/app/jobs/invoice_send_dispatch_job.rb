@@ -24,7 +24,7 @@ class InvoiceSendDispatchJob < ApplicationJob
                                      .order(:id).limit(100).lock("FOR UPDATE SKIP LOCKED").pluck(:id)
                                      .select { |id| InvoiceSendSchedule.recovery_lock_available?(id) }
       InvoiceSendSchedule.where(id: stale_ids, status: "sending")
-                         .update_all(status: "failed", last_error: "Sending was interrupted; verify provider delivery before retrying",
+                         .update_all(status: "failed", last_error: "#{InvoiceSendSchedule::INTERRUPTED_ERROR}; verify provider delivery before retrying",
                                      updated_at: Time.current) if stale_ids.any?
     end
 

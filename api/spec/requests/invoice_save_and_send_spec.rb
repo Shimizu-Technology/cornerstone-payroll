@@ -531,6 +531,190 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
     end
   end
 
+  # Review 3: what was confirmed is what goes out, once, checked under the
+  # invoice's row lock, and the answer says truthfully what happened.
+  describe "review 3" do
+    let(:recipient) { create(:invoice_recipient, organization: organization, company: client, name: "Harbor Bakery Sample", email: "books@harbor-bakery.example", default_rate: nil, payment_terms: "Net 15") }
+    let(:key) { SecureRandom.uuid }
+
+    before { allow(InvoiceSendJob).to receive(:perform_later) }
+
+    def sent_once
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:ok), response.body
+      InvoiceSendSchedule.find(response.parsed_body.dig("send_schedule", "id"))
+    end
+
+    # Runs a change from "another screen" after the unlocked checks, right
+    # before the email step takes the invoice's row lock.
+    def before_email_step(&change)
+      allow_any_instance_of(Api::V1::Admin::InvoicesController).to receive(:ensure_invoice_email!).and_wrap_original do |original, *args|
+        change.call
+        original.call(*args)
+      end
+    end
+
+    it "refuses retrying an older failed email on the Invoices page while another one is waiting" do
+      older = sent_once
+      older.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+      newer = InvoiceSendSchedule.create!(organization: organization, finance_book: older.finance_book, invoice: older.invoice,
+                                          recipients: [ "accounts@harbor-bakery.example" ], send_at: Time.current)
+
+      patch "/api/v1/admin/invoice_send_schedules/#{older.id}", params: { retry: true }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to include("already being emailed to accounts@harbor-bakery.example")
+      expect([ older.reload.status, newer.reload.status ]).to eq(%w[failed pending])
+    end
+
+    it "checks the amount due again under the row lock: a payment after the check sends nothing" do
+      cancelled = sent_once
+      cancelled.update_columns(status: "cancelled")
+      invoice = cancelled.invoice
+      before_email_step do
+        InvoicePaymentService.record!(invoice: Invoice.find(invoice.id), actor: admin, amount: "200.00", received_on: Date.new(2026, 12, 29),
+                                      payment_method: "check", currency: "USD")
+      end
+
+      save_and_send(key, recipient.id, seen_send_id: cancelled.id)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("step" => "confirm")
+      expect(response.parsed_body["error"]).to include("will say $250.00 is due", "Nothing was sent")
+      expect(InvoiceSendSchedule.where(invoice: invoice).count).to eq(1)
+    end
+
+    it "never emails an invoice deleted after the check" do
+      cancelled = sent_once
+      cancelled.update_columns(status: "cancelled")
+      invoice = cancelled.invoice
+      before_email_step { Invoice.find(invoice.id).archive!(actor: admin) }
+
+      save_and_send(key, recipient.id, seen_send_id: cancelled.id)
+      expect(response).to have_http_status(:gone), response.body
+      expect(response.parsed_body).to include("step" => "deleted")
+      expect(InvoiceSendSchedule.where(invoice: invoice).count).to eq(1)
+    end
+
+    it "answers a repeat after a part payment with the email that was sent, never 'Nothing was sent'" do
+      schedule = sent_once
+      schedule.update_columns(status: "sent", sent_at: Time.current)
+      InvoicePaymentService.record!(invoice: schedule.invoice, actor: admin, amount: "200.00", received_on: Date.new(2026, 12, 29),
+                                    payment_method: "check", currency: "USD")
+
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["error"]).to be_nil
+      expect(response.parsed_body.dig("send_schedule", "status")).to eq("sent")
+    end
+
+    it "says a deleted invoice was already emailed instead of 'nothing was sent'" do
+      schedule = sent_once
+      schedule.update_columns(status: "sent", sent_at: Time.current)
+      schedule.invoice.archive!(actor: admin)
+
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:gone), response.body
+      error = response.parsed_body["error"]
+      expect(error).to include("was deleted in Invoices", "already emailed to books@harbor-bakery.example", "Nothing more was sent")
+      expect(error).not_to include("nothing was saved or sent")
+    end
+
+    it "says the invoice is saved and numbered when its email can't be queued" do
+      allow(InvoiceSendSchedule).to receive(:create!).and_raise(ActiveRecord::RecordInvalid.new(InvoiceSendSchedule.new))
+
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      body = response.parsed_body
+      invoice = Invoice.find(body.dig("invoice", "id"))
+      expect(invoice.invoice_number).not_to start_with("DRAFT-")
+      expect(body).to include("saved" => true, "step" => "email")
+      expect(body["error"]).to include("Invoice #{invoice.invoice_number} is saved and numbered, but its email couldn't be queued")
+    end
+
+    it "doesn't say Press Send again about a voided invoice's failed email" do
+      schedule = sent_once
+      schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+      schedule.invoice.update_columns(status: "voided")
+
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:conflict), response.body
+      error = response.parsed_body["error"]
+      expect(error).to include("didn't go", "was voided")
+      expect(error).not_to include("Press Send again")
+    end
+
+    it "says it isn't known whether an interrupted email went out, instead of 'didn't go'" do
+      schedule = sent_once
+      schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 2.hours.ago,
+                              last_error: "Sending was interrupted; verify provider delivery before retrying")
+
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:conflict), response.body
+      error = response.parsed_body["error"]
+      expect(error).to include("isn't known whether", "went out")
+      expect(error).not_to include("didn't go")
+      expect(response.parsed_body.dig("send_schedule", "delivery_unknown")).to be(true)
+    end
+
+    it "refuses the Invoices page's email when the invoice was voided after its check" do
+      invoice = sent_once.invoice
+      InvoiceSendSchedule.where(invoice: invoice).update_all(status: "sent")
+      allow_any_instance_of(Invoice).to receive(:lock!).and_wrap_original do |original, *args|
+        Invoice.where(id: original.receiver.id).update_all(status: "voided")
+        original.call(*args)
+      end
+
+      post "/api/v1/admin/invoice_send_schedules", params: { invoice_id: invoice.id, recipients: [ "books@harbor-bakery.example" ], send_now: true }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(InvoiceSendSchedule.where(invoice: invoice).count).to eq(1)
+    end
+
+    it "never emails a deleted invoice from a waiting send" do
+      schedule = sent_once
+      schedule.invoice.archive!(actor: admin)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("RESEND_API_KEY").and_return("test-key")
+      allow(ENV).to receive(:[]).with("INVOICE_MAILER_FROM_EMAIL").and_return("invoices@example.com")
+
+      InvoiceScheduledSender.send!(schedule.id)
+      expect(schedule.reload.status).to eq("cancelled")
+      expect(Resend::Emails).not_to have_received(:send)
+    end
+
+    it "records that a send handed to the email service without an answer may have gone out" do
+      schedule = sent_once
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("RESEND_API_KEY").and_return("test-key")
+      allow(ENV).to receive(:[]).with("INVOICE_MAILER_FROM_EMAIL").and_return("invoices@example.com")
+      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+
+      expect { InvoiceScheduledSender.send!(schedule.id) }.to raise_error(Net::ReadTimeout)
+      expect(schedule.reload).to have_attributes(status: "failed", delivery_unknown?: true)
+      expect(schedule.last_error).to start_with("Not confirmed by the email service")
+    end
+
+    it "checks client access on import and on adding or changing a customer" do
+      allow(admin).to receive(:accessible_company_ids).and_return([ firm.id ])
+      allow(admin).to receive(:can_access_company?) { |id| id == firm.id }
+
+      post "/api/v1/admin/invoice_recipients", params: { invoice_recipient: { name: "Harbor Bakery Sample", company_id: client.id } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(InvoiceRecipient.where(company: client)).to be_empty
+
+      own = create(:invoice_recipient, organization: organization, company: nil, name: "Walk-in Sample")
+      patch "/api/v1/admin/invoice_recipients/#{own.id}", params: { invoice_recipient: { company_id: client.id } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(own.reload.company_id).to be_nil
+
+      file = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4 sample"), "application/pdf", original_filename: "sample.pdf")
+      expect do
+        post "/api/v1/admin/invoices/import", params: { company_id: client.id, file: file, invoice_recipient_id: own.id, invoice_billing_profile_id: profile.id,
+                                                      total_amount: "450.00", invoice_number: "OLD-1001", invoice_date: "2026-12-01" }
+      end.not_to change(Invoice, :count)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("Source company not found")
+    end
+  end
+
   describe "the older create and update endpoints" do
     let(:recipient) { create(:invoice_recipient, organization: organization, company: client, email: "books@harbor-bakery.example", default_rate: nil) }
 

@@ -88,8 +88,8 @@ class InvoiceArtifactStorageService
 
   attr_reader :storage
 
-  # Checked before a number is allocated: an issued PDF must never contain
-  # characters that print as empty boxes.
+  # Under the row lock, before a number is taken: the invoice is still the
+  # draft the person confirmed, for the same customer and total.
   def refuse_changed_confirmation!(invoice, confirmed)
     raise ConfirmationChanged, "deleted" if invoice.archived?
     raise ConfirmationChanged, "issued" unless invoice.draft?
@@ -97,6 +97,8 @@ class InvoiceArtifactStorageService
     raise ConfirmationChanged, "total" if BigDecimal(invoice.total_amount.to_s).round(2) != BigDecimal(confirmed.fetch(:total_amount).to_s).round(2)
   end
 
+  # Checked before a number is allocated: an issued PDF must never contain
+  # characters that print as empty boxes.
   def refuse_unprintable_text!(invoice)
     problems = InvoicePdf::GlyphCheck.problems(invoice.draft_snapshot)
     return if problems.empty?

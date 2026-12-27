@@ -129,6 +129,12 @@ const sameEmails = (left: string, right: string) => {
   const list = (value: string) => value.split(/[;,]/).map((email) => email.trim().toLowerCase()).filter(Boolean).sort().join(',');
   return list(left) === list(right);
 };
+/** Addresses as the server reads them: separated by commas or semicolons. */
+const emailList = (value: string) => [...new Set(value.split(/[;,]/).map((email) => email.trim()).filter(Boolean))];
+const validEmails = (value: string) => {
+  const list = emailList(value);
+  return list.length > 0 && list.length <= 10 && list.every((email) => EMAIL_PATTERN.test(email));
+};
 const retryable = (schedule: InvoiceSendSchedule | null) => Boolean(schedule && schedule.status === 'failed'
   && (!schedule.first_claimed_at || Date.now() - new Date(schedule.first_claimed_at).getTime() < RETRY_WINDOW_MS));
 const newest = (rows: InvoiceSendSchedule[]) => rows.reduce<InvoiceSendSchedule | null>((latest, row) => (!latest || row.id > latest.id ? row : latest), null);
@@ -165,6 +171,17 @@ function readStored(storageKey: string): StoredPage | null {
   } catch {
     return null;
   }
+}
+
+/** When the server didn't answer: say only what is known, and that trying again is safe. */
+function noAnswerMessage(mode: 'send' | 'draft', number: string | null): string {
+  if (mode === 'draft') return 'The server didn’t answer, so this page can’t tell whether the draft was saved. Save it again: it updates this same draft.';
+  if (number) {
+    return `The server didn’t answer. Invoice ${number} is saved and numbered, but this page can’t tell whether its email went out. `
+      + 'Reload the page to see, before you send again. Sending again never emails it twice.';
+  }
+  return 'The server didn’t answer, so this page can’t tell whether the invoice was saved, numbered or emailed. '
+    + 'Sending it again is safe: it finds this same invoice and never makes a second one or emails it twice.';
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -265,12 +282,20 @@ export function InvoiceNew() {
     setPage((current) => {
       const before = current.schedule;
       if (before?.id === next?.id && before?.status === next?.status) return current;
-      const keepAnswer = !before || !next || (before.id === next.id && before.status === next.status);
+      // Another email, or this one moved on (including one sent from Invoices):
+      // what the last answer said no longer applies.
       return {
         ...current, schedule: next,
-        result: current.result && !keepAnswer ? { ...current.result, error: undefined, step: undefined, notice: undefined } : current.result,
+        result: current.result && next ? { ...current.result, error: undefined, step: undefined, notice: undefined } : current.result,
       };
     });
+  }, []);
+
+  /** The customer as the server has it now (an email changed elsewhere, say). */
+  const upsertRecipient = useCallback((row?: InvoiceRecipient | null) => {
+    if (!row) return;
+    setRecipients((current) => current.some((item) => item.id === row.id)
+      ? current.map((item) => item.id === row.id ? { ...item, ...row } : item) : current);
   }, []);
 
   const load = useCallback(async () => {
@@ -314,6 +339,7 @@ export function InvoiceNew() {
           invoicesApi.get(savedInvoiceId), invoiceSendSchedulesApi.list({ invoice_id: savedInvoiceId }),
         ]);
         if (!active) return;
+        upsertRecipient(invoiceResponse.invoice.invoice_recipient);
         setPage((current) => current.result?.invoice.id === savedInvoiceId
           ? { ...current, result: { ...current.result, invoice: invoiceResponse.invoice } } : current);
         setSchedule(newest(sendResponse.invoice_send_schedules));
@@ -343,12 +369,27 @@ export function InvoiceNew() {
   const amountDue = issued && result ? result.invoice.balance_due : shownTotal;
   const sendTo = recipient?.email?.trim() || '';
 
-  // After the number: the address the email goes (or went) to, which the person may correct.
+  // After the number: the invoice as it now is decides who it's for and where
+  // its email goes (or went), which the person may correct.
   const sendable = issued && result ? result.invoice.base_status === 'open' && result.invoice.balance_due > 0 : false;
-  const lastEmail = schedule?.recipients.join(', ') || confirmation?.email || sendTo;
+  const savedFor = issued && result ? result.invoice : null;
+  const confirmedForThis = confirmation && savedFor && confirmation.recipientId === savedFor.invoice_recipient_id ? confirmation.email : '';
+  const lastEmail = schedule?.recipients.join(', ') || (savedFor
+    ? confirmedForThis || savedFor.invoice_recipient?.email?.trim() || ''
+    : confirmation?.email || sendTo);
   const canCorrectEmail = sendable && !readOnly && !(schedule && LIVE.has(schedule.status));
   const emailField = page.correctedEmail ?? lastEmail;
   const emailChanged = canCorrectEmail && Boolean(emailField.trim()) && !sameEmails(emailField, lastEmail);
+  const emailFieldValid = validEmails(emailField);
+  const forName = savedFor ? savedFor.recipient_name || savedFor.invoice_recipient?.name || '' : recipient?.name || '';
+  const forDueDate = savedFor ? savedFor.due_date : form.due_date;
+  // Why an issued invoice can't be emailed any more, in plain words.
+  const unsendableReason = savedFor && !sendable
+    ? savedFor.base_status === 'voided' ? `Invoice ${savedFor.invoice_number} was voided, so it can’t be emailed.`
+      : savedFor.base_status === 'open' ? `Invoice ${savedFor.invoice_number} is paid in full, so there’s nothing to email.`
+        : `Invoice ${savedFor.invoice_number} can’t be emailed while it’s ${savedFor.status}.`
+    : null;
+  const canSendAgain = sendable && !readOnly;
 
   // A continuing-number sender bills by month, as in the Invoices form: start
   // with the invoice date's month as the service period.
@@ -546,25 +587,35 @@ export function InvoiceNew() {
     const request: InvoiceSaveAndSendRequest = mode === 'draft' || !confirmed
       ? { request_key: page.key, invoice: payload(), draft_only: true }
       : {
-        request_key: page.key, invoice: payload(), recipients: [confirmed.email], confirmed_recipient_id: confirmed.recipientId,
+        request_key: page.key, invoice: payload(), recipients: emailList(confirmed.email), confirmed_recipient_id: confirmed.recipientId,
         confirmed_total: confirmed.total.toFixed(2), confirmed_amount_due: confirmed.amountDue.toFixed(2), seen_send_id: confirmed.seenSendId,
       };
-    const remember = (answer: InvoiceSaveAndSendResult) => setPage((current) => ({
-      ...current,
-      result: answer,
-      schedule: answer.send_schedule ?? (answer.step === 'deleted' ? null : current.schedule),
-      correctedEmail: answer.send_schedule && LIVE.has(answer.send_schedule.status) ? null : current.correctedEmail,
-      confirmation: confirmed ? {
-        email: confirmed.email, recipientId: confirmed.recipientId, total: confirmed.total.toFixed(2),
-        amountDue: confirmed.amountDue.toFixed(2), fingerprint: confirmed.fingerprint,
-      } : current.confirmation,
-    }));
+    // A refused answer (changed since, deleted) never replaces what the person
+    // last confirmed. The customer as saved now replaces the page's copy, so a
+    // changed email is what the next question shows.
+    const remember = (answer: InvoiceSaveAndSendResult) => {
+      const refused = !answer.saved || answer.step === 'confirm' || answer.step === 'deleted';
+      upsertRecipient(answer.invoice?.invoice_recipient);
+      setPage((current) => ({
+        ...current,
+        result: answer,
+        schedule: answer.send_schedule ?? (answer.step === 'deleted' ? null : current.schedule),
+        correctedEmail: answer.send_schedule && LIVE.has(answer.send_schedule.status) ? null : current.correctedEmail,
+        confirmation: confirmed && !refused ? {
+          email: confirmed.email, recipientId: confirmed.recipientId, total: confirmed.total.toFixed(2),
+          amountDue: confirmed.amountDue.toFixed(2), fingerprint: confirmed.fingerprint,
+        } : current.confirmation,
+      }));
+    };
     try {
       remember(await invoicesApi.saveAndSend(request));
     } catch (error) {
       const body = error instanceof ApiError ? error.data as Partial<InvoiceSaveAndSendResult> | undefined : undefined;
       if (body?.invoice && (body.saved || body.step === 'deleted')) {
         remember(body as InvoiceSaveAndSendResult);
+      } else if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
+        // No answer to go by: say only what is known.
+        setProblem(noAnswerMessage(mode, issued ? invoiceNumber : null));
       } else {
         setProblem(errorMessage(error, mode === 'draft' ? 'The draft wasn’t saved. Try again.' : 'Nothing was saved or sent. Try again.'));
       }
@@ -605,10 +656,14 @@ export function InvoiceNew() {
       }
       return;
     }
-    const next = issuedAsk(emailChanged ? emailField.trim() : lastEmail);
+    const next = issuedAsk(emailChanged ? emailList(emailField).join(', ') : lastEmail);
     if (!next) return;
-    // A cancelled send, a corrected address or a changed amount is a new choice: ask first.
-    if (emailChanged || schedule?.status === 'cancelled' || result?.step === 'confirm') setAsk(next);
+    // A cancelled send, a corrected address, or a customer, total or amount due
+    // other than the last one confirmed is a new choice: ask first.
+    const sameAsConfirmed = Boolean(confirmation) && confirmation!.recipientId === next.recipientId
+      && confirmation!.total === next.total.toFixed(2) && confirmation!.amountDue === next.amountDue.toFixed(2)
+      && sameEmails(confirmation!.email, next.email);
+    if (emailChanged || schedule?.status === 'cancelled' || result?.step === 'confirm' || !sameAsConfirmed) setAsk(next);
     else void submit('send', next);
   };
 
@@ -883,7 +938,7 @@ export function InvoiceNew() {
               {issued && amountDue !== shownTotal && (
                 <p className="mt-1 text-sm text-neutral-700" data-testid="invoice-amount-due">Amount due <span className="font-semibold text-neutral-950">{money(amountDue)}</span> ({money(shownTotal - amountDue)} already paid or credited)</p>
               )}
-              {recipient && <p className="mt-3 text-sm text-neutral-700">For <span className="font-medium text-neutral-950">{recipient.name}</span>{form.due_date ? <>, due {formatDate(form.due_date)}</> : null}</p>}
+              {forName && <p className="mt-3 text-sm text-neutral-700">For <span className="font-medium text-neutral-950">{forName}</span>{forDueDate ? <>, due {formatDate(forDueDate)}</> : null}</p>}
 
               <div className="mt-5 space-y-3" aria-live="polite">
                 {problem && <Alert tone="error">{problem}</Alert>}
@@ -901,20 +956,31 @@ export function InvoiceNew() {
                     Invoice {invoiceNumber} for {money(result!.invoice.total_amount)} was emailed to {schedule.recipients.join(', ')} with the PDF attached.</Alert>
                 )}
                 {issued && !result?.error && schedule?.status === 'failed' && (
-                  <Alert tone="error">Invoice {invoiceNumber} is saved, but its email to {schedule.recipients.join(', ')} didn’t go: {plainSendError(schedule.last_error)}{' '}
-                    {retryable(schedule)
-                      ? 'Press Send again to try once more; it won’t make a second invoice.'
-                      : 'It failed more than a day ago, so it can’t be tried again from here. Check with the customer whether it arrived, or send it to a corrected address below.'}</Alert>
+                  <Alert tone="error">{schedule.delivery_unknown
+                    ? <>It isn’t known whether invoice {invoiceNumber}’s email to {schedule.recipients.join(', ')} went out: the email service didn’t confirm it.</>
+                    : <>Invoice {invoiceNumber} is saved, but its email to {schedule.recipients.join(', ')} didn’t go: {plainSendError(schedule.last_error)}</>}{' '}
+                    {!canSendAgain ? unsendableReason || ''
+                      : retryable(schedule)
+                        ? schedule.delivery_unknown
+                          ? 'Press Send again to try once more: if it did go, the email service won’t send it twice.'
+                          : 'Press Send again to try once more; it won’t make a second invoice.'
+                        : 'It failed more than a day ago, so it can’t be tried again from here. Check with the customer whether it arrived, or send it to a corrected address below.'}</Alert>
                 )}
                 {issued && !result?.error && schedule?.status === 'cancelled' && (
-                  <Alert tone="warning">The email for invoice {invoiceNumber} to {schedule.recipients.join(', ')} was cancelled, so it wasn’t sent. To send it now, press Send again and confirm.</Alert>
+                  <Alert tone="warning">The email for invoice {invoiceNumber} to {schedule.recipients.join(', ')} was cancelled, so it wasn’t sent.{' '}
+                    {canSendAgain ? 'To send it now, press Send again and confirm.' : unsendableReason || ''}</Alert>
+                )}
+                {issued && !result?.error && !readOnly && unsendableReason && (!schedule || !['failed', 'cancelled', 'sent'].includes(schedule.status)) && (
+                  <Alert tone="info">{unsendableReason}</Alert>
                 )}
               </div>
 
               {canCorrectEmail && (
                 <div className="mt-5">
-                  <Field label="Send to" htmlFor="invoice-send-to" hint="Only the email address can change now; the invoice itself is numbered and locked.">
-                    <Input id="invoice-send-to" type="email" inputMode="email" value={emailField} disabled={Boolean(busy)}
+                  <Field label="Send to" htmlFor="invoice-send-to"
+                    hint="Only the email address can change now; the invoice itself is numbered and locked. Separate several addresses with commas.">
+                    <Input id="invoice-send-to" type="text" inputMode="email" autoComplete="email" value={emailField} disabled={Boolean(busy)}
+                      error={emailField.trim() && !emailFieldValid ? 'Enter up to 10 email addresses, separated by commas.' : undefined}
                       onChange={(event) => setPage((current) => ({ ...current, correctedEmail: event.target.value }))} />
                   </Field>
                 </div>
@@ -932,7 +998,7 @@ export function InvoiceNew() {
                   </>
                 )}
                 {issued && sendable && emailChanged && (
-                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly || !EMAIL_PATTERN.test(emailField.trim())}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send to this address</Button>
+                  <Button onClick={sendAgain} loading={busy === 'send'} loadingLabel="Sending…" disabled={Boolean(busy) || readOnly || !emailFieldValid}><Send aria-hidden="true" className="mr-1.5 h-4 w-4" />Send to this address</Button>
                 )}
                 {issued && sendable && !emailChanged && (
                   (schedule?.status === 'failed' && retryable(schedule)) || schedule?.status === 'cancelled' || (!schedule && result?.step === 'email') || (result?.step === 'confirm' && !(schedule && LIVE.has(schedule.status)))

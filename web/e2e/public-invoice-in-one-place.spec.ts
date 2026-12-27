@@ -37,6 +37,12 @@ type Options = {
   /** The page's first load fails. */
   loadFailOnce?: boolean;
   sendDelayMs?: number;
+  /** Before the first send, someone switches the draft to another customer and issues it in Invoices. */
+  issueElsewhereOnce?: boolean;
+  /** The first send's answer never arrives (the connection drops). */
+  dropSendOnce?: boolean;
+  /** The invoice is numbered, but its email can't be queued the first time. */
+  queueFailOnce?: boolean;
   profile?: Record<string, unknown>;
   clients?: Client[];
 };
@@ -67,6 +73,9 @@ async function fixture(page: Page, options: Options = {}) {
     customersCreated: 0,
     emailsSent: 0,
     loadFailed: false,
+    issuedElsewhere: false,
+    sendDropped: false,
+    queueFailed: false,
     issueFailed: false,
     emailFailed: false,
     cancelled: false,
@@ -79,7 +88,7 @@ async function fixture(page: Page, options: Options = {}) {
   for (const client of state.clients) if (client.customer) state.recipients.push(client.customer);
   const invoiceList = () => [...state.invoices.values()];
   const withPayments = (invoice: Record<string, unknown>) => (invoice.base_status === 'draft' ? invoice
-    : { ...invoice, amount_paid: state.paid, balance_due: Math.max(0, (invoice.total_amount as number) - state.paid) });
+    : { ...invoice, amount_paid: state.paid, balance_due: invoice.base_status === 'voided' ? 0 : Math.max(0, (invoice.total_amount as number) - state.paid) });
 
   page.on('console', (message) => { if (message.type() === 'error') console.log(`console error: ${message.text()}`); });
   await page.route('**/api/v1/**', async (route) => {
@@ -144,6 +153,7 @@ async function fixture(page: Page, options: Options = {}) {
     }
     if (path === '/admin/invoice_recipients') return json(route, { invoice_recipients: state.recipients.filter((row) => row.active !== false) });
     if (path === '/admin/invoices/save_and_send') {
+      if (options.dropSendOnce && !body.draft_only && !state.sendDropped) { state.sendDropped = true; return route.abort('connectionreset'); }
       state.saveRequests += 1;
       if (options.sendDelayMs) await new Promise((resolve) => setTimeout(resolve, options.sendDelayMs));
       const lines = (body.invoice.line_items as { quantity: number; rate: number }[]);
@@ -163,10 +173,17 @@ async function fixture(page: Page, options: Options = {}) {
         return json(route, { saved: false, step: 'deleted', invoice, send_schedule: null, error: 'This invoice was deleted in Invoices, so nothing was saved or sent. Start another invoice to bill again.' }, 410);
       }
       if (invoice.base_status === 'draft') {
-        Object.assign(invoice, { invoice_recipient_id: customer.id, recipient_name: customer.name, invoice_date: body.invoice.invoice_date, due_date: body.invoice.due_date,
-          total_amount: total, subtotal_amount: total, balance_due: total, line_item_count: lines.length });
+        Object.assign(invoice, { invoice_recipient_id: customer.id, recipient_name: customer.name, invoice_recipient: customer, invoice_date: body.invoice.invoice_date,
+          due_date: body.invoice.due_date, total_amount: total, subtotal_amount: total, balance_due: total, line_item_count: lines.length });
       }
       if (body.draft_only) return json(route, { saved: true, invoice, send_schedule: null });
+      if (options.issueElsewhereOnce && !state.issuedElsewhere) {
+        state.issuedElsewhere = true;
+        const other = { id: 77, organization_id: 1, company_id: 12, name: 'Reef Diner Sample', email: 'pay@reef-diner.example', address: null, active: true, payment_terms: 'Net 15', template_type: 'standard', default_rate: null };
+        state.recipients.push(other);
+        Object.assign(invoice, { invoice_recipient_id: 77, recipient_name: other.name, invoice_recipient: other, base_status: 'open', status: 'open',
+          issued_at: '2026-12-28T00:00:00Z', has_artifact: true });
+      }
       const current = withPayments(invoice);
       const latest = state.schedules.filter((row) => row.invoice_id === invoice!.id).sort((left, right) => right.id - left.id)[0] ?? null;
       const answer = (extra: Record<string, unknown>, status = 200) => json(route, { saved: true, invoice: current, send_schedule: latest, ...extra }, status);
@@ -174,18 +191,32 @@ async function fixture(page: Page, options: Options = {}) {
       state.confirmedRecipients.push(body.confirmed_recipient_id);
       state.confirmedAmountsDue.push(body.confirmed_amount_due);
       const confirmAgain = (error: string) => answer({ step: 'confirm', error }, 409);
-      if (body.confirmed_recipient_id !== current.invoice_recipient_id) return confirmAgain(`This invoice is now for ${current.recipient_name}, not the customer you confirmed. Nothing was sent. Check who it’s for and send again.`);
-      if (Number(body.confirmed_total) !== current.total_amount) return confirmAgain(`The total is now ${money(current.total_amount as number)}, not the ${money(Number(body.confirmed_total))} you confirmed. Nothing was sent. Check the invoice and send again.`);
+      const changed = (): string | null => {
+        const now = withPayments(invoice!);
+        if (body.confirmed_recipient_id !== now.invoice_recipient_id) return `This invoice is now for ${now.recipient_name}, not the customer you confirmed. Nothing was sent. Check who it’s for and send again.`;
+        if (Number(body.confirmed_total) !== now.total_amount) return `The total is now ${money(now.total_amount as number)}, not the ${money(Number(body.confirmed_total))} you confirmed. Nothing was sent. Check the invoice and send again.`;
+        if (now.base_status !== 'draft' && Number(body.confirmed_amount_due) !== now.balance_due) {
+          return `Invoice ${now.invoice_number} is ${money(now.total_amount as number)}, and ${money(state.paid)} is already paid or credited, so the email will say ${money(now.balance_due as number)} is due. Nothing was sent. Check the amounts and send again.`;
+        }
+        return null;
+      };
       if (invoice.base_status === 'draft') {
+        const change = changed();
+        if (change) return confirmAgain(change);
         if (!sameEmails([String(customer.email)], body.recipients)) return confirmAgain('The customer’s email changed. Nothing was sent. Check the email and send again.');
         if (options.failIssueOnce && !state.issueFailed) {
           state.issueFailed = true;
           return answer({ step: 'issue', error: 'Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent. Send again to try once more.' }, 422);
         }
         Object.assign(invoice, { base_status: 'open', status: 'open', issued_at: '2026-12-28T00:00:00Z', has_artifact: true });
-      } else if (Number(body.confirmed_amount_due) !== current.balance_due) {
-        return confirmAgain(`Invoice ${current.invoice_number} is ${money(current.total_amount as number)}, and ${money(state.paid)} is already paid or credited, so the email will say ${money(current.balance_due as number)} is due. Nothing was sent. Check the amounts and send again.`);
+        if (options.queueFailOnce && !state.queueFailed) {
+          state.queueFailed = true;
+          return json(route, { saved: true, invoice: withPayments(invoice), send_schedule: null, step: 'email',
+            error: `Invoice ${invoice.invoice_number as string} is saved and numbered, but its email couldn’t be queued, so it wasn’t sent. Send again to try once more.` }, 422);
+        }
       }
+      // As the server, under the invoice's lock: a live or sent email as it is,
+      // then a send not seen, then the confirmation again.
       const issuedNow = withPayments(invoice);
       if (latest && LIVE.includes(latest.status)) {
         const notice = sameEmails(latest.recipients, body.recipients) ? undefined : `Invoice ${issuedNow.invoice_number}’s email is already going to ${latest.recipients.join(', ')}.`;
@@ -194,6 +225,8 @@ async function fixture(page: Page, options: Options = {}) {
       if (latest && latest.id !== body.seen_send_id) {
         return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: `The email for invoice ${issuedNow.invoice_number} changed while you were away. Nothing was sent.` }, 409);
       }
+      const change = changed();
+      if (change) return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'confirm', error: change }, 409);
       const retryable = (row: Schedule) => !row.first_claimed_at || Date.now() - new Date(row.first_claimed_at).getTime() < 24 * 3600 * 1000;
       if (latest && latest.status === 'failed' && sameEmails(latest.recipients, body.recipients)) {
         if (!retryable(latest)) return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: 'It failed more than a day ago, so it can’t be tried again from here.' }, 422);
@@ -649,6 +682,121 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Brought back the customer you removed before, as it was saved.')).toBeVisible();
       await expect(page.getByText('saved@harbor-bakery.example')).toBeVisible();
       expect(state.customersCreated).toBe(0);
+    });
+
+    test('Send again asks again when the amount due changed since the last confirmation', async ({ page }) => {
+      const state = await fixture(page, { failEmailOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+
+      state.paid = 200; // recorded on the Invoices page meanwhile
+      await page.reload();
+      await expect(page.getByTestId('invoice-amount-due')).toContainText('$250.00');
+      await page.getByRole('button', { name: 'Send again' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm.getByTestId('confirm-amount-due')).toHaveText('$250.00');
+      expect(state.emailsSent).toBe(0);
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.confirmedAmountsDue.at(-1)).toBe('250.00');
+      expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('an invoice issued elsewhere for another customer: the page shows that customer and their email, and asks again', async ({ page }) => {
+      const state = await fixture(page, { issueElsewhereOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('This invoice is now for Reef Diner Sample, not the customer you confirmed.', { exact: false })).toBeVisible();
+      const panel = page.getByRole('complementary', { name: 'Total and send' });
+      await expect(panel.getByText(/^For Reef Diner Sample, due/)).toBeVisible();
+      await expect(page.getByLabel('Send to')).toHaveValue('pay@reef-diner.example');
+      expect(state.schedulesCreated).toBe(0);
+
+      await page.getByRole('button', { name: 'Send again' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('Reef Diner Sample');
+      await expect(confirm).toContainText('pay@reef-diner.example');
+      await expect(confirm).not.toContainText('books@harbor-bakery.example');
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('was emailed to pay@reef-diner.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.schedules.map((row) => row.recipients)).toEqual([['pay@reef-diner.example']]);
+    });
+
+    test('a customer email changed elsewhere is taken from the answer, so confirming again works', async ({ page }) => {
+      const state = await fixture(page, { failIssueOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('the invoice PDF couldn’t be made', { exact: false })).toBeVisible();
+
+      state.recipients[0].email = 'accounts@harbor-bakery.example'; // changed in Invoices meanwhile
+      await page.getByRole('button', { name: 'Send again' }).click();
+      await expect(page.getByText('The customer’s email changed.', { exact: false })).toBeVisible();
+      await page.getByRole('button', { name: 'Send again' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('accounts@harbor-bakery.example');
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('was emailed to accounts@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('when the server doesn’t answer, the page says it can’t tell, and sending again is safe', async ({ page }) => {
+      const state = await fixture(page, { dropSendOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('The server didn’t answer, so this page can’t tell whether the invoice was saved, numbered or emailed.', { exact: false })).toBeVisible();
+      await expect(page.getByText(/Nothing was saved/)).toHaveCount(0);
+      await confirmSend(page);
+      await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('numbered but not queued says so; an email sent from Invoices meanwhile clears it', async ({ page }) => {
+      const state = await fixture(page, { queueFailOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      const notQueued = page.getByText('Invoice INV-2026-0001 is saved and numbered, but its email couldn’t be queued', { exact: false });
+      await expect(notQueued).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Send again' })).toBeVisible();
+
+      const invoiceId = [...state.invoices.values()][0].id as number;
+      state.schedules.push({ id: 120, organization_id: 1, invoice_id: invoiceId, recipients: ['books@harbor-bakery.example'], status: 'sent', attempts: 1,
+        last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z' });
+      await page.reload();
+      await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible();
+      await expect(notQueued).toHaveCount(0);
+    });
+
+    test('a voided invoice’s failed email doesn’t offer Send again, and says why', async ({ page }) => {
+      const state = await fixture(page, { failEmailOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+
+      Object.assign([...state.invoices.values()][0], { base_status: 'voided', status: 'voided' }); // voided in Invoices
+      await page.reload();
+      await expect(page.getByText('Invoice INV-2026-0001 was voided, so it can’t be emailed.', { exact: false })).toBeVisible();
+      await expect(page.getByText(/Press Send again|corrected address/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
+      await expect(page.getByLabel('Send to')).toHaveCount(0);
+    });
+
+    test('Send to takes several addresses separated by commas, as the server does', async ({ page }) => {
+      const state = await fixture(page, { failEmailOld: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText('It failed more than a day ago', { exact: false })).toBeVisible({ timeout: 10_000 });
+
+      await page.getByLabel('Send to').fill('accounts@harbor-bakery.example, not-an-address');
+      await expect(page.getByText('Enter up to 10 email addresses, separated by commas.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Send to this address' })).toBeDisabled();
+      await page.getByLabel('Send to').fill('accounts@harbor-bakery.example, owner@harbor-bakery.example');
+      await page.getByRole('button', { name: 'Send to this address' }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('accounts@harbor-bakery.example, owner@harbor-bakery.example');
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('was emailed to accounts@harbor-bakery.example, owner@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.schedules.at(-1)?.recipients).toEqual(['accounts@harbor-bakery.example', 'owner@harbor-bakery.example']);
     });
   });
 }

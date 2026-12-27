@@ -220,4 +220,42 @@ RSpec.describe "Invoice: save and send races", type: :request do
                                      { invoice_id: invoice.id, recipients: [ "books@harbor-bakery.example" ], send_now: true }))
     expect(again.first).to eq(201), again.inspect
   end
+
+  # Every path locks the invoice before its sends, so "Send again" here and
+  # Retry on the Invoices page can't deadlock or both queue an email.
+  it "locks the invoice before the send when the Invoices page retries a failed email" do
+    first = result(request_in_thread(:post, "/api/v1/admin/invoices/save_and_send", send_params(SecureRandom.uuid)))
+    expect(first.first).to eq(200), first.inspect
+    schedule = InvoiceSendSchedule.where(invoice_id: first.last.dig("invoice", "id")).sole
+    schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+
+    holding = Queue.new
+    release = Queue.new
+    @releases << release
+    holder = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Invoice.transaction do
+          Invoice.lock.find(schedule.invoice_id)
+          holding << true
+          pop(release)
+        end
+      end
+    end
+    @workers << holder
+    pop(holding)
+    retry_request = request_in_thread(:patch, "/api/v1/admin/invoice_send_schedules/#{schedule.id}", { retry: true })
+    sleep 0.5
+    expect(retry_request).to be_alive # waiting for the invoice
+
+    # It waits for the invoice without holding the send row.
+    expect do
+      InvoiceSendSchedule.transaction do
+        InvoiceSendSchedule.connection.execute("SELECT id FROM invoice_send_schedules WHERE id = #{schedule.id} FOR UPDATE NOWAIT")
+      end
+    end.not_to raise_error
+    release << true
+
+    expect(result(retry_request).first).to eq(200)
+    expect(schedule.reload.status).to eq("pending")
+  end
 end

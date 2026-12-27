@@ -9,6 +9,7 @@ module Api
         before_action :require_admin!
 
         before_action :set_recipient, only: [ :show, :update, :destroy ]
+        before_action :refuse_inaccessible_client, only: [ :create, :update ]
 
         def index
           recipients = InvoiceRecipient.payroll_visible
@@ -155,6 +156,19 @@ module Api
 
           Invoice.where(invoice_recipient_id: rows.map(&:id), archived: false).where.not(status: "draft")
                  .group(:invoice_recipient_id).maximum(:issued_at).compact
+        end
+
+        # A customer is linked only to a payroll client this person can open,
+        # as in payroll_clients and for_payroll_client. A link already saved
+        # is left as it is.
+        def refuse_inaccessible_client
+          company_id = params.dig(:invoice_recipient, :company_id).presence
+          return if company_id.nil? || company_id.to_s == @recipient&.company_id.to_s
+
+          company = Company.find_by(id: company_id, organization_id: current_organization_id)
+          return if company && current_user.can_access_company?(company.id)
+
+          render json: { error: "Payroll client not found" }, status: :unprocessable_entity
         end
 
         def set_recipient
