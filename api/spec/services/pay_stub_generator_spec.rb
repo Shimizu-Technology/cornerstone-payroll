@@ -268,7 +268,76 @@ RSpec.describe PayStubGenerator do
     rows = nil
     allow(pdf).to receive(:table) { |data, **_options| rows = data }
     generator.send(:render_earnings, pdf)
+    # A contractor statement with no hours prints no Hours column; these examples read it as "—".
+    rows = rows.map { |row| row.dup.insert(1, "—") } unless rows.first.include?("Hours")
     rows.drop(1).take(rows.length - 2)
+  end
+
+  describe "a 1099 contractor's statement (round 1, I2 and I4)" do
+    def statement_text(item)
+      PDF::Reader.new(StringIO.new(described_class.new(item.reload, employee_copy: true).generate)).pages.map(&:text).join("\n")
+    end
+
+    def earnings_header(item)
+      pdf = Prawn::Document.new
+      header = nil
+      allow(pdf).to receive(:table) { |data, **_options| header = data.first }
+      described_class.new(item.reload).send(:render_earnings, pdf)
+      header
+    end
+
+    let(:contractor) do
+      create(:employee, :contractor, company: company, first_name: "Elliot", last_name: "Vale", pay_rate: 1500,
+        ssn_encrypted: "900-70-4321")
+    end
+    let(:fee_item) do
+      create(:payroll_item, pay_period: pay_period, employee: contractor, employment_type: "contractor", pay_rate: 1500,
+        hours_worked: 0, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: 1500, net_pay: 1500, ytd_gross: 1500, ytd_net: 1500)
+    end
+
+    it "says Contractor, not Employee, has no Hours column with no hours paid, and names the year total" do
+      text = statement_text(fee_item)
+      expect(text).to include("Contractor:", "Contractor ID:", "SSN:", "XXX-XX-4321", "Paid this year")
+      expect(text).not_to match(/Employee|Gross Earnings/)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Rate", "Current", "YTD" ])
+    end
+
+    it "prints a business contractor's EIN masked, and no SSN line" do
+      contractor.update_columns(contractor_type: "business", business_name: "Vale Flight LLC", contractor_ein: "98-7654321")
+      text = statement_text(fee_item)
+      expect(text).to include("EIN:", "XX-XXX4321")
+      expect(text).not_to include("SSN:")
+      expect(text).not_to include("98-7654321")
+      expect(text).not_to include("987654321")
+    end
+
+    it "prints the EIN an individual contractor's 1099 is filed under when there is no SSN" do
+      contractor.update_columns(ssn_encrypted: nil, contractor_ein: "98-7654321")
+      expect(contractor.reload.form_1099_tin).to eq(type: "EIN", digits: "987654321")
+      text = statement_text(fee_item)
+      expect(text).to include("EIN:", "XX-XXX4321")
+      expect(text).not_to include("SSN:", "98-7654321", "987654321")
+    end
+
+    it "keeps every amount: the fee, the totals and the year to date" do
+      text = statement_text(fee_item)
+      expect(text).to include("Contract Fee", "GROSS PAY")
+      expect(text.scan("$1,500.00").length).to be >= 4
+      expect(text).to include("NET PAY", "YEAR-TO-DATE SUMMARY", "Non-Taxable Pay", "Deductions")
+    end
+
+    it "keeps the Hours column for a contractor paid by the hour" do
+      contractor.update_columns(contractor_pay_type: "hourly", pay_rate: 40)
+      fee_item.update!(pay_rate: 40, hours_worked: 10, gross_pay: 400, net_pay: 400, ytd_gross: 400, ytd_net: 400)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
+
+    it "leaves an employee's statement as it was" do
+      text = statement_text(payroll_item)
+      expect(text).to include("Employee:", "Employee ID:", "SSN:", "Gross Earnings")
+      expect(text).not_to include("Paid this year")
+      expect(earnings_header(payroll_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
   end
 
   it "prints a calculated salary field bonus once with its YTD, preserving gross" do

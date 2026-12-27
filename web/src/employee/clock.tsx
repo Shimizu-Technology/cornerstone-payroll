@@ -20,7 +20,7 @@ import {
   Utensils,
   Wrench,
 } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, WORKED_LUNCH_CODES, type EmployeeApi } from './api';
 import { notifyTimekeepingLiveChange } from '../lib/timekeeping-live-refresh';
 import type {
@@ -1660,6 +1660,7 @@ function ClockActionControls({
     clockIn, clockOut, endBreakAndClockOut, startBreak, endBreak, retryPending, undoOffer, undo,
   } = clock;
   const contractor = useContractor();
+  const words = useWorkerWords();
   const submitting = saving || locating;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
   const [stopCheck, setStopCheck] = useState<StopCheck | null>(null);
@@ -2137,7 +2138,7 @@ function ClockActionControls({
         <FormMessage tone="good">
           <span className="inline-flex items-start gap-2">
             <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-            <span>{savedNotice}</span>
+            <span>{words(savedNotice)}</span>
           </span>
         </FormMessage>
       )}
@@ -2164,7 +2165,7 @@ function ClockActionControls({
       {!submitting && (errorNotice || (pending && canSubmit)) && (
         <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
-            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
+            <p>{words(errorNotice ?? pendingRecoveryMessage(pending!))}</p>
             {locationBlock && canSubmit && data.status === 'clocked_out' && (
               onRecoverLocation ? (
                 <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
@@ -2191,8 +2192,9 @@ function ClockActionControls({
         </FormMessage>
       )}
 
+      {/* Straight to the list of shifts, not the top of another clock screen (round 1, M2). */}
       {showHistoryLink && (
-        <Link to="/clock" className="emp-link" onClick={focusHeadingOnNextScreen}>
+        <Link to={{ pathname: '/clock', hash: RECENT_SHIFTS_ID }} className="emp-link">
           View time history
         </Link>
       )}
@@ -2203,6 +2205,15 @@ function ClockActionControls({
 /** A 1099 contractor (context worker_type): they log hours, but have no manager or employer of record. */
 function useContractor(): boolean {
   return useReadySession().state.info.workerType === '1099';
+}
+
+/** Employee wording as this worker reads it: a contractor's says "the company", never "your manager". */
+function useWorkerWords(): (text: string) => string {
+  return useContractor() ? contractorWording : sameText;
+}
+
+function sameText(text: string): string {
+  return text;
 }
 
 function thresholdText(label: string, threshold: HoursAlertThreshold): string {
@@ -2607,13 +2618,15 @@ function exceptionLabel(exc: ClockShiftException): string {
 }
 
 function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException[] }): ReactElement | null {
+  const words = useWorkerWords();
   if (exceptions.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Shift notes</p>
       <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Shift notes">
         {exceptions.map((exc) => {
-          const status = exceptionStatusChip(exc);
+          const chip = exceptionStatusChip(exc);
+          const status = { ...chip, label: words(chip.label) };
           return (
             <li key={exc.id} className="rounded-lg bg-neutral-50 p-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2651,6 +2664,7 @@ function plainChangeSummary(summary: string): string {
 }
 
 function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[] }): ReactElement | null {
+  const words = useWorkerWords();
   if (recoveries.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
@@ -2670,7 +2684,7 @@ function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[]
             </div>
             <p className="mt-0.5 text-xs text-neutral-700">{rec.entryKind === 'completed_work' ? 'Note' : 'Reason'}: {rec.reason}</p>
             {rec.changesSummary.summary && (
-              <p className="text-xs text-neutral-600">{plainChangeSummary(rec.changesSummary.summary)}</p>
+              <p className="text-xs text-neutral-600">{words(plainChangeSummary(rec.changesSummary.summary))}</p>
             )}
           </li>
         ))}
@@ -2694,6 +2708,7 @@ function ShiftExceptionForm({
   const affectedWorkDates = evaluatedDates.length > 0
     ? evaluatedDates.sort()
     : [...new Set([shift.clockInWorkDate, shift.clockOutWorkDate ?? shift.clockInWorkDate])];
+  const words = useWorkerWords();
   const [exceptionType, setExceptionType] = useState<ClockExceptionType>('meal_waiver');
   const [workDate, setWorkDate] = useState(shift.clockInWorkDate);
   const selectedWorkDate = affectedWorkDates.includes(workDate) ? workDate : affectedWorkDates[0];
@@ -2767,7 +2782,7 @@ function ShiftExceptionForm({
             <span>I agree to skip my 30-minute lunch for this workday</span>
           </label>
           <p className="text-xs text-neutral-600">
-            Your manager also has to agree before this counts.
+            {words('Your manager also has to agree before this counts.')}
           </p>
         </div>
       ) : (
@@ -2781,7 +2796,7 @@ function ShiftExceptionForm({
             <span>An emergency needed me to work shifts spread over more than 14 hours</span>
           </label>
           <p className="text-xs text-neutral-600">
-            We save your note. Your manager reviews it and approves it separately.
+            {words('We save your note. Your manager reviews it and approves it separately.')}
           </p>
         </div>
       )}
@@ -2792,7 +2807,7 @@ function ShiftExceptionForm({
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder={exceptionType === 'meal_waiver' ? 'Short 5.5-hour day, my manager and I agreed' : 'Power outage, stayed to help'}
+          placeholder={exceptionType === 'meal_waiver' ? words('Short 5.5-hour day, my manager and I agreed') : 'Power outage, stayed to help'}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
@@ -2804,7 +2819,7 @@ function ShiftExceptionForm({
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder="Manager's name or a signed note"
+          placeholder={words("Manager's name or a signed note")}
           value={evidenceSummary}
           onChange={(e) => setEvidenceSummary(e.target.value)}
         />
@@ -2874,11 +2889,12 @@ function WorkedLunchAction({
 }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const words = useWorkerWords();
   if (sent) {
     return (
       <p className="emp-hint mt-2 flex items-start gap-1.5" role="status" data-testid="worked-lunch-sent">
         <CheckCircle2 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        <span>Sent to your manager. They&apos;ll check your {lunch.label.toLowerCase()} and can mark it paid.</span>
+        <span>{words(`Sent to your manager. They'll check your ${lunch.label.toLowerCase()} and can mark it paid.`)}</span>
       </p>
     );
   }
@@ -3078,6 +3094,7 @@ function ManualRecoveryCard({
   entry?: 'recovery' | 'completed_work';
 }): ReactElement | null {
   const { state, isViewOnly, recoverTime } = clock;
+  const words = useWorkerWords();
   const completedWork = entry === 'completed_work';
   const locationRulesOn = state.status === 'ready' && state.data.locationRules != null;
   const presetLocation = !completedWork && presetLocationBlocked && locationRulesOn;
@@ -3708,7 +3725,7 @@ function ManualRecoveryCard({
           {!open ? (
             <div className="space-y-3">
               <p className="text-sm text-neutral-700">
-                Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.
+                {words('Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.')}
               </p>
               <EmpButton variant="secondary" size="sm" onClick={openForm}>
                 <ClipboardList aria-hidden="true" className="size-4" />
@@ -4021,8 +4038,29 @@ function ManualRecoveryCard({
 }
 
 /** Dedicated /clock screen with current shift status, break controls, manual recovery, and saved shift/punch history. */
+/** The Recent shifts card's id: "View time history" on Home opens the clock screen there. */
+const RECENT_SHIFTS_ID = 'recent-shifts';
+
+/** Once the shifts are on screen, scrolls to the Recent shifts card and moves focus to its heading. */
+function useOpenAtRecentShifts(ready: boolean): void {
+  const { hash } = useLocation();
+  const wanted = hash === `#${RECENT_SHIFTS_ID}`;
+  const done = useRef(false);
+  useEffect(() => {
+    if (!wanted || !ready || done.current) return;
+    done.current = true;
+    const card = document.getElementById(RECENT_SHIFTS_ID);
+    const heading = card?.querySelector<HTMLElement>('h2');
+    if (!card || !heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    card.scrollIntoView?.({ block: 'start' });
+  }, [wanted, ready]);
+}
+
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
+  useOpenAtRecentShifts(clock.state.status !== 'loading');
   const clockRevision = useClockRevision(clock.state);
   const entryChanges = useEntryChanges(clock.enabled);
   const { refresh: refreshEntryChanges } = entryChanges;
@@ -4193,7 +4231,7 @@ export function ClockScreen(): ReactElement {
         presetMissedClockOut={stoppedEarlier}
       />
 
-      <Card title="Recent shifts">
+      <Card title="Recent shifts" id={RECENT_SHIFTS_ID}>
         {clock.state.status === 'loading' ? (
           <SkeletonRows rows={3} label="Loading your recent shifts" />
         ) : clock.state.status === 'error' ? (

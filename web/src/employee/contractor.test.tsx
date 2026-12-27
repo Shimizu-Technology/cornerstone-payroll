@@ -11,6 +11,12 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { HIDE_AMOUNTS_KEY } from './preferences';
+
+// pdf.js doesn't run in jsdom: the phone's PDF screen gets a stand-in that names the PDF it was given.
+vi.mock('@/components/documents/PdfPreview', () => ({
+  PdfDocumentView: ({ blob }: { blob: Blob | null }) => <div data-testid="pdf-pages">{blob ? `PDF of ${blob.size} bytes` : 'no PDF'}</div>,
+}));
 
 const STATEMENT = {
   id: 701,
@@ -87,7 +93,8 @@ describe('a contractor in the employee app', () => {
     expect(await screen.findByText('Graphic design · Contractor (1099)')).toBeTruthy();
     const latest = await screen.findByRole('region', { name: 'Latest pay' });
     expect(await within(latest).findByText('No taxes are withheld from contractor payments.')).toBeTruthy();
-    expect(await screen.findByText('Total pay')).toBeTruthy();
+    // One year total, named as the PDF names it (round 1, I1 and I2).
+    expect(await screen.findByText('Paid this year')).toBeTruthy();
     expect(screen.queryByText(/Pay before taxes/)).toBeNull();
   });
 
@@ -98,8 +105,9 @@ describe('a contractor in the employee app', () => {
     const stub = await screen.findByRole('article');
     expect(await within(stub).findByText('Contract Fee')).toBeTruthy();
     expect(within(stub).getByText('No taxes are withheld from contractor payments.')).toBeTruthy();
-    // The earnings table and This year so far both say Total pay.
-    expect(within(stub).getAllByText('Total pay')).toHaveLength(2);
+    // The earnings table says Total pay; This year so far has one "Paid this year".
+    expect(within(stub).getAllByText('Total pay')).toHaveLength(1);
+    expect(within(stub).getByText('Paid this year')).toBeTruthy();
     expect(within(stub).queryByText('Taxes')).toBeNull();
     expect(within(stub).queryByText(/Pay before taxes/)).toBeNull();
   });
@@ -289,5 +297,89 @@ describe('a contractor in the employee app', () => {
     expect(await within(stub).findByText('Regular')).toBeTruthy();
     expect(within(stub).queryByText('No taxes are withheld from contractor payments.')).toBeNull();
     expect(within(stub).getAllByText(/Pay before taxes/).length).toBeGreaterThan(0);
+  });
+});
+
+describe('a contractor reads one year total and no manager (round 1, I1, I2 and I4)', () => {
+  it('shows one "Paid this year" on Home and on the stub, with the same amount', async () => {
+    localStorage.setItem(HIDE_AMOUNTS_KEY, 'false');
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/statements/701': () => Response.json({ ...DETAIL, ytd: { gross: '6000.00', net: '5900.00' } }),
+    }));
+    render(<EmployeeApp />);
+    const home = await screen.findByTestId('paid-this-year');
+    expect(home.textContent).toBe('Paid this year$6,000.00');
+    expect(screen.getByRole('region', { name: 'This year so far' }).textContent).not.toMatch(/Take-home pay|\$5,900/);
+    cleanup();
+
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/statements/701': () => Response.json({ ...DETAIL, ytd: { gross: '6000.00', net: '5900.00' } }),
+    }));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect((await within(stub).findByTestId('paid-this-year')).textContent).toBe('Paid this year$6,000.00');
+  });
+
+  it('keeps take-home and pay before taxes for an employee', async () => {
+    localStorage.setItem(HIDE_AMOUNTS_KEY, 'false');
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('w2'));
+    render(<EmployeeApp />);
+    const year = await screen.findByRole('region', { name: 'This year so far' });
+    expect(await within(year).findByText('Take-home pay')).toBeTruthy();
+    expect(within(year).getByText(/Pay before taxes/)).toBeTruthy();
+    expect(screen.queryByTestId('paid-this-year')).toBeNull();
+  });
+
+  it('never says "manager" or "Employee" on Home or Help for a contractor', async () => {
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('1099', { '/employee/help_contacts': () => Response.json({ contacts: [] }) }));
+    render(<EmployeeApp />);
+    await screen.findByRole('region', { name: 'Latest pay' });
+    expect(document.querySelector('main')?.textContent).not.toMatch(/manager|Employee\b/);
+    cleanup();
+
+    window.history.pushState({}, '', '/help');
+    vi.stubGlobal('fetch', routes('1099', { '/employee/help_contacts': () => Response.json({ contacts: [] }) }));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('Ask Harbor Finch Kitchen.')).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Something on my pay stub looks wrong'));
+    await user.click(screen.getByText('Why is my pay different this time?'));
+    const main = document.querySelector('main')?.textContent ?? '';
+    expect(main).toContain('Ask Harbor Finch Kitchen. They can check it with payroll.');
+    expect(main).not.toMatch(/manager|hours/i);
+  });
+});
+
+describe('the pay stub PDF on a phone (round 1, I2 and R1)', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'matchMedia');
+  });
+
+  it('opens in the app as wide as the screen, with Back to pay stub and Download', async () => {
+    // jsdom has no matchMedia: this one is a 390 px phone.
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 1023.98px'), media: query,
+      addEventListener: () => undefined, removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    window.history.pushState({}, '', '/pay/701?year=2026');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/statements/701/pdf': () => new Response('%PDF-1.4 stub', { headers: { 'Content-Type': 'application/pdf' } }),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const open = await screen.findByRole('link', { name: /Open PDF/ });
+    expect(open.getAttribute('href')).toBe('/pay/701?year=2026&pdf=1');
+    await user.click(open);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Pay stub PDF' })).toBeTruthy();
+    expect((await screen.findByTestId('pdf-pages')).textContent).toBe('PDF of 13 bytes');
+    expect(screen.getByTestId('stub-pdf-view').className).toContain('emp-pdf-bleed');
+    expect(screen.getByRole('button', { name: /Download PDF/ })).toBeTruthy();
+    await user.click(screen.getByRole('link', { name: 'Back to pay stub' }));
+    expect(await screen.findByRole('article')).toBeTruthy();
+    expect(window.location.search).toBe('?year=2026');
   });
 });

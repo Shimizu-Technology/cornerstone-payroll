@@ -124,6 +124,35 @@ export function sessionServerNow(session: Session | null, fallback: { serverMs: 
   return serverNowMs(fallback, now);
 }
 
+/**
+ * The server time a saved punch was recorded at: the same time Kiosk#undo_action! counts its 15 s from
+ * (a shift's clocked_in_at or clocked_out_at, a break's started_at or ended_at). Null when it can't tell.
+ */
+export function savedPunchServerMs(result: ActionResult): number | null {
+  let at: string | null | undefined = null;
+  switch (result.action) {
+    case 'clock_in': at = result.shift.clocked_in_at; break;
+    case 'clock_out':
+    case 'break_end_clock_out': at = result.shift.clocked_out_at; break;
+    case 'break_start': at = result.break.started_at; break;
+    case 'break_end': at = result.break.ended_at; break;
+    default: return null;
+  }
+  const ms = at ? Date.parse(at) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * When the tablet stops offering Undo, on the monotonic clock: UNDO_OFFER_MS after the server recorded
+ * the punch (3 s under the server's limit), never more than UNDO_OFFER_MS from now. Without the server's
+ * time it falls back to UNDO_OFFER_MS from the tap, which is never later than the recorded time.
+ */
+export function undoOfferEnds(result: ActionResult, serverNow: number | null, now: number, tappedAt: number): number {
+  const savedAt = savedPunchServerMs(result);
+  if (savedAt === null || serverNow === null) return tappedAt + UNDO_OFFER_MS;
+  return Math.min(now + (savedAt + UNDO_OFFER_MS - serverNow), now + UNDO_OFFER_MS);
+}
+
 /** Whether the session has reached the 15-minute cap, so another extend can only be refused (4.13). */
 function sessionAtCap(session: Session): boolean {
   return session.atCap || (session.maxDeadline !== null && session.deadline >= session.maxDeadline - 1_000);
@@ -1344,8 +1373,10 @@ export function useKioskController({
           && !('undo_available' in event.result && event.result.undo_available === false)
           && event.result.action !== 'leaving',
         );
-        // Undo is offered only well inside the server's 15 s limit, counted from the tap.
-        const undoUntil = pending ? pending.countdownStartedAt + UNDO_OFFER_MS : null;
+        // Undo is offered only well inside the server's 15 s limit, counted from the time it recorded the punch.
+        const undoUntil = pending
+          ? undoOfferEnds(event.result, sessionServerNow(session, modelRef.current.config.serverClock), monotonicNow(), pending.countdownStartedAt)
+          : null;
         const canUndo = undoable && undoUntil !== null && monotonicNow() < undoUntil;
         // "Worked during lunch? Tell your manager" needs the live session, so it keeps it open too (W-B v2.1).
         const lunchReport = session && !nextSession ? reportableEndedLunch(event.result) : null;

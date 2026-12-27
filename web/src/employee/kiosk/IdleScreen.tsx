@@ -5,7 +5,7 @@ import { Icon } from './icons';
 import { Keypad } from './Keypad';
 import { Panel } from './Panel';
 import { PinDots, type PinDotsMode } from './PinDots';
-import { entryReady, pinMax, pinNeeded, type IdleMessage, type KioskState } from './state';
+import { entryReady, PARTIAL_CLEAR_MS, pinMax, pinNeeded, type IdleMessage, type KioskState } from './state';
 import { useTapGuardHandle } from './tapGuard';
 
 const DAY_MS = 86_400_000;
@@ -65,6 +65,8 @@ export function IdleMessagePanel({
       return <Panel tone="info" role="status" size="big" title={t('exit.privacy.t')} body={t('exit.privacy.b', { still: t(message.still) })} />;
     case 'notMe':
       return <Panel tone="info" role="status" size="big" title={t('exit.notMe.t')} />;
+    case 'partialCleared':
+      return <Panel tone="info" role="status" title={t('exit.partialCleared.t')} body={t('exit.partialCleared.b', { secs: secondsWords(PARTIAL_CLEAR_MS / 1000) })} />;
     case 'breakNotEnded':
       return <Panel tone="brk" role="status" icon="alert" size="big" title={t('exit.breakNotEnded.t')} body={t('exit.breakNotEnded.b')} />;
     case 'closedMidCount':

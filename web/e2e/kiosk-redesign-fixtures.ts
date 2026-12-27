@@ -322,7 +322,9 @@ function sessionFor(state: MockState) {
   };
 }
 
-function punchResult(action: string, body: Record<string, unknown> | null) {
+// `at` is when the fake server recorded the punch: the page's own time since sign-in, after NOW, as
+// the real server records a punch when it arrives. The tablet counts Undo from it (round 1, N2).
+function punchResult(action: string, body: Record<string, unknown> | null, at = NOW) {
   if (action === 'leaving') return { reported_at: NOW };
   const result: Record<string, unknown> = {
     action,
@@ -331,9 +333,13 @@ function punchResult(action: string, body: Record<string, unknown> | null) {
     status: action === 'clock_out' || action === 'break_end_clock_out' ? 'clocked_out' : action === 'break_start' ? 'on_break' : 'working',
     timezone: TZ,
     site: { id: '5', name: 'Kitchen Main' },
-    punch: { id: '1', punch_type: action === 'clock_out' ? 'clock_out' : 'clock_in', capture_channel: 'kiosk', occurred_at: NOW, work_date: '2026-12-07', timezone: TZ },
-    shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: NOW, worked_seconds: 14_400 }),
-    break: { id: '88', break_type: typeof body?.break_type === 'string' ? body.break_type : 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: body?.break_type !== 'unpaid_meal' },
+    punch: { id: '1', punch_type: action === 'clock_out' ? 'clock_out' : 'clock_in', capture_channel: 'kiosk', occurred_at: at, work_date: '2026-12-07', timezone: TZ },
+    shift: action === 'clock_in'
+      ? shift(at)
+      : shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: at, worked_seconds: 14_400 }),
+    break: action === 'break_start'
+      ? { id: '88', break_type: typeof body?.break_type === 'string' ? body.break_type : 'paid_rest', started_at: at, ended_at: null, duration_seconds: null, paid: body?.break_type !== 'unpaid_meal' }
+      : { id: '88', break_type: typeof body?.break_type === 'string' ? body.break_type : 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: at, duration_seconds: 600, paid: body?.break_type !== 'unpaid_meal' },
   };
   if (body?.shift_check === 'forgot_clock_out') {
     result.next_session = { token: 'e2e-session-2', expires_at: iso(120_000), session_max_expires_at: iso(900_000), commit_grant: { token: 'e2e-grant-2', expires_at: iso(1_200_000) } };
@@ -354,6 +360,24 @@ interface Holder {
   state: MockState;
   aborted: number;
   statuses: Map<number, number>;
+  /** The page's performance.now() at the last sign-in, when its server time was NOW. */
+  signedInAt?: number | null;
+}
+
+/** The page's own (fake) clock: performance.now(), or null when the page can't be asked. */
+async function pageClock(route: Route): Promise<number | null> {
+  try {
+    return await route.request().frame().evaluate(() => performance.now());
+  } catch {
+    return null;
+  }
+}
+
+/** When the fake server records a punch: NOW plus the page's time since sign-in. */
+async function recordedAt(route: Route, holder: Holder): Promise<string> {
+  const now = await pageClock(route);
+  if (now === null || holder.signedInAt == null) return NOW;
+  return iso(Math.max(0, Math.round(now - holder.signedInAt)));
 }
 
 async function handle(route: Route, holder: Holder): Promise<void> {
@@ -400,6 +424,7 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       state.wrongPins -= 1;
       return json(401, { code: 'invalid_credentials', error: 'raw' });
     }
+    holder.signedInAt = await pageClock(route);
     return json(201, sessionFor(state));
   }
   if (/^\/actions\/[^/]+\/undo$/.test(path)) {
@@ -458,11 +483,12 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       state.mealRefuse = false;
       return json(422, { code: 'meal_relief_required', error: 'raw' });
     }
+    const at = await recordedAt(route, holder);
     if (state.holdPunches) {
-      state.held.push(() => json(200, punchResult(action(body), body)));
+      state.held.push(() => json(200, punchResult(action(body), body, at)));
       return undefined;
     }
-    return json(200, punchResult(action(body), body));
+    return json(200, punchResult(action(body), body, at));
   }
   return json(404, { code: 'not_found', error: 'raw' });
 }

@@ -247,16 +247,17 @@ describe('worker screen (4.5 to 4.7)', () => {
 });
 
 describe('immediate tap-time save and audited Undo (Item 5)', () => {
-  it('saves immediately at tap time without pre-save delay, keeps session open for 10 s Undo, and closes on timeout', async () => {
+  it('saves immediately at tap time without pre-save delay, keeps session open for the 12 s Undo, and closes on timeout', async () => {
     await boot();
     await signIn(session({ allowed_work_categories: [] }));
     await tap('Clock in');
     expect(api.clockIn).toHaveBeenCalledTimes(1);
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
+    // Open as long as Undo is offered: 12 s from the saved punch (round 1, N2).
+    expect(screen.getByText('This screen closes in 12 seconds')).toBeTruthy();
     expect(api.end).not.toHaveBeenCalled();
-    await flush(9_900);
+    await flush(11_900);
     expect(heading("You're clocked in")).toBeTruthy();
     await flush(100);
     expect(heading('Enter your PIN')).toBeTruthy();
@@ -430,6 +431,47 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(heading("You're clocked out")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy();
+  });
+});
+
+describe('Undo counted from the saved punch (round 1, N2)', () => {
+  const undone = () => vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
+    undone: true, undone_action: 'clock_out', original_action_key: 'k', server_now: NOW,
+    worker: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: null, assignment_version: 3, allowed_work_categories: CATS },
+  });
+  const recordedAt = (iso: string) => clockOutResult({
+    punch: { id: '102', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: iso, work_date: '2026-12-07', timezone: TZ },
+    shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: iso, worked_seconds: 14_400 }),
+  });
+
+  it('keeps the success screen up while Undo shows, and an Undo tapped at the last visible moment is sent', async () => {
+    await boot();
+    const undoSpy = undone();
+    // Recorded the moment it arrived, as the server does for a normal save: 1 s after sign-in, when Clock out is tapped.
+    api.clockOut.mockResolvedValue(recordedAt('2026-12-07T09:00:01+10:00'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    // No taps: the screen outlasts its usual 10 s because Undo is still offered.
+    await flush(11_999);
+    expect(heading("You're clocked out")).toBeTruthy();
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    fireEvent.click(undo);
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
+  });
+
+  it('ends Undo 12 s after the server recorded the punch, not 12 s after the answer came back', async () => {
+    await boot();
+    // A punch the server dated 4 s before its answer (a delivery that waited): 8 s of Undo are left.
+    api.clockOut.mockResolvedValue(recordedAt('2026-12-07T08:59:57+10:00'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    await flush(7_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
   });
 });
 
@@ -751,14 +793,15 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
 });
 
 describe('success (4.12)', () => {
-  it('shows Saved, the server\'s time, and Undo; a tap restarts the 10 s with "More time added"; auto-returns to idle', async () => {
+  it('shows Saved, the server\'s time, and Undo; a tap restarts the 12 s with "More time added"; auto-returns to idle', async () => {
     await boot();
     await signIn();
     await tap('Line cook, Clock in');
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
-    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
+    // As long as Undo shows: 12 s from the saved punch (round 1, N2).
+    expect(screen.getByText('This screen closes in 12 seconds')).toBeTruthy();
     // A touch in the first second doesn't add time.
     fireEvent.pointerDown(document.querySelector('main') as Element);
     expect(screen.queryByText('More time added')).toBeNull();
@@ -767,8 +810,8 @@ describe('success (4.12)', () => {
     await flush();
     expect(screen.getByText('More time added')).toBeTruthy();
     await flush(1_200);
-    expect(screen.getByText('This screen closes in 9 seconds')).toBeTruthy();
-    await flush(8_800);
+    expect(screen.getByText('This screen closes in 11 seconds')).toBeTruthy();
+    await flush(10_800);
     expect(heading('Enter your PIN')).toBeTruthy();
   });
 });

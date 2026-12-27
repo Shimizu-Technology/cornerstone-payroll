@@ -40,10 +40,10 @@ function PaperCopyLine(): ReactElement {
   return <p className="text-neutral-700">You'll also get a paper copy. {askManager(brand, 'To find out how, ask your manager')}</p>;
 }
 
-/** The paper line under a contractor's 1099-NEC: paper still goes out. */
+/** The paper line under a contractor's 1099-NEC: paper still goes out. A contractor has no manager. */
 function ContractorPaperLine(): ReactElement {
   const brand = useBrand();
-  return <p className="text-neutral-700">You'll also get a paper copy. {askManager(brand, 'To find out how, ask your manager')}</p>;
+  return <p className="text-neutral-700">You'll also get a paper copy. {askManager(brand, 'To find out how, ask your manager', true)}</p>;
 }
 
 const FORM_TEXT = {

@@ -180,10 +180,11 @@ class PayStubGenerator
 
   def render_employee_info(pdf)
     pdf.font_size(9) do
+      person = contractor_statement? ? "Contractor" : "Employee"
       data = [
-        [ "Employee:", employee.legal_name ],
-        [ "Employee ID:", employee.id.to_s ],
-        [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ],
+        [ "#{person}:", employee.legal_name ],
+        [ "#{person} ID:", employee.id.to_s ],
+        printed_tax_number,
         [ "Department:", employee.department&.name || "N/A" ]
       ]
 
@@ -193,6 +194,24 @@ class PayStubGenerator
       end
     end
     pdf.move_down 6
+  end
+
+  # A 1099 contractor's statement says "Contractor", never "Employee" or "Hours"
+  # where no hours were paid (round 1, I2 and I4).
+  def contractor_statement?
+    employee.contractor?
+  end
+
+  # Masked as before: last four only. A contractor's line names the number
+  # their 1099-NEC is filed under (Employee#form_1099_tin), so one filed
+  # under an EIN never reads "SSN:". Employees, and a contractor with no
+  # filing number yet, keep the SSN line unchanged.
+  def printed_tax_number
+    tin = employee.form_1099_tin if contractor_statement?
+    return [ "EIN:", "XX-XXX#{tin[:digits].last(4)}" ] if tin&.dig(:type) == "EIN"
+    return [ "SSN:", "XXX-XX-#{tin[:digits].last(4)}" ] if tin
+
+    [ "SSN:", "XXX-XX-#{employee.ssn_last_four || '****'}" ]
   end
 
   def render_pay_period_info(pdf)
@@ -228,8 +247,11 @@ class PayStubGenerator
     end
     pdf.move_down 3
 
+    rows = printable_earning_rows
+    # A contractor paid with no hours on any line gets no Hours column.
+    hours_column = !contractor_statement? || rows.any? { |row| row[1] != "—" }
     earnings_data = [ [ "Description", "Hours", "Rate", "Current", "YTD" ] ]
-    earnings_data.concat(printable_earning_rows)
+    earnings_data.concat(rows)
 
     # Gross total
     earnings_data << [
@@ -239,16 +261,21 @@ class PayStubGenerator
       { content: format_currency(payroll_item.gross_pay), font_style: :bold },
       { content: format_currency(pay_ytd_total), font_style: :bold }
     ]
+    widths = [ pdf.bounds.width - 278, 46, 64, 80, 88 ]
+    unless hours_column
+      earnings_data = earnings_data.map { |row| row.values_at(0, 2, 3, 4) }
+      widths = [ pdf.bounds.width - 232, 64, 80, 88 ]
+    end
+    last_column = widths.length - 1
 
     pdf.font_size(8) do
       # Long source descriptions wrap in their own column; never squeeze a
       # currency value or its decimal onto a second line to accommodate them.
-      pdf.table(earnings_data, header: true, width: pdf.bounds.width,
-        column_widths: [ pdf.bounds.width - 278, 46, 64, 80, 88 ]) do
+      pdf.table(earnings_data, header: true, width: pdf.bounds.width, column_widths: widths) do
         row(0).font_style = :bold
         row(0).background_color = "EEEEEE"
         cells.padding = [ 2, 6 ]
-        columns(1..4).align = :right
+        columns(1..last_column).align = :right
         row(-1).background_color = "F5F5F5"
       end
     end
@@ -682,7 +709,8 @@ class PayStubGenerator
       [ label, format_currency(ytd) ]
     end
     ytd_data = [
-      [ "Gross Earnings", format_currency(pay_ytd_total) ],
+      # A contractor's one year total, named as the employee app names it.
+      [ contractor_statement? ? "Paid this year" : "Gross Earnings", format_currency(pay_ytd_total) ],
       [ "Non-Taxable Pay", format_currency(statement_ytd_breakdown.other_pay.sum(0.to_d) { |row| row.ytd.to_d }) ],
       *tax_rows,
       [ "Deductions", format_currency(statement_ytd_breakdown.deductions.sum(0.to_d) { |row| row.ytd.to_d }) ],

@@ -83,12 +83,17 @@ test.describe('employee app on a phone', () => {
     await expectPhoneBasics(page);
     await snap(page, '02-stub', true);
 
+    // A phone opens the PDF in the app, full width, with Download and a way back (round 1, R1).
+    await stub.getByRole('link', { name: 'Open PDF' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Pay stub PDF' })).toBeVisible();
     const download = page.waitForEvent('download');
-    await stub.getByRole('button', { name: 'Download PDF' }).click();
+    await page.getByRole('button', { name: 'Download PDF' }).click();
     expect((await download).suggestedFilename()).toBe('pay-stub-2026-11-20.pdf');
     const pdfRequest = log.requests.find((r) => r.path === '/employee/statements/906/pdf');
     expect(pdfRequest?.headers['x-employee-link-id']).toBe('42');
     expect(pdfRequest?.headers.accept).toBe('application/pdf');
+    await page.getByRole('link', { name: 'Back to pay stub' }).click();
+    await expect(page).toHaveURL(/\/pay\/906$/);
 
     // Older walks to the earlier check, as a new screen with focus on its heading.
     await stub.getByRole('link', { name: /^Older:/ }).click();
@@ -117,12 +122,14 @@ test.describe('employee app on a phone', () => {
 
     // A QuickBooks check with its original PDF offers it; one without says nothing about it.
     await quickbooks.getByRole('link', { name: /Aug 28/ }).click();
-    await expect(page.getByRole('button', { name: 'View original stub PDF (shows amounts)' })).toBeVisible();
+    // On a phone it opens in the app (round 1, R1).
+    await expect(page.getByRole('link', { name: 'View original stub PDF (shows amounts)' })).toBeVisible();
     await expect(page.getByText('From QuickBooks records')).toBeVisible();
     await page.getByRole('link', { name: 'Pay', exact: true }).first().click();
     await page.getByRole('list', { name: 'From QuickBooks records' }).getByRole('link', { name: /Aug 14/ }).click();
     await expect(page.getByRole('heading', { name: 'Jul 26 – Aug 8, 2026' })).toBeVisible();
     await expect(page.getByRole('button', { name: /PDF|original/i })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /PDF|original/i })).toHaveCount(0);
     await expect(page.getByRole('main')).not.toContainText(/no original|not available|missing/i);
 
     await page.getByRole('link', { name: 'Pay', exact: true }).first().click();

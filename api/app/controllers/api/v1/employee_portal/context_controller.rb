@@ -24,7 +24,8 @@ module Api
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end
-          if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
+          if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?) &&
+              clocks_in?(employee_access_context.employee)
             open_features[:phone_clock] = true
           end
           open_features[:statement_email] = true if statement_email_open?
@@ -91,6 +92,21 @@ module Api
           "#{uri.scheme}://#{uri.authority}/supervisor" if uri.is_a?(URI::HTTP) && uri.host.present?
         rescue URI::InvalidURIError
           nil
+        end
+
+        # Whether this worker uses the time clock, so Home leads with it or
+        # leaves it out. Employees and hourly contractors clock in. A
+        # flat-fee contractor does only once staff put them on the clock
+        # (an active assignment) or they already have a shift on record, which
+        # keeps an open shift and its history in reach.
+        def clocks_in?(employee)
+          return true unless employee.contractor_flat_fee?
+
+          subject = TimekeepingClockSubject.find_by(company_id: employee.company_id, employee_id: employee.id)
+          return false unless subject
+
+          TimekeepingWorkerAssignment.active.exists?(company_id: employee.company_id, clock_subject_id: subject.id) ||
+            TimekeepingShift.exists?(company_id: employee.company_id, clock_subject_id: subject.id)
         end
 
         # Time off (#878) is demo-only, even where the phone clock is open for a

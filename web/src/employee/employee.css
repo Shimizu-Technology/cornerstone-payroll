@@ -393,6 +393,37 @@ html:has(.emp-shell) {
   margin: 0 auto;
 }
 
+/* Scrolled to, it stops above the phone tabs and the phone's bottom inset, not under them. */
+.emp-clear-tabbar {
+  scroll-margin-bottom: calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px);
+}
+
+/* A pay stub PDF on a phone runs edge to edge, past the page's side padding. */
+.emp-pdf-bleed {
+  margin-inline: -16px;
+}
+
+/* The page fits the screen's width; Zoom in (the viewer's max-w-none) doubles it and scrolls. The
+   employee build doesn't carry the shared viewer's own width utilities, so they are set here. */
+.emp-pdf-bleed canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+.emp-pdf-bleed canvas.max-w-none {
+  width: 200%;
+  max-width: none;
+}
+
+@media (min-width: 600px) {
+  .emp-pdf-bleed {
+    margin-inline: -24px;
+  }
+}
+
 /* Phone tabs, fixed to the bottom. */
 .emp-nav {
   position: fixed;

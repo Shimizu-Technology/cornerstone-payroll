@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { EmployeeApiError, type PhoneCutoffState } from './api';
 import { cutoffNoticeTitle, waitingForApprovalDetail, waitingForApprovalText } from './cutoffNoticeText';
 import { useReadySession } from './contexts';
+import { contractorWording } from './contractor-wording';
 import { EmpButton } from './ui';
 
 /**
@@ -17,6 +18,7 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
   const { api, state: session, isViewOnly } = useReadySession();
   const linkId = session.link.id;
   const enabled = Boolean(session.info.features.phoneClock) && available;
+  const words = session.info.workerType === '1099' ? contractorWording : (text: string) => text;
   const [cutoff, setCutoff] = useState<PhoneCutoffState | null>(null);
   const [saving, setSaving] = useState(false);
   const [recount, setRecount] = useState(0);
@@ -73,9 +75,9 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
         <p className="mt-1 text-sm text-neutral-700">{waitingForApprovalDetail(waiting)}</p>
       )}
       <p className="mt-1 text-sm text-neutral-700">
-        {notice.stage === 'locked'
+        {words(notice.stage === 'locked'
           ? 'You can still clock in and out. Tell your manager about any missed punch.'
-          : 'Tell your manager now about any missed punch.'}
+          : 'Tell your manager now about any missed punch.')}
       </p>
       <div className="mt-2 flex min-h-11 items-center">
         {notice.acknowledged ? (

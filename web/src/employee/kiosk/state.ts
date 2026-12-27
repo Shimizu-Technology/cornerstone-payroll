@@ -28,7 +28,7 @@ export const SLOW_NOTE_MS = 4_000;
 export const GRACE_MS = 5_000;
 /**
  * How long a success screen with Undo stays up (walkthrough #17: 5 s closed before a worker could read it).
- * Undo itself still ends at UNDO_OFFER_MS from the tap, inside the server's 15 s window.
+ * Never shorter than the Undo offer itself: SAVE_OK keeps the screen up until undoUntil (round 1, N2).
  */
 export const SUCCESS_UNDO_MS = 10_000;
 export const SUCCESS_MS = 15_000;
@@ -38,7 +38,11 @@ export const SUCCESS_MAX_MS = 60_000;
  * (W-B v2.1): long enough to read it and decide, still inside the 60 s cap.
  */
 export const SUCCESS_LUNCH_REPORT_MS = 30_000;
-/** The server takes an Undo up to 15 s after the punch; the tablet stops offering it 3 s sooner, counted from the tap. */
+/**
+ * The server takes an Undo up to 15 s after the time it recorded the punch (Kiosk::UNDO_WINDOW_SECONDS).
+ * The tablet offers it for 12 s from that same recorded time, 3 s under the server's limit, so a tap at
+ * the last moment still lands in time (round 1, N2).
+ */
 export const UNDO_OFFER_MS = 12_000;
 export const UNCONFIRMED_MS = 60_000;
 /** "More time added" shows this long after a tap restarts the success countdown (4.12). */
@@ -105,6 +109,8 @@ export type IdleMessage =
   | { kind: 'done'; still: StillKey }
   | { kind: 'privacy'; still: StillKey }
   | { kind: 'notMe' }
+  /** A half-typed number or PIN cleared itself after PARTIAL_CLEAR_MS without a tap (round 1, N2). */
+  | { kind: 'partialCleared' }
   | { kind: 'breakNotEnded' }
   | { kind: 'closedMidCount'; action: ActionKind; slept: boolean }
   | { kind: 'unconfirmed'; action: ActionKind }
@@ -756,7 +762,14 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
     case 'PARTIAL_TIMEOUT': {
       if (state.kind !== 'idle' || state.keyedAt === null) return model;
       if (event.now - state.keyedAt < PARTIAL_CLEAR_MS) return model;
-      return { ...model, state: { ...state, entry: freshEntry(mode), keyedAt: null } };
+      // Say so when something was typed: digits vanishing on their own looks like the tablet lost them.
+      const typed = state.entry.code !== '' || state.entry.digits !== '';
+      return {
+        ...model,
+        state: typed
+          ? { ...state, entry: freshEntry(mode), keyedAt: null, message: { kind: 'partialCleared' }, messageUntil: event.now + EXIT_MESSAGE_MS }
+          : { ...state, entry: freshEntry(mode), keyedAt: null },
+      };
     }
 
     case 'MESSAGE_TIMEOUT':
@@ -938,7 +951,9 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       const canUndo = event.canUndo === true && session !== null && nextSession === null && (undoUntil === null || event.now < undoUntil);
       const lunchReport = session !== null && nextSession === null ? event.lunchReport ?? null : null;
       // The optional lunch report gets the longer window, so the auto-clear never races the worker's read.
-      const duration = lunchReport ? SUCCESS_LUNCH_REPORT_MS : canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
+      // With Undo, the screen stays up at least as long as the button does.
+      const undoLeft = canUndo && undoUntil !== null ? undoUntil - event.now : 0;
+      const duration = lunchReport ? SUCCESS_LUNCH_REPORT_MS : canUndo ? Math.min(Math.max(SUCCESS_UNDO_MS, undoLeft), SUCCESS_MAX_MS) : SUCCESS_MS;
       return {
         ...model,
         state: {
