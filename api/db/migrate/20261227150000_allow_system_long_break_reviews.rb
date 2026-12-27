@@ -60,6 +60,8 @@ class AllowSystemLongBreakReviews < ActiveRecord::Migration[8.1]
       execute "SET LOCAL lock_timeout = '5s'"
       # The table forces RLS; without this the check below would see no rows.
       execute "SET LOCAL row_security = off"
+      # Taken before looking, so no such row can arrive in between.
+      execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
       if select_value("SELECT EXISTS (SELECT 1 FROM #{TABLE} WHERE capture_channel = 'system')")
         raise ActiveRecord::IrreversibleMigration,
           "System long-break reviews must be retained. Roll back the application code and keep this migration."

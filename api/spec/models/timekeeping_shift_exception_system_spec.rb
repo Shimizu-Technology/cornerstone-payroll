@@ -32,4 +32,8 @@ RSpec.describe TimekeepingShiftException, "system channel" do
   it "still needs a person on every other channel but the kiosk" do
     expect(errors_for(capture_channel: "manual_recovery")[:actor_user]).to include("can't be blank")
   end
+
+  it "has plain words for every channel in Activity History" do
+    expect(Timekeeping::ActivityHistory::CHANNEL_LABELS.keys).to include(*described_class::CAPTURE_CHANNELS)
+  end
 end
