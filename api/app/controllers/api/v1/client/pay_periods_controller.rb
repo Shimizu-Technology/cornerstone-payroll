@@ -257,12 +257,14 @@ module Api
           insurance_total = deduction_rows
             .select { |row| row.semantic == :insurance }
             .sum(0.to_d, &:current).round(2)
+          # Tips already paid in cash come back out of the check; the page shows them on their own.
           other_deductions_total = (
-            item.total_deductions.to_d - (taxes_total + retirement_total + loans_total + insurance_total)
+            item.total_deductions.to_d - (taxes_total + retirement_total + loans_total + insurance_total + item.tips_paid_out.to_d)
           ).round(2)
 
           {
             taxes_total: taxes_total,
+            retirement_total: retirement_total,
             non_taxable_additions_total: non_taxable_additions_total,
             retirement_payment: traditional_retirement_total,
             roth_retirement_payment: roth_retirement_total,
