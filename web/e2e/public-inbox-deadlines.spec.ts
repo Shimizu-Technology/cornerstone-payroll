@@ -132,12 +132,12 @@ async function mockPaySchedule(page: Page): Promise<void> {
   });
 }
 
-async function mockClient(page: Page): Promise<void> {
+async function mockClient(page: Page, access: 'manager' | 'viewer' = 'manager'): Promise<void> {
   await page.clock.setFixedTime(NOW);
   await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, stats: {} }));
   await page.route('**/api/v1/cable_ticket', route => json(route, { error: 'Not available in this test' }, 503));
   await page.route('**/api/v1/auth/me', route => json(route, { user: {
-    id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: 'manager',
+    id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: access,
     organization_id: 4, organization_name: FIRM, company_id: 97, company_name: kitchen.name, home_company_id: 97, assigned_company_ids: [97],
   } }));
   await page.route('**/api/v1/companies', route => json(route, {
@@ -257,5 +257,17 @@ for (const viewport of VIEWPORTS) {
       await page.waitForLoadState('networkidle');
     }
     await shot(page, 'visits', width);
+  });
+
+  test(`a View-only person on Visits is told to ask their company's manager at ${width}px`, async ({ page }) => {
+    test.skip(!after, 'Added with the review fixes; there is no before.');
+    await page.setViewportSize(viewport);
+    await mockClient(page, 'viewer');
+    await page.goto('/support-access');
+    await expect(page.getByRole('heading', { name: `Visits from ${FIRM}` })).toBeVisible();
+    await expect(page.getByText(`This page doesn't add anyone: to give a coworker access, ask your company’s manager to contact ${FIRM}.`)).toBeVisible();
+    await expect(page.getByText(/in Messages/)).toHaveCount(0);
+    await fitsViewport(page, width);
+    await shot(page, 'visits-view-only', width);
   });
 }
