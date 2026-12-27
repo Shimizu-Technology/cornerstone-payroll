@@ -31,7 +31,8 @@ const STATES: Record<string, (firm: string, sent: string) => { badge: string; se
   not_started: firm => ({ badge: 'Not started yet', sentence: `${sentenceStart(firm)} hasn’t started this payroll yet.` }),
   preparing: firm => ({ badge: 'Being prepared', sentence: `${sentenceStart(firm)} is preparing this payroll.` }),
   pending: () => ({ badge: 'Ready for your review', sentence: 'The payroll preview is ready for review.' }),
-  changes_requested: firm => ({ badge: 'Changes requested', sentence: `${sentenceStart(firm)} is updating payroll with the changes you asked for.` }),
+  // Never asks for files again: the firm has what it needs (payroll usability Lane 5).
+  changes_requested: firm => ({ badge: 'Changes requested', sentence: `You asked for a change. ${sentenceStart(firm)} is working on it. This payroll isn’t approved yet.` }),
   approved: firm => ({ badge: 'Client approved', sentence: `This payroll is approved. ${sentenceStart(firm)} is finishing it.` }),
   committed: () => ({ badge: 'Finalized', sentence: 'This payroll is finalized.' }),
   paid: firm => ({ badge: 'Paid', sentence: `${sentenceStart(firm)} marked this payroll as paid.` }),

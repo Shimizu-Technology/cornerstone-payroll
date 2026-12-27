@@ -159,7 +159,7 @@ it.each([
   ['files_sent', 'Sent Dec 21, 11:00 AM ChST. Waiting for Tasa Bookkeeping to confirm they have your files. You don’t need to do anything right now.'],
   ['being_prepared', 'Tasa Bookkeeping is preparing this payroll. You don’t need to do anything right now.'],
   ['approved', 'This payroll is approved. Tasa Bookkeeping is finishing it.'],
-  ['changes_requested', 'Tasa Bookkeeping is updating payroll with the changes you asked for.'],
+  ['changes_requested', 'You asked for a change. Tasa Bookkeeping is working on it. This payroll isn’t approved yet. You don’t need to do anything right now.'],
 ])('keeps the next step explained on an older server: %s', async (status, body) => {
   show('dashboard with firm dates', { ...named('files sent'), action: { kind: 'waiting_on_cornerstone', status, status_label: 'Older label' } }, olderServer);
   expect(within(await region('dashboard with firm dates')).getByText(body)).toBeTruthy();
@@ -168,7 +168,7 @@ it.each([
 // Payroll run before the period ends: the card can't say nothing happens until then.
 it.each([true, false].flatMap(accepts => [
   ['approved', 'Client approved', 'This payroll is approved. Tasa Bookkeeping is finishing it.'],
-  ['changes_requested', 'Changes requested', 'Tasa Bookkeeping is updating payroll with the changes you asked for.'],
+  ['changes_requested', 'Changes requested', 'You asked for a change. Tasa Bookkeeping is working on it. This payroll isn’t approved yet.'],
   ['draft_shared', 'Draft ready', 'Tasa Bookkeeping shared a draft of this payroll.'],
   ['files_sent', 'Sent', 'Sent. Waiting for Tasa Bookkeeping to confirm they have your files.'],
   ['preparing', 'Being prepared', 'Tasa Bookkeeping is preparing this payroll.'],
