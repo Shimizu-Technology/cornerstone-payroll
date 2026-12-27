@@ -4,8 +4,10 @@ import { Badge } from '@/components/ui/badge';
 import { ClientPayStubButton } from './ClientPayStubButton';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
+import { useFirmName } from '@/hooks/useFirmName';
 
 export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
+  const firm = useFirmName();
   const [rows, setRows] = useState<ClientPayStub[]>([]);
   const [quickbooksPaychecks, setQuickbooksPaychecks] = useState<ClientQuickbooksPaycheck[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
             <section aria-labelledby="client-qb-history-heading" className="space-y-3">
               <div>
                 <h3 id="client-qb-history-heading" className="text-base font-semibold text-neutral-900">From QuickBooks records</h3>
-                <p className="text-sm text-neutral-600">Checks paid before Cornerstone started.</p>
+                <p className="text-sm text-neutral-600">Checks paid before {firm} started.</p>
               </div>
               <div className="space-y-3">
                 {quickbooksPaychecks.map(check => {

@@ -121,6 +121,53 @@ RSpec.describe "POST /api/v1/admin/client_invites", type: :request do
     )
   end
 
+  it "answers an email that isn't text with the address message, not an error page" do
+    [ 12_345, true, 1.5, [ "mina@harborfinch.example" ], { address: "mina@harborfinch.example" } ].each do |value|
+      expect { invite!(email: value) }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity), "#{value.inspect}: #{response.status}"
+      expect(response.parsed_body.dig("field_errors", "email")).to eq("Enter an email address like name@example.com."), value.inspect
+    end
+    expect { invite!(email: nil) }.not_to change(User, :count)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("field_errors", "email")).to eq("Enter their email address.")
+  end
+
+  describe "an email that isn't text on the staff user actions" do
+    let(:portal_user) do
+      create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+        email: "rafa@harborfinch.example", name: "Rafa Cruz")
+    end
+
+    def staff_create!(email)
+      body = { user: { name: "Mina Cruz", email: email, role: "client", client_access_level: "manager", company_ids: [ company.id ] } }
+      post "/api/v1/admin/users", params: body.to_json, headers: headers_for(admin)
+    end
+
+    it "answers a number, a list or an object with the address message, and a missing one as missing" do
+      [ 12_345, [ "mina@harborfinch.example" ], { address: "mina@harborfinch.example" } ].each do |value|
+        expect { staff_create!(value) }.not_to change(User, :count)
+        expect(response).to have_http_status(:unprocessable_entity), "#{value.inspect}: #{response.body}"
+        expect(response.parsed_body.to_s).to match(/email/i)
+      end
+      [ [ "mina@harborfinch.example" ], { address: "mina@harborfinch.example" } ].each do |value|
+        staff_create!(value)
+        expect(response.parsed_body).to include("code" => "invalid_email", "field_errors" => { "email" => "Enter an email address like name@example.com." })
+      end
+      expect { staff_create!(nil) }.not_to change(User, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Email can't be blank")
+    end
+
+    it "refuses a list or an object sent to change a login's email, and changes nothing" do
+      [ [ "mina@harborfinch.example" ], { address: "mina@harborfinch.example" } ].each do |value|
+        patch "/api/v1/admin/users/#{portal_user.id}", params: { user: { email: value, name: "Rafa Renamed" } }.to_json, headers: headers_for(admin)
+        expect(response).to have_http_status(:unprocessable_entity), "#{value.inspect}: #{response.body}"
+        expect(response.parsed_body).to include("code" => "invalid_email", "field_errors" => { "email" => "Enter an email address like name@example.com." })
+        expect(portal_user.reload).to have_attributes(email: "rafa@harborfinch.example", name: "Rafa Cruz")
+      end
+    end
+  end
+
   it "points to the person when the email is already used in this firm" do
     existing = create(:user, :with_client_assignment, role: :client, organization: organization, company: other_client,
       email: "mina@harborfinch.example", name: "Mina Cruz")
