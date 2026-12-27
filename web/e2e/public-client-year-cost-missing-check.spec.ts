@@ -176,7 +176,7 @@ for (const viewport of VIEWPORTS) {
       await panel.getByLabel('Who?').selectOption({ label: 'Ana Voided' });
       await expect(panel).toContainText('Paper check');
       await expect(panel).toContainText('Check date: Dec 31, 2026');
-      await expect(panel).toContainText(`This check shows as voided, so it can't be cashed. Ask ${FIRM} whether a new check is coming.`);
+      await expect(panel).toContainText(`This check shows as voided. Don't cash it. Ask ${FIRM} whether a new check is coming.`);
       await panel.getByLabel('Who?').selectOption({ label: 'Mia Sample' });
       await expect(panel).toContainText('Paper check');
       await expect(panel).not.toContainText('Paid by');

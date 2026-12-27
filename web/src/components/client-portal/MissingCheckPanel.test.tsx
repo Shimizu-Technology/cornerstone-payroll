@@ -10,9 +10,13 @@ const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 7 }, isClientViewer: auth.isClientViewer }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
+const contact = vi.hoisted(() => ({ value: null as null | Record<string, string | null> }));
+vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({ ready: true, contact: contact.value }) }));
+
 // Jan 2, 2027 in Guam, after the Dec 31 payday.
 beforeEach(() => {
   auth.isClientViewer = false;
+  contact.value = null;
   clearAllDrafts();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2027-01-02T00:00:00Z'));
@@ -73,9 +77,9 @@ it('says a person gets a bank deposit, and its date', () => {
 it('reads right for a voided or a replaced check, and when there was no pay', () => {
   renderPanel();
   choose('Ana Voided');
-  expect(screen.getByText(/This check shows as voided, so it can't be cashed\. Ask Tasa Bookkeeping whether a new check is coming\./)).toBeTruthy();
+  expect(screen.getByText(/This check shows as voided\. Don't cash it\. Ask Tasa Bookkeeping whether a new check is coming\./)).toBeTruthy();
   choose('Kai Replaced');
-  expect(screen.getByText('The first check was replaced with a new one. Only the new check can be cashed.')).toBeTruthy();
+  expect(screen.getByText('The first check was replaced with a new one. Use the new check, and don\'t cash the old one.')).toBeTruthy();
   choose('Noa Nothing');
   expect(screen.getByText('No pay this time')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Tell / })).toBeNull();
@@ -143,4 +147,21 @@ it("drafts a question about a check that isn't due yet, not that it hasn't arriv
     body: "Mia Sample's paper check for the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) is due Dec 31, 2026. Can you confirm it's on its way?",
   });
   expect(readDraft('7:3:new').body).not.toContain("hasn't arrived");
+});
+
+it.each([false, true])('shows the firm’s phone and email beside a missing check (view-only: %s), and nothing when neither is set', (viewOnly) => {
+  auth.isClientViewer = viewOnly;
+  const first = renderPanel();
+  choose('Mia Sample');
+  expect(screen.queryByTestId('who-to-call')).toBeNull();
+  first.unmount();
+
+  contact.value = { firm_name: 'Tasa Bookkeeping', company_name: 'Sample Diner', support_phone: '(671) 555-0100', support_email: 'help@tasa.example' };
+  renderPanel();
+  expect(screen.queryByTestId('who-to-call')).toBeNull();
+  choose('Mia Sample');
+  expect(screen.getByTestId('who-to-call').textContent).toContain('(671) 555-0100');
+  expect(screen.getByRole('link', { name: 'Email Tasa Bookkeeping' }).getAttribute('href')).toBe('mailto:help@tasa.example');
+  choose('Noa Nothing');
+  expect(screen.queryByTestId('who-to-call')).toBeNull();
 });

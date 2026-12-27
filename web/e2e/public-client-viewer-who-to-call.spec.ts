@@ -226,7 +226,7 @@ async function refusedControls(page: Page): Promise<string[]> {
 }
 
 const CLIENT_PAGES = [
-  '/app', '/messages', '/messages?thread_id=8', '/documents', '/change-requests', '/reports', '/payroll-files', '/payroll-files/9',
+  '/app', '/messages', '/messages?thread_id=8', '/documents', '/change-requests', '/reports', '/missing-check', '/payroll-files', '/payroll-files/9',
   '/companies/97/pay-runs', '/companies/97/pay-runs/702', '/companies/97/employees', '/companies/97/employees/801',
   '/companies/97/employees/contact-details', '/companies/97/employees/forms', '/departments', '/companies/97/policies',
   '/companies/97/credentials', '/companies/97/employee-app', '/companies/97/employee-app/rollout', '/companies/97/employee-app/status',
