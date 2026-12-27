@@ -52,6 +52,44 @@ RSpec.describe Timekeeping::WorkSummary, ".quick_pay_periods" do
     end
   end
 
+  it "keeps Last pay period from the pay schedule when the first pay run is this one" do
+    TenantScope.with_company(company.id) do
+      create(:company_pay_schedule, company: company)
+      run!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), status: "draft")
+
+      expect(described_class.quick_pay_periods(company, today: today)).to eq(
+        "current" => { "start_date" => "2026-12-16", "end_date" => "2026-12-31" },
+        "last" => { "start_date" => "2026-12-01", "end_date" => "2026-12-15" }
+      )
+    end
+  end
+
+  it "leaves out a run marked voided by its void date alone" do
+    TenantScope.with_company(company.id) do
+      create(:company_pay_schedule, company: company)
+      run!(Date.new(2026, 12, 21), Date.new(2027, 1, 3), status: "approved", voided_at: Time.current)
+
+      expect(described_class.quick_pay_periods(company, today: today)["current"]).to eq(
+        "start_date" => "2026-12-16", "end_date" => "2026-12-31"
+      )
+    end
+  end
+
+  it "follows a twice-a-month weekday schedule" do
+    TenantScope.with_company(company.id) do
+      schedule = create(:company_pay_schedule, company: company, period_rule: "semimonthly_nth_weekdays", pay_date_offset_days: 5,
+        semimonthly_weekday: 3, semimonthly_first_ordinal: 2, semimonthly_second_ordinal: 4)
+      current = PaySchedule::NthWeekdayCalendar.period_containing(schedule, today)
+      last = PaySchedule::NthWeekdayCalendar.period_containing(schedule, current.first - 1)
+      expect(current.first).to be <= today
+
+      expect(described_class.quick_pay_periods(company, today: today)).to eq(
+        "current" => { "start_date" => current.first.iso8601, "end_date" => current.last.iso8601 },
+        "last" => { "start_date" => last.first.iso8601, "end_date" => last.last.iso8601 }
+      )
+    end
+  end
+
   it "offers no pay period when the company has neither pay runs nor a pay schedule" do
     TenantScope.with_company(company.id) do
       expect(described_class.quick_pay_periods(company, today: today)).to eq({})

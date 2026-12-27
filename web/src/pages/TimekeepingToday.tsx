@@ -4,7 +4,7 @@ import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { WhosWorkingBoard } from '@/components/timekeeping/WhosWorkingBoard';
 import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
-import { clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
+import { breakRulesFrom, clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, ButtonLink } from '@/components/ui/button';
@@ -235,7 +235,11 @@ export default function TimekeepingToday({
         onClockOut={clockOut ? (row) => {
           clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           setClockOutFeedback('');
-          setClockOutTarget({ employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at });
+          setClockOutTarget({
+            employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at,
+            openBreak: row.on_break_since && row.break_type ? { type: row.break_type, label: row.break_type_label, startedAt: row.on_break_since } : null,
+            breakRules: breakRulesFrom(data.whos_working),
+          });
         } : undefined}
       />
       {clockOut && (

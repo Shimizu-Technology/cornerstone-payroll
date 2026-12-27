@@ -91,6 +91,9 @@ module Timekeeping
         end
         {
           **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
+          # The company's long-break limits, so a clock-out for someone still
+          # on break can say how that break will be paid (ShiftClosure).
+          "long_break_limits" => TimekeepingBreak::BREAK_TYPES.index_with { |type| policy.break_limit_seconds(type) },
           "company_id" => company.id,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
           "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,

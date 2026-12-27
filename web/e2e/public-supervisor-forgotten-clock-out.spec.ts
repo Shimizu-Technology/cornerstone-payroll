@@ -41,11 +41,18 @@ const worker = (id: number, over: Partial<WhosWorkingShiftRow> = {}): WhosWorkin
 const forgot = worker(1, {
   clocked_in_at: '2026-12-16T13:00:00+10:00', elapsed_seconds: 75600, worked_seconds_so_far: 75600, stale: true, stale_reason: 'overdue_auto_close',
 });
+// Employee 03 went to lunch at 9:00 and is still on it.
+const onLunch = worker(3, {
+  status: 'on_break', on_break_since: '2026-12-17T09:00:00+10:00', break_elapsed_seconds: 3600, break_type: 'unpaid_meal', break_type_label: 'Lunch',
+});
 const board = (rows: WhosWorkingShiftRow[]): WhosWorkingBoardData => ({
   company_id: 1, timezone: 'Pacific/Guam', as_of: '2026-12-17T10:00:00+10:00', work_date: '2026-12-17', review_groups_assigned: true,
   working: rows, scheduled_not_clocked_in: [],
+  // The company's own limits, as the server reports them: a lunch over 90 minutes stays paid until reviewed.
+  long_break_limits: { unpaid_meal: 5400, paid_rest: 1800, on_duty_meal: 5400 }, meal_relief_question: false,
   summary: {
-    total_clocked_in: rows.length, working_count: rows.length, on_break_count: 0, stale_count: rows.filter((row) => row.stale).length,
+    total_clocked_in: rows.length, working_count: rows.filter((row) => row.status === 'working').length,
+    on_break_count: rows.filter((row) => row.status === 'on_break').length, stale_count: rows.filter((row) => row.stale).length,
     starting_count: 0, late_count: 0, missed_count: 0, upcoming_count: 0,
   },
 });
@@ -129,8 +136,8 @@ async function mockSupervisor(page: Page): Promise<{ clockOuts: unknown[] }> {
     companies: [{ id: 1, name: 'Demo Bakery Co', demo: true, leave_requests_available: false, today_available: true, statements_available: false }],
     employee_app_url: null,
   })));
-  await page.route('**/api/v1/supervisor/today', (route) => route.fulfill(json(today(closed ? [worker(2)] : [forgot, worker(2)]))));
-  await page.route('**/api/v1/supervisor/whos_working', (route) => route.fulfill(json(board(closed ? [worker(2)] : [forgot, worker(2)]))));
+  await page.route('**/api/v1/supervisor/today', (route) => route.fulfill(json(today(closed ? [worker(2), onLunch] : [forgot, worker(2), onLunch]))));
+  await page.route('**/api/v1/supervisor/whos_working', (route) => route.fulfill(json(board(closed ? [worker(2), onLunch] : [forgot, worker(2), onLunch]))));
   await page.route(/\/api\/v1\/supervisor\/timekeeping_reviews(\?.*)?$/, (route) => route.fulfill(json(workspace(reviewShifts))));
   await page.route(/\/api\/v1\/supervisor\/timekeeping_reviews\/shifts\/\d+$/, (route) => {
     const id = new URL(route.request().url()).pathname.split('/').pop();
@@ -182,6 +189,24 @@ for (const viewport of VIEWPORTS) {
       expect(clockOuts).toEqual([expect.objectContaining({ clocked_out_at: '2026-12-16T17:00:00+10:00', reason: 'Forgot to clock out; left at 5 PM' })]);
       await expect(boardRegion.getByText('Employee 01')).toHaveCount(0);
       await capture(page, 'clock-out-saved', viewport.width);
+    });
+
+    test('Today: a lunch still open ends with the clock-out, unpaid, or paid until reviewed when over the limit', async ({ page }) => {
+      await mockSupervisor(page);
+      await page.goto('/supervisor/today');
+      await page.getByTestId('whos-working-board').getByRole('button', { name: 'Employee 03: clock out' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Clock out Employee 03' });
+      const note = dialog.getByTestId('clock-out-break-note');
+      await dialog.getByLabel('Stopped working (Guam time)').fill('2026-12-17T10:00');
+      await dialog.getByLabel('Reason').fill('Left from lunch; forgot to clock out');
+      await expect(note).toHaveText('Their lunch wasn’t ended. It ends at the same time and isn’t paid.');
+      await capture(page, 'clock-out-lunch-unpaid', viewport.width);
+      await dialog.getByLabel('Stopped working (Guam time)').fill('2026-12-17T11:00');
+      await expect(note).toHaveText(
+        'Their lunch wasn’t ended. It ends at the same time. At 2\u00a0h it’s over the company’s 1\u00a0h 30\u00a0min limit, so it stays paid until a reviewer checks it in Review shifts.',
+      );
+      await expectNoSidewaysScroll(page);
+      await capture(page, 'clock-out-lunch-over-limit', viewport.width);
     });
 
     test('Review shifts: To do counts the cards shown, This week narrows, and the drawer offers Clock out', async ({ page }) => {

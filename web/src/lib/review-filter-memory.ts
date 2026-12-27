@@ -1,7 +1,8 @@
 /**
  * Review shifts remembers its filters and scroll place for this browser tab, so a reviewer who opens
- * another page and comes back finds the same list where they left it. Kept per audience and company,
- * in sessionStorage only: closing the tab forgets it, and nothing about a shift is stored.
+ * another page and comes back finds the same list where they left it. Kept per signed-in person,
+ * audience and company, in sessionStorage only: closing the tab or signing out forgets it, nobody
+ * else signed in later in the same tab gets it, and nothing about a shift is stored.
  */
 
 export type ReviewDateFilter = 'all' | 'this_week';
@@ -19,8 +20,26 @@ export interface SavedReviewFilters {
 
 const PREFIX = 'timekeeping-review-filters';
 
-export function reviewFilterStorageKey(audience: string, companyId: number | null): string {
-  return `${PREFIX}:${audience}:${companyId ?? 'none'}`;
+/** Null when nobody is signed in: then nothing is remembered. */
+export function reviewFilterStorageKey(audience: string, companyId: number | null, userId: number | null | undefined): string | null {
+  if (userId === null || userId === undefined) return null;
+  return `${PREFIX}:${userId}:${audience}:${companyId ?? 'none'}`;
+}
+
+/** Forget every remembered Review shifts list in this tab (sign-out, forced sign-out). */
+export function clearReviewFilters(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (key?.startsWith(`${PREFIX}:`)) keys.push(key);
+    }
+    keys.forEach((key) => store.removeItem(key));
+  } catch {
+    // A blocked store holds nothing to clear.
+  }
 }
 
 function storage(): Storage | null {
@@ -31,7 +50,8 @@ function storage(): Storage | null {
   }
 }
 
-export function readReviewFilters(key: string): Partial<SavedReviewFilters> | null {
+export function readReviewFilters(key: string | null): Partial<SavedReviewFilters> | null {
+  if (!key) return null;
   const raw = storage()?.getItem(key);
   if (!raw) return null;
   try {
@@ -54,9 +74,9 @@ export function readReviewFilters(key: string): Partial<SavedReviewFilters> | nu
   }
 }
 
-export function writeReviewFilters(key: string, value: Partial<SavedReviewFilters>): void {
+export function writeReviewFilters(key: string | null, value: Partial<SavedReviewFilters>): void {
   const store = storage();
-  if (!store) return;
+  if (!store || !key) return;
   try {
     const current = readReviewFilters(key) ?? {};
     store.setItem(key, JSON.stringify({ ...current, ...value }));

@@ -7,7 +7,7 @@ import { notifyTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
 import { formatGuamInstant } from '@/lib/guam-instant';
 import { guamLocalToIso, isoToGuamLocal } from '@/services/timekeeping-schedule';
-import type { ClockOutApi, ClockOutResult, ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
+import { openBreakNote, type ClockOutApi, type ClockOutResult, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 
 interface ClockOutDialogProps {
   target: ClockOutTarget | null;
@@ -46,6 +46,8 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const actionKeyRef = useRef(newActionKey());
+  // Set before the first await, so a second Enter in the same moment can't send it twice.
+  const submittingRef = useRef(false);
 
   const targetKey = target?.shiftId ?? null;
   useEffect(() => {
@@ -57,9 +59,10 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
   }, [targetKey]);
 
   const ready = time !== '' && reason.trim() !== '';
+  const breakNote = target ? openBreakNote(target, guamLocalToIso(time)) : null;
 
   async function submit(): Promise<void> {
-    if (!target) return;
+    if (!target || submittingRef.current) return;
     const at = guamLocalToIso(time);
     if (!at) {
       setError('Enter when they stopped working.');
@@ -69,6 +72,7 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
       setError(`Enter a time after they clocked in at ${formatGuamInstant(target.clockedInAt)}.`);
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setError('');
     try {
@@ -83,6 +87,7 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
       setError(errorMessage(err));
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   }
@@ -95,7 +100,6 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
           <DialogDescription>
             {target ? `Clocked in at ${formatGuamInstant(target.clockedInAt)}. ` : ''}
             Enter when they actually stopped and why. It’s saved under your name, and {target?.name ?? 'they'} will see who clocked them out and why.
-            A break still open ends at the same time.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -120,6 +124,7 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
               required
             />
           </label>
+          {breakNote && <p data-testid="clock-out-break-note" className="text-sm text-neutral-700">{breakNote}</p>}
           {!saving && !ready && <p className="text-xs text-neutral-600">Enter the time and a reason to clock them out.</p>}
           <DialogFooter>
             <Button type="button" variant="outline" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>

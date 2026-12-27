@@ -37,6 +37,7 @@ module Timekeeping
     REFUSAL_MATCH_WINDOW = 24.hours
     MAX_BREAKS = 10
     SETTLED_RUN_STATUSES = %w[approved committed].freeze
+    MAX_RUN_LINEAGE_DEPTH = 5
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
@@ -234,7 +235,8 @@ module Timekeeping
 
         now = Time.current.floor(6)
         raise ValidationError.new("future_clock_time", "A clock-out can't be in the future.") if parsed_out > now
-        if parsed_out < Timekeeping::ShiftClosure.earliest_close_at(shift)
+        # A clock-out at the clock-in instant would close a shift of no time at all.
+        if parsed_out <= shift.clocked_in_at || parsed_out < Timekeeping::ShiftClosure.earliest_close_at(shift)
           raise ValidationError.new("invalid_clock_out_time", "The clock-out must be after the clock-in, every recorded break and every work category switch.")
         end
         if parsed_out - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
@@ -551,29 +553,33 @@ module Timekeeping
       raise ConflictError.new(block.code, block.message, details: block.details) if block
     end
 
-    # A real regular payroll that is approved or finished (committed) and
-    # covers any date of the shift. A clock-out dated in one would add hours to
-    # a payroll that is already settled, so it is refused in plain words: staff
+    # A real payroll that is approved or finished (committed) and covers any
+    # date of the shift. A clock-out dated in one would add hours to a payroll
+    # that is already settled, so it is refused in plain words: staff
     # unapprove it or make a payroll correction; others ask whoever runs
-    # payroll. Only the regular cycle counts: regular and final pay runs, and
-    # the redo that replaced a voided regular run (run_purpose "correction",
-    # correction_status "correction", as Timekeeping::WorkSummary lists it).
-    # Voided, comparison (parallel), test-workspace, bonus and other off-cycle
-    # runs never stop a clock-out. Read under the Company FOR SHARE lock taken
-    # by with_locked_context; the payroll's own source freshness check still
-    # catches a run approved in the same instant.
+    # payroll. Only the regular cycle counts, and only two kinds of run:
+    #   - a regular pay run, or the redo that replaced a voided one, settles
+    #     the dates for everyone;
+    #   - a final paycheck, or its redo, settles them only for a worker it
+    #     actually paid (a PayrollItem that wasn't reversed), so one person's
+    #     last paycheck never blocks the rest of the team.
+    # Voided, comparison (parallel), test-workspace, bonus, off-cycle and
+    # supplemental runs never stop a clock-out. Read under the Company FOR
+    # SHARE lock taken by with_locked_context; the payroll's own source
+    # freshness check still catches a run approved in the same instant.
     def refuse_finished_payroll!(ctx, from:, to:)
-      base = PayPeriod.where(company_id: ctx[:company].id, status: SETTLED_RUN_STATUSES, cycle: "regular", parallel_run: false,
-        test_workspace_role: nil, voided_at: nil)
-        .where("correction_status IS NULL OR correction_status <> 'voided'")
-      candidates = base.where(run_purpose: %w[regular final])
-        .or(base.where(run_purpose: %w[regular correction], correction_status: "correction"))
+      candidates = PayPeriod.where(company_id: ctx[:company].id, status: SETTLED_RUN_STATUSES, cycle: "regular", parallel_run: false,
+        test_workspace_role: nil, voided_at: nil, run_purpose: %w[regular final correction])
+        .where("correction_status IS NULL OR correction_status = 'correction'")
         .where("start_date <= ? AND end_date >= ?", to, from)
         .order(:start_date, :id)
         .to_a
-      lineage = Timekeeping::WorkSummary.new(company: ctx[:company], worker_name: "", kind: "employee")
       run = candidates.find do |row|
-        row.correction_status != "correction" || lineage.regular_lineage?(row.source_pay_period_id)
+        case settled_run_root(ctx[:company].id, row)
+        when "regular" then true
+        when "final" then paid_on_run?(row, ctx[:employee])
+        else false
+        end
       end
       return unless run
 
@@ -591,6 +597,35 @@ module Timekeeping
         "The payroll for #{dates} #{state}, so this shift can't be clocked out here. #{next_step}",
         details: { "pay_period" => { "start_date" => run.start_date.iso8601, "end_date" => run.end_date.iso8601, "status" => run.status } }
       )
+    end
+
+    # "regular" or "final": the kind of run at the root of this run's redo
+    # chain (a redo walks back through the voided runs it replaced), or nil
+    # for anything else. Timekeeping::WorkSummary#regular_lineage? answers
+    # the same question for pay period buttons, where final pay never counts.
+    def settled_run_root(company_id, run)
+      return run.run_purpose.in?(%w[regular final]) ? run.run_purpose : nil unless run.correction_status == "correction"
+
+      source_id = run.source_pay_period_id
+      MAX_RUN_LINEAGE_DEPTH.times do
+        return nil if source_id.nil?
+
+        row = PayPeriod.where(company_id: company_id, id: source_id).pick(:cycle, :run_purpose, :correction_status, :source_pay_period_id)
+        return nil unless row
+
+        cycle, run_purpose, correction_status, parent_id = row
+        return nil unless cycle == "regular"
+        return (correction_status.in?([ nil, "voided" ]) ? run_purpose : nil) if run_purpose.in?(%w[regular final])
+        return nil unless run_purpose == "correction"
+
+        source_id = parent_id
+      end
+      nil
+    end
+
+    # Whether the run paid this worker: a paycheck on it that wasn't reversed.
+    def paid_on_run?(run, employee)
+      PayrollItem.where(pay_period_id: run.id, employee_id: employee.id, payroll_reversed_at: nil).exists?
     end
 
     def format_run_dates(start_date, end_date)
@@ -858,7 +893,11 @@ module Timekeeping
 
     def create_clock_out!(ctx, shift:, key:, fingerprint:, clocked_out_at:, reason:, now:)
       prior_status = shift.status
-      closed = Timekeeping::ShiftClosure.close!(shift: shift, clocked_out_at: clocked_out_at, break_end_key: derived_punch_key(key, "break"))
+      closed = Timekeeping::ShiftClosure.close!(
+        shift: shift, clocked_out_at: clocked_out_at, break_end_key: derived_punch_key(key, "break"),
+        policy: Timekeeping::PolicySettings.for(ctx[:company]),
+        review_channel: { capture_channel: "manual_recovery", actor_user: ctx[:actor] }
+      )
       corrected = (now - clocked_out_at) > 60
       punch = create_punch!(ctx, shift, "clock_out", clocked_out_at, closed[:calendar], key,
         { "staff_assisted" => true, "reason" => reason, "corrected" => corrected })
@@ -868,7 +907,7 @@ module Timekeeping
         reason: reason, occurred_at: now, work_date: shift.clock_in_work_date, workweek_started_on: shift.workweek_started_on,
         timezone: shift.timezone, client_action_key: key,
         changes_summary: {
-          "summary" => corrected ? "Staff clocked the worker out at a corrected time" : "Staff clocked the worker out",
+          "summary" => "#{supervisor_audience? ? 'Supervisor' : 'Staff'} clocked the worker out#{' at a corrected time' if corrected}",
           "staff_assisted" => true,
           "before" => { "status" => prior_status, "clocked_out_at" => nil },
           "after" => {

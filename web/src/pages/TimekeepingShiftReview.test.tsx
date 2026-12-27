@@ -22,6 +22,13 @@ import {
 } from '@/services/timekeeping-reviews';
 import { clientTimekeepingPeriodLocksApi, timekeepingPeriodLocksApi } from '@/services/timekeeping-period-locks';
 
+// Review shifts remembers its filters per signed-in person; here one person is signed in.
+const signedIn = vi.hoisted(() => ({ user: { id: 7 } as { id: number } | null }));
+vi.mock('@/contexts/AuthContext', async () => {
+  const actual = await vi.importActual<typeof import('@/contexts/AuthContext')>('@/contexts/AuthContext');
+  return { ...actual, useOptionalAuth: () => (signedIn.user ? { user: signedIn.user } : undefined) as ReturnType<typeof actual.useOptionalAuth> };
+});
+
 vi.mock('@/services/timekeeping-reviews', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-reviews')>(
     '@/services/timekeeping-reviews',
@@ -5038,6 +5045,130 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     const chips = await screen.findByTestId('review-filter-chips');
     expect(within(chips).getByRole('button', { name: /^To do\s*3$/ })).toBeTruthy();
     expect(within(chips).getByRole('button', { name: /^Waiting\s*3$/ })).toBeTruthy();
+  });
+
+  it('counts each shift once, the same on every tab, and each number is the cards that tab shows', async () => {
+    window.sessionStorage.clear();
+    const named = (id: string, name: string, overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+      buildShift({ id, employee: { id: Number(id), full_name: name, status: 'active' }, ...overrides });
+    // Two people still on the clock were already decided: one sent back, one denied.
+    const all = [
+      named('201', 'Ben Santos'),
+      openShift('202', 'Riley Tan'),
+      { ...openShift('203', 'Sky Duenas'), current_review_status: 'needs_correction' as const },
+      { ...openShift('204', 'Tia Leon'), current_review_status: 'denied' as const },
+      named('205', 'Uma Quinata', { current_review_status: 'approved' }),
+    ];
+    const summary = {
+      ...buildWorkspace(all).summary, pending_count: 1, open_count: 3, approved_count: 1, denied_count: 1, needs_correction_count: 1,
+    };
+    const lists: Record<string, string[]> = {
+      all: ['201', '202', '203', '204', '205'], needs_review: ['201', '202', '203'], pending: ['201', '202'],
+      needs_correction: ['203'], approved: ['205'], denied: ['204'],
+    };
+    const reviewsApi = {
+      // As the server does: the counts cover the whole page, the list only the chosen status.
+      getWorkspace: vi.fn(async (params?: { status?: string }) => ({
+        ...buildWorkspace(all), summary, shifts: all.filter((shift) => lists[params?.status ?? 'all'].includes(shift.id)),
+      })),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    const chips = await screen.findByTestId('review-filter-chips');
+    const counts = () => within(chips).getAllByRole('button').slice(0, 6).map((chip) => chip.textContent);
+    const expected = ['All5', 'To do3', 'Waiting2', 'Needs a fix1', 'Approved1', 'Denied1'];
+    await waitFor(() => expect(counts()).toEqual(expected));
+    for (const [label, status] of [['To do', 'needs_review'], ['Waiting', 'pending'], ['Needs a fix', 'needs_correction'], ['Denied', 'denied'], ['All', 'all']] as const) {
+      fireEvent.click(within(chips).getByRole('button', { name: new RegExp(`^${label}`) }));
+      await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: status === 'all' ? undefined : status })));
+      const names = lists[status].map((id) => all.find((shift) => shift.id === id)?.employee?.full_name ?? id);
+      for (const name of names) expect(await screen.findAllByText(name)).not.toHaveLength(0);
+      expect(counts()).toEqual(expected);
+      expect(Number(within(chips).getByRole('button', { name: new RegExp(`^${label}`) }).textContent?.replace(/\D/g, ''))).toBe(names.length);
+    }
+  });
+
+  it('shows only the chosen tab’s number when Has alerts narrows the list after the counts', async () => {
+    window.sessionStorage.clear();
+    const flagged = { ...buildShift(), has_exceptions: true };
+    const workspace = { ...buildWorkspace([flagged]), summary: { ...buildWorkspace([flagged]).summary, total_shifts: 4, pending_count: 3, exceptions_count: 1 } };
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(workspace),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(
+      <MemoryRouter initialEntries={['/?status=pending']}>
+        <TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />
+      </MemoryRouter>,
+    );
+    const chips = await screen.findByTestId('review-filter-chips');
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting4'));
+    fireEvent.click(within(chips).getByRole('button', { name: /^Has alerts/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ exceptions_only: true })));
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting1'));
+    expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All');
+    expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do');
+  });
+
+  it('remembers the list for the person signed in only, and nothing with nobody signed in', async () => {
+    window.sessionStorage.clear();
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    const first = render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    fireEvent.click(within(await screen.findByTestId('review-filter-chips')).getByRole('button', { name: /^Approved/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'approved' })));
+    first.unmount();
+    expect(Object.keys(window.sessionStorage).every((key) => key.startsWith('timekeeping-review-filters:7:'))).toBe(true);
+
+    try {
+      signedIn.user = { id: 8 };
+      reviewsApi.getWorkspace.mockClear();
+      const second = render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+      await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalled());
+      expect(reviewsApi.getWorkspace.mock.calls[0][0].status).not.toBe('approved');
+      second.unmount();
+
+      signedIn.user = null;
+      window.sessionStorage.clear();
+      reviewsApi.getWorkspace.mockClear();
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+      fireEvent.click(within(await screen.findByTestId('review-filter-chips')).getByRole('button', { name: /^Approved/ }));
+      await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'approved' })));
+      expect(window.sessionStorage.length).toBe(0);
+    } finally {
+      signedIn.user = { id: 7 };
+    }
+  });
+
+  it('forgets a remembered review group that is no longer theirs and loads without it', async () => {
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem('timekeeping-review-filters:7:supervisor:none', JSON.stringify({ group: '3', status: 'all' }));
+    const reviewsApi = {
+      getWorkspace: vi.fn()
+        .mockRejectedValueOnce(new ApiError('You are not assigned to that review group.', 403, undefined, { code: 'review_group_unauthorized' }))
+        .mockResolvedValue(supervisorWorkspace()),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    expect(await screen.findAllByText('Riley Tan')).not.toHaveLength(0);
+    expect(reviewsApi.getWorkspace.mock.calls[0][0]).toMatchObject({ review_group_id: '3' });
+    expect(reviewsApi.getWorkspace.mock.calls.at(-1)?.[0].review_group_id).toBeUndefined();
+    expect(JSON.parse(window.sessionStorage.getItem('timekeeping-review-filters:7:supervisor:none') ?? '{}').group).toBe('');
+    expect(screen.queryByText('You are not assigned to that review group.')).toBeNull();
   });
 
   it('asks for this week only, and brings back the filters after leaving and coming back', async () => {

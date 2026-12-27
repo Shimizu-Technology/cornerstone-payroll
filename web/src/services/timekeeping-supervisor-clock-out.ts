@@ -23,12 +23,72 @@ export type ClockOutApi = (payload: ClockOutRequest) => Promise<ClockOutResult>;
 export const supervisorClockOut: ClockOutApi = ({ shift_id, ...body }) =>
   api.post<ClockOutResult>(`/supervisor/timekeeping_reviews/shifts/${encodeURIComponent(shift_id)}/clock_out`, body);
 
+/** The company's break rules the clock-out follows (from Who's working). */
+export interface ClockOutBreakRules {
+  /** Seconds past which a break is "long" and stays paid until a reviewer checks it, by break type. */
+  longBreakLimits: Record<string, number>;
+  /** The company asks workers whether they worked through lunch: an unanswered lunch stays paid. */
+  mealReliefQuestion: boolean;
+}
+
 /** The shift being clocked out, as the dialog shows it. */
 export interface ClockOutTarget {
   employeeId: number;
   name: string;
   shiftId: string;
   clockedInAt: string;
+  /** A break still open: it ends at the clock-out. */
+  openBreak?: { type: string; label?: string | null; startedAt: string } | null;
+  /** Missing when the page couldn't load them: the note then gives the rule in general words. */
+  breakRules?: ClockOutBreakRules | null;
+}
+
+/** The rules as Who's working reports them, or null when it didn't. */
+export function breakRulesFrom(board: { long_break_limits?: Record<string, number>; meal_relief_question?: boolean } | null | undefined): ClockOutBreakRules | null {
+  if (!board?.long_break_limits) return null;
+  return { longBreakLimits: board.long_break_limits, mealReliefQuestion: board.meal_relief_question === true };
+}
+
+const DEFAULT_BREAK_NAMES: Record<string, string> = { unpaid_meal: 'lunch', paid_rest: 'short break', on_duty_meal: 'on-duty meal' };
+
+/** Whole minutes; a length is rounded up, so one just past its limit never reads as the limit. */
+function minutesWords(seconds: number, round: (value: number) => number = Math.floor): string {
+  const minutes = round(seconds / 60);
+  // Non-breaking spaces keep a number with its unit on a narrow phone.
+  if (minutes < 60) return `${minutes}\u00a0min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours}\u00a0h` : `${hours}\u00a0h ${minutes % 60}\u00a0min`;
+}
+
+/**
+ * What happens to a break still open when the shift is clocked out at clockedOutAt, by the same rules
+ * as the worker's own clock-out: a lunch is unpaid at any length, a short break is paid, and a break
+ * over the company's limit stays paid until a reviewer checks it. Null when no break is open.
+ */
+export function openBreakNote(target: ClockOutTarget, clockedOutAt: string | null): string | null {
+  const open = target.openBreak;
+  if (!open) return null;
+  const name = open.label?.trim() ? open.label.trim().toLowerCase() : (DEFAULT_BREAK_NAMES[open.type] ?? 'break');
+  const opening = `Their ${name} wasn’t ended. It ends at the same time`;
+  const meal = open.type === 'unpaid_meal';
+  const rules = target.breakRules;
+  if (!rules) {
+    return meal
+      ? `${opening} and isn’t paid, unless it runs past the company’s long-break limit: then it stays paid until a reviewer checks it.`
+      : `${opening} and is paid.`;
+  }
+  const limit = rules.longBreakLimits[open.type];
+  const end = clockedOutAt ? Date.parse(clockedOutAt) : Number.NaN;
+  const seconds = Number.isFinite(end) ? Math.max(0, (end - Date.parse(open.startedAt)) / 1000) : null;
+  if (limit !== undefined && seconds !== null && seconds > limit) {
+    return `${opening}. At ${minutesWords(seconds, Math.ceil)} it’s over the company’s ${minutesWords(limit)} limit, so it stays paid until a reviewer checks it in Review shifts.`;
+  }
+  if (meal) {
+    return rules.mealReliefQuestion
+      ? `${opening} and stays paid: this company asks workers whether they worked through lunch, and nobody has answered.`
+      : `${opening} and isn’t paid.`;
+  }
+  return `${opening} and is paid.`;
 }
 
 /** One success line for a closed shift, shared by Today and Review shifts. */

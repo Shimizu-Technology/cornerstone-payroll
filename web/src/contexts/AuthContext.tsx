@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, useCallback } f
 import { useAuth as useClerkAuth } from '@clerk/react';
 import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken, setAuthTokenProvider } from '@/services/api';
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
+import { clearReviewFilters } from '@/lib/review-filter-memory';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
 import { clearPendingSentryReports } from '@/lib/sentry';
@@ -287,6 +288,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         signOut: async (options) => {
           clearStoredAuthReturnPath();
           clearAllDrafts();
+          clearReviewFilters();
           clearClientBrandLogoCache();
           authApi.logout();
           options?.onSignedOut?.();
@@ -439,6 +441,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           backendUnauthorized.current = true;
           setAuthProblem(problem);
           clearAllDrafts();
+          clearReviewFilters();
           clearClientBrandLogoCache();
           clearPendingSentryReports();
           authApi.logout();
@@ -495,6 +498,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       if (options?.showSigningOut) setSignOutStatus('signing_out');
       clearStoredAuthReturnPath();
       clearAllDrafts();
+      clearReviewFilters();
       clearClientBrandLogoCache();
       dropEarlyCompanyList();
       resetAnalytics();

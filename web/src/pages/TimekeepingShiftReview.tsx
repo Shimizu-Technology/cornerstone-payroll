@@ -10,6 +10,7 @@ import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRe
 import { WhosInNowSection, WhosInNowStrip } from '@/components/timekeeping/WhosInNow';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,7 +61,7 @@ import { getClientWhosWorking, staffTimekeepingTodayApi, supervisorTimekeepingTo
 import { clientCutoffApi, staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
 import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
-import { clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
+import { breakRulesFrom, clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
@@ -203,6 +204,13 @@ function moveShiftInSummary(
 }
 
 /** Which list a reload asks for: the filters, dates, sort and page. */
+/** Whether a shift belongs in a Review shifts status list, as the server picks them. */
+function shiftInStatusList(shift: TimekeepingShiftReviewItem, status: ReviewStatusFilter): boolean {
+  if (status === 'all') return true;
+  if (status === 'needs_review') return shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction';
+  return shift.current_review_status === status;
+}
+
 function reviewQueryKey(
   group: string, status: string, exceptionsOnly: boolean, flag: string, sort: string, cursor: string | undefined, dates = '',
 ): string {
@@ -324,7 +332,8 @@ function TimekeepingShiftReviewContent({
 
   // Filters. Coming back to this page (in the same tab) brings back the last filters and scroll
   // place, unless the link itself names a filter (Today's links, emails).
-  const filterStorageKey = reviewFilterStorageKey(audience, getActiveCompanyId());
+  const signedInUserId = useOptionalAuth()?.user?.id ?? null;
+  const filterStorageKey = reviewFilterStorageKey(audience, getActiveCompanyId(), signedInUserId);
   const [savedFilters] = useState(() => (initialStatus || initialFlag ? null : readReviewFilters(filterStorageKey)));
   const [searchQuery, setSearchQuery] = useState(savedFilters?.search ?? '');
   const [groupFilter, setGroupFilter] = useState(savedFilters?.group ?? '');
@@ -707,6 +716,10 @@ function TimekeepingShiftReviewContent({
       }
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
+      } else if (err instanceof ApiError && err.status === 403 && reviewErrorCode(err) === 'review_group_unauthorized' && groupFilter) {
+        // The chosen (often remembered) review group is no longer theirs: forget it (the saved
+        // filters follow groupFilter) and load the groups they still have, instead of a dead end.
+        setGroupFilter('');
       } else if (err instanceof ApiError && err.status === 403) {
         setUnauthorizedMessage(err.message || 'You are not assigned to a review group for this company.');
         setUnauthorizedCode(reviewErrorCode(err));
@@ -1558,31 +1571,33 @@ function TimekeepingShiftReviewContent({
   const cutoffCompanyMatches = workspace !== null
     && (activeCompanyId === null || workspace.company_id === activeCompanyId);
 
+  // Alerts, overtime and hours alerts narrow the list after the counts are taken, so under them the
+  // counts would not match the cards. Then only the chosen chip shows a number: the cards on screen.
+  const listNarrowedAfterCounts = exceptionsOnly || flagFilter === 'exceptions' || flagFilter === 'overtime' || flagFilter === 'hours_alert';
   const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
+    const { summary } = workspace;
+    if (listNarrowedAfterCounts) {
+      if (value !== statusFilter || shownQueryKey !== currentQueryKey) return null;
+      return workspace.shifts.filter((shift) => shiftInStatusList(shift, value)).length;
+    }
+    // Every shift has one review status, so each list is the whole page less the statuses it leaves
+    // out. Waiting and To do list shifts still clocked in too: their review status stays Waiting
+    // until someone decides, so they count once, here, and never twice.
+    const settled = summary.approved_count + summary.denied_count;
     switch (value) {
       case 'all':
-        return workspace.summary.total_shifts;
-      // These two lists also show shifts still clocked in (they wait for review once closed), so the
-      // number counts them too. On the chosen chip it is the cards on screen that still wait: a shift
-      // just approved here keeps its card until the reload, but no longer counts.
+        return summary.total_shifts;
       case 'needs_review':
-        if (statusFilter === 'needs_review' && shownQueryKey === currentQueryKey) {
-          return workspace.shifts.filter((shift) => shift.status !== 'completed'
-            || shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction').length;
-        }
-        return workspace.summary.pending_count + workspace.summary.needs_correction_count + (workspace.summary.open_count ?? 0);
+        return Math.max(0, summary.total_shifts - settled);
       case 'pending':
-        if (statusFilter === 'pending' && shownQueryKey === currentQueryKey) {
-          return workspace.shifts.filter((shift) => shift.status !== 'completed' || shift.current_review_status === 'pending').length;
-        }
-        return workspace.summary.pending_count + (workspace.summary.open_count ?? 0);
+        return Math.max(0, summary.total_shifts - settled - summary.needs_correction_count);
       case 'needs_correction':
-        return workspace.summary.needs_correction_count;
+        return summary.needs_correction_count;
       case 'approved':
-        return workspace.summary.approved_count;
+        return summary.approved_count;
       case 'denied':
-        return workspace.summary.denied_count;
+        return summary.denied_count;
     }
   };
 
@@ -2490,7 +2505,20 @@ function TimekeepingShiftReviewContent({
           if (!employee) return;
           clockOutReturnRef.current = drawerReturnFocusRef.current;
           closeDrawer(true);
-          setClockOutTarget({ employeeId: employee.id, name: workerDisplayName(shift), shiftId: shift.id, clockedInAt: shift.effective.clocked_in_at });
+          const openBreak = shift.breaks.find((brk) => brk.status === 'active' && !brk.ended_at);
+          setClockOutTarget({
+            employeeId: employee.id, name: workerDisplayName(shift), shiftId: shift.id, clockedInAt: shift.effective.clocked_in_at,
+            openBreak: openBreak ? { type: openBreak.break_type, label: openBreak.break_type_label, startedAt: openBreak.started_at } : null,
+            breakRules: null,
+          });
+          // The company's break limits come with Who's working; until (or unless) they load, the
+          // dialog states the rule in general words.
+          if (openBreak) {
+            void supervisorTimekeepingTodayApi.getWhosWorking().then((board) => {
+              const rules = breakRulesFrom(board);
+              if (rules) setClockOutTarget((current) => (current?.shiftId === shift.id ? { ...current, breakRules: rules } : current));
+            }, () => undefined);
+          }
         } : undefined}
         shift={selectedShift}
         detailLoading={detailLoading}

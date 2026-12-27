@@ -37,10 +37,23 @@ function payload(): TimekeepingTodayPayload {
   } as TimekeepingTodayPayload;
 }
 
-function renderToday(clockOut: ClockOutApi, audience: 'staff' | 'supervisor' = 'supervisor') {
+function onLunch(base = payload()): TimekeepingTodayPayload {
+  const row = base.whos_working.working[0];
+  return {
+    ...base,
+    whos_working: {
+      ...base.whos_working,
+      long_break_limits: { unpaid_meal: 5400, paid_rest: 1800, on_duty_meal: 5400 },
+      meal_relief_question: false,
+      working: [{ ...row, status: 'on_break', on_break_since: '2026-12-16T16:00:00+10:00', break_type: 'unpaid_meal', break_type_label: 'Lunch' }],
+    },
+  } as TimekeepingTodayPayload;
+}
+
+function renderToday(clockOut: ClockOutApi, audience: 'staff' | 'supervisor' = 'supervisor', data: TimekeepingTodayPayload = payload()) {
   const todayApi: TimekeepingTodayApi = {
-    getToday: vi.fn().mockResolvedValue(payload()),
-    getWhosWorking: vi.fn().mockResolvedValue(payload().whos_working),
+    getToday: vi.fn().mockResolvedValue(data),
+    getWhosWorking: vi.fn().mockResolvedValue(data.whos_working),
   };
   render(
     <MemoryRouter>
@@ -92,6 +105,38 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     expect(clockOut.mock.calls[0][0].action_key).toMatch(/^supervisor-out-/);
     expect(await screen.findByText(/Clocked Riley Tan out at Dec 16, 5:00 PM/)).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('says what happens to a lunch still open, by the company’s own limit', async () => {
+    renderToday(vi.fn<ClockOutApi>(), 'supervisor', onLunch());
+    fireEvent.click(await screen.findByRole('button', { name: 'Riley Tan: clock out' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
+    const time = within(dialog).getByLabelText('Stopped working (Guam time)');
+    fireEvent.change(time, { target: { value: '2026-12-16T17:00' } });
+    expect(within(dialog).getByTestId('clock-out-break-note').textContent).toBe('Their lunch wasn’t ended. It ends at the same time and isn’t paid.');
+    fireEvent.change(time, { target: { value: '2026-12-16T18:00' } });
+    expect(within(dialog).getByTestId('clock-out-break-note').textContent)
+      .toBe('Their lunch wasn’t ended. It ends at the same time. At 2\u00a0h it’s over the company’s 1\u00a0h 30\u00a0min limit, so it stays paid until a reviewer checks it in Review shifts.');
+  });
+
+  it('sends one clock-out for a double Enter', async () => {
+    let answer: (value: Awaited<ReturnType<ClockOutApi>>) => void = () => {};
+    const clockOut = vi.fn<ClockOutApi>().mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    renderToday(clockOut);
+    fireEvent.click(await screen.findByRole('button', { name: 'Riley Tan: clock out' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
+    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-16T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
+    const form = within(dialog).getByLabelText('Reason').closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(clockOut).toHaveBeenCalledTimes(1));
+    answer({
+      action: 'staff_assisted_clock_out', saved: true, employee_id: 101, reason: 'Forgot', corrected: true,
+      shift: { id: '501', status: 'completed', clocked_in_at: '2026-12-16T13:00:00+10:00', clocked_out_at: '2026-12-16T17:00:00+10:00', worked_seconds: 14400 },
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(clockOut).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a time before the clock-in without asking the server', async () => {
