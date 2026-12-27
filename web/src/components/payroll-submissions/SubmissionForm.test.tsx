@@ -218,7 +218,9 @@ it('asks "Anything else changed?" before sending, without an error', async () =>
   expect(mocks.submit).not.toHaveBeenCalled();
   expect(fieldError()).toBeNull();
   expect(screen.queryByText(/were not sent/)).toBeNull();
-  expect(screen.getByText('Answer this, then press Send again.')).toBeTruthy();
+  // Screen readers hear why Send didn't go through.
+  expect(document.getElementById('anything-else-ask')).toHaveProperty('textContent', 'Answer this, then press Send again.');
+  expect(document.getElementById('anything-else-ask')!.getAttribute('role')).toBe('status');
   expect(document.activeElement).toBe(screen.getByLabelText('No, nothing else changed'));
   fireEvent.click(screen.getByLabelText('No, nothing else changed')); send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -257,7 +259,7 @@ it('says nothing when the hours report matches or can’t be read', async () => 
 });
 
 it('Replace opens on that file and leaves the old one out', async () => {
-  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1 }} onSent={vi.fn()} />);
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
   expect(screen.getByRole('heading', { name: 'Replace revel.pdf' })).toBeTruthy();
   expect(screen.getByText('revel.pdf won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)'));
@@ -271,6 +273,106 @@ it('Replace opens on that file and leaves the old one out', async () => {
   expect(form.get('revel_payroll')).toBeInstanceOf(File);
 });
 const send2 = () => fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+
+it('a second Replace keeps the first: replace the hours report and the workbook, then send exactly those', async () => {
+  const onSent = vi.fn();
+  const { rerender } = render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={onSent} />);
+  fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [new File(['%PDF'], 'revel-new.pdf', { type: 'application/pdf' })] } });
+  rerender(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'changes_workbook', documentId: 2, seq: 2 }} onSent={onSent} />);
+  expect(screen.getByRole('heading', { name: 'Replace files' })).toBeTruthy();
+  expect(within(screen.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).getByText('revel-new.pdf')).toBeTruthy();
+  expect(screen.getByLabelText('Attach the workbook')).toHaveProperty('checked', true);
+  expect(screen.getByText('old.xlsx won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Tips & loans workbook (Excel)')));
+  fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  expect(screen.queryByText(/won’t be used/)).toBeNull();
+  send2();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const form = mocks.submit.mock.calls[0][1] as FormData;
+  expect((form.get('revel_payroll') as File).name).toBe('revel-new.pdf');
+  expect((form.get('changes_workbook') as File).name).toBe('tips-new.xlsx');
+  expect(form.get('workbook_choice')).toBe('attach');
+  expect(form.getAll('keep_document_ids[]')).toEqual([]);
+});
+
+it('Replace on the same file twice moves to it again', async () => {
+  const { rerender } = render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
+  const input = screen.getByLabelText('Revel hours report (PDF)');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  screen.getByLabelText('No, nothing else changed').focus();
+  rerender(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 2 }} onSent={vi.fn()} />);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)')));
+  expect(screen.getByRole('heading', { name: 'Replace revel.pdf' })).toBeTruthy();
+});
+
+it('Replace on the workbook keeps the hours report', async () => {
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'changes_workbook', documentId: 2, seq: 1 }} onSent={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Replace old.xlsx' })).toBeTruthy();
+  expect(screen.getByText(/Keeping revel.pdf from what you sent/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [workbook()] } });
+  send2();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const form = mocks.submit.mock.calls[0][1] as FormData;
+  expect(form.getAll('keep_document_ids[]')).toEqual(['1']);
+  expect((form.get('changes_workbook') as File).name).toBe('tips.XLSX');
+  expect(form.get('revel_payroll')).toBeNull();
+});
+
+it('Replace on one other file keeps the rest, and says nothing about it while Keep is ticked', async () => {
+  const current: SubmissionRevision = { ...keptRevision, documents: [
+    ...keptRevision.documents,
+    { role: 'attachment', file_size: 1, file_name: 'support.txt', document: { id: 3 } as ClientDocument },
+    { role: 'attachment', file_size: 1, file_name: 'schedule.pdf', document: { id: 4 } as ClientDocument },
+  ] };
+  render(<SubmissionForm period={period} current={current} replace={{ role: 'attachment', documentId: 3, seq: 1 }} onSent={vi.fn()} />);
+  expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', false);
+  expect(screen.getByRole('checkbox', { name: 'Keep schedule.pdf' })).toHaveProperty('checked', true);
+  expect(screen.getByText('support.txt won’t be used once you send this. Choose the file to use instead.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Keep support.txt' }));
+  expect(screen.queryByText(/support.txt won’t be used/)).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Keep support.txt' }));
+  await userEvent.upload(screen.getByLabelText('Other files') as HTMLInputElement, new File(['notes'], 'support-new.txt', { type: 'text/plain' }));
+  expect(screen.getByText('support.txt won’t be used once you send this.')).toBeTruthy();
+  send2();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const form = mocks.submit.mock.calls[0][1] as FormData;
+  expect(form.getAll('keep_document_ids[]')).toEqual(['1', '2', '4']);
+  expect((form.getAll('attachments[]') as File[]).map(file => file.name)).toEqual(['support-new.txt']);
+});
+
+it('says nothing when the dates check fails, and still sends', async () => {
+  mocks.checkHoursReport.mockRejectedValue(new Error('Network down'));
+  render(<SubmissionForm period={{ ...period, start_date: '2026-11-02', end_date: '2026-11-15' } as PeriodDetail} onSent={vi.fn()} />);
+  uploadPdf();
+  await waitFor(() => expect(mocks.checkHoursReport).toHaveBeenCalledOnce());
+  expect(screen.queryByText(/This report is for/)).toBeNull();
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.click(screen.getByLabelText('No, nothing else changed')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+});
+
+it('ignores a dates answer for a file the client already swapped out', async () => {
+  let answerOld: (value: unknown) => void = () => {};
+  mocks.checkHoursReport
+    .mockImplementationOnce(() => new Promise(resolve => { answerOld = resolve; }))
+    .mockResolvedValueOnce({ data: { start_date: '2026-11-02', end_date: '2026-11-15', matches: true } });
+  render(<SubmissionForm period={{ ...period, start_date: '2026-11-02', end_date: '2026-11-15' } as PeriodDetail} onSent={vi.fn()} />);
+  const input = screen.getByLabelText('Revel hours report (PDF)');
+  fireEvent.change(input, { target: { files: [new File(['%PDF'], 'last-period.pdf', { type: 'application/pdf' })] } });
+  fireEvent.change(input, { target: { files: [new File(['%PDF'], 'this-period.pdf', { type: 'application/pdf' })] } });
+  await waitFor(() => expect(mocks.checkHoursReport).toHaveBeenCalledTimes(2));
+  answerOld({ data: { start_date: '2026-10-19', end_date: '2026-11-01', matches: false } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(screen.queryByText(/This report is for/)).toBeNull();
+});
+
+it('doesn’t check a file the form already refused', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [new File(['hours'], 'hours.txt', { type: 'text/plain' })] } });
+  expect(screen.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).toBeTruthy();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.checkHoursReport).not.toHaveBeenCalled();
+});
 
 it('starts with every-period rows, blank amounts and a last-period hint; sends a filled row and explicit skip', async () => {
   mocks.employees.mockResolvedValue([{ id: 122, name: 'Morgan Owner' }, { id: 135, name: 'Sloane Owner' }]);

@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react';
-import { CheckCircle2, Circle, Download, Eye, FileText, RefreshCw } from 'lucide-react';
+import { Download, Eye, FileText, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DocumentPreviewModal } from '@/components/documents/DocumentPreviewModal';
@@ -8,30 +8,7 @@ import type { ClientDocument, PayrollIntakeDescriptor } from '@/services/api';
 import { portalRoleLabel } from '@/lib/importSources';
 import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { useFirmName } from '@/hooks/useFirmName';
-import { STATUS_STEPS, type PayrollSubmissionsApi, type SubmissionRevision, type SubmissionStatus } from '@/services/payrollSubmissions';
-
-// The shared status line. Text carries the state; color only reinforces it.
-export function StatusLine({ status }: { status: SubmissionStatus }): ReactElement {
-  const current = ({ waiting_for_files: 0, submitted: 1, received: 1, in_review: 2, draft_ready: 3, changes_requested: 4, approved: 4, paid: 5 } as const)[status];
-  return (
-    <ol className="flex flex-wrap gap-x-4 gap-y-2 text-sm" aria-label="Payroll status">
-      {STATUS_STEPS.map((step, index) => {
-        const done = index < current || (index === current && status !== 'submitted' && status !== 'changes_requested' && index > 0) || status === 'paid';
-        const here = index === current;
-        let label = step.label;
-        if (index === 1 && status === 'submitted') label = 'Sent, waiting for Cornerstone to confirm';
-        if (index === 4 && status === 'changes_requested') label = 'Changes requested';
-        return (
-          <li key={step.status} className={`flex items-center gap-1.5 ${here ? 'font-semibold text-neutral-950' : done ? 'text-neutral-700' : 'text-neutral-500'}`} aria-current={here ? 'step' : undefined}>
-            {done ? <CheckCircle2 className="h-4 w-4 text-success-600" aria-hidden /> : <Circle className="h-4 w-4" aria-hidden />}
-            <span>{label}</span>
-            <span className="sr-only">{done ? '(done)' : here ? '(current)' : ''}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
+import type { PayrollSubmissionsApi, SubmissionRevision } from '@/services/payrollSubmissions';
 
 type Audience = 'client' | 'staff';
 
@@ -99,7 +76,9 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
 // Clients read dates, not revision numbers: "What you sent on Dec 28, 3:10 PM".
 // replacedAt: when the client's next update replaced this one.
 // onReplace: on the files in use, for a client who can send.
-export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void }): ReactElement {
+// awaitingReceipt: the period is still waiting for the firm to confirm it has
+// these files; once payroll has moved on, the card doesn't say it's waiting.
+export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace, awaitingReceipt = false }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void; awaitingReceipt?: boolean }): ReactElement {
   const firm = useFirmName();
   const client = audience === 'client';
   const hasLinkableSlot = !descriptor || descriptor.files.some(slot => slot.supports_link);
@@ -120,7 +99,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
         Sent by {revision.submitted_by_name || 'Former portal user'} · {formatGuam(revision.submitted_at)}
         {revision.acknowledged_at
           ? client ? <> · Received by {firm} · {formatGuam(revision.acknowledged_at)}</> : <> · Received by {revision.acknowledged_by_name} · {formatGuam(revision.acknowledged_at)}</>
-          : revision.current ? client ? <> · Waiting for {firm} to confirm they have your files</> : <> · Not yet confirmed by Cornerstone</> : null}
+          : revision.current ? client ? awaitingReceipt ? <> · Waiting for {firm} to confirm they have your files</> : null : <> · Not yet confirmed by Cornerstone</> : null}
       </p>
       {workbookSummary && <p className="text-sm text-neutral-700">{workbookSummary}</p>}
       {revision.imported_at && <p className="text-sm font-semibold text-success-800">Imported · {formatGuam(revision.imported_at)}</p>}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { FileSpreadsheet } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,8 +34,8 @@ function actionLabel(period: PeriodSummary, viewOnly: boolean): string {
   return 'Open pay period files';
 }
 
-function detailLine(period: PeriodSummary): string {
-  const parts = [period.pay_date ? `${clientPeriodState(period).payDateLabel} ${formatDate(period.pay_date)}` : 'Pay date set by Cornerstone'];
+function detailLine(period: PeriodSummary, firm: string): string {
+  const parts = [period.pay_date ? `${clientPeriodState(period, firm).payDateLabel} ${formatDate(period.pay_date)}` : `Pay date set by ${firm}`];
   if (period.status === 'waiting_for_files' && !period.open_for_files) parts.push(`Opens for files ${formatDate(period.opens_on)}`);
   if (period.status === 'waiting_for_files' && period.open_for_files) parts.push('Nothing sent yet');
   return parts.join(' · ');
@@ -50,6 +51,7 @@ export function PayrollFilesEntry(): ReactElement | null {
 
 function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): ReactElement {
   const viewOnly = useClientViewOnly();
+  const firm = useFirmName();
   const [rows, setRows] = useState<PeriodSummary[] | null>(null);
   const [error, setError] = useState(false);
   const load = useCallback(async () => {
@@ -73,19 +75,19 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
             </h2>
             {!rows && !error && <p role="status" className="mt-2 text-sm text-neutral-600">Checking your current pay period…</p>}
             {error && <p role="alert" className="mt-2 text-sm text-danger-700">We could not load your current pay period. You can still open Pay period files.</p>}
-            {rows && !period && <p className="mt-2 text-sm text-neutral-700">No pay period is open for files yet. Cornerstone will set up the next one.</p>}
+            {rows && !period && <p className="mt-2 text-sm text-neutral-700">No pay period is open for files yet. {sentenceStart(firm)} will set up the next one.</p>}
             {period && (
               <div className="mt-2 space-y-1">
                 <p className="flex flex-wrap items-center gap-2 text-base font-semibold text-neutral-900">
                   <span>Payroll {formatDateRange(period.start_date, period.end_date) || period.label}</span>
-                  <Badge variant={statusVariant(period.status)}>{clientPeriodState(period).badge}</Badge>
+                  <Badge variant={statusVariant(period.status)}>{clientPeriodState(period, firm).badge}</Badge>
                   {period.unread && <Badge variant="warning">New</Badge>}
                 </p>
-                <p className="text-sm text-neutral-600">{detailLine(period)}</p>
+                <p className="text-sm text-neutral-600">{detailLine(period, firm)}</p>
               </div>
             )}
             <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-700">
-              <span className="font-semibold">Pay period files</span> is where {viewOnly ? `client managers send Cornerstone ${sourcePhrase} and report changes for a pay period.` : `you send Cornerstone ${sourcePhrase} and report changes for a pay period.`}
+              <span className="font-semibold">Pay period files</span> is where {viewOnly ? `client managers send ${firm} ${sourcePhrase} and report changes for a pay period.` : `you send ${firm} ${sourcePhrase} and report changes for a pay period.`}
               {' '}<span className="font-semibold">Pay periods</span> shows open payrolls, published previews and payroll history.
             </p>
           </div>

@@ -148,6 +148,13 @@ it('asks for payroll files when the period is open', async () => {
   expect(within(region).getByText('Waiting for files')).toBeTruthy();
 });
 
+it('after the client asks for changes to a draft, says what the payday page says', async () => {
+  renderDashboard(enabled({ kind: 'send_files', status: 'changes_requested', status_label: 'Updated files needed', client_state: 'changes_requested', can_act: true, period_ref: '41', ...period }));
+  const region = await nextActionRegion('Send payroll files');
+  expect(within(region).getByText('Cornerstone is updating payroll with the changes you asked for. If anything else changed, you can send updated files.')).toBeTruthy();
+  expect(region.textContent).not.toMatch(/needs updated files/);
+});
+
 it('says Files sent after upload with no Send payroll files card anywhere', async () => {
   renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', client_state: 'files_sent', can_act: false, period_ref: '41', last_submitted_at: '2026-12-13T01:00:00Z', ...period }));
   const region = await nextActionRegion('Waiting on Cornerstone');

@@ -72,7 +72,8 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         title: canAct ? 'Send payroll files' : 'Payroll files are due',
         body: canAct
           ? action.status === 'changes_requested'
-            ? `${Firm} needs updated files for this pay period.`
+            // Same words as the payday page: the client asked for changes to the draft.
+            ? `${state.sentence} If anything else changed, you can send updated files.`
             : `This pay period is open. Send your payroll files so ${firm} can prepare payroll.`
           : 'This pay period is open for files. A client manager sends them; you can view the period.',
         link: action.period_ref
@@ -81,7 +82,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
       };
     case 'waiting_on_cornerstone': {
       const body = [state.sentence, NOTHING_TO_DO.has(state.key ?? '') && 'You don’t need to do anything right now.'].filter(Boolean).join(' ');
-      // Without portal files there is nothing to open on the files page while Cornerstone prepares payroll.
+      // Without portal files there is nothing to open on the files page while the firm prepares payroll.
       const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')
         ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
         : undefined;
@@ -159,7 +160,7 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-function attentionRow(item: ClientAttentionItem, companyId: number): { text: string; link: { to: string; label: string } } {
+function attentionRow(item: ClientAttentionItem, companyId: number, firm: string): { text: string; link: { to: string; label: string } } {
   switch (item.kind) {
     case 'payroll_approvals':
       return {
@@ -176,7 +177,7 @@ function attentionRow(item: ClientAttentionItem, companyId: number): { text: str
       };
     case 'returned_employee_updates':
       return {
-        text: `${plural(item.count, 'employee update', 'employee updates')} sent back by Cornerstone`,
+        text: `${plural(item.count, 'employee update', 'employee updates')} sent back by ${firm}`,
         link: { to: employeesPath(companyId, 'needs_attention=true'), label: item.can_act ? 'Fix employee updates' : 'View employees' },
       };
     case 'w4_reviews':
@@ -194,6 +195,7 @@ function attentionRow(item: ClientAttentionItem, companyId: number): { text: str
 
 /** B-04: everything waiting on the client, with the live pending count. */
 export function ClientAttentionCard({ items, pendingChanges, companyId }: { items: ClientAttentionItem[]; pendingChanges: number; companyId: number }): ReactElement {
+  const firm = useFirmName();
   return (
     <Card role="region" aria-labelledby="attention-heading">
       <CardHeader>
@@ -209,7 +211,7 @@ export function ClientAttentionCard({ items, pendingChanges, companyId }: { item
         {items.length ? (
           <ul className="divide-y divide-neutral-100">
             {items.map(item => {
-              const row = attentionRow(item, companyId);
+              const row = attentionRow(item, companyId, firm);
               return (
                 <li key={item.kind} className="flex flex-col gap-1 py-2 first:pt-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <p className="font-medium text-neutral-900">{row.text}</p>

@@ -137,7 +137,9 @@ describe.each(rows)('$name', row => {
 });
 
 it('says what it said before when the server sends no state yet', () => {
-  expect(clientPeriodState({ client_payroll_status: 'preparing' })).toEqual({ badge: 'Being prepared', sentence: 'Cornerstone is preparing this payroll.', payDateLabel: 'Pay date' });
+  // Without the firm's name it says "your payroll firm", never another firm's name.
+  expect(clientPeriodState({ client_payroll_status: 'preparing' })).toEqual({ badge: 'Being prepared', sentence: 'Your payroll firm is preparing this payroll.', payDateLabel: 'Pay date' });
+  expect(clientPeriodState({ client_payroll_status: 'preparing' }, 'Tasa Bookkeeping').sentence).toBe('Tasa Bookkeeping is preparing this payroll.');
   expect(clientPeriodState({ status_label: 'Files sent' })).toEqual({ badge: 'Files sent', sentence: '', payDateLabel: 'Pay date' });
   expect(clientPeriodState({ client_payroll_status: 'preparing', status_label: 'Waiting for files' }).badge).toBe('Waiting for files');
   expect(clientPeriodState({ client_payroll_status: 'approved', status_label: 'Client approved payroll preview' }).badge).toBe('Client approved');

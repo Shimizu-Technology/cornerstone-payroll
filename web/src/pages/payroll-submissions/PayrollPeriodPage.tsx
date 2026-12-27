@@ -14,7 +14,7 @@ import { FileRow, RevisionCard } from '@/components/payroll-submissions/PeriodPa
 import { formatDateRange } from '@/lib/display-date';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
-import { SubmissionForm } from '@/components/payroll-submissions/SubmissionForm';
+import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submissions/SubmissionForm';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
@@ -88,7 +88,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   // false, or what the client is changing: a whole update, or one file to replace.
-  const [editing, setEditing] = useState<false | { role?: string; documentId?: number }>(false);
+  // false, or an open update; replace is the latest Replace pressed in it.
+  const [editing, setEditing] = useState<false | { replace?: ReplaceRequest }>(false);
   const firm = useFirmName();
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
@@ -105,6 +106,9 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
   }, [api, ref, accept]);
   useEffect(() => { void load(); }, [load]);
+  // An open update belongs to one payday; moving to another closes it.
+  const payday = period ? `${period.start_date}_${period.end_date}` : null;
+  useEffect(() => { setEditing(false); }, [payday]);
   // Links from the pay run point at a revision; bring it into view once loaded.
   const loaded = Boolean(period);
   useEffect(() => {
@@ -140,7 +144,6 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const state = clientPeriodState(period, firm);
-  const filesState = Boolean(state.key?.startsWith('files_') && state.sentence);
   const headerDescription = audience === 'client'
     ? period.pay_date
       ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · ${state.payDateLabel} ${formatDate(period.pay_date)}`
@@ -156,8 +159,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         <section aria-labelledby="period-status" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && (period.client_state || period.client_payroll_status) ? state.badge : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
-          {/* The files status reads here as it does on the home page. */}
-          {audience === 'client' && filesState && <p className="text-sm text-neutral-700">{state.sentence}</p>}
+          {/* The status reads here, once, as it does on the home page. */}
+          {audience === 'client' && state.sentence && <p className="text-sm text-neutral-700">{state.sentence}</p>}
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
               {period.client_payroll_status === 'committed' ? 'View payroll' : 'Open payroll preview'}
@@ -189,11 +192,13 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({})}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing({ role, documentId }) : undefined} />)
+            awaitingReceipt={state.key === 'files_sent'}
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ replace: { role, documentId, seq: ((open && open.replace?.seq) || 0) + 1 } })) : undefined} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
-            <SubmissionForm key={`${editing.role || 'update'}-${editing.documentId || ''}`} period={period} current={current} replace={editing.role ? { role: editing.role, documentId: editing.documentId } : undefined} onCancel={() => setEditing(false)}
+            {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(false)}
               onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
           </div>}
         </section>
@@ -205,10 +210,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>}
         <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="draft-section" className="text-base font-semibold">Payroll preview review</h2>
-          {audience === 'staff' ? (
+          {audience === 'staff' && (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
-          ) : state.sentence && !filesState && (
-            <p className="text-sm text-neutral-700">{state.sentence}</p>
           )}
           {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}

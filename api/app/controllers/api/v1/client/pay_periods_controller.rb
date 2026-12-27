@@ -121,7 +121,7 @@ module Api
 
           PayrollSubmissions::Serializer.new(current_user: current_user, catalog: catalog).summary(entry)
             .slice(:ref, :start_date, :end_date, :pay_date, :review_pay_period_id, :client_payroll_status,
-              :client_state, :pay_date_expected, :opens_on)
+              :client_state, :last_submitted_at, :pay_date_expected, :opens_on)
         end
 
         def current_preview_package!
