@@ -98,3 +98,17 @@ it('words a linked payment the way the Payments tab does', () => {
   expect(screen.getByText(/· Replacement needed/)).toBeTruthy();
   expect(screen.queryByText(/· Paid$/)).toBeNull();
 });
+
+it('lists unpaid taxes newest payday first and says who sets each due date', () => {
+  const older = obligation({ pay_period_id: 27, period_start: '2026-10-01', period_end: '2026-10-15', pay_date: '2026-10-20' });
+  const unordered = { ...center, obligations: [older, ...center.obligations] } as PayrollLiabilityCenterData;
+  const { container } = render(<MemoryRouter><PayrollLiabilityCenter center={unordered} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
+
+  expect(screen.getByRole('heading', { name: /Unpaid · every payroll, newest first/ })).toBeTruthy();
+  expect(screen.getByTestId('liability-due-date-owner').textContent).toBe('Your payroll firm staff set each due date on its row. The app doesn’t work out legal deposit deadlines on its own.');
+  const history = screen.getByRole('region', { name: 'Paid history' });
+  const unpaidPaydays = Array.from(container.querySelectorAll('p'))
+    .filter((node) => !history.contains(node) && /^Payday /.test(node.textContent ?? ''))
+    .map((node) => node.textContent);
+  expect(unpaidPaydays).toEqual(['Payday Dec 20, 2026', 'Payday Oct 20, 2026']);
+});

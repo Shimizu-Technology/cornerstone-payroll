@@ -610,7 +610,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
       items: [
         ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
         ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
-        item('Support access', '/support-access', 'lucide-shield-check'),
+        item('Visits from your payroll firm', '/support-access', 'lucide-shield-check'),
       ],
     },
   ];
@@ -948,7 +948,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
       </MemoryRouter>,
     );
     expect(screen.queryAllByRole('button').some((button) => button.hasAttribute('data-nav-fold'))).toBe(false);
-    expect(screen.getByRole('link', { name: 'Support access' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Visits from your payroll firm' })).toBeTruthy();
   });
 });
 

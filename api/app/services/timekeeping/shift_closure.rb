@@ -9,10 +9,9 @@ module Timekeeping
   # MealReliefPolicy, so a lunch closes unpaid at any length under the
   # company's long-break limit (unless the company asks the after-lunch
   # question), and LongBreakRule, so one over the limit stays paid until
-  # reviewed. A short paid break stays paid. The long_break_review needs a
-  # person on record (timekeeping_shift_exceptions_actor_check), so only a
-  # review_channel writes it; the automatic close has none, and its own
-  # auto-closure flag already holds the shift for a reviewer's correction.
+  # reviewed. A short paid break stays paid. The reviewer's close records the
+  # long_break_review under their name; the automatic close records it under
+  # the "system" channel, with nobody on record.
   #
   # The caller holds the worker's TimekeepingClockSubject and the shift FOR
   # UPDATE, so a worker clock-out and this close can't both complete it.
@@ -67,7 +66,8 @@ module Timekeeping
           qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
           end_action_key: break_end_key,
           # Who ended it, for History: the reviewer's channel, not the phone or kiosk that started it.
-          **(review_channel ? { end_capture_channel: review_channel[:capture_channel] } : {}),
+          # A break has no "system" channel, so the automatic close leaves it unset.
+          **(break_end_channel(review_channel) ? { end_capture_channel: break_end_channel(review_channel) } : {}),
           **relief.attributes
         )
         # As at the worker's own clock-out, the review names the worker: the break's, or the clock
@@ -98,6 +98,11 @@ module Timekeeping
       )
       shift.association(:breaks).reset
       { closed_break: active_break, long_break_reviews: reviews, calendar: out_calendar }
+    end
+
+    def break_end_channel(review_channel)
+      channel = review_channel && review_channel[:capture_channel]
+      channel if TimekeepingBreak::CAPTURE_CHANNELS.include?(channel)
     end
 
     def calendar(company_id, instant)

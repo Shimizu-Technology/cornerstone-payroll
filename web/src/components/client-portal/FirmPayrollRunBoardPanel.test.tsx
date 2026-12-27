@@ -152,7 +152,7 @@ it('renders the desktop table with firm schedule dates kept apart from statutory
   expect(within(ready).getByText('Correction run')).toBeTruthy();
   expect(within(overdue).queryByText('Correction run')).toBeNull();
   expect(within(demo).getByText('Demo')).toBeTruthy();
-  expect(within(demo).getByText('Period still open')).toBeTruthy();
+  expect(within(demo).getByText('Later payday · period still open')).toBeTruthy();
 });
 
 it('renders stacked phone cards with 44px actions and labeled firm and statutory sections', async () => {

@@ -51,7 +51,34 @@ class ClientInboxQuery
     end
     sql = to_sql(now, scoped_companies: scoped_companies, verification_ids: verification_ids, hr_task_ids: hr_task_ids, actionable_reviews_only: true)
     row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count}#{hr_task_counts} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id#{hr_task_join} WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
-    row.transform_values(&:to_i)
+    totals = row.transform_values(&:to_i)
+    @w4_forms_waiting_by_company = w4_forms_waiting(scoped_companies)
+    totals["w4_forms_waiting"] = @w4_forms_waiting_by_company.sum { |entry| entry[:count] } if @w4_forms_waiting_by_company
+    totals
+  end
+
+  # Set by #summary: the clients behind its w4_forms_waiting total, or nil
+  # when Digital W-4 is off for every client it counted.
+  attr_reader :w4_forms_waiting_by_company
+
+  # W-4 forms waiting for staff review, by client. They are reviewed on each
+  # client's W-4 reviews page, not listed as inbox rows, so the Inbox counts
+  # them rather than call itself caught up while one waits. Live clients the
+  # user can open with Digital W-4 on, for staff who can review W-4s; nil
+  # when there are none, so the counts keep their shape while the switch is off.
+  def w4_forms_waiting(scoped_companies = inbox_companies)
+    return nil unless StaffRolePolicy.allowed?(@user, :payroll_operations)
+
+    live = scoped_companies.where(payroll_environment: "live", demo: false).to_a
+    enabled = ModuleSwitch.enabled_company_ids(live, W4PaperEntryService::KEY).to_set
+    live.select! { |company| enabled.include?(company.id) }
+    return nil if live.empty?
+
+    counts = EmployeeChangeRequest.w4.pending.where(company_id: live.map(&:id)).group(:company_id).count
+    live.filter_map do |company|
+      count = counts[company.id].to_i
+      { company_id: company.id, company_name: company.name, count: count } if count.positive?
+    end.sort_by { |entry| [ entry[:company_name].to_s.downcase, entry[:company_id] ] }
   end
 
   def page

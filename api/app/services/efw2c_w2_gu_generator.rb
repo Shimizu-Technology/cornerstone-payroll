@@ -140,7 +140,8 @@ class Efw2cW2GuGenerator
       validate_identity(@submitter, "Submitter", list)
       validate_widths(@submitter, "Submitter", { name: 57, contact_name: 27 }, list)
       validate_text(@submitter, "Submitter", %i[name address_line1 address_line2 city contact_name], list)
-      list << "Submitter contact email must follow SSA email formatting rules" unless valid_contact_email?(@submitter.contact_email)
+      submitter_email_issue = contact_email_issue(@submitter.contact_email)
+      list << "Submitter contact email #{submitter_email_issue}" if submitter_email_issue
       list << "Submitter contact phone must contain 10 digits" unless @submitter.contact_phone.to_s.gsub(/\D/, "").match?(/\A\d{10}\z/)
     end
 

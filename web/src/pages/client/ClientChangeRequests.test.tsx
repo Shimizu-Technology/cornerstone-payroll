@@ -16,7 +16,7 @@ vi.mock('@/services/api', async (importOriginal) => ({
 
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 2 }, isClientViewer: false }) }));
 const company = vi.hoisted(() => ({ organization_name: 'Tasa Practice' as string | undefined }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { organization_name: company.organization_name } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.organization_name }) }));
 vi.mock('@/services/onboarding-requests', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/onboarding-requests')>()),
   loadOnboardingPermissions: async () => ({ request_w9_first: true }),

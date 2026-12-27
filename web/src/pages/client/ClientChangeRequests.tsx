@@ -18,18 +18,17 @@ import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { ApiError, clientEmployeeChangeRequestsApi } from '@/services/api';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useOptionalAuth } from '@/contexts/AuthContext';
-import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
+import { useFirmName } from '@/hooks/useFirmName';
 
 export function ClientChangeRequests() {
+  const firm = useFirmName();
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
-  // The payroll firm's own name; the fallback stays lowercase mid-sentence.
-  const firm = useCompany().activeCompany?.organization_name || 'your payroll firm';
   const location = useLocation();
   const navigate = useNavigate();
   const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null } | null;
@@ -336,7 +335,7 @@ export function ClientChangeRequests() {
                   )}
                   {viewOnly && selected.status === 'pending' && <ViewOnlyNotice />}
                   {!viewOnly && profileRequestsEnabled && selected.profile_address && selected.status === 'pending' && selected.can_review === false && (
-                    <p className="text-sm text-neutral-600">Another administrator or {firm} must review this request.</p>
+                    <p className="text-sm text-neutral-600">Another manager or {firm} must review this request.</p>
                   )}
                 </div>
               ) : (
