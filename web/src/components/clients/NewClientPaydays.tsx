@@ -4,27 +4,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { ApiError } from '@/services/api';
-import {
-  newClientApi,
-  type NewClientPayFrequency,
-  type NewClientPaySchedule,
-  type PaydayPreview,
-} from '@/services/newClient';
-
-export interface NewClientPaydaysValue {
-  /** "later" is "I don't know yet": the client is saved without a pay schedule. */
-  mode: 'now' | 'later';
-  frequency: NewClientPayFrequency;
-  first_pay_date: string;
-  pay_date_offset_days: number;
-}
-
-export const EMPTY_NEW_CLIENT_PAYDAYS: NewClientPaydaysValue = {
-  mode: 'now',
-  frequency: 'biweekly',
-  first_pay_date: '',
-  pay_date_offset_days: 5,
-};
+import { newClientApi, type NewClientPayFrequency } from '@/services/newClient';
+import type { NewClientPaydaysValue, PaydayPreviewState } from '@/lib/newClientPaydays';
 
 const FREQUENCIES: Array<{ value: NewClientPayFrequency; label: string }> = [
   { value: 'weekly', label: 'Every week' },
@@ -36,18 +17,6 @@ const OFFSET_CHOICES = Array.from({ length: 8 }, (_, days) => ({
   value: String(days),
   label: days === 0 ? 'The day the pay period ends' : `${days} ${days === 1 ? 'day' : 'days'} after it ends`,
 }));
-
-/** What Save sends: nothing when they don't know yet. */
-export function newClientPaySchedule(value: NewClientPaydaysValue): NewClientPaySchedule | null {
-  if (value.mode === 'later') return null;
-  return { frequency: value.frequency, first_pay_date: value.first_pay_date, pay_date_offset_days: value.pay_date_offset_days };
-}
-
-export type PaydayPreviewState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; preview: PaydayPreview }
-  | { status: 'invalid'; message: string };
 
 interface NewClientPaydaysProps {
   value: NewClientPaydaysValue;

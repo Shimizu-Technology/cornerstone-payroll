@@ -219,7 +219,7 @@ function CompanyActivityHistory(): ReactElement {
     return () => { cancelled = true; };
   }, [effectiveCompanyId]);
 
-  const workerChoices = workers?.companyId === effectiveCompanyId ? workers.choices : [];
+  const workerChoices = workers && workers.companyId === effectiveCompanyId ? workers.choices : [];
   // A link may name an earlier linked record: show it as that person's choice.
   const selectedWorkerChoice = workerFilter ? workerChoices.find((choice) => choice.record_ids.includes(workerFilter)) : undefined;
   const clientChoices = useMemo(() => [...companies].sort((a, b) => a.name.localeCompare(b.name)), [companies]);
@@ -295,8 +295,8 @@ function CompanyActivityHistory(): ReactElement {
             </div>
           </fieldset>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            <label className="space-y-1.5 text-sm font-medium text-neutral-700" htmlFor="audit-client-filter">
-              <span>Client</span>
+            <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-client-filter">Client</label>
               <select
                 id="audit-client-filter"
                 className={controlClassName()}
@@ -309,9 +309,9 @@ function CompanyActivityHistory(): ReactElement {
                 )}
                 {clientChoices.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
               </select>
-            </label>
-            <label className="space-y-1.5 text-sm font-medium text-neutral-700" htmlFor="audit-worker-filter">
-              <span>Worker</span>
+            </div>
+            <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-worker-filter">Worker</label>
               <select
                 id="audit-worker-filter"
                 className={controlClassName()}
@@ -329,9 +329,9 @@ function CompanyActivityHistory(): ReactElement {
               <span id="audit-worker-filter-help" className="block text-xs font-normal text-neutral-600">
                 {!effectiveCompanyId ? 'Choose a client first.' : workersError ? 'The worker list didn’t load. Reload the page to try again.' : 'Includes people who left.'}
               </span>
-            </label>
-            {isAdmin && <label className="space-y-1.5 text-sm font-medium text-neutral-700" htmlFor="audit-person-filter">
-              <span>Changed by</span>
+            </div>
+            {isAdmin && <div className="space-y-1.5 text-sm font-medium text-neutral-700">
+              <label className="block" htmlFor="audit-person-filter">Changed by</label>
               <select
                 id="audit-person-filter"
                 className={controlClassName()}
@@ -345,7 +345,7 @@ function CompanyActivityHistory(): ReactElement {
                   </option>
                 ))}
               </select>
-            </label>}
+            </div>}
             <Input
               id="audit-action-filter"
               label="Action"

@@ -15,7 +15,7 @@ interface ClientSetupChecklistProps {
 }
 
 /** A schedule with automatic paydays that someone confirmed, in effect now or starting later. */
-export function paydaysSet(schedule?: CompanyPayScheduleSetting | null): boolean {
+function paydaysSet(schedule?: CompanyPayScheduleSetting | null): boolean {
   return !!schedule && schedule.confirmation_status === 'confirmed' && schedule.period_rule !== 'manual' && schedule.pay_date_rule !== 'manual';
 }
 

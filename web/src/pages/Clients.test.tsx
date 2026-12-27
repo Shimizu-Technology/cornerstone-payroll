@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 
 import { Clients } from './Clients';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
@@ -31,24 +32,46 @@ const apiMocks = vi.hoisted(() => ({
   auth: { isAdmin: true, isAccountant: false, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' },
 }));
 
-const refreshCompanies = vi.fn();
+const newClientMocks = vi.hoisted(() => ({
+  capacity: vi.fn(),
+  paydayPreview: vi.fn(),
+  create: vi.fn(),
+}));
 
-vi.mock('react-router', () => ({ useNavigate: () => vi.fn() }));
+const refreshCompanies = vi.fn();
+const switchCompany = vi.fn();
+const navigate = vi.fn();
+
+vi.mock('react-router', () => ({
+  useNavigate: () => navigate,
+  Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
+}));
+vi.mock('@/services/newClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/newClient')>();
+  return { ...actual, newClientApi: newClientMocks };
+});
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ refreshCompanies, switchCompany: vi.fn(), activeCompanyId: apiMocks.activeCompanyId }),
+  useCompany: () => ({ refreshCompanies, switchCompany, activeCompanyId: apiMocks.activeCompanyId }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => apiMocks.auth,
 }));
 vi.mock('@/services/api', () => ({
   companiesApi: apiMocks,
-  ApiError: class ApiError extends Error {},
+  ApiError: class ApiError extends Error {
+    data: unknown;
+    constructor(message: string, data?: unknown) { super(message); this.data = data; }
+  },
 }));
 vi.mock('@/components/client-portal/PortalAlertRecipientsPanel', () => ({
   PortalAlertRecipientsPanel: ({ companyId }: { companyId: number }) => (
     <div data-testid="account-team-panel" data-company-id={companyId}>Cornerstone account team</div>
   ),
 }));
+
+function fireDate(input: HTMLElement, value: string) {
+  act(() => { fireEvent.change(input, { target: { value } }); });
+}
 
 const target = {
   id: 6,
@@ -584,6 +607,25 @@ describe('Clients name-only rename', () => {
 });
 
 
+const underLimit = {
+  count: 9, limit: 10, unlimited: false, remaining: 1, at_limit: false, can_raise_limit: false,
+  message: 'Your firm has 9 of 10 clients. You can add 1 more.', next_step: null,
+};
+const atLimit = {
+  count: 10, limit: 10, unlimited: false, remaining: 0, at_limit: true, can_raise_limit: false,
+  message: 'Client limit reached: your firm has 10 of 10 clients, the most its plan allows.',
+  next_step: 'Shimizu Technology, your platform administrator, sets your firm’s client limit: ask them to raise it.',
+};
+const preview = {
+  summary: 'Every two weeks, pay periods ending every other Saturday, paid 6 days after the pay period ends.',
+  first_period_start: '2026-12-27',
+  paydays: [
+    { period_start: '2026-12-27', period_end: '2027-01-09', pay_date: '2027-01-15', scheduled_on: '2027-01-15', moved: false, needs_decision: false, reason: null },
+    { period_start: '2027-01-10', period_end: '2027-01-23', pay_date: '2027-01-29', scheduled_on: '2027-01-29', moved: false, needs_decision: false, reason: null },
+    { period_start: '2027-01-24', period_end: '2027-02-06', pay_date: '2027-02-12', scheduled_on: '2027-02-12', moved: false, needs_decision: false, reason: null },
+  ],
+};
+
 describe('Client create/edit field labels', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -591,15 +633,18 @@ describe('Client create/edit field labels', () => {
     apiMocks.list.mockResolvedValue({ companies: [target] });
     apiMocks.get.mockResolvedValue({ company: { ...target, phone: '(671) 555-0100' } });
     apiMocks.create.mockResolvedValue({ company: target });
+    newClientMocks.capacity.mockResolvedValue({ client_capacity: underLimit });
+    newClientMocks.paydayPreview.mockResolvedValue({ payday_preview: preview });
+    newClientMocks.create.mockResolvedValue({ company: { ...target, id: 44, name: 'Synthetic labelled client' } });
     refreshCompanies.mockResolvedValue(undefined);
   });
 
-  const expectNamedFields = () => {
+  const expectNamedFields = (payFrequencyLabel: string | RegExp = 'Pay Frequency') => {
     const fields = [
       screen.getByRole('textbox', { name: /^Client Name/ }),
       ...['EIN', 'Phone', 'Email', 'Address Line 1', 'Address Line 2', 'City', 'State', 'ZIP', 'Bank Name', 'Bank Address', 'Next Check Number']
         .map(name => screen.getByRole('textbox', { name })),
-      screen.getByRole('combobox', { name: 'Pay Frequency' }),
+      screen.getByRole('combobox', { name: payFrequencyLabel }),
       screen.getByRole('combobox', { name: 'Check Stock Type' }),
     ];
     expect(fields.every(field => field.id !== '')).toBe(true);
@@ -610,13 +655,15 @@ describe('Client create/edit field labels', () => {
     const user = userEvent.setup();
     render(<FeedbackProvider scopeKey="client-label-create"><Clients /></FeedbackProvider>);
     await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
-    expectNamedFields();
+    expect(await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.')).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    expectNamedFields('How often are they paid? (if you know)');
     const name = screen.getByRole('textbox', { name: /^Client Name/ });
     await user.click(screen.getByText(/Client Name/, { selector: 'label' }));
     expect(document.activeElement).toBe(name);
     await user.type(name, 'Synthetic labelled client');
     await user.type(screen.getByRole('textbox', { name: 'EIN' }), '123456789');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Pay Frequency' }), 'monthly');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'How often are they paid? (if you know)' }), 'monthly');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Check Stock Type' }), 'bottom_check');
     const number = screen.getByRole('textbox', { name: 'Next Check Number' });
     await user.clear(number);
@@ -625,13 +672,88 @@ describe('Client create/edit field labels', () => {
     expect(screen.getByRole('switch', { name: 'Historical payroll workspace' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Require client approval before payroll commit' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Create Client' }));
-    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledTimes(1));
-    expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledTimes(1));
+    expect(newClientMocks.create).toHaveBeenCalledWith(expect.objectContaining({
       name: 'Synthetic labelled client', ein: '12-3456789', pay_frequency: 'monthly',
       check_stock_type: 'bottom_check', next_check_number: 5001,
       simple_payroll_register_enabled: false, historical_payroll_enabled: false, client_payroll_approval_required: false,
-    }));
+    }), null);
+    expect(await screen.findByText(/Paydays are still to do/)).toBeTruthy();
     expect(apiMocks.update).not.toHaveBeenCalled();
+    expect(apiMocks.create).not.toHaveBeenCalled();
+  });
+
+  it('adds a client with its paydays in one save and shows the same first three paydays after', async () => {
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-paydays-create"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    expect(screen.queryByRole('combobox', { name: /Pay Frequency|if you know/ })).toBeNull();
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic payday client');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    expect(await screen.findByText('Enter the first payday, or choose “I don’t know yet”.')).toBeTruthy();
+    expect(newClientMocks.create).not.toHaveBeenCalled();
+
+    fireDate(screen.getByLabelText('First payday'), '2027-01-15');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Payday falls' }), '6');
+    const shown = await screen.findByRole('region', { name: 'First three paydays' });
+    expect(within(shown).getAllByRole('listitem')).toHaveLength(3);
+    expect(newClientMocks.paydayPreview).toHaveBeenLastCalledWith(
+      { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 }, expect.anything(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Synthetic payday client' }),
+      { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 },
+    ));
+    expect(await screen.findByText('First paydays: Jan 15, 2027, Jan 29, 2027, Feb 12, 2027.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Open Synthetic labelled client' }));
+    expect(switchCompany).toHaveBeenCalledWith(44);
+    expect(navigate).toHaveBeenCalledWith('/app');
+  });
+
+  it('says the firm is at its limit and who to ask before anything is typed', async () => {
+    newClientMocks.capacity.mockResolvedValue({ client_capacity: atLimit });
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-at-limit"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('10 of 10 clients')).toBeTruthy();
+    expect(within(alert).getByText(/Shimizu Technology, your platform administrator/)).toBeTruthy();
+    expect(within(alert).queryByRole('link', { name: 'Open Organizations' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /^Client Name/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create Client' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByText('10 of 10 clients')).toBeNull();
+  });
+
+  it('keeps everything typed when the limit is reached while the form is open', async () => {
+    const { ApiError } = await import('@/services/api');
+    newClientMocks.create.mockRejectedValue(new (ApiError as unknown as new (message: string, data: unknown) => Error)(`${atLimit.message} ${atLimit.next_step}`, {
+      code: 'client_limit_reached', client_capacity: atLimit,
+    }));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-limit-race"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic late client');
+    await user.type(screen.getByRole('textbox', { name: 'City' }), 'Hagatna');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    expect(await screen.findByText('10 of 10 clients')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /^Client Name/ }) as HTMLInputElement).value).toBe('Synthetic late client');
+    expect((screen.getByRole('textbox', { name: 'City' }) as HTMLInputElement).value).toBe('Hagatna');
+    expect(screen.getByRole('radio', { name: 'I don’t know yet' })).toHaveProperty('checked', true);
+  });
+
+  it('still opens the form when the client count cannot be read', async () => {
+    newClientMocks.capacity.mockRejectedValue(new Error('offline'));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-capacity-unavailable"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    expect(await screen.findByText(/We couldn’t check your firm’s client limit just now/)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: /^Client Name/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create Client' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('associates the loaded edit fields and cancels contact edits without updating the client', async () => {
