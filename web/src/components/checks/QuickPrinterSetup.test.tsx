@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { QuickPrinterSetup, defaultPrinterName } from './QuickPrinterSetup';
+
+const mocks = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn() }));
+vi.mock('@/services/api', () => ({ printerProfilesApi: mocks }));
+const authMocks = vi.hoisted(() => ({ capabilities: null as Set<string> | null }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuth: () => (authMocks.capabilities ? { hasCapability: (capability: string) => authMocks.capabilities!.has(capability) } : null),
+}));
+
+const saved = {
+  id: 31, organization_id: 2, name: 'Office printer (bottom check)', description: null, notes: null,
+  check_stock_type: 'bottom_check' as const, check_offset_x: 0, check_offset_y: 0, check_layout_config: {},
+  lock_version: 0,
+};
+
+function apiError(message: string, status: number): Error {
+  return Object.assign(new Error(message), { status });
+}
+
+beforeEach(() => {
+  mocks.create.mockReset();
+  mocks.list.mockReset();
+  authMocks.capabilities = new Set(['create_printer_profiles', 'use_printer_profiles']);
+});
+afterEach(cleanup);
+
+it('names the paper in the default, since printer names are shared across papers', () => {
+  expect(defaultPrinterName('bottom_check')).toBe('Office printer (bottom check)');
+  expect(defaultPrinterName('top_check')).toBe('Office printer (top check)');
+  expect(defaultPrinterName('first_hawaiian_4up')).toBe('Office printer (First Hawaiian 4-up)');
+});
+
+it('sets up a printer with standard alignment and hands it back once', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockResolvedValue({ printer_profile: saved });
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  expect((screen.getByLabelText('Printer name') as HTMLInputElement).value).toBe('Office printer (bottom check)');
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(saved));
+  expect(onCreated).toHaveBeenCalledTimes(1);
+  expect(mocks.create).toHaveBeenCalledWith({
+    name: 'Office printer (bottom check)', check_stock_type: 'bottom_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {},
+  });
+});
+
+it('says plainly when the name is taken, and saves nothing', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockRejectedValue(apiError('Name has already been taken', 422));
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('A printer called “Office printer (bottom check)” already exists. Give this one another name.');
+  expect(onCreated).not.toHaveBeenCalled();
+  expect(mocks.list).not.toHaveBeenCalled();
+});
+
+it('asks for a name rather than sending an empty one', async () => {
+  const user = userEvent.setup();
+  render(<QuickPrinterSetup stockType="top_check" onCreated={vi.fn()} />);
+  await user.clear(screen.getByLabelText('Printer name'));
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  expect(screen.getByRole('alert').textContent).toBe('Give the printer a name.');
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it('with no answer, uses the printer if it was saved, and never sends the save twice', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockRejectedValue(apiError('Network error', 0));
+  mocks.list.mockResolvedValue({ printer_profiles: [saved], selections: [], active_printer_profile_id: null });
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(saved));
+  expect(mocks.create).toHaveBeenCalledTimes(1);
+});
+
+it('with no answer and nothing saved, says so and waits for the person to try again', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockRejectedValue(apiError('Server error', 502));
+  mocks.list.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  expect((await screen.findByRole('alert')).textContent).toContain("isn't saved. Check your connection");
+  expect(mocks.create).toHaveBeenCalledTimes(1);
+  expect(onCreated).not.toHaveBeenCalled();
+});
+
+it('with no answer, never takes a same-named printer with other alignment as this one', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockRejectedValue(apiError('Network error', 0));
+  mocks.list.mockResolvedValue({ printer_profiles: [{ ...saved, check_offset_x: 0.125 }], selections: [], active_printer_profile_id: null });
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('already exists with other settings');
+  expect(onCreated).not.toHaveBeenCalled();
+});
+
+it('offers no setup to someone who cannot add printers, and points them to who can', () => {
+  authMocks.capabilities = new Set(['use_printer_profiles']);
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'Set up this printer' })).toBeNull();
+  expect(screen.getByText(/Ask someone who sets up printers/)).toBeTruthy();
+});
+
+it('waits while the print window is busy', () => {
+  render(<QuickPrinterSetup stockType="bottom_check" disabled onCreated={vi.fn()} />);
+  expect((screen.getByRole('button', { name: 'Set up this printer' }) as HTMLButtonElement).disabled).toBe(true);
+});
