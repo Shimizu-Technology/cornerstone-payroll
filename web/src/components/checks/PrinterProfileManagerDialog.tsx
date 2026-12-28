@@ -1,9 +1,10 @@
 import { useRef } from 'react';
-import { ExternalLink, Printer } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { Link, useLocation } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { checkPrintingSetupPath } from '@/lib/routes';
+import { QuickPrinterSetup } from './QuickPrinterSetup';
 import type { PrinterProfile } from '@/services/api';
 import type { CheckStockType } from '@/types';
 
@@ -31,9 +32,9 @@ function stockLabel(stockType: CheckStockType): string {
 }
 
 /**
- * Chooses an existing, calibrated printer for this person. Printers are added
- * and lined up only on the Check printing setup page, never while checks are
- * being printed.
+ * Chooses an existing, calibrated printer for this person. With none for this
+ * paper yet, sets one up here with standard alignment; lining a printer up
+ * stays on the Check printing setup page.
  */
 export function PrinterProfileManagerDialog({
   open,
@@ -61,9 +62,9 @@ export function PrinterProfileManagerDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="dialog-wide dialog-center-mobile flex w-full max-h-[calc(100dvh-2rem)] max-w-xl flex-col overflow-hidden p-0 sm:max-h-[94dvh]" style={{ marginInline: 'auto' }}>
         <DialogHeader className="shrink-0 border-b border-slate-200 bg-slate-950 px-4 py-4 text-white sm:px-6 sm:py-5">
-          <DialogTitle className="text-xl text-white">Choose a printer</DialogTitle>
+          <DialogTitle className="text-xl text-white">{profiles.length === 0 ? 'Set up a printer' : 'Choose a printer'}</DialogTitle>
           <DialogDescription className="mt-1 text-slate-300">
-            Printers lined up for {stockLabel(stockType)} paper. Your choice applies only to you.
+            {profiles.length === 0 ? `For ${stockLabel(stockType)} paper. Your choice applies only to you.` : `Printers lined up for ${stockLabel(stockType)} paper. Your choice applies only to you.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -90,13 +91,7 @@ export function PrinterProfileManagerDialog({
                 {profile.description && <p className="mt-2 text-xs leading-5 text-slate-600"><span className="font-semibold text-slate-700">Note:</span> {profile.description}</p>}
               </div>
             ))}
-            {profiles.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center">
-                <Printer aria-hidden="true" className="mx-auto h-6 w-6 text-slate-400" />
-                <p className="mt-2 text-sm font-medium text-slate-700">No printer is lined up for this paper yet</p>
-                <p className="mt-1 text-xs text-slate-500">Add one on the Check printing setup page, print a test page, then come back here.</p>
-              </div>
-            )}
+            {profiles.length === 0 && <QuickPrinterSetup stockType={stockType} disabled={busy} onCreated={selectProfile} />}
           </div>
           <Link
             to={checkPrintingSetupPath(`${location.pathname}${location.search}${location.hash}`)}

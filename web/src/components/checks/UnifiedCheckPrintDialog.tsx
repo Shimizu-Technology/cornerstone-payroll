@@ -299,6 +299,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     () => printerProfiles.filter((profile) => profile.check_stock_type === queue?.meta.check_stock_type),
     [printerProfiles, queue?.meta.check_stock_type]
   );
+  // No printer for this paper yet (and the list did load): set one up right here.
+  const noPrinterYet = compatibleProfiles.length === 0 && !profileLoadError;
 
   const revokePreview = useCallback(() => {
     setPreviewBlob(null);
@@ -1349,9 +1351,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         </select>
                         {printerSwitchStatus}
                         <p className="mt-2 text-xs leading-5 text-neutral-500">Printers are shared by your organization. Your choice applies only to you.</p>
-                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : 'Choose a printer'}</Button>
+                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : noPrinterYet ? 'Set up a printer' : 'Choose a printer'}</Button>
                         {profileLoadError && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"><p>{profileLoadError}</p><Button className="mt-2" size="sm" variant="outline" loading={retryingProfiles} loadingLabel="Retrying…" onClick={() => { const workspaceToken = workspaceRequestRef.current; setRetryingProfiles(true); void loadPrinterProfiles().catch(() => undefined).finally(() => { if (workspaceToken === workspaceRequestRef.current) setRetryingProfiles(false); }); }}>Retry printer profiles</Button></div>}
-                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">Choose a printer before you save the package. To add one, use Check printing setup below.</p>}
+                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">{noPrinterYet ? 'No printer is set up for this paper yet. Choose Set up a printer above; the checks you picked stay picked.' : 'Choose a printer before you save the package. To add one, use Check printing setup below.'}</p>}
                       </>
                     )}
                     <CheckPrintingSetupLink className="mt-3 w-full" onBeforeNavigate={confirmLeaveWithNumbers} returnHere />
@@ -1381,7 +1383,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             <li>Look over the printed checks.</li>
                             <li>After you hand each check over, close this window and choose <strong>Record Issued</strong> for it on the Checks list.</li>
                           </ol>
-                          <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Checks &amp; payments.</p>
+                          <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Payments &amp; check register.</p>
                         </div>
                       )}
                       {run.confirmation_state === 'outdated' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950"><div className="flex items-start gap-2"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>This package is outdated.</strong> {run.confirmation_issue} Generate a replacement from current data.</span></div></div>}
@@ -1406,7 +1408,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
             {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">Safe to close — generation will continue in the background.</p>}
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
-            {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">Choose a printer first</span>}</p>}
+            {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">{noPrinterYet ? 'Set up a printer first' : 'Choose a printer first'}</span>}</p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
             {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? releaseHoldWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}

@@ -9,6 +9,8 @@ const screenshotDir = process.env.LOST_CHECK_SCREENSHOTS;
 async function picture(page: Page, name: string): Promise<void> {
   if (!screenshotDir) return;
   const width = page.viewportSize()?.width ?? 0;
+  // Windows fade in and out; picture them once settled.
+  await page.waitForTimeout(400);
   await page.screenshot({ path: `${screenshotDir}/${name}-${width}.png` });
 }
 

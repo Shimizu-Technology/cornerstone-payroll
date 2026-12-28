@@ -11,10 +11,12 @@ async function mount(page: Page, scene: string, options: { linked?: boolean } = 
   await page.addScriptTag({ type: 'module', content: `import { mountLostCheckHarness } from '${harnessModule}'; mountLostCheckHarness(${JSON.stringify(scene)}, ${JSON.stringify(options)});` });
 }
 
-async function picture(page: Page, name: string): Promise<void> {
+// A window is pictured as the screen shows it, once it has faded in; a page whole.
+async function picture(page: Page, name: string, { window = false } = {}): Promise<void> {
   if (!screenshotDir) return;
   const width = page.viewportSize()?.width ?? 0;
-  await page.screenshot({ path: `${screenshotDir}/${name}-${width}.png`, fullPage: true });
+  if (window) await page.waitForTimeout(400);
+  await page.screenshot({ path: `${screenshotDir}/${name}-${width}.png`, fullPage: !window });
 }
 
 for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
@@ -37,7 +39,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await expect(dialog.getByLabel(/Reason/)).toHaveValue(LOST_REASON);
       await expect(dialog.getByText('Payroll wages, taxes, deductions, and net pay stay exactly the same.')).toBeVisible();
       await expect(dialog.getByText(/can't be cashed|cannot be cashed/i)).toHaveCount(0);
-      await picture(page, 'lost-check-printed');
+      await picture(page, 'lost-check-printed', { window: true });
 
       await dialog.getByRole('button', { name: 'Make the new check' }).click();
       await expect(dialog).toBeHidden();
@@ -50,7 +52,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await visible(page, 'Lost check #8103 for Casey Demo').click();
       const dialog = page.getByRole('dialog', { name: 'Check #8103 was never printed' });
       await expect(dialog.getByText(/no paper check to replace/)).toBeVisible();
-      await picture(page, 'lost-check-never-printed');
+      await picture(page, 'lost-check-never-printed', { window: true });
       await dialog.getByRole('button', { name: 'Print checks' }).click();
       await expect(page.getByRole('status').filter({ hasText: 'Print checks opened' })).toBeVisible();
       expect(await page.evaluate(() => window.__lostCheckCalls)).toEqual([]);
@@ -88,7 +90,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       const dialog = page.getByRole('dialog', { name: 'Replace check (uncashed)' });
       await expect(dialog.getByRole('note')).toContainText('This is the wrong tool');
       await expect(dialog.getByRole('link', { name: 'Lost check' })).toHaveAttribute('href', '/companies/7/pay-runs/8/checks?check=41&lost=1');
-      await picture(page, 'replace-check');
+      await picture(page, 'replace-check', { window: true });
     });
   });
 }
