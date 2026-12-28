@@ -3087,6 +3087,22 @@ describe('worksheet hours a two-week period cannot hold', () => {
     expect(request.high_hours_confirmations).toEqual({ '30': { regular: 200, overtime: 6, holiday: 8 } });
   });
 
+  it.each([
+    ['its job isn\'t the main one, so its row starts empty', false, []],
+    ['holiday hours were added beside its saved job row', true, [{ employee_wage_rate_id: 1, label: 'Kitchen', rate: 15, regular_hours: 80, overtime_hours: 6, holiday_hours: 0, pto_hours: 0, is_primary: true, active: true }]],
+  ])('counts saved holiday hours for a person with one job when %s', async (_name, primary, rows) => {
+    const oneJob = { ...theo, wage_rates: [{ id: 1, label: 'Kitchen', rate: 15, is_primary: primary, active: true }] } as Employee;
+    await renderTheo(oneJob, { ...savedRow, holiday_hours: 100, wage_rate_hours: rows });
+    type('Regular hours for Theo Sample', '100');
+    type('Overtime hours for Theo Sample', '0');
+    expect(within(theoRow()).getByText(/200 hours in 14 days is more than 12 hours a day/)).toBeTruthy();
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    await confirmAndCalculate();
+    const request = apiMocks.runPayroll.mock.calls[0][1];
+    expect(request.hours['30']).toEqual({ regular: 100, overtime: 0 });
+    expect(request.high_hours_confirmations).toEqual({ '30': { regular: 100, overtime: 0, holiday: 100 } });
+  });
+
   it('asks again after Calculate succeeds, even for the same hours as before', async () => {
     await renderTheo();
     type('Regular hours for Theo Sample', '200');

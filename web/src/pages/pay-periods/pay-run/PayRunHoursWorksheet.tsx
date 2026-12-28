@@ -22,7 +22,7 @@ import { capturedSourceContext, capturedSourceHoursLocked, worksheetHoursCheck, 
 
 import { employeePath } from '@/lib/routes';
 
-import { payrollHoursInputLabel, TABLE_STICKY_TOP_CLASS, toNumber } from './payRunSupport';
+import { payrollHoursInputLabel, sentWorksheetHours, TABLE_STICKY_TOP_CLASS, toNumber } from './payRunSupport';
 import { PayrollFieldAppliedNotice } from './PayrollFieldAppliedNotice';
 import { WorksheetDraftBar } from './WorksheetDraftControls';
 import type { PayRunSectionProps } from './usePayRunController';
@@ -302,7 +302,7 @@ export function PayRunHoursWorksheet({
                 const certifiedHours = Boolean(savedItem?.certified_hours);
                 const workedHoursLocked = sourceHoursLocked || certifiedHours;
                 const correctionHold = worksheetPayBasisHold(savedItem, emp);
-                const hoursCheck = hasHours && !workedHoursLocked && !correctionHold ? worksheetHoursCheck(hours, savedItem, payPeriod.start_date, payPeriod.end_date) : { problem: null, warning: null };
+                const hoursCheck = hasHours && !workedHoursLocked && !correctionHold ? worksheetHoursCheck(sentWorksheetHours(hours, emp, savedItem), savedItem, payPeriod.start_date, payPeriod.end_date) : { problem: null, warning: null };
                 const hoursCheckId = `hours-check-card-${emp.id}`;
                 const payRate = toNumber(savedItem && (isCalculated || sourceHoursLocked || savedItem.timekeeping_source === 'correction_reference') ? savedItem.pay_rate : emp.pay_rate);
                 const periodsPerYear = ({ weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 } as Record<string, number>)[emp.pay_frequency] || 26;
@@ -393,7 +393,7 @@ export function PayRunHoursWorksheet({
                       const workedHoursLocked = sourceHoursLocked || certifiedHours;
                       const correctionHold = worksheetPayBasisHold(savedItem, emp);
                       const rowHasHours = !(emp.employment_type === 'salary' || (emp.employment_type === 'contractor' && emp.contractor_pay_type !== 'hourly'));
-                      const hoursCheck = rowHasHours && !workedHoursLocked && !correctionHold ? worksheetHoursCheck(hours, savedItem, payPeriod.start_date, payPeriod.end_date) : { problem: null, warning: null };
+                      const hoursCheck = rowHasHours && !workedHoursLocked && !correctionHold ? worksheetHoursCheck(sentWorksheetHours(hours, emp, savedItem), savedItem, payPeriod.start_date, payPeriod.end_date) : { problem: null, warning: null };
                       const hoursCheckId = `hours-check-row-${emp.id}`;
                       const payRate = toNumber(savedItem && (isCalculated || sourceHoursLocked || savedItem.timekeeping_source === 'correction_reference') ? savedItem.pay_rate : emp.pay_rate);
                       const isContractorHourly = emp.employment_type === 'contractor' && emp.contractor_pay_type === 'hourly';

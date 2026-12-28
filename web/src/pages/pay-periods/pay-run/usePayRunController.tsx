@@ -35,7 +35,7 @@ import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/route
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
-import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
+import { sentWorksheetHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
 
 export type AddBackSource = 'expected_entries' | 'roster';
 export interface AddBackNoticeState { source: AddBackSource; result: AddBackResult; hoursEntered: boolean }
@@ -829,9 +829,10 @@ export function usePayRunController({
       const item = payrollItems.find(candidate => candidate.employee_id === Number(employeeId));
       const employee = employees.find(candidate => candidate.id === Number(employeeId));
       const name = employee ? `${employee.first_name} ${employee.last_name}` : item?.employee_name || 'This employee';
+      const sent = sentWorksheetHours(hoursEntry, employee, item, Number(employeeId) === entryFieldEmployeeId);
       return { employeeId: Number(employeeId), name,
         // The saved holiday hours are paid too, so new ones ask again.
-        key: worksheetHoursKey({ ...hoursEntry, holiday: Number(item?.holiday_hours) || 0 }), ...worksheetHoursCheck(hoursEntry, item, payPeriod.start_date, payPeriod.end_date) };
+        key: worksheetHoursKey({ ...sent, holiday: Number(item?.holiday_hours) || 0 }), ...worksheetHoursCheck(sent, item, payPeriod.start_date, payPeriod.end_date) };
     });
     const refusedHours = hoursChecks.filter(check => check.problem);
     if (refusedHours.length) {
@@ -923,16 +924,7 @@ export function usePayRunController({
         // hours. Leave those inputs in place unless the operator edits them.
         if (savedItem && entry.wage_rates?.length && !savedItem.wage_rate_hours?.length && employeeId !== entryFieldEmployeeId
           && hoursRecordsEqual({ [empId]: entry }, { [empId]: calculatedHoursMap[empId] })) return;
-        const preservesSourceRates = savedItem
-          && (savedItem.timekeeping_source === 'correction_reference' || savedItem.import_source?.startsWith('time_tracking:'));
-        hours[empId] = entry.wage_rates && entry.wage_rates.length > 0
-          && (preservesWorksheetJobHours(employees.find(employee => employee.id === employeeId), entry.wage_rates) || preservesSourceRates || employeeId === entryFieldEmployeeId)
-          ? {
-              regular: entry.regular,
-              overtime: entry.overtime,
-              wage_rates: entry.wage_rates,
-            }
-          : { regular: entry.regular, overtime: entry.overtime };
+        hours[empId] = sentWorksheetHours(entry, employees.find(employee => employee.id === employeeId), savedItem, employeeId === entryFieldEmployeeId);
       });
       // Without job hours, the paycheck's saved holiday hours are paid beside the typed ones, so the confirmation names them.
       const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)).map(([empId, sent]) => (
