@@ -89,6 +89,30 @@ RSpec.describe "Import Apply hours limit", type: :request do
     expect(pay_period.payroll_items.find_by!(employee_id: alice.id)).to have_attributes(hours_worked: 78, overtime_hours: 2, holiday_hours: 100)
   end
 
+  it "compares the confirmation with the hours that will be paid, not only the typed ones" do
+    import = preview
+    row = alice_row(import)
+    # Only holiday hours typed: regular and overtime come from the file (78 and 2 for 38 + 42).
+    rows = import.fetch("rows").map do |entry|
+      entry.slice("id", "employee_id", "week1_hours", "week2_hours").merge("include" => true,
+        **(entry.fetch("employee_id") == alice.id ? { "holiday_hours" => 100.004 } : {}))
+    end
+    post_rows = ->(confirmed) do
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/#{import.fetch('id')}/apply",
+        params: { acknowledge_warnings: true, rows: rows, high_hours_confirmations: { row.fetch("id").to_s => confirmed } }, as: :json
+    end
+
+    # Only what was typed (nothing for regular and overtime) is not what would be paid.
+    post_rows.call({ regular: 0, overtime: 0, holiday: 100.004 })
+    error = response.parsed_body.dig("results", "errors").sole
+    expect(error).to include("code" => "high_hours", "hours" => { "regular" => "78.0", "overtime" => "2.0", "holiday" => "100.0" })
+    expect(pay_period.payroll_items.reload).to be_empty
+
+    post_rows.call({ regular: 78, overtime: 2, holiday: 100 })
+    expect(response).to have_http_status(:ok), response.body
+    expect(pay_period.payroll_items.find_by!(employee_id: alice.id)).to have_attributes(hours_worked: 78, overtime_hours: 2, holiday_hours: 100)
+  end
+
   it "refuses hours typed over a row that no paycheck could hold, naming the person, and applies no one" do
     import = preview
     apply(import, typed: { "holiday_hours" => 300 }, confirmations: { alice_row(import).fetch("id").to_s => { regular: 78, overtime: 2, holiday: 300 } })

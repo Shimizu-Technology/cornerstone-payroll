@@ -3065,6 +3065,48 @@ describe('worksheet hours a two-week period cannot hold', () => {
     expect(apiMocks.runPayroll).not.toHaveBeenCalled();
   });
 
+  async function confirmAndCalculate() {
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Check these hours' })).getByRole('button', { name: 'These hours are right' }));
+    await waitFor(() => expect(apiMocks.runPayroll.mock.calls.length > 0 || screen.queryByLabelText('Reason for calculating without imported hours')).toBeTruthy());
+    const reason = screen.queryByLabelText('Reason for calculating without imported hours');
+    if (reason) {
+      fireEvent.change(reason, { target: { value: 'Manually verified hours for this synthetic payroll.' } });
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+      fireEvent.click(payRunButton('Calculate without imported hours'));
+    }
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
+  }
+
+  it('asks again after Calculate succeeds, even for the same hours as before', async () => {
+    await renderTheo();
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    await confirmAndCalculate();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    apiMocks.runPayroll.mockClear();
+
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Recalculate'));
+    expect(within(await screen.findByRole('dialog', { name: 'Check these hours' })).getByText('206 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+    expect(apiMocks.runPayroll).not.toHaveBeenCalled();
+  });
+
+  it('asks again when a person\'s hours change and come back to the confirmed ones', async () => {
+    await renderTheo();
+    apiMocks.runPayroll.mockRejectedValueOnce(new Error('The server could not calculate this run.'));
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    await confirmAndCalculate();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    apiMocks.runPayroll.mockClear();
+
+    type('Regular hours for Theo Sample', '80');
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    expect(within(await screen.findByRole('dialog', { name: 'Check these hours' })).getByText('206 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+    expect(apiMocks.runPayroll).not.toHaveBeenCalled();
+  });
+
   it('says plainly when the hours are more than the dates of a one-week run hold', async () => {
     await renderTheo(theo, savedRow, { start: '2026-12-21', end: '2026-12-27' });
     type('Regular hours for Theo Sample', '194');
@@ -3072,6 +3114,13 @@ describe('worksheet hours a two-week period cannot hold', () => {
     fireEvent.click(payRunButton('Calculate Payroll'));
     const dialog = within(await screen.findByRole('dialog', { name: 'Check these hours' }));
     expect(dialog.getByText('200 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before.')).toBeTruthy();
+  });
+
+  it('lets a correction paycheck that takes 8 hours back calculate', async () => {
+    await renderTheo(theo, { ...savedRow, correction_for_payroll_item_id: 9, hours_worked: -8, overtime_hours: 0, gross_pay: -120, net_pay: -110 });
+    await calculateWithCoverage();
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/below zero/)).toBeNull();
   });
 
   it('keeps -5 as typed, marks it and stops Calculate, naming the person', async () => {

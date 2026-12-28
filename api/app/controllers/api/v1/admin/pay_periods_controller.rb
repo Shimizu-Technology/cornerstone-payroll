@@ -632,10 +632,12 @@ module Api
 
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
-                # Hours no paycheck could hold are refused before anyone is asked which hours to use.
-                refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) unless payroll_item.correction_entry?
-                # New high hours need the person's confirmation of exactly these hours.
-                if manual_change && !payroll_item.correction_entry?
+                unless payroll_item.correction_entry?
+                  # Hours no paycheck could hold are refused before anyone is asked which hours to use.
+                  refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours)
+                  # High hours above what the paycheck has need the person's confirmation of
+                  # exactly these hours, whichever box changed (holiday hours too, which
+                  # manual_change does not count). Hours no higher than saved never ask.
                   refuse_unconfirmed_high_hours!(payroll_item, hours_data, wage_rate_hours,
                     params.dig(:high_hours_confirmations, employee_id.to_s))
                 end

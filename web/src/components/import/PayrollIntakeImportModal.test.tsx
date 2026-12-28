@@ -332,6 +332,17 @@ it('replaces single-file uploads on drag-and-drop, defers paid-out tip clamping 
   fireEvent.change(week1Input, { target: { value: '45' } });
   fireEvent.blur(week1Input);
   expect(screen.getByText('152.00 regular · 8.00 OT')).toBeTruthy();
+
+  // Hours boxes round to the hundredth when you leave them, as the worksheet's do.
+  fireEvent.focus(week1Input);
+  fireEvent.change(week1Input, { target: { value: '45.125' } });
+  fireEvent.blur(week1Input);
+  expect(week1Input.value).toBe('45.13');
+  const week1Cell = screen.getAllByDisplayValue('45.13').find(input => input !== week1Input) as HTMLInputElement;
+  fireEvent.focus(week1Cell);
+  fireEvent.change(week1Cell, { target: { value: '45.004' } });
+  fireEvent.blur(week1Cell);
+  expect(week1Input.value).toBe('45');
 });
 
 it('keeps non-readiness skip summaries unchanged without Row #undefined and shows readiness skips clearly (L7)', async () => {
@@ -477,6 +488,41 @@ describe('hours typed over a row', () => {
     expect(apiMocks.apply.mock.calls[0][2]).not.toHaveProperty('high_hours_confirmations');
     expect(apiMocks.apply.mock.calls[1][2].high_hours_confirmations).toEqual({ 901: { regular: 80, overtime: 2, holiday: 100 } });
     await waitFor(() => expect(onImportComplete).toHaveBeenCalledOnce());
+  });
+
+  it('confirms the hours that will be paid: rounded, with the file\'s holiday hours when the row sends none', async () => {
+    const withoutHoliday: Partial<typeof highRow> = { ...highRow };
+    delete withoutHoliday.holiday_hours;
+    apiMocks.preview.mockResolvedValue({
+      import: { id: 55, company_id: 7, pay_period_id: 12, package_id: 'pkg-12345678', package_revision: 1, package_schema_version: 'v1',
+        source_type: 'cornerstone_workbook', status: 'previewed', current: true, documents: [{ id: 1, verification_status: 'verified', filename: 'filled.csv' }],
+        warnings: [], rows: [{ ...withoutHoliday, regular_hours: 80.004, overtime_hours: 1.995, source_payload: { holiday_hours: 100 } }] },
+      disposition_targets: [],
+    });
+    const question = '182 hours in 14 days is more than 12 hours a day.';
+    apiMocks.apply.mockRejectedValueOnce(await refusal([{ row_id: 901, employee_id: 101, name: 'Employee 01', code: 'high_hours', question, error: question }]));
+    apiMocks.apply.mockReturnValueOnce(new Promise(() => {}));
+    await applyRows();
+
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Check these hours' })).getByRole('button', { name: 'These hours are right' }));
+    await waitFor(() => expect(apiMocks.apply).toHaveBeenCalledTimes(2));
+    expect(apiMocks.apply.mock.calls[1][2].high_hours_confirmations).toEqual({ 901: { regular: 80, overtime: 2, holiday: 100 } });
+  });
+
+  it('forgets an open hours question when the window is closed', async () => {
+    previewWith();
+    const question = '182 hours in 14 days is more than 12 hours a day.';
+    apiMocks.apply.mockRejectedValueOnce(await refusal([{ row_id: 901, employee_id: 101, name: 'Employee 01', code: 'high_hours', question, error: question }]));
+    const props = { onOpenChange: vi.fn(), payPeriodId: 12, descriptor: universalDescriptor, employees, onImportComplete: vi.fn() };
+    const { rerender } = render(<PayrollIntakeImportModal open {...props} />);
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['csv'], 'filled.csv', { type: 'text/csv' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Intake' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply Reviewed Rows' }));
+    await screen.findByRole('dialog', { name: 'Check these hours' });
+
+    rerender(<PayrollIntakeImportModal open={false} {...props} />);
+    rerender(<PayrollIntakeImportModal open {...props} />);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull());
   });
 
   it('shows a refusal with the person named and asks nothing', async () => {

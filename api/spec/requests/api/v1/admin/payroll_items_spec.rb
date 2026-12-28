@@ -1134,6 +1134,38 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(payroll_item.reload.hours_worked).to eq(80)
     end
 
+    it "refuses text and impossible hours before asking which hours to use" do
+      payroll_item.update_columns(hours_worked: 80, import_source: "mosa_revel")
+
+      patch path, params: { payroll_item: { hours_worked: "forty" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "\u201Cforty\u201D isn't a number of hours. Type only the number, like 40." ])
+
+      patch path, params: { payroll_item: { hours_worked: 9080 } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+      expect(payroll_item.reload).to have_attributes(hours_worked: 80, import_source: "mosa_revel")
+
+      patch path, params: { payroll_item: { hours_worked: 81 } }, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["code"]).to eq("hours_source_conflict")
+    end
+
+    it "refuses text on a correction paycheck too, and lets it take hours back" do
+      original = create(:payroll_item, employee: employee, company: company, pay_period: create(:pay_period, :committed, company: company,
+        start_date: Date.new(2023, 12, 18), end_date: Date.new(2023, 12, 31), pay_date: Date.new(2024, 1, 5)))
+      payroll_item.update_columns(correction_for_payroll_item_id: original.id, hours_worked: 0)
+
+      patch path, params: { payroll_item: { hours_worked: "8 hours" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "\u201C8 hours\u201D isn't a number of hours. Type only the number, like 40." ])
+      expect(payroll_item.reload.hours_worked).to eq(0)
+
+      patch path, params: { payroll_item: { hours_worked: -8 } }, as: :json
+      expect(response.body).not_to include("isn't a number of hours")
+      expect(response.body).not_to include("below zero")
+    end
+
     it "grows the limit with the days in the period" do
       pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31), pay_date: Date.new(2024, 2, 5))
       patch path, params: { payroll_item: { hours_worked: 744 } }, as: :json

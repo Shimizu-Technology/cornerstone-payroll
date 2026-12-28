@@ -142,9 +142,42 @@ RSpec.describe "Worksheet hours limit on Recalculate", type: :request do
       expect(response.parsed_body.dig("results", "errors").to_json).not_to include("12 hours a day")
     end
 
+    it "asks about holiday hours added with regular and overtime unchanged, and pays them once confirmed" do
+      create(:tax_table, tax_year: 2026)
+      item = imported_item
+      recalculate(regular: 80, overtime: 6, holiday: 120)
+
+      expect(refusal).to include("name" => "Theo Sample", "error" => "206 hours in 14 days is more than 12 hours a day. #{reload_words}")
+      expect(item.reload).to have_attributes(holiday_hours: 0, hours_worked: 80, overtime_hours: 6)
+
+      recalculate({ regular: 80, overtime: 6, holiday: 120 }, confirmed: { regular: 80, overtime: 6, holiday: 120 })
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors").to_json).not_to include("12 hours a day")
+      # 80 x $15 + 6 x $22.50 + 120 holiday hours x $15
+      expect(item.reload).to have_attributes(holiday_hours: 120, gross_pay: BigDecimal("3135.00"))
+    end
+
+    it "asks about holiday hours added to one job, with its regular and overtime unchanged" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 15, is_primary: true)
+      job = ->(holiday) { { employee_wage_rate_id: kitchen.id, label: "Kitchen", rate: 15, regular_hours: 80, overtime_hours: 6, holiday_hours: holiday, pto_hours: 0, is_primary: true, active: true } }
+      imported_item(wage_rate_hours: [ job.call(0).stringify_keys ])
+      recalculate(regular: 80, overtime: 6, wage_rates: [ job.call(120) ])
+
+      expect(refusal).to include("error" => "206 hours in 14 days is more than 12 hours a day. #{reload_words}")
+    end
+
+    it "never asks about a correction paycheck's hours" do
+      original = create(:payroll_item, employee: employee, company: company, pay_period: create(:pay_period, :committed, company: company,
+        start_date: Date.new(2026, 11, 30), end_date: Date.new(2026, 12, 13), pay_date: Date.new(2026, 12, 18)))
+      imported_item(correction_for_payroll_item_id: original.id)
+      recalculate(regular: 80, overtime: 6, holiday: 120)
+
+      expect(response.body).not_to include("12 hours a day")
+    end
+
     it "does not ask about hours a paycheck already has, or about imported hours sent back unchanged" do
-      imported_item(hours_worked: 200, overtime_hours: 6)
-      recalculate(regular: 200, overtime: 6)
+      imported_item(hours_worked: 200, overtime_hours: 6, holiday_hours: 8)
+      recalculate(regular: 200, overtime: 6, holiday: 8)
 
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("results", "errors").to_json).not_to include("12 hours a day")

@@ -1,10 +1,12 @@
 import type { Employee, PayrollItem, PayrollItemWageRateHours } from '@/types';
 import { formatDate } from '@/lib/utils';
-import { highHoursMessage, hoursAcrossEntries, hoursTextMessage, isHoursNumber, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
+import { highHoursMessage, hoursAcrossEntries, hoursTextMessage, isHoursNumber, roundHours, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
 
 interface WorksheetHours {
   regular: number;
   overtime: number;
+  /** Sent only by other callers of the server; the worksheet keeps the paycheck's saved holiday hours. */
+  holiday?: number;
   wage_rates?: PayrollItemWageRateHours[];
 }
 
@@ -85,8 +87,9 @@ export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | u
   const values: unknown[] = [entry.regular, entry.overtime, ...(entry.wage_rates || []).flatMap(rate => [rate.regular_hours, rate.overtime_hours, rate.holiday_hours, rate.pto_hours])];
   const text = values.find(value => !isHoursNumber(value));
   if (text !== undefined) return { problem: hoursTextMessage(text), warning: null };
-  if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
+  // A correction paycheck may take hours back (-8), as the server allows.
   if (item?.correction_for_payroll_item_id) return { problem: null, warning: null };
+  if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
   const hours = worksheetPaidHours(entry, item);
   const already = savedPaidHours(entry, item);
   return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning: highHoursMessage(hours, already, startDate, endDate) };
@@ -106,12 +109,15 @@ export function priorPeriodHours(item: PayrollItem): number {
 }
 
 /**
- * The exact hours a confirmation covers: regular, overtime and each job's
- * regular, overtime and holiday hours, so 200 + 6 confirmed never covers 199 + 7.
+ * The exact hours a confirmation covers, to the hundredth as they are paid:
+ * regular, overtime, holiday and each job's regular, overtime and holiday
+ * hours, so 200 + 6 confirmed never covers 199 + 7. Jobs are compared by job,
+ * in any order. The same key as PayrollHoursLimit.confirmation_key on the server.
  */
 export function worksheetHoursKey(entry: WorksheetHours): string {
-  const hours = (value: unknown) => Math.round((Number(value) || 0) * 10_000) / 10_000;
-  return JSON.stringify([hours(entry.regular), hours(entry.overtime), (entry.wage_rates || []).map(rate => [
+  const hours = (value: unknown) => roundHours(Number(value) || 0);
+  const jobs = (entry.wage_rates || []).map(rate => JSON.stringify([
     String(rate.employee_wage_rate_id ?? rate.label ?? ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
-  ])]);
+  ])).sort();
+  return JSON.stringify([hours(entry.regular), hours(entry.overtime), hours(entry.holiday), jobs]);
 }

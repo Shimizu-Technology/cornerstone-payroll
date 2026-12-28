@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Hours no paycheck could hold. Read by api/spec/services/payroll_hours_limit_spec.rb (PayrollHoursLimit, which refuses the save on the server) and web/src/lib/periodHours.test.ts (tooManyHoursMessage, which stops the window). hours is what is being saved, already what the paycheck has (null for a new one), and message the words shown, or null when the hours are allowed. questions: high but possible hours the person must confirm (PayrollHoursLimit.question and highHoursMessage), question null when none is asked. hours_text: what is typed into an hours box, and message the refusal for text that isn't a number (null when it is one).",
+  "about": "Hours no paycheck could hold. Read by api/spec/services/payroll_hours_limit_spec.rb (PayrollHoursLimit, which refuses the save on the server) and web/src/lib/periodHours.test.ts (tooManyHoursMessage, which stops the window). hours is what is being saved, already what the paycheck has (null for a new one), and message the words shown, or null when the hours are allowed. questions: high but possible hours the person must confirm (PayrollHoursLimit.question and highHoursMessage), question null when none is asked. hours_text: what is typed into an hours box, and message the refusal for text that isn't a number (null when it is one). confirmations: the hours a person confirmed and the hours sent with it, and covers whether the confirmation covers them (PayrollHoursLimit.confirmed? and worksheetHoursKey): to the hundredth, job by job in any order.",
   "cases": [
     {
       "name": "refuses 9,080 typed into hours_worked",
@@ -523,6 +523,166 @@
       "name": "missing",
       "hours_text": null,
       "message": null
+    }
+  ],
+  "confirmations": [
+    {
+      "name": "the same jobs sent in another order",
+      "confirmed": {
+        "regular": 200,
+        "overtime": 6,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 150,
+            "overtime_hours": 6,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 2,
+            "regular_hours": 50,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "sent": {
+        "regular": 200,
+        "overtime": 6,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 2,
+            "regular_hours": 50,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 150,
+            "overtime_hours": 6,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "covers": true
+    },
+    {
+      "name": "the same hours moved between two jobs",
+      "confirmed": {
+        "regular": 200,
+        "overtime": 0,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 150,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 2,
+            "regular_hours": 50,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "sent": {
+        "regular": 200,
+        "overtime": 0,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 50,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 2,
+            "regular_hours": 150,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "covers": false
+    },
+    {
+      "name": "two jobs with the same hours, one of them another job",
+      "confirmed": {
+        "regular": 200,
+        "overtime": 0,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 100,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 2,
+            "regular_hours": 100,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "sent": {
+        "regular": 200,
+        "overtime": 0,
+        "wage_rates": [
+          {
+            "employee_wage_rate_id": 3,
+            "regular_hours": 100,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          },
+          {
+            "employee_wage_rate_id": 1,
+            "regular_hours": 100,
+            "overtime_hours": 0,
+            "holiday_hours": 0
+          }
+        ]
+      },
+      "covers": false
+    },
+    {
+      "name": "another split of the same total",
+      "confirmed": {
+        "regular": 200,
+        "overtime": 6
+      },
+      "sent": {
+        "regular": 199,
+        "overtime": 7
+      },
+      "covers": false
+    },
+    {
+      "name": "hours that pay the same to the hundredth",
+      "confirmed": {
+        "regular": 200,
+        "overtime": 6
+      },
+      "sent": {
+        "regular": 200.004,
+        "overtime": "6.00"
+      },
+      "covers": true
+    },
+    {
+      "name": "holiday hours added after the confirmation",
+      "confirmed": {
+        "regular": 80,
+        "overtime": 0,
+        "holiday": 0
+      },
+      "sent": {
+        "regular": 80,
+        "overtime": 0,
+        "holiday": 120
+      },
+      "covers": false
     }
   ]
 }

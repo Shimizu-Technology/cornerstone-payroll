@@ -37,6 +37,14 @@ RSpec.describe PayrollHoursLimit do
     end
   end
 
+  describe "a confirmation covers the same hours, to the hundredth, job by job in any order (the page's worksheetHoursKey)" do
+    contract.fetch("confirmations").each do |row|
+      it row.fetch("name") do
+        expect(described_class.confirmed?(row.fetch("confirmed"), row.fetch("sent"))).to be(row.fetch("covers"))
+      end
+    end
+  end
+
   describe ".confirmed?" do
     let(:confirmed) { { "regular" => 200, "overtime" => 6, "wage_rates" => [ { "employee_wage_rate_id" => 1, "regular_hours" => 120, "overtime_hours" => 6 }, { "employee_wage_rate_id" => 2, "regular_hours" => 80 } ] } }
 

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PayrollItem, PayrollItemWageRateHours } from '@/types';
 import { capturedSourceContext, capturedSourceHoursLocked, worksheetHoursCheck, worksheetHoursInvalid, worksheetHoursKey, worksheetPayBasisHold } from './captured-source-worksheet';
@@ -105,5 +107,22 @@ describe('worksheet hours check (the rule the server refuses with)', () => {
   it('leaves correction paychecks and unchanged captured corrections alone', () => {
     expect(worksheetHoursCheck({ regular: 9080, overtime: 0 }, { ...saved, correction_for_payroll_item_id: 9 }, start, end)).toEqual({ problem: null, warning: null });
     expect(worksheetHoursCheck(entry, item, start, end)).toEqual({ problem: null, warning: null });
+  });
+
+  it('lets a correction paycheck take hours back, but still refuses text there', () => {
+    const correction = { ...saved, correction_for_payroll_item_id: 9 };
+    expect(worksheetHoursCheck({ regular: -8, overtime: 0 }, correction, start, end)).toEqual({ problem: null, warning: null });
+    expect(worksheetHoursCheck({ regular: 0, overtime: 0, wage_rates: [{ ...job('Kitchen', 0), regular_hours: -8 }] }, correction, start, end)).toEqual({ problem: null, warning: null });
+    expect(worksheetHoursCheck({ regular: '8 hours' as unknown as number, overtime: 0 }, correction, start, end).problem).toBe('\u201C8 hours\u201D isn\'t a number of hours. Type only the number, like 40.');
+  });
+});
+
+describe('a confirmation covers the same hours as on the server (docs/contracts/fixtures/period_hours_limit.v1.json)', () => {
+  const contract = JSON.parse(readFileSync(path.resolve(__dirname, '../../../docs/contracts/fixtures/period_hours_limit.v1.json'), 'utf8')) as {
+    confirmations: { name: string; confirmed: Parameters<typeof worksheetHoursKey>[0]; sent: Parameters<typeof worksheetHoursKey>[0]; covers: boolean }[];
+  };
+
+  it.each(contract.confirmations.map(row => [row.name, row] as const))('%s', (_name, row) => {
+    expect(worksheetHoursKey(row.confirmed) === worksheetHoursKey(row.sent)).toBe(row.covers);
   });
 });

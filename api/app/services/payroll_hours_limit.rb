@@ -94,15 +94,17 @@ module PayrollHoursLimit
     end
   end
 
-  # The exact hours a confirmation covers: regular, overtime and holiday, and
-  # each job's, so 200 + 6 confirmed never covers 199 + 7.
+  # The exact hours a confirmation covers, to the hundredth as they are paid:
+  # regular, overtime and holiday, and each job's, so 200 + 6 confirmed never
+  # covers 199 + 7. Jobs are compared by job, in any order. The same key as
+  # worksheetHoursKey in web/src/lib/captured-source-worksheet.ts.
   def confirmation_key(hours_data)
     data = plain(hours_data)
     jobs = Array(data["wage_rates"]).map do |entry|
       row = plain(entry)
-      [ (row["employee_wage_rate_id"].presence || row["label"]).to_s, *CONFIRMED_JOB_FIELDS.map { |field| number(row[field]).round(4) } ]
+      [ (row["employee_wage_rate_id"].presence || row["label"]).to_s, *CONFIRMED_JOB_FIELDS.map { |field| number(row[field]).round(2) } ]
     end
-    [ *CONFIRMED_FIELDS.map { |field| number(data[field]).round(4) }, jobs ]
+    [ *CONFIRMED_FIELDS.map { |field| number(data[field]).round(2) }, jobs.sort ]
   end
 
   def confirmed?(confirmation, hours_data)

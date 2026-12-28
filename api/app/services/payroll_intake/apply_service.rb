@@ -703,11 +703,13 @@ module PayrollIntake
       return nil unless typed_over?(row, override)
 
       question = PayrollHoursLimit.question(hours, already, pay_period.start_date, pay_period.end_date)
-      typed = { "regular" => override[:regular_hours], "overtime" => override[:overtime_hours], "holiday" => override[:holiday_hours] }
-      return nil if question.nil? || PayrollHoursLimit.confirmed?(@high_hours_confirmations[row.id.to_s], typed)
+      # The confirmation must name the hours that will be paid: what was typed,
+      # the file's hours for anything left out, rounded to the hundredth.
+      paid = { "regular" => values[:regular_hours], "overtime" => values[:overtime_hours], "holiday" => values[:holiday_hours] }
+      return nil if question.nil? || PayrollHoursLimit.confirmed?(@high_hours_confirmations[row.id.to_s], paid)
 
       base.merge(error: "#{employee.full_name}: #{question} Confirm these hours to apply them.", code: "high_hours", question: question,
-        hours: typed.transform_values { |value| value.to_s.presence || "0" })
+        hours: paid.transform_values { |value| PayrollHoursLimit.number(value).round(2).to_s("F") })
     end
 
     # A reviewed import refuses hours no paycheck in the period could hold,

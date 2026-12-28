@@ -639,6 +639,8 @@ export function usePayRunController({
 
   const updateHours = (employeeId: number, field: 'regular' | 'overtime', value: number) => {
     if (capturedSourceHoursLocked(payrollItems.find(item => item.employee_id === employeeId))) return;
+    // New hours need a new "These hours are right", even if they come back to the confirmed ones.
+    delete confirmedHighHoursRef.current[String(employeeId)];
     // Keep exactly what was typed: too many hours are marked and refused, never cut down.
     setHoursMap((prev) => ({
       ...prev,
@@ -662,6 +664,7 @@ export function usePayRunController({
     value: number
   ) => {
     if (capturedSourceHoursLocked(payrollItems.find(item => item.employee_id === employeeId))) return;
+    delete confirmedHighHoursRef.current[String(employeeId)];
     setHoursMap((prev) => {
       const current = prev[String(employeeId)];
       const wageRates = [...(current?.wage_rates || [])];
@@ -1026,6 +1029,8 @@ export function usePayRunController({
         employee_ids,
         named_loan_payments,
       });
+      // Calculated: the next high hours are asked about again.
+      confirmedHighHoursRef.current = {};
       setPayPeriod(response.pay_period);
       invalidateAireSource();
       setPayrollItems(response.pay_period.payroll_items || []);
@@ -1261,6 +1266,13 @@ export function usePayRunController({
   useEffect(() => {
     commitRouteGenerationRef.current += 1;
     return () => { commitRouteGenerationRef.current += 1; };
+  }, [companyId, payRunId]);
+
+  // Another company or pay run: no confirmation or open hours question carries over.
+  useEffect(() => {
+    confirmedHighHoursRef.current = {};
+    pendingHighHoursRef.current = null;
+    setHighHoursPrompt(null);
   }, [companyId, payRunId]);
 
   useEffect(() => {
