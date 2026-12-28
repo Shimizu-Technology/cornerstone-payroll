@@ -38,6 +38,8 @@ type Props = {
   /** True from the moment Send is pressed until it worked or failed. */
   onSendingChange?: (sending: boolean) => void;
   onSend: (payload: ComposerSend) => Promise<ComposerSent>;
+  /** Put the cursor in the message box when it first shows (a "Send a message" link). */
+  autoFocus?: boolean;
 };
 
 function uploadMessage(error: unknown): string {
@@ -50,10 +52,18 @@ function uploadMessage(error: unknown): string {
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend, autoFocus = false }: Props): ReactElement {
   const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  // Only on first show: a later re-render never pulls the cursor back here.
+  useEffect(() => {
+    if (!autoFocus) return;
+    noteRef.current?.scrollIntoView?.({ block: 'center' });
+    noteRef.current?.focus({ preventScroll: true });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [draft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
   const keyRef = useRef(draftKey);
   const [sending, setSending] = useState(false);
@@ -192,7 +202,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
 
   const busy = sending || disabled;
   const noteField = (
-    <LabeledTextarea label={label} value={draft.body} placeholder={placeholder} rows={rows} maxLength={5000}
+    <LabeledTextarea ref={noteRef} label={label} value={draft.body} placeholder={placeholder} rows={rows} maxLength={5000}
       onChange={event => { const value = event.target.value; mutate(draftKey, current => ({ ...current, body: value })); }} />
   );
   const send = (

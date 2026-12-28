@@ -300,7 +300,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/messages');
       await expect(page.getByRole('button', { name: /Why is Rosa’s overtime high/ }).first()).toBeVisible();
       if (after) {
-        await expect(page.getByRole('button', { name: /New conversation|Start Conversation/ })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /New conversation|^Send$/ })).toHaveCount(0);
         await expect(page.getByText('Ask a question, reply, or send a file')).toHaveCount(0);
         const box = page.getByTestId('who-to-call').filter({ hasText: 'Questions about anything here?' });
         await expect(box).toContainText(`Call or email ${FIRM}`);
@@ -395,7 +395,7 @@ for (const viewport of VIEWPORTS) {
         await expect(line).toContainText(`Urgent? Call or email ${FIRM}:`);
         await expectContact(line);
         await expect(page.getByText(/can look but not change anything/)).toHaveCount(0);
-        if (!phone) await expect(page.getByRole('button', { name: 'Start Conversation' })).toBeVisible();
+        if (!phone) await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
       }
       await shot(page, 'manager-messages', viewport.width);
 

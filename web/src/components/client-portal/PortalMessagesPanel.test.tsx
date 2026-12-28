@@ -41,7 +41,7 @@ it('shows a client viewer conversations without starting or replying', async () 
   fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(screen.queryByText(/Your access is view-only/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Start Conversation' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
 });
@@ -54,13 +54,13 @@ it('clears revoked conversations, blocks sending, and lets the operator refresh 
   await act(async () => mocks.callbacks[0].onUnavailable());
   expect(screen.queryByText('Former client conversation')).toBeNull();
   expect(screen.getByText('Live updates unavailable')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' })); expect(api.create).not.toHaveBeenCalled();
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Send' })); expect(api.create).not.toHaveBeenCalled();
   api.list.mockResolvedValue({ data: [] });
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledOnce());
   await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(2));
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => mocks.callbacks[1].onConnected());
   expect(screen.getByText('Live updates on')).toBeTruthy();
 });
@@ -98,12 +98,12 @@ it('does not restore a newly created conversation when its response arrives afte
   api.create.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(view()); await waitFor(() => expect(mocks.callbacks).toHaveLength(1));
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Pending conversation' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(api.create).toHaveBeenCalledOnce());
   await act(async () => mocks.callbacks[0].onUnavailable());
   await act(async () => finish({ data: thread(2, 'Late saved conversation') }));
   expect(screen.queryByText('Late saved conversation')).toBeNull();
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('keeps sending blocked when refreshed client access is still denied', async () => {
@@ -112,7 +112,7 @@ it('keeps sending blocked when refreshed client access is still denied', async (
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await waitFor(() => expect(mocks.callbacks).toHaveLength(2));
   await act(async () => mocks.callbacks[1].onUnavailable());
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText('Live updates unavailable')).toBeTruthy();
 });
 
@@ -122,7 +122,7 @@ it('keeps sending blocked when refreshing available clients fails', async () => 
   await act(async () => mocks.callbacks[0].onUnavailable());
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await screen.findByText('Client access refresh unavailable');
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   expect(mocks.subscribe).toHaveBeenCalledOnce();
 });
 
@@ -257,9 +257,9 @@ it('reuses a conversation retry key after losing the create response', async () 
   api.create.mockRejectedValueOnce(new Error('response lost')).mockResolvedValueOnce({ data: thread(2, 'Retry topic') });
   render(view()); await waitFor(() => expect(api.list).toHaveBeenCalledOnce());
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Retry topic' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await screen.findByText(/response lost/);
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
   expect(api.create.mock.calls[0][0].idempotency_key).toBeTruthy();
   expect(api.create.mock.calls[1][0]).toEqual(api.create.mock.calls[0][0]);
@@ -584,7 +584,7 @@ it('opens a linked request in view, and a view-only client sees it without a for
   support.token = 'p'.repeat(43);
   render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
   expect(await screen.findByRole('region', { name: 'File request: Riley timesheet' })).toBeTruthy();
-  for (const name of ['Choose the file', 'Upload and attach', 'Send', 'Start Conversation']) expect(screen.queryByRole('button', { name })).toBeNull();
+  for (const name of ['Choose the file', 'Upload and attach', 'Send']) expect(screen.queryByRole('button', { name })).toBeNull();
   expect(document.body.textContent).not.toContain('You send the file below the messages.');
 });
 
@@ -799,7 +799,7 @@ it('starts a period-linked conversation via the period message endpoint when ope
 
   expect(await screen.findByText(/Payroll Nov 2–15, 2026/)).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('Message Cornerstone'), { target: { value: 'Hours question' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
   await waitFor(() => expect(periodApi.message).toHaveBeenCalledWith('9', expect.objectContaining({ body: 'Hours question' })));
   expect(api.create).not.toHaveBeenCalled();
@@ -830,4 +830,19 @@ it('opens the existing period thread directly when period_ref already has a thre
 
   await waitFor(() => expect(location).toBe('?thread_id=55'));
   expect(await screen.findByPlaceholderText('Reply Cornerstone')).toBeTruthy();
+});
+
+it('puts the cursor in the reply box when "Send a message" opens a payday conversation', async () => {
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll Dec 14–27, 2026')] });
+  api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll Dec 14–27, 2026'), messages: [] } });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+});
+
+it('sends a first message with a button named Send', async () => {
+  render(view());
+  await waitFor(() => expect(api.list).toHaveBeenCalled());
+  expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Start Conversation' })).toBeNull();
 });

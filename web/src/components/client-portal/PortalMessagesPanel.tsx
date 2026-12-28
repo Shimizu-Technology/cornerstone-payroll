@@ -119,6 +119,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // A link to one file request (from the home page or its email).
   const urlRequestId = Number(searchParams.get('request')) || null;
   const urlPeriodRef = (searchParams.get('period_ref') || searchParams.get('pay_period_id') || '').trim() || null;
+  // "Send a message" from a payday: the cursor goes in its message box, once.
+  const composeOnce = useRef(searchParams.get('compose') === '1');
   // Only a deep link scrolls the panel into view, not later selections.
   const deepLinkThreadId = useRef(initialThreadId);
   useEffect(() => {
@@ -143,6 +145,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialThreadId || urlThreadId);
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
+  // Runs after the reply box's own first-show focus.
+  useEffect(() => { if (selectedThread && selectedThread.id === urlThreadId) composeOnce.current = false; }, [selectedThread, urlThreadId]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -153,7 +157,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const unavailableRef = useRef(false);
   const dataGeneration = useRef(0);
   const [mobileConversationOpen, setMobileConversationOpen] = useState(Boolean(initialThreadId || urlThreadId));
-  const [newFormOpen, setNewFormOpen] = useState(() => hasDraft(`${draftScope}:new`) || Boolean(urlPeriodRef && periodApi));
+  const [newFormOpen, setNewFormOpen] = useState(() => hasDraft(`${draftScope}:new`) || Boolean(urlPeriodRef && periodApi) || (composeOnce.current && !urlThreadId));
   const [linkedPeriod, setLinkedPeriod] = useState<PortalPeriodRefDetail | null>(null);
   const [loadingLinkedPeriod, setLoadingLinkedPeriod] = useState(Boolean(urlPeriodRef && periodApi));
   const [linkedPeriodError, setLinkedPeriodError] = useState<string | null>(null);
@@ -744,7 +748,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 withSubject={!linkedPeriod}
                 label={`Message ${audienceLabel}`}
                 placeholder={`Message ${audienceLabel}`}
-                submitLabel="Start Conversation"
+                submitLabel="Send"
+                autoFocus={composeOnce.current && !urlThreadId}
                 disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && (loadingLinkedPeriod || Boolean(linkedPeriodError)))}
                 onSend={createThread}
                 actions={staff ? <Button type="button" variant="ghost" className="hidden lg:inline-flex" disabled={unavailable} onClick={() => setRequestOpen({ threadId: null, subject: null })}><FileQuestion className="mr-2 h-4 w-4" aria-hidden />Request a file</Button> : undefined}
@@ -866,6 +871,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   ) : (
                     <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi}
                       label={`Reply ${audienceLabel}`} placeholder={`Reply ${audienceLabel}`} submitLabel="Send" disabled={unavailable}
+                      autoFocus={composeOnce.current && selectedThread.id === urlThreadId}
                       onSend={payload => sendReply(selectedThread, payload)} />
                   ))}
                 </div>
