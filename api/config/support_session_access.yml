@@ -31,7 +31,16 @@ refused:
     actions: [create, update, destroy, bulk_update]
   api/v1/admin/organizations:
     message: access
-    actions: [create, transfer_company]
+    actions: [create, update, transfer_company]
+  api/v1/admin/organizations/module_switches:
+    message: access
+    actions: [update]
+  api/v1/admin/company_module_switches:
+    message: access
+    actions: [update]
+  api/v1/admin/client_operating_profiles:
+    message: access
+    actions: [update, activate_lifecycle_mode]
   api/v1/admin/companies:
     message: access
     actions: [create_test_workspace, retry_test_workspace, archive_test_workspace, restore_test_workspace,
@@ -53,7 +62,7 @@ refused:
     actions: [create, destroy]
   api/v1/admin/time_tracking_sources:
     message: api_key
-    actions: [create, update, save_delegation, destroy_delegation, create_aire_account_link, destroy_aire_account_link]
+    actions: [create, update, destroy, save_delegation, destroy_delegation, create_aire_account_link, destroy_aire_account_link]
   api/v1/admin/finance_api_tokens:
     message: api_key
     actions: [create, destroy]
@@ -63,7 +72,11 @@ refused:
   api/v1/admin/timekeeping_kiosks:
     message: kiosk
     actions: [assign_worker_pin, assign_all_worker_pins, check_worker_pin, configure_worker_credential,
-              disable_worker_credential, unlock_worker_credential, expire_legacy_pins, create, renew]
+              disable_worker_credential, unlock_worker_credential, expire_legacy_pins, create, renew, revoke,
+              change_site, update_settings, unlock, unlock_all, lock_all]
+  api/v1/admin/payroll_go_live:
+    message: signing
+    actions: [sign_technical, sign_operations]
   api/v1/admin/employee_w9:
     message: employee_request
     actions: [create_invite, paper_upload]
@@ -100,8 +113,20 @@ already_refuses:
     actions: [create, revoke]
     how: require_direct_recent_verification! refuses Sign in as.
   api/v1/admin/employee_app_switches:
-    actions: [update, set_early_access]
-    how: require_direct_recent_verification! refuses Sign in as.
+    actions: [update, set_early_access, end_early_access, demo_stop]
+    how: AdminOverrideService.perform! refuses any Sign in as (403); turning on and early access also ask require_direct_recent_verification!.
+  api/v1/admin/companies:
+    actions: [update]
+    how: Refuses a Sign in as request that turns the client on or off (`active`), 403 "impersonated"; other client details stay editable.
+  api/v1/admin/organizations/entitlements:
+    actions: [update]
+    how: forbid_entitlement_impersonation! refuses Sign in as.
+  api/v1/admin/companies/entitlements:
+    actions: [update]
+    how: forbid_entitlement_impersonation! refuses Sign in as.
+  api/v1/admin/organizations/compliance_clearances:
+    actions: [create, revoke]
+    how: OrganizationComplianceClearanceService#authorize! asks a direct second factor no "act" token has, 403.
   api/v1/admin/employee_readiness_overrides:
     actions: [create, destroy, clear_readiness_gate]
     how: require_direct_recent_verification! refuses Sign in as.
@@ -110,11 +135,11 @@ already_refuses:
               record_disposition, verify_snapshot]
     how: forbid_impersonated_sessions! refuses every action.
   api/v1/admin/onboarding_forms:
-    actions: [start_batch, w4_invite]
-    how: OnboardingForms::Guard.prevent_impersonated_writes! in the batch and W-4 invite services.
+    actions: [preview, start_batch, cancel_batch, w4_invite, paper_search, update_settings]
+    how: refuse_impersonated_session! (OnboardingFormTrackerActions::WRITE_ACTIONS), and OnboardingForms::Guard again in each service.
   api/v1/client/onboarding_forms:
-    actions: [start_batch, w4_invite]
-    how: OnboardingForms::Guard.prevent_impersonated_writes! in the batch and W-4 invite services.
+    actions: [preview, start_batch, cancel_batch, w4_invite, paper_search, update_settings]
+    how: refuse_impersonated_session! (OnboardingFormTrackerActions::WRITE_ACTIONS), and OnboardingForms::Guard again in each service.
   api/v1/admin/employee_w4_assisted_sessions:
     actions: [create]
     how: require_facilitator_step_up! refuses Sign in as before a facilitator session starts.
@@ -124,6 +149,24 @@ already_refuses:
   api/v1/client/employee_w9:
     actions: [create_invite, paper_upload]
     how: Each starts with refuse_impersonated_client_form_write!, 403 "client_manager_impersonated".
+  api/v1/employee_portal/w4:
+    actions: [save_step, discard, confirm, sign]
+    how: require_active_signer! answers 404 to any impersonated session; only the employee signs.
+  api/v1/employee_portal/w9:
+    actions: [check_tin, preview, sign]
+    how: require_direct_signer! answers 403; only the contractor signs.
+  api/v1/employee_portal/terms_acceptances:
+    actions: [create]
+    how: Answers 404 to any impersonated session; only the employee agrees.
+  api/v1/employee_portal/delivery_consents:
+    actions: [create, withdraw, keep_paper]
+    how: require_direct_employee! answers 403 "impersonated"; only the employee consents.
+  api/v1/employee_portal/statement_emails:
+    actions: [create]
+    how: require_statement_email! answers 404 to any impersonated session.
+  api/v1/employee_portal/cutoff_notices:
+    actions: [acknowledge]
+    how: require_clock_access! answers 404 to any impersonated session.
   api/v1/employee_portal/kiosk_pin:
     actions: [update, generate]
     how: require_kiosk_pin_access! answers 404 to any impersonated session.
@@ -165,18 +208,15 @@ allowed:
 
   # Actions in controllers that also have refused or already-refusing actions.
   by action:
-    api/v1/admin/organizations: [update]
-    api/v1/admin/companies: [create, update, payday_preview, create_migration_rehearsal, retry_migration_rehearsal,
+    api/v1/admin/companies: [create, payday_preview, create_migration_rehearsal, retry_migration_rehearsal,
                              create_migration_promotion_backup, apply_migration_promotion]
     api/v1/admin/timekeeping_assignments: [archive_review_group, archive_schedule, archive_site, archive_work_category,
                                            assign_worker, create_review_group, create_schedule, create_site,
                                            create_work_category, unarchive_site, update_site]
-    api/v1/admin/time_tracking_sources: [destroy, test_connection]
-    api/v1/admin/timekeeping_kiosks: [change_site, handle_unsaved_action, lock_all, revoke, unlock, unlock_all,
-                                      update_settings]
-    api/v1/admin/employee_app_switches: [end_early_access, demo_stop]
-    api/v1/admin/onboarding_forms: [cancel_batch, paper_search, preview, update_settings]
-    api/v1/client/onboarding_forms: [cancel_batch, paper_search, preview, update_settings]
+    api/v1/admin/time_tracking_sources: [test_connection]
+    api/v1/admin/timekeeping_kiosks: [handle_unsaved_action] # keeps or drops a punch a kiosk couldn't save
+    api/v1/employee_portal/delivery_consents: [w2gu_access_proof]
+    api/v1/admin/payroll_go_live: [apply_setup, preview_setup, record_parallel_run, review_company_setup, update_review]
     api/v1/admin/employee_w4_assisted_sessions: [in_person_copy]
     api/v1/view_as_grants: [destroy]
 
@@ -249,7 +289,6 @@ allowed:
     - api/v1/admin/payroll_fields
     - api/v1/admin/payroll_filing_records
     - api/v1/admin/payroll_filing_responsibilities
-    - api/v1/admin/payroll_go_live
     - api/v1/admin/payroll_history_review_items
     - api/v1/admin/payroll_imports
     - api/v1/admin/payroll_intake_imports
@@ -335,12 +374,9 @@ allowed:
 
   company settings, documents and messages:
     - api/v1/admin/client_documents
-    - api/v1/admin/client_operating_profiles
     - api/v1/admin/companies/checklist_items
-    - api/v1/admin/companies/entitlements
     - api/v1/admin/companies/website
     - api/v1/admin/company_credential_types
-    - api/v1/admin/company_module_switches
     - api/v1/admin/company_policies
     - api/v1/admin/employee_app_settings
     - api/v1/admin/employee_intake_settings
@@ -348,10 +384,7 @@ allowed:
     - api/v1/admin/fulfillment_step_defaults
     - api/v1/admin/hr_offboarding_options
     - api/v1/admin/organizations/checklist_defaults
-    - api/v1/admin/organizations/compliance_clearances
     - api/v1/admin/organizations/config_defaults
-    - api/v1/admin/organizations/entitlements
-    - api/v1/admin/organizations/module_switches
     - api/v1/admin/organizations/portal_host
     - api/v1/admin/organizations/support_contact
     - api/v1/admin/organizations/website
@@ -373,16 +406,10 @@ allowed:
   an employee's own app:
     - api/v1/employee_portal/address_requests
     - api/v1/employee_portal/clock
-    - api/v1/employee_portal/cutoff_notices
-    - api/v1/employee_portal/delivery_consents
     - api/v1/employee_portal/emergency_contacts
     - api/v1/employee_portal/entry_changes
     - api/v1/employee_portal/leave_requests
-    - api/v1/employee_portal/statement_emails
-    - api/v1/employee_portal/terms_acceptances
     - api/v1/employee_portal/time_only
-    - api/v1/employee_portal/w4
-    - api/v1/employee_portal/w9
     - api/v1/employee_portal/work_lines
 
   the signed-in person's own session and settings:

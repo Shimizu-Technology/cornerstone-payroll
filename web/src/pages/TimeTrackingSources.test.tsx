@@ -66,7 +66,7 @@ describe('TimeTrackingSources AIRE account connection', () => {
     render(<TimeTrackingSources />);
     expect((await screen.findAllByText('AIRE')).length).toBeGreaterThan(0);
     expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /Save source|Create source|Connect my|^Disconnect$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Save source|Create source|Connect my|^Disconnect$|Deactivate/ })).toBeNull();
   });
 
   it.each(['aire_services', 'custom'] as const)('sends visible authorization configuration only for %s', async sourceType => {

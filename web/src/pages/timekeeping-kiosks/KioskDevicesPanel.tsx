@@ -275,7 +275,8 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
             A time clock pauses after too many wrong PINs. Unlock it here once you know why. Lock all time clocks stops every sign-in at once, for example when a tablet goes missing.
           </p>
         </div>
-        {((liveDevices.length > 0 && !managerLocked) || anythingLocked) && (
+        {/* Sign in as: no kiosk is locked, unlocked, moved or revoked as someone else (the server refuses it). */}
+        {!supportSession && ((liveDevices.length > 0 && !managerLocked) || anythingLocked) && (
           <div className="flex flex-col gap-2 sm:shrink-0 sm:flex-row" data-testid="kiosk-lock-actions">
             {liveDevices.length > 0 && !managerLocked && (
               <Button
@@ -409,7 +410,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                     <td className="border-b border-neutral-100 px-3 py-3">
                       {/* sm:min-h-11 replaces the small Button's sm:min-h-0, so these stay 44px on desktop too. */}
                       <div data-scroll-row className="flex flex-nowrap items-start gap-2 overflow-x-auto">
-                        {(ownPause || delay) && (
+                        {!supportSession && (ownPause || delay) && (
                           <Button
                             type="button"
                             size="sm"
@@ -438,6 +439,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           </Button>
                         )}
                         {workspace.module_open
+                          && !supportSession
                           && !device.re_pair_required
                           && !device.expired
                           && !device.pairing_expired
@@ -453,18 +455,20 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             Change site
                           </Button>
                         )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
-                          disabled={revokingId !== null}
-                          loading={revokingId === device.id}
-                          loadingLabel="Revoking…"
-                          onClick={() => onRevoke(device)}
-                        >
-                          {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
-                        </Button>
+                        {!supportSession && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
+                            disabled={revokingId !== null}
+                            loading={revokingId === device.id}
+                            loadingLabel="Revoking…"
+                            onClick={() => onRevoke(device)}
+                          >
+                            {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
+                          </Button>
+                        )}
                         {workspace.module_open && !supportSession && device.status === 'pending_pairing' && (
                           <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}

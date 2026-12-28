@@ -16,14 +16,16 @@ module SupportSessionRefusal
   extend ActiveSupport::Concern
 
   ACCESS_MESSAGE = "Exit Sign in as first. Invites and changes to someone's sign-in or access go out under your own sign-in."
-  KIOSK_MESSAGE = "Exit Sign in as first. Kiosk PINs and kiosk setup codes are changed under your own sign-in."
+  KIOSK_MESSAGE = "Exit Sign in as first. Kiosk PINs, setup codes, kiosks and their settings are changed under your own sign-in."
   API_KEY_MESSAGE = "Exit Sign in as first. API keys and connection secrets are changed under your own sign-in."
+  SIGNING_MESSAGE = "Exit Sign in as first. A sign-off carries your name, so give it under your own sign-in."
 
   MESSAGES = {
     "access" => ACCESS_MESSAGE,
     "employee_request" => OnboardingForms::Guard::IMPERSONATION_MESSAGE,
     "kiosk" => KIOSK_MESSAGE,
-    "api_key" => API_KEY_MESSAGE
+    "api_key" => API_KEY_MESSAGE,
+    "signing" => SIGNING_MESSAGE
   }.freeze
 
   LIST_PATH = Rails.root.join("config/support_session_access.yml")

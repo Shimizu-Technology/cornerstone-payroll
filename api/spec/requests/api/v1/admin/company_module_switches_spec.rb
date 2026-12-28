@@ -335,7 +335,9 @@ RSpec.describe "Staff module switches", type: :request do
       turn_on_digital(fva: [ 0, 0 ], two_factor_enabled: true, act: { sub: "user_support" })
 
       expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body).to eq("error" => "Exit Sign in as before turning on Digital W-4.")
+      # The support-session list refuses every switch change before the
+      # controller's own Digital W-4 check runs.
+      expect(response.parsed_body).to eq("error" => SupportSessionRefusal::ACCESS_MESSAGE, "code" => "impersonated")
       expect(CompanyModuleSwitch.where(company: company, key: key)).to be_empty
     end
 

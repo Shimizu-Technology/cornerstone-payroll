@@ -208,8 +208,49 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       "api/v1/employee_portal/reactivations#create" => [ :post, "/api/v1/employee/links/reactivate", :employee_app ],
       "api/v1/employee_portal/profile#start_email" => [ :post, "/api/v1/employee/profile/email", :employee_app, { email: "ana.new@example.test" } ],
       "api/v1/employee_portal/profile#confirm_email" => [ :post, "/api/v1/employee/profile/email/confirm", :employee_app, { code: "123456" } ],
-      "api/v1/employee_portal/profile#update_phone" => [ :patch, "/api/v1/employee/profile/phone", :employee_app, { phone: "671-555-0123" } ]
+      "api/v1/employee_portal/profile#update_phone" => [ :patch, "/api/v1/employee/profile/phone", :employee_app, { phone: "671-555-0123" } ],
+      # Review 3: a firm or client turned on or off, firm and client switches,
+      # kiosk devices and their settings, and go-live sign-offs.
+      "api/v1/admin/organizations#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}", :source_staff,
+        { organization: { status: "inactive" } } ],
+      "api/v1/admin/organizations/module_switches#update" => [ :patch,
+        "/api/v1/admin/organizations/#{organization.id}/module_switches/org.tax_staff_shared_login", :source_staff,
+        { on: false, expected_id: 1 } ],
+      "api/v1/admin/company_module_switches#update" => [ :patch, "/api/v1/admin/companies/#{source_company.id}/module_switches",
+        :source_staff, { key: ModuleSwitch::FIRM_OPS_KEY, on: false, expected_id: 1 } ],
+      "api/v1/admin/client_operating_profiles#update" => [ :patch, "/api/v1/admin/companies/#{source_company.id}/operating_profile",
+        :source_staff, { client_portal_enabled: false } ],
+      "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => [ :post,
+        "/api/v1/admin/companies/#{source_company.id}/operating_profile/activate_lifecycle_mode", :source_staff ],
+      "api/v1/admin/time_tracking_sources#destroy" => [ :delete, sources, :source_staff ],
+      "api/v1/admin/timekeeping_kiosks#revoke" => [ :post, "#{kiosks}/1/revoke", :staff ],
+      "api/v1/admin/timekeeping_kiosks#change_site" => [ :patch, "#{kiosks}/devices/1/site", :staff, { site_id: @site } ],
+      "api/v1/admin/timekeeping_kiosks#update_settings" => [ :put, "#{kiosks}/settings", :staff, { pin_length: 6 } ],
+      "api/v1/admin/timekeeping_kiosks#unlock" => [ :post, "#{kiosks}/1/unlock", :staff ],
+      "api/v1/admin/timekeeping_kiosks#unlock_all" => [ :post, "#{kiosks}/unlock_all", :staff ],
+      "api/v1/admin/timekeeping_kiosks#lock_all" => [ :post, "#{kiosks}/lock_all", :staff ],
+      "api/v1/admin/payroll_go_live#sign_technical" => [ :post, "/api/v1/admin/payroll_go_live/sign_technical", :staff,
+        { acknowledgement: true } ],
+      "api/v1/admin/payroll_go_live#sign_operations" => [ :post, "/api/v1/admin/payroll_go_live/sign_operations", :staff,
+        { acknowledgement: true } ]
     }
+  end
+
+  # A client's details stay editable under Sign in as; turning the client on
+  # or off doesn't, and the unchanged value a form sends back is never written.
+  it "edits a client's details under Sign in as but never turns the client on or off" do
+    path = "/api/v1/admin/companies/#{source_company.id}"
+    patch path, headers: source_staff, params: { company: { active: false } }.to_json
+    expect(response.parsed_body).to eq("error" => SupportSessionRefusal::ACCESS_MESSAGE, "code" => "impersonated")
+    expect(response).to have_http_status(:forbidden)
+
+    patch path, headers: source_staff, params: { company: { phone: "671-555-0199", active: true } }.to_json
+    expect(response).to have_http_status(:ok), response.body
+    expect(source_company.reload).to have_attributes(phone: "671-555-0199", active: true)
+
+    patch path, headers: source_staff(sign_in_as: false), params: { company: { active: false } }.to_json
+    expect(response).to have_http_status(:ok), response.body
+    expect(source_company.reload.active).to be(false)
   end
 
   let(:assignment) { TenantScope.with_company(company.id) { CompanyAssignment.find_by!(user: accountant, company: company) } }

@@ -725,15 +725,17 @@ export function Organizations() {
             Edit admin names or pending emails, resend failed or pending invitations, add more admins, or remove admins. At least one active admin is required.
           </p>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="min-h-11 sm:min-h-9"
-          onClick={() => handleStartAdmin(organization)}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />Add Admin
-        </Button>
+        {!supportSession && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 sm:min-h-9"
+            onClick={() => handleStartAdmin(organization)}
+          >
+            <Plus className="mr-1.5 h-4 w-4" />Add Admin
+          </Button>
+        )}
       </div>
 
       {organization.org_admins.length === 0 ? (
@@ -757,7 +759,7 @@ export function Organizations() {
                     <p className="mt-1 text-xs text-neutral-500">Last active admin — add another active admin before removing or deactivating.</p>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                {!supportSession && <div className="flex flex-wrap items-center gap-2">
                   {canResend && (
                     <Button
                       type="button"
@@ -810,7 +812,7 @@ export function Organizations() {
                   >
                     <Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove
                   </Button>
-                </div>
+                </div>}
               </div>
             );
           })}
@@ -1168,7 +1170,7 @@ export function Organizations() {
                                       </div>
                                       <p className="break-all text-xs text-neutral-500">{admin.email}</p>
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-1.5">
+                                    {!supportSession && <div className="flex flex-wrap items-center gap-1.5">
                                       {canResend && (
                                         <Button
                                           size="sm"
@@ -1211,15 +1213,17 @@ export function Organizations() {
                                       >
                                         <Trash2 className="h-4 w-4" />
                                       </Button>
-                                    </div>
+                                    </div>}
                                   </div>
                                 );
                               })}
                             </div>
                           )}
                           <MobileCardActions>
-                            <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartEdit(organization)}>Edit</Button>
-                            <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                            {!supportSession && <>
+                              <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartEdit(organization)}>Edit</Button>
+                              <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                            </>}
                             <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}>
                               <Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup
                             </Link>
@@ -1323,7 +1327,7 @@ export function Organizations() {
                                     </div>
                                     <p className="truncate text-xs text-neutral-500">{admin.email}</p>
                                   </div>
-                                  <div className="flex shrink-0 items-center gap-1">
+                                  {!supportSession && <div className="flex shrink-0 items-center gap-1">
                                     {canResend && (
                                       <Button
                                         size="sm"
@@ -1368,7 +1372,7 @@ export function Organizations() {
                                     >
                                       <Trash2 className="h-4 w-4" />
                                     </Button>
-                                  </div>
+                                  </div>}
                                 </div>
                               );
                             }) : (
@@ -1388,8 +1392,10 @@ export function Organizations() {
                             </div>
                           ) : (
                             <div className="flex justify-end gap-2">
-                              <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
-                              <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                              {!supportSession && <>
+                                <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
+                                <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                              </>}
                               <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}>
                                 <Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup
                               </Link>

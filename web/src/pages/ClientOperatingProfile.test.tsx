@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { operatingProfileApi, type CatalogEntry, type OperatingProfileResponse } from '@/services/operating-profile';
 import { ClientOperatingProfile } from './ClientOperatingProfile';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const lifecycleMocks = vi.hoisted(() => ({ retry: vi.fn(), revert: vi.fn() }));
 vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
@@ -88,9 +89,20 @@ beforeEach(() => {
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture);
 });
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); setClerkImpersonating(false); });
 
 describe('Client operating profile editor', () => {
+  it('shows the profile read only during Sign in as, with no save, and says why once', async () => {
+    setClerkImpersonating(true);
+    open();
+    const tips = await screen.findByRole('combobox', { name: 'Tips default' });
+    expect(tips).toHaveProperty('disabled', true);
+    expect((screen.getByRole('combobox', { name: 'Hours source' }) as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByText('Save operating profile')).toBeNull();
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+  });
+
   it.each([
     { source: 'manual', adapter: null, label: 'Manual entry' },
     { source: 'connected_app', adapter: null, label: 'Connected time tracking (AIRE)' },

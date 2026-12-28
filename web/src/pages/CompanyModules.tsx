@@ -20,6 +20,8 @@ import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition, type W4ReadinessCheck } from '@/services/module-switches';
 import { moduleLabel } from '@/services/platform-entitlements';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
@@ -73,8 +75,16 @@ function neededModules(item: CompanyModule): string {
     .map((key) => moduleLabel(key)).join(' or ');
 }
 
-export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
+export function CompanyModules({ companyId, canManage, supportSessionNote = true }: {
+  companyId: number; canManage: boolean;
+  /** False when the page around it already says why once. */
+  supportSessionNote?: boolean;
+}) {
   const { refreshCompanies } = useCompany();
+  // Sign in as: a client's modules (client portal, team access, employee app, phone clock and the
+  // rest) aren't turned on or off as someone else; the server refuses it.
+  const supportSession = useSupportSession();
+  const canSwitch = canManage && !supportSession;
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -197,7 +207,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
         {status && <>
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
-            : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
+            : <p className="text-sm text-neutral-600">{canSwitch && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
+          {supportSessionNote && canManage && supportSession && !status.practice_copy && <SupportSessionNote />}
           {saved && <ActionFeedback tone="success" message={saved} />}
           {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
             <h3 id="w4-readiness-heading" className="font-medium">W-4 readiness</h3>
@@ -210,7 +221,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
             {status.modules.map(item => {
               const readiness = item.remittance_readiness;
               const latest = item.history[0];
-              const open = canManage && editing === item.key;
+              const open = canSwitch && editing === item.key;
               const needsCatchUpPreview = !item.on && catchUpKeys.includes(item.key) && Boolean(catchUpFrom);
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
               // Plan assignment is separate from readiness: a module outside an enforced plan can't turn on whatever its checks say.
@@ -264,7 +275,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       </p>
                     )}
                   </div>
-                  {canManage && !status.practice_copy && (item.on || (!blocker && !notInPlan)) && <Button type="button" variant="outline"
+                  {canSwitch && !status.practice_copy && (item.on || (!blocker && !notInPlan)) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}
                     onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); setCatchUpFrom(''); setCatchUp(undefined); }}>
                     Turn {item.on ? 'off' : 'on'}

@@ -401,6 +401,14 @@ module Api
             return render json: { error: "No permitted client fields were provided" }, status: :unprocessable_entity
           end
 
+          # Sign in as edits a client's details but never turns the client on
+          # or off (config/support_session_access.yml); the unchanged value
+          # a form sends back is dropped below, never written.
+          if impersonated_session? && submitted_company.key?(:active) &&
+              ActiveModel::Type::Boolean.new.cast(submitted_company[:active]) != company.active?
+            return render json: { error: SupportSessionRefusal::ACCESS_MESSAGE, code: "impersonated" }, status: :forbidden
+          end
+
           requesting_activation = submitted_company.key?(:active) &&
             ActiveModel::Type::Boolean.new.cast(submitted_company[:active]) == true
 
@@ -416,6 +424,7 @@ module Api
             revalidate_current_company_write_access!(company: company,
               capability: full_management ? :manage_client_administration : nil)
             update_params = full_company_management?(company) ? company_params : staff_company_params
+            update_params.delete(:active) if impersonated_session?
             if changing_formats
               revalidate_current_company_write_access!(company: company, capability: :manage_client_configuration)
               update_params.merge!(payroll_file_format_params(submitted_company))

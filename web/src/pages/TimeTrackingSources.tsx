@@ -615,7 +615,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
                     <div className="mt-4 grid gap-2 [&>button]:w-full">
                       <Button variant="outline" size="sm" onClick={() => editSource(source)} disabled={saving}>Edit</Button>
                       {source.active && <Button variant="outline" size="sm" onClick={() => testConnection(source)} disabled={testingId === source.id || connectedPaused} title={pausedTitle}><Zap className="mr-1 h-3.5 w-3.5" />{testingId === source.id ? 'Testing' : 'Test connection'}</Button>}
-                      {source.active && <Button variant="outline" size="sm" onClick={() => deactivateSource(source)} disabled={saving || connectedPaused} title={pausedTitle}><Trash2 className="mr-1 h-3.5 w-3.5" />Deactivate</Button>}
+                      {source.active && !supportSession && <Button variant="outline" size="sm" onClick={() => deactivateSource(source)} disabled={saving || connectedPaused} title={pausedTitle}><Trash2 className="mr-1 h-3.5 w-3.5" />Deactivate</Button>}
                     </div>
                   </div>
                 ))}
@@ -663,7 +663,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
                                 <Zap className="mr-1 h-3.5 w-3.5" /> {testingId === source.id ? 'Testing' : 'Test'}
                               </Button>
                             )}
-                            {source.active && (
+                            {source.active && !supportSession && (
                               <Button variant="outline" size="sm" onClick={() => deactivateSource(source)} disabled={saving || connectedPaused} title={pausedTitle}>
                                 <Trash2 className="mr-1 h-3.5 w-3.5" /> Deactivate
                               </Button>

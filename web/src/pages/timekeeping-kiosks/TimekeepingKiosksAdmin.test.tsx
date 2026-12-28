@@ -197,6 +197,33 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     expect(screen.queryByRole('button', { name: /PIN/ })).toBeNull();
   });
 
+  it('during Sign in as lists kiosks but offers no lock, unlock, move or revoke, and shows the settings read only', async () => {
+    setClerkImpersonating(true);
+    const paused: AdminKioskDevice = {
+      ...device, id: '12', name: 'Paused Tablet',
+      lock: { state: 'paused', scope: 'device', paused_until: iso(15 * 60_000), retry_after_seconds: 900, requires_manager: false, trigger: 'hourly_device' },
+    };
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+      devices: [device, paused],
+      sites: [...workspace().sites, { ...workspace().sites[0], id: '6', name: 'Dededo Clinic' }],
+    }));
+    renderPage();
+    expect(await screen.findByText('Paused Tablet')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', {
+      name: /Lock all time clocks|Unlock all time clocks|^Unlock$|Change site|Revoke kiosk|Remove old pairing/,
+    })).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }));
+    expect(await screen.findByText('How long a time clock stays connected')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull();
+    // Every choice sits in a disabled fieldset, so nothing can be picked.
+    const fieldsets = screen.getByRole('region', { name: 'Sign-in settings' }).querySelectorAll('fieldset');
+    expect(fieldsets.length).toBeGreaterThan(0);
+    for (const fieldset of fieldsets) expect(fieldset.disabled).toBe(true);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+  });
+
   it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {
     vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
     const policy = {

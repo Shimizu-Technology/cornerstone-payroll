@@ -13,6 +13,8 @@ import {
   TAX_SWITCH_REASON_MAX_LENGTH, taxPracticeAdminApi, type TaxPracticeSwitch, type TaxSwitchStatus, type TaxSwitchTransition,
 } from '@/services/tax-practice-admin';
 import { PortalAddressSection } from './PortalAddressSection';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 import { readStepUpResponse, stepUpThrownMessage } from './stepUp';
 
 const CLIENT_PORTAL_KEY = 'org.tax_practice.client_portal';
@@ -52,6 +54,8 @@ function failureFor(status: number, code: string | undefined, message: string, l
 function SwitchCard({ item, organizationId, onChanged, children }: { item: TaxPracticeSwitch; organizationId: number; onChanged: (status: TaxSwitchStatus | null, message: string) => void; children?: ReactNode }): ReactElement {
   const copy = SWITCH_COPY[item.key] ?? { what: '', off: '' };
   const reasonId = useId();
+  // Sign in as: a firm switch isn't turned on or off as someone else (the server refuses it).
+  const supportSession = useSupportSession();
   const [turningOff, setTurningOff] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -123,7 +127,7 @@ function SwitchCard({ item, organizationId, onChanged, children }: { item: TaxPr
             <p className="mt-1 text-xs text-neutral-600">Turned on {formatGuamDateTime(item.turned_on_at, { second: undefined })}{item.turned_on_by ? ` by ${item.turned_on_by}` : ''}.</p>
           )}
         </div>
-        {item.on ? (
+        {supportSession ? null : item.on ? (
           !turningOff && <Button type="button" variant="outline" onClick={() => { setFailure(undefined); setTurningOff(true); }}>Turn off</Button>
         ) : (
           <Button type="button" disabled={!item.permitted || !item.ready} loading={busy} onClick={() => { void turnOn(); }}>
@@ -201,6 +205,7 @@ export function TaxSwitchesSection({ organizationId, onLoaded, onSwitched }: Tax
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [saved, setSaved] = useState<string>();
+  const supportSession = useSupportSession();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -247,6 +252,7 @@ export function TaxSwitchesSection({ organizationId, onLoaded, onSwitched }: Tax
         <Alert tone="info">Tax Practice isn’t part of this organization’s package, so there’s nothing to turn on. A platform administrator can add it.</Alert>
       ) : (
         <div className="space-y-3">
+          {supportSession && <SupportSessionNote />}
           {status.module_switches.map((item) => (
             <SwitchCard key={item.key} item={item} organizationId={organizationId} onChanged={onChanged}>
               {item.key === CLIENT_PORTAL_KEY && (

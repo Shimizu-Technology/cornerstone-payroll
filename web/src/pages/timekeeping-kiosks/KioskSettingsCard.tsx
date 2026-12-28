@@ -192,7 +192,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
       <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company and how long each setup stays connected.</p>
 
-      <fieldset className="mt-4" disabled={!moduleOpen || saving}>
+      <fieldset className="mt-4" disabled={!moduleOpen || saving || supportSession}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
           {modeOptions.map((option) => (
@@ -257,7 +257,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       )}
 
       {mode === 'pin_only' && (
-        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum} data-testid="pin-minimum">
+        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum || supportSession} data-testid="pin-minimum">
           <legend className="text-sm font-medium text-neutral-800">Shortest PIN allowed</legend>
           <div className="mt-2 flex flex-wrap gap-2">
             {PIN_MINIMUM_OPTIONS.map((option) => (
@@ -290,7 +290,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
         </fieldset>
       )}
 
-      <fieldset className="mt-5" disabled={!moduleOpen || saving}>
+      <fieldset className="mt-5" disabled={!moduleOpen || saving || supportSession}>
         <legend className="text-sm font-medium text-neutral-800">How long a time clock stays connected</legend>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {PAIRING_DURATION_OPTIONS.map((option) => (
@@ -322,16 +322,19 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
         {!moduleOpen && (
           <p className="mb-2 text-sm text-neutral-600">Turn phone clock back on to change these settings.</p>
         )}
-        <Button
-          type="button"
-          className="min-h-11"
-          onClick={() => { void handleSave(); }}
-          disabled={!moduleOpen || !dirty}
-          loading={saving}
-          loadingLabel="Saving…"
-        >
-          Save settings
-        </Button>
+        {/* Sign in as: sign-in settings are read only here (the server refuses a change). */}
+        {!supportSession && (
+          <Button
+            type="button"
+            className="min-h-11"
+            onClick={() => { void handleSave(); }}
+            disabled={!moduleOpen || !dirty}
+            loading={saving}
+            loadingLabel="Saving…"
+          >
+            Save settings
+          </Button>
+        )}
         {/* Reserved under the button so the result never moves it (UI-07). */}
         <p
           role="status"

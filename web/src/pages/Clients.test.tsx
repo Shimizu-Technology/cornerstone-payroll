@@ -167,6 +167,25 @@ describe('Clients migration promotion', () => {
     expect(screen.queryByRole('button', { name: /^Archive$|^Restore$|Extend 90 days/ })).toBeNull();
   });
 
+  it('edits a client during Sign in as but offers no Active client switch', async () => {
+    setClerkImpersonating(true);
+    const user = userEvent.setup();
+    apiMocks.get.mockResolvedValue({ company: target });
+    render(<Clients />);
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    expect(await screen.findByRole('heading', { name: 'Edit Client' })).toBeTruthy();
+    expect(screen.queryByText('Active client')).toBeNull();
+    expect(screen.getByRole('button', { name: /Update Client/ })).toBeTruthy();
+  });
+
+  it('offers the Active client switch in a normal session', async () => {
+    const user = userEvent.setup();
+    apiMocks.get.mockResolvedValue({ company: target });
+    render(<Clients />);
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    expect(await screen.findByText('Active client')).toBeTruthy();
+  });
+
   it('uses one guided entry point for test workspace creation', async () => {
     const user = userEvent.setup();
     render(<Clients />);

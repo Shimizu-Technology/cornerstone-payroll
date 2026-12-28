@@ -7,7 +7,7 @@ import { supportToken } from '@/support/grant';
  * code "impersonated" (SupportSessionRefusal, config/support_session_access.yml).
  */
 export const SUPPORT_SESSION_ACCESS_NOTE =
-  'You’re using Sign in as, so invites, PINs, keys and changes to someone’s sign-in or access are hidden here. They go out under your own sign-in: exit Sign in as first.';
+  'You’re using Sign in as, so invites, PINs, keys, sign-offs and changes to someone’s sign-in or access are hidden here. They go out under your own sign-in: exit Sign in as first.';
 
 /**
  * View As, or Clerk's Sign in as: the server sees the other person's login,

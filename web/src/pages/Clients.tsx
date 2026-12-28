@@ -1620,7 +1620,8 @@ export function Clients() {
               {editingId && canSeeRecordHistory && <RecordHistoryPanel companyId={editingId} recordId={editingId} recordType="companies" />}
 
               {/* Active toggle (edit only) */}
-              {editingId && canEditField('active') && (
+              {/* Sign in as: a client isn't turned on or off as someone else (the server refuses it). */}
+              {editingId && canEditField('active') && !supportSession && (
                 <SettingToggle
                   checked={form.active !== false}
                   label="Active client"

@@ -243,10 +243,12 @@ RSpec.describe "Kiosk lock all", type: :request do
     pair_kiosk!("Front")
     expect(lock_all!("Nope", user: viewer_user)).to have_http_status(:forbidden)
 
-    # A View As session can't write: the service refuses before any lock
-    # (an applied grant answers 422 view_as_read_only).
+    # A support session can't lock kiosks: the support-session list refuses
+    # lock_all before the action runs (the service's own read-only guard
+    # stays behind it).
     allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
-    expect { lock_all!("Impersonated") }.to raise_error(ActiveRecord::ReadOnlyError, /view-only support session/)
+    expect(lock_all!("Impersonated")).to have_http_status(:forbidden)
+    expect(response.parsed_body).to eq("error" => SupportSessionRefusal::KIOSK_MESSAGE, "code" => "impersonated")
     expect(lock_events).to be_empty
   end
 

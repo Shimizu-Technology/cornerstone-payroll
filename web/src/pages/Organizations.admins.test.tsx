@@ -94,6 +94,38 @@ describe('Organizations admin management', () => {
     expect(screen.queryByRole('button', { name: /New Organization|Move existing client/ })).toBeNull();
   });
 
+  it('shows each firm and its admins during Sign in as but no Edit, Add Admin, Resend, Activate, Deactivate or Remove', async () => {
+    setClerkImpersonating(true);
+    api.list.mockResolvedValue({
+      data: [{ ...demoOrg, org_admins: [pendingFailedAdmin, acceptedAdmin, { ...acceptedAdmin, id: 103, name: 'Off Owner', active: false }] }],
+      meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 25 },
+    });
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
+
+    // The table and the mobile cards both list every admin.
+    expect((await screen.findAllByText('Active Owner')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Off Owner').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', {
+      name: /^(Edit|Add Admin|Resend invite)$|^Edit |^Activate |^Deactivate |^Remove /,
+    })).toBeNull();
+  });
+
+  it('offers Edit, Add Admin and each admin action in a normal session', async () => {
+    api.list.mockResolvedValue({
+      data: [{ ...demoOrg, org_admins: [pendingFailedAdmin, acceptedAdmin] }],
+      meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 25 },
+    });
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
+
+    expect((await screen.findAllByRole('button', { name: 'Edit' })).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Add Admin' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /Resend invite/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Deactivate Active Owner' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Remove Active Owner' }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeNull();
+  });
+
   it('shows Invite failed badge and resends a failed invite through step-up', async () => {
     api.resendAdminInvitationWithToken.mockResolvedValue(
       json(200, {
