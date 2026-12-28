@@ -114,6 +114,31 @@ RSpec.describe "Payroll time confirmation", type: :request do
   end
 
   describe "the worker list (3.2)" do
+    it "refuses the same reviewed hours when a payable paycheck changes before confirmation" do
+      time_on_dates!
+      reviewed = status.fetch("expected_source_digest")
+      TenantScope.with_company(company.id) do
+        period.payroll_items.find_by!(employee_id: employee.id).update_columns(hours_worked: 24)
+      end
+
+      confirm!({ employee => "already_paid", former => "already_paid" }, digest: reviewed)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "payroll_source_changed_again", "error" => include("paycheck"))
+      expect(PayrollSourceSeal.where(pay_period_id: period.id)).to be_empty
+    end
+
+    it "omits a reversed paycheck from the worker's paid hours" do
+      time_on_dates!
+      TenantScope.with_company(company.id) do
+        period.payroll_items.find_by!(employee_id: employee.id).update_columns(
+          payroll_reversed_at: Time.current, payroll_reversed_by_id: admin.id, payroll_reversal_reason: "Payroll correction")
+      end
+
+      worker = status.fetch("confirmation_workers").find { |row| row["employee_id"] == employee.id }
+      expect(worker).to include("on_this_payroll" => false, "paid_hours" => "0.0")
+    end
+
     it "shows corrected counted hours, review status, and paid hours from rate buckets" do
       shift = shift!(employee, Date.new(2026, 11, 10))
       shift!(former, Date.new(2026, 11, 12))
@@ -284,18 +309,17 @@ RSpec.describe "Payroll time confirmation", type: :request do
     before { time_on_dates! }
 
     it "replays the same request, and refuses a reused key with a different request" do
-      confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123")
+      reviewed = status.fetch("expected_source_digest")
+      confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123", digest: reviewed)
       first_id = response.parsed_body["confirmation_id"]
       audit_rows = AuditLog.where("action LIKE ?", "%confirm%").count
-      confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123",
-        digest: PayrollSourceSeal.find(first_id).evidence["reviewed_source_digest"])
+      confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123", digest: reviewed)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to include("confirmation_id" => first_id, "replayed" => true)
       # A replay writes no audit row of its own.
       expect(AuditLog.where("action LIKE ?", "%confirm%").count).to eq(audit_rows)
 
-      confirm!({ employee => "already_paid", former => "still_owed" }, key: "same-key-123",
-        digest: PayrollSourceSeal.find(first_id).evidence["reviewed_source_digest"])
+      confirm!({ employee => "already_paid", former => "still_owed" }, key: "same-key-123", digest: reviewed)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("idempotency_key_reused")
     end
