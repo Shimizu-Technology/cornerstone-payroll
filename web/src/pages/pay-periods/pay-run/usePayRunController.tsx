@@ -1,4 +1,5 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
+import { apiErrorCode } from '@/lib/api-error-code';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
@@ -1181,7 +1182,8 @@ export function usePayRunController({
     }
   };
 
-  const handleUnapprove = async () => {
+  // changeRequestRevisionId: set by "Unapprove to make changes", the request it acts on.
+  const handleUnapprove = async (changeRequestRevisionId?: number): Promise<void> => {
     if (!payPeriod) return;
     const clientReviewWarning = payPeriod.client_payroll_approval_required && payPeriod.payroll_review?.published_at
       ? " This withdraws the client's review and any approval."
@@ -1196,11 +1198,14 @@ export function usePayRunController({
       setProcessingAction('unapprove');
       setProcessing(true);
       setError(null);
-      const response = await payPeriodsApi.unapprove(payPeriod.id, reason);
+      const response = changeRequestRevisionId ? await payPeriodsApi.unapprove(payPeriod.id, reason, changeRequestRevisionId) : await payPeriodsApi.unapprove(payPeriod.id, reason);
       setPayPeriod(response.pay_period);
       restoreWorksheetDraft(response.pay_period);
       notify({ tone: 'success', message: 'Payroll returned to Calculated. Make your changes, then approve it again.' });
     } catch (err) {
+      // The client took that request back meanwhile: show where things stand,
+      // then the message (a reload clears the page's error).
+      if (apiErrorCode(err) === 'change_request_not_open') await loadPayPeriod(payPeriod.id, true);
       setError(err instanceof Error ? err.message : 'Failed to unapprove');
     } finally {
       setProcessing(false);

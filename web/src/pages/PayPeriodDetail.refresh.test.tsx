@@ -437,6 +437,30 @@ it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports wh
   } finally { prompt.mockRestore(); }
 });
 
+it('sends the change request it unapproves for, and reloads when the client took it back meanwhile', async (): Promise<void> => {
+  vi.clearAllMocks();
+  const user = userEvent.setup();
+  const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Making the client change');
+  try {
+    const period = { ...initialPayPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: {
+      id: 44, revision: 2, status: 'changes_requested', published_at: '2026-11-17T00:00:00Z', change_request_open: true,
+      changes_requested_by_name: 'Pat Manager', change_request_note: 'Add hours', checksum_short: 'abc' } } as unknown as PayPeriod;
+    apiMocks.get.mockResolvedValue({ pay_period: period });
+    apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
+    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+    apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+    apiMocks.unapprove.mockRejectedValue(Object.assign(new Error('Pat Manager took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. Reload to see where it stands.'),
+      { status: 409, data: { code: 'change_request_not_open' } }));
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    const button = (await screen.findAllByRole('button', { name: 'Unapprove to make changes' }))[0];
+    const loads = apiMocks.get.mock.calls.length;
+    await user.click(button);
+    await waitFor(() => expect(apiMocks.unapprove).toHaveBeenLastCalledWith(12, 'Making the client change', 44));
+    await waitFor(() => expect(apiMocks.get.mock.calls.length).toBeGreaterThan(loads));
+    expect((await screen.findAllByText(/Pat Manager took back this request/)).length).toBeGreaterThan(0);
+  } finally { prompt.mockRestore(); }
+});
+
 // PayPeriodDetail loads these pay-run tabs with React.lazy. Importing them once up front
 // takes their cold transforms out of the tests' findBy/waitFor windows, so Suspense
 // settles at once instead of racing them on a busy machine (same fix as PR #808). The

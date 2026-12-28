@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -147,6 +147,18 @@ it.each([true, false])('blocks Commit over client changes with setting %s', requ
   expect(screen.getByRole('button', { name: 'Commit' })).toHaveProperty('disabled', true);
   expect(screen.getByText('MoSa Approver requested changes: Add two hours. Unapprove to make changes.')).toBeTruthy();
   expect(commit).not.toHaveBeenCalled();
+});
+
+it('sends the request it unapproves for, so a request taken back meanwhile is refused', () => {
+  const unapprove = vi.fn();
+  const props = { companyId: 1, payRunId: 2, payPeriod: { id: 2, status: 'approved', run_purpose: 'regular', excluded_employee_ids: [7],
+    payroll_review: { id: 44, status: 'changes_requested', changes_requested_by_name: 'Pat', change_request_note: 'Add hours' } }, isApproved: true,
+    calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [], handleUnapprove: unapprove } as unknown as ComponentProps<typeof PayRunProcessingActions>;
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Unapprove to make changes' }));
+  expect(unapprove).toHaveBeenLastCalledWith(44);
+  fireEvent.click(screen.getByRole('button', { name: 'Unapprove to add someone back' }));
+  expect(unapprove).toHaveBeenLastCalledWith();
 });
 
 it('tells staff to unapprove an approved regular run with removed employees', () => {

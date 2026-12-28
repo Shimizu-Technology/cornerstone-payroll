@@ -114,7 +114,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
         <PayRunStepAction {...props} step={isDraft ? 'hours' : isCalculated || isCommitted ? 'results' : 'commit'} header secondary={recalculationIsNext} />
       </>}</div>
     {isCalculated && <BusyStatus className={recalculating ? 'order-last w-full' : 'sr-only'} busy={recalculating}>Recalculating payroll… This can take a few seconds.</BusyStatus>}
-    {isApproved && payPeriod.payroll_review?.status === 'changes_requested' && <Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={handleUnapprove}>Unapprove to make changes</Button>}
+    {isApproved && payPeriod.payroll_review?.status === 'changes_requested' && <Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void handleUnapprove(payPeriod.payroll_review?.id)}>Unapprove to make changes</Button>}
     {isApproved && <BusyStatus className="order-last w-full" busy={processing && processingAction === 'unapprove'}>Unapproving payroll…</BusyStatus>}
     <div className="flex min-w-0 max-w-full items-start gap-2 max-sm:grow max-sm:justify-end">
     <PayrollPreviewCard key={payPeriod.id} payPeriod={payPeriod} compact onDownloaded={props.onPreviewDownloaded} />
@@ -152,7 +152,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
       </div>
     </details>
     </div>
-    {isApproved && payPeriod.run_purpose === 'regular' && !!payPeriod.excluded_employee_ids?.length && <div className="order-2 flex w-full flex-wrap items-center gap-2 text-sm text-neutral-600"><p>{payPeriod.excluded_employee_ids.length} removed from this run. Unapprove to add someone back.</p><Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={handleUnapprove}>Unapprove to add someone back</Button></div>}
+    {isApproved && payPeriod.run_purpose === 'regular' && !!payPeriod.excluded_employee_ids?.length && <div className="order-2 flex w-full flex-wrap items-center gap-2 text-sm text-neutral-600"><p>{payPeriod.excluded_employee_ids.length} removed from this run. Unapprove to add someone back.</p><Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void handleUnapprove()}>Unapprove to add someone back</Button></div>}
   </section>;
 }
 
