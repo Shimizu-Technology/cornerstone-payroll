@@ -229,11 +229,12 @@ module Api
           "raise" if change_request.raise_request?
         end
 
-        # A note on any request that changes pay may name the amount, so a
-        # view-only person doesn't see it, including on a request they made
-        # back when they were a manager.
+        # A note on any request that changes pay may name the amount, and a
+        # note on a leaving or return request may say why someone left or
+        # what they'll be paid, so a view-only person sees neither, including
+        # on a request they made back when they were a manager.
         def hide_people_note?(change_request)
-          current_user.client_viewer? && change_request.compensation_requested?
+          current_user.client_viewer? && (change_request.compensation_requested? || change_request.lifecycle_request?)
         end
 
         # A view-only person never sees pay on a request: they see what was

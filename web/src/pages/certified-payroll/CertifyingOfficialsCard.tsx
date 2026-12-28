@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import {
   certifiedPayrollApi,
   type CertifyingOfficialRecord,
@@ -21,7 +23,10 @@ function problemText(problem: unknown, fallback: string): string {
  * Each needs two-step sign-in turned on; the name, title, phone and email
  * print on the Statement of Compliance.
  */
-export function CertifyingOfficialsCard({ companyId, canManage }: { companyId: number; canManage: boolean }): ReactElement {
+export function CertifyingOfficialsCard({ companyId, canManage: mayManage }: { companyId: number; canManage: boolean }): ReactElement {
+  // Sign in as or View As: no one is named or removed as a signer (the server refuses it).
+  const supportSession = useSupportSession();
+  const canManage = mayManage && !supportSession;
   const { notify } = useFeedback();
   const [data, setData] = useState<CertifyingOfficialsResponse | undefined>();
   const [error, setError] = useState('');
@@ -69,6 +74,7 @@ export function CertifyingOfficialsCard({ companyId, canManage }: { companyId: n
           The people who sign each weekly report's Statement of Compliance. Each must have two-step sign-in turned on.
           Their name, title, phone and email print on the signed form.
         </p>
+        {mayManage && supportSession && <SupportSessionNote />}
         {error && <Alert tone="error">{error}</Alert>}
         {data === undefined && !error && <p role="status" className="text-sm text-neutral-600">Loading certifying officials…</p>}
         {adding && data && (

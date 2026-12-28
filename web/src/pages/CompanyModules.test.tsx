@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, MFA_REQUIRED_EVENT } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '@/services/module-switches';
 import { CompanyModules } from './CompanyModules';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const refreshCompanies = vi.hoisted(() => vi.fn());
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies }) }));
@@ -59,7 +60,26 @@ describe('CompanyModules', () => {
     vi.resetAllMocks();
     getToken.mockResolvedValue('session-token');
   });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); setClerkImpersonating(false); });
+
+  it('lists modules during Sign in as but turns none on or off, and says why once', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [off, { ...on, key: 'payroll.firm_ops', label: 'Team access' }] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText('Team access')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /^Turn (on|off) / })).toBeNull();
+    expect(screen.queryByText(/Changes take effect immediately/)).toBeNull();
+  });
+
+  it('leaves the note to the page around it when asked', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
+    render(<CompanyModules companyId={7} canManage supportSessionNote={false} />);
+    expect(await screen.findByText('Staff checklists')).toBeTruthy();
+    expect(screen.queryByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Turn (on|off) / })).toBeNull();
+  });
 
   it('shows pass and failure reasons for both W-4 signing modes to staff', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({

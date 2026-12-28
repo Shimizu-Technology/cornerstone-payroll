@@ -29,6 +29,8 @@ import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
 import type { CompanyListItem, InvitationDeliveryResponse, UserCreatePayload, UserUpdatePayload } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
@@ -194,6 +196,8 @@ function emailErrorText(messages: string[]): string {
 
 export function Users() {
   const { user: currentUser } = useAuth();
+  // Sign in as (or View As) only looks: no invite, login or access change.
+  const supportSession = useSupportSession();
   const inviteEmailId = useId();
   const inviteClientsId = useId();
   const inviteTaxUserIdId = useId();
@@ -299,7 +303,7 @@ export function Users() {
     ? <Button size="sm" variant="outline" onClick={() => setTwoStepUser(user)}>Reset two-step sign-in</Button> : null;
   const [moveUser, setMoveUser] = useState<User | null>(null);
   const canDelegate = ['admin', 'org_admin', 'super_admin'].includes(currentUser?.role ?? '');
-  const managementAction = (user: User) => canDelegate && user.role === 'accountant' && user.id !== currentUser?.id
+  const managementAction = (user: User) => !supportSession && canDelegate && user.role === 'accountant' && user.id !== currentUser?.id
     ? <Button size="sm" variant="outline" onClick={() => setManagementUser(user)}>Client management</Button> : null;
   const [activityUser, setActivityUser] = useState<User | null>(null);
   const handleCloseActivity = useCallback(() => setActivityUser(null), []);
@@ -781,7 +785,7 @@ export function Users() {
 
   // A server refusal (practice_copy_closed) offers Move even when the loaded row
   // predates the copy closing; row actions rely on the loaded reason.
-  const moveAction = (user: User, size: 'full' | 'compact' = 'full', refused = false) => refused || user.practice_copy_closed_reason ? (
+  const moveAction = (user: User, size: 'full' | 'compact' = 'full', refused = false) => !supportSession && (refused || user.practice_copy_closed_reason) ? (
     <Button size="sm" variant="outline" aria-label={`Move ${user.name} to another practice copy`} onClick={() => openMove(user)}>
       <ArrowRightLeft className="mr-1 h-4 w-4" aria-hidden="true" />
       {size === 'full' ? 'Move to practice copy' : 'Move'}
@@ -962,7 +966,7 @@ export function Users() {
         organizationWide
         description="Manage staff accounts, roles, and payroll client access"
         actions={
-          !isAddingNew && (
+          !isAddingNew && !supportSession && (
             <Button onClick={handleStartAddNew}>
               <Plus className="w-4 h-4 mr-2" />
               Invite User
@@ -972,8 +976,9 @@ export function Users() {
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
+        {supportSession && <SupportSessionNote className="mb-4" />}
         <RoleGuide roles={roleGuideOptions} />
-        {(currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
+        {!supportSession && (currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
           <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
         )}
 
@@ -1170,14 +1175,14 @@ export function Users() {
                             {recoveryAction(user)}
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
-                            {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
+                            {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
+                            {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
                               </Button>
                             )}
-                            {user.id !== currentUser?.id && !user.platform_owner && (
+                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
                               <>
                                 <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
                                   {user.active === false ? 'Activate' : 'Deactivate'}
@@ -1269,8 +1274,8 @@ export function Users() {
                             {recoveryAction(user)}
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
-                            {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
+                            {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
+                            {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -1281,7 +1286,7 @@ export function Users() {
                                 Resend
                               </Button>
                             )}
-                            {user.id !== currentUser?.id && !user.platform_owner && (
+                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
                               <>
                                 <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
                                   {togglingId === user.id ? (

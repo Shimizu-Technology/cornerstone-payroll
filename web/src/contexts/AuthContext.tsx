@@ -7,6 +7,7 @@ import { clearReviewFilters } from '@/lib/review-filter-memory';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetFirmContactCache } from '@/hooks/useFirmContact';
 import { resetAnalytics } from '@/lib/analytics';
+import { setClerkImpersonating } from '@/lib/support-session';
 import { clearPendingSentryReports } from '@/lib/sentry';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
@@ -319,6 +320,9 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 
 function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, actor, getToken, signOut: clerkSignOut } = useClerkAuth();
+  useEffect(() => {
+    setClerkImpersonating(Boolean(actor));
+  }, [actor]);
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
   const [entitlementsCompanyId, setEntitlementsCompanyId] = useState<number | null>(null);

@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { FIRM_CLIENT_CONTACT_TAB, organizationPackagePath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
+import { useSupportSession } from '@/lib/support-session';
 import { changedFirmSupportContact, firmSupportContactApi, type FirmSupportContactSettings } from '@/services/firm-contact';
 import type { OrganizationAccess, OrganizationPanelProps } from './access';
 import { describeContact, savedMessage } from './supportContactWords';
@@ -24,6 +25,8 @@ const fieldError = (problem: unknown, field: string): string | undefined => {
  */
 export function SupportContactPanel({ access }: OrganizationPanelProps) {
   const { notify } = useFeedback();
+  // In a support session a 403 is the session, not the person's role: show the server's own words.
+  const supportSession = useSupportSession();
   const [data, setData] = useState<FirmSupportContactSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [phone, setPhone] = useState('');
@@ -39,12 +42,14 @@ export function SupportContactPanel({ access }: OrganizationPanelProps) {
       setData(loaded); setPhone(loaded.support_phone ?? ''); setEmail(loaded.support_email ?? '');
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      setLoadError(error instanceof ApiError && error.status === 403
-        ? 'Only this firm’s owner or an organization admin can see and change this.'
-        : 'The phone number and email couldn’t be loaded. Refresh the page to try again.');
+      if (error instanceof ApiError && error.status === 403) {
+        setLoadError(supportSession && error.message ? error.message : 'Only this firm’s owner or an organization admin can see and change this.');
+      } else {
+        setLoadError('The phone number and email couldn’t be loaded. Refresh the page to try again.');
+      }
     });
     return () => controller.abort();
-  }, [access.canReadSupportContact, access.organizationId]);
+  }, [access.canReadSupportContact, access.organizationId, supportSession]);
 
   const header = (
     <CardHeader>

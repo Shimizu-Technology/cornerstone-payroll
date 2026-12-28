@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingRolesAccess from '@/pages/TimekeepingRolesAccess';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { timekeepingRolesAccessApi, type RolesAccessGuide } from '@/services/timekeeping-roles-access';
 
 const auth = vi.hoisted(() => ({ capabilities: ['manage_organization'] as string[] }));
@@ -53,7 +54,20 @@ describe('TimekeepingRolesAccess', () => {
     auth.capabilities = ['manage_organization'];
     companyContext.companies = [];
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    setClerkImpersonating(false);
+  });
+
+  it('offers no supervisor invite during Sign in as and says why once', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    renderPage();
+    expect(await screen.findByText('Invite a time supervisor')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Send invitation' })).toBeNull();
+    expect(screen.queryByLabelText('Email')).toBeNull();
+  });
 
   it('shows each role, the self-review rule and the viewer badge', async () => {
     vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);

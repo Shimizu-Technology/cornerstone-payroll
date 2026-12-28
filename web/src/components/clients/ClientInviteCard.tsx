@@ -9,6 +9,8 @@ import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { existingLoginHref, inviteEmailClash, type ExistingLogin } from '@/lib/invite-email-clash';
 import { ApiError, clientInvitesApi, type ClientInviteAccess } from '@/services/api';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 
 type Field = 'name' | 'email' | 'access';
 type FieldErrors = Partial<Record<Field, string>>;
@@ -53,7 +55,11 @@ interface SentInvite { name: string; email: string; personId: number; notSent: s
  * email and what they can do. The server decides the rest: a client login
  * for this one client.
  */
-export function ClientInviteCard({ companyId, companyName, approvalRequired }: { companyId: number; companyName: string; approvalRequired: boolean }): ReactElement {
+export function ClientInviteCard({ companyId, companyName, approvalRequired }: {
+  companyId: number; companyName: string; approvalRequired: boolean;
+}): ReactElement {
+  // View As or Sign in as: the card says why there's no Invite button.
+  const supportSession = useSupportSession();
   const accessChoices = accessOptions(approvalRequired);
   const headingId = useId();
   const nameId = useId();
@@ -187,7 +193,9 @@ export function ClientInviteCard({ companyId, companyName, approvalRequired }: {
           </div>
         )}
 
-        {!open ? (
+        {supportSession ? (
+          <SupportSessionNote />
+        ) : !open ? (
           <Button ref={openRef} className="w-full sm:w-auto" onClick={openForm}>
             <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
             {sent ? 'Invite someone else' : 'Invite someone'}

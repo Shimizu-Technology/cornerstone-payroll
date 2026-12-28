@@ -7,6 +7,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ApiError } from '@/services/api';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import type { KioskPauses, KioskPinHelp, KioskPinHelpApi, KioskPinHelpWorker } from '@/services/timekeeping-kiosk-pins';
 
 const GUAM_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });
@@ -21,11 +23,15 @@ function spacedPin(pin: string): string {
   return pin.length === 6 ? `${pin.slice(0, 3)} ${pin.slice(3)}` : pin;
 }
 
+const SUPPORT_SESSION_CODES = new Set(['impersonated', 'impersonation_forbidden', 'view_as_forbidden']);
+
 function failureMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.data && typeof error.data === 'object') {
     const code = (error.data as Record<string, unknown>).code;
     if (code === 'pin_unavailable') return "That PIN can't be used. Pick a different one.";
     if (code === 'employee_portal_required') return 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.';
+    // A support session's refusal says what to do (exit Sign in as): keep the server's words.
+    if (SUPPORT_SESSION_CODES.has(String(code)) && error.message) return error.message;
   }
   if (error instanceof ApiError && error.status === 404) return 'This worker is no longer in your list. Refresh to see the current list.';
   if (error instanceof ApiError && error.status === 403) return 'Your access to this company changed. Refresh the page.';
@@ -64,9 +70,11 @@ type Dialogue =
  * help, with Unlock (when locked) and New PIN. The API decides who is listed
  * and refuses anyone else; a new PIN is shown once, here, and never again.
  */
-export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
+export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0, supportSessionNote = true }: {
   helpApi: KioskPinHelpApi;
   audience: 'staff' | 'supervisor' | 'client';
+  /** False when the page already says why PIN buttons are hidden in a support session. */
+  supportSessionNote?: boolean;
   /** Change it to reload the list, e.g. after PINs change elsewhere on the page. */
   refreshKey?: number;
 }): ReactElement | null {
@@ -75,6 +83,8 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const { notify, dismiss } = useFeedback();
+  // Sign in as or View As: no unlock or new PIN (the server refuses both).
+  const supportSession = useSupportSession();
   // The issued-PIN dialog sends no toast, so it withdraws this panel's last error itself.
   const shownError = useRef<string | null>(null);
   const notifyError = (message: string): void => {
@@ -203,7 +213,8 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       {help && help.review_groups_assigned && help.workers.length === 0 && (
         <p className="text-sm text-neutral-600">No workers have a time clock number yet.</p>
       )}
-      {help && !help.can_reset && help.workers.length > 0 && (
+      {help && supportSession && supportSessionNote && help.workers.length > 0 && <SupportSessionNote />}
+      {help && !supportSession && !help.can_reset && help.workers.length > 0 && (
         <p className="text-sm text-neutral-600">The phone clock is paused, so new PINs wait until it reopens. Unlocks still work.</p>
       )}
 
@@ -224,7 +235,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
               </div>
               {/* Unlock sits left and New PIN right, so New PIN stays under the finger when Unlock goes away. */}
               <div className="flex w-full shrink-0 justify-end gap-2 sm:w-auto">
-                {worker.locked_until && (
+                {worker.locked_until && !supportSession && (
                   <Button
                     type="button"
                     variant="secondary"
@@ -236,7 +247,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
                     Unlock
                   </Button>
                 )}
-                {help.can_reset && (
+                {help.can_reset && !supportSession && (
                   <Button
                     type="button"
                     variant="outline"

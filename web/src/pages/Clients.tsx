@@ -9,6 +9,8 @@ import { useNavigate } from 'react-router';
 import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { Card } from '@/components/ui/card';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
@@ -143,8 +145,16 @@ function SettingToggle({ checked, label, description, onToggle, disabled }: Sett
   );
 }
 
+/** A sandbox or training replay copy gives its staff access when it's made or retried. */
+function workspaceGivesAccess(company: CompanyListItem): boolean {
+  return company.test_workspace_purpose === 'sandbox' || company.test_workspace_purpose === 'training_replay';
+}
+
 export function Clients() {
   const navigate = useNavigate();
+  // Sign in as or View As: no test workspace is made, retried, archived or restored,
+  // since each gives or takes away staff and practice logins' access (the server refuses them).
+  const supportSession = useSupportSession();
   const rehearsalNameId = useId();
   const workspaceNameId = useId();
   const renameNameId = useId();
@@ -868,13 +878,13 @@ export function Clients() {
         subtitle={canManageClients ? 'Manage payroll clients' : 'View and update your assigned clients'}
         actions={canManageClients && !showForm && (
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <div className="flex flex-col items-stretch gap-2 sm:items-end">
+            {!supportSession && <div className="flex flex-col items-stretch gap-2 sm:items-end">
               <Button variant="outline" onClick={handleOpenWorkspaceBuilder} aria-expanded={workspaceBuilderOpen} disabled={productionCompanies.length === 0}>
                 <FlaskConical className="mr-2 h-4 w-4" />
                 Create test workspace
               </Button>
               {productionCompanies.length === 0 && <p className="text-xs text-neutral-600">Add a production client before creating a test workspace.</p>}
-            </div>
+            </div>}
             <Button onClick={handleAddNew}>
               <Plus className="w-4 h-4 mr-2" />
               Add New Client
@@ -884,6 +894,7 @@ export function Clients() {
       />
 
       <div className="space-y-6 p-4 sm:p-6">
+        {supportSession && canManageClients && <SupportSessionNote />}
         {/* Error */}
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
@@ -1609,7 +1620,8 @@ export function Clients() {
               {editingId && canSeeRecordHistory && <RecordHistoryPanel companyId={editingId} recordId={editingId} recordType="companies" />}
 
               {/* Active toggle (edit only) */}
-              {editingId && canEditField('active') && (
+              {/* Sign in as: a client isn't turned on or off as someone else (the server refuses it). */}
+              {editingId && canEditField('active') && !supportSession && (
                 <SettingToggle
                   checked={form.active !== false}
                   label="Active client"
@@ -1740,17 +1752,17 @@ export function Clients() {
                               Time tracking
                             </Button>
                           )}
-                          {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && (
+                          {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
                             <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id}>
                               {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
                             </Button>
                           )}
-                          {canManageClients && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
+                          {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
                             <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
                               <Archive className="mr-1 h-4 w-4" />Archive
                             </Button>
                           )}
-                          {canManageClients && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
+                          {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
                             <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
                               <RotateCcw className="mr-1 h-4 w-4" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
                             </Button>
@@ -1846,17 +1858,17 @@ export function Clients() {
                                 <ShieldCheck className="mr-1 h-3.5 w-3.5" />Promote rehearsal
                               </Button>
                             )}
-                            {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && (
+                            {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
                               <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id} className="text-xs">
                                 {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
                               </Button>
                             )}
-                            {canManageClients && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
+                            {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
                               <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
                                 <Archive className="mr-1 h-3.5 w-3.5" />Archive
                               </Button>
                             )}
-                            {canManageClients && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
+                            {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
                               <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
                                 <RotateCcw className="mr-1 h-3.5 w-3.5" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
                               </Button>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import api, { ApiError } from '@/services/api';
 import type { CertifyingOfficialRecord } from '@/services/certified-payroll';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { CertifyingOfficialsCard } from './CertifyingOfficialsCard';
 
 vi.mock('@/services/api', async (importOriginal) => ({
@@ -22,7 +23,20 @@ function official(overrides: Partial<CertifyingOfficialRecord> = {}): Certifying
 
 describe('CertifyingOfficialsCard', () => {
   beforeEach(() => vi.resetAllMocks());
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    setClerkImpersonating(false);
+  });
+
+  it('lists officials during Sign in as but names or removes no one, and says why once', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(api.get).mockResolvedValue({ officials: [official()], candidates: [{ id: 9, name: 'Second Official' }] });
+    render(<CertifyingOfficialsCard companyId={4} canManage />, { wrapper: FeedbackProvider });
+
+    expect(await screen.findByText('Sample Official, Payroll Manager')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Name an official|Remove/ })).toBeNull();
+  });
 
   it('says reports cannot be signed until someone is named, and names an official', async () => {
     let saved = false;

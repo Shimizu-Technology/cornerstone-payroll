@@ -9,6 +9,7 @@ import type { BlobDownload } from '@/services/api';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
 import { sendDownloadRequest } from '@/services/step-up-download';
 import { contractorW9Api, type ContractorW9Overview, type W9SubmissionSummary } from '@/services/w9-digital';
+import { NO_ONBOARDING_PERMISSIONS } from '@/services/onboarding-requests';
 import { ContractorW9Section } from './ContractorW9Section';
 
 vi.mock('@/services/step-up-download', async (importOriginal) => ({
@@ -469,4 +470,48 @@ it('tells a demo sender where the W-9 email goes, without showing the one-time l
   const notice = await screen.findByText(/This is a demo company, so the email goes out only to addresses listed in Demo access/);
   expect(notice.textContent).toContain('Digital W-9 invite created for c***@example.test.');
   expect(notice.textContent).not.toMatch(/Demo link|\/w9#t=|https?:/);
+});
+
+describe('during a support session', () => {
+  const REASON = 'Exit Sign in as first. Requests to employees go out under your own sign-in.';
+
+  it('hides sending and uploading, and says why once', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ can_invite: false, paper_uploads_enabled: true, can_upload_paper: false, read_only_reason: REASON }),
+    });
+    render(<MemoryRouter><FeedbackProvider><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></FeedbackProvider></MemoryRouter>);
+
+    expect(await screen.findByText(REASON)).toBeTruthy();
+    expect(screen.getAllByText(REASON)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Send digital W-9 request' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Upload signed paper W-9' })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it("doesn't point at a resend form it hides", async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({
+        can_invite: false, read_only_reason: REASON,
+        onboarding: {
+          permissions: NO_ONBOARDING_PERMISSIONS, w9_intake: null, open_request: null, quarantined_at: '2026-12-20T00:00:00Z',
+        },
+      }),
+    });
+    render(<MemoryRouter><FeedbackProvider><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></FeedbackProvider></MemoryRouter>);
+
+    const notice = await screen.findByTestId('w9-quarantined-notice');
+    expect(notice.textContent).toContain("Fix the address in the contractor's profile.");
+    expect(notice.textContent).not.toContain('resend');
+  });
+
+  it('hides nothing in a normal session', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true, read_only_reason: null }),
+    });
+    render(<MemoryRouter><FeedbackProvider><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></FeedbackProvider></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: 'Send digital W-9 request' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Upload signed paper W-9' })).toBeTruthy();
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
 });

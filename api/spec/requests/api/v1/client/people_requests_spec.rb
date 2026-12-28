@@ -713,6 +713,39 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
     end
   end
 
+  describe "notes on a leaving or return" do
+    %w[termination rehire].each do |kind|
+      it "hides both notes on a #{kind} from a view-only person, in the list and the detail; a manager still sees them" do
+        leave!(employee, on: Date.new(2026, 12, 1)) if kind == "rehire"
+        ask!(kind, note: "Private #{kind} reason for Mia")
+        expect(response).to have_http_status(:created), response.body
+        request_id = response.parsed_body.dig("data", "id")
+        EmployeeChangeRequest.find(request_id).update_columns(review_notes: "Staff #{kind} note for Mia")
+
+        [ viewer, second_manager ].each do |reader|
+          @acting_user = reader
+          get "/api/v1/client/employee_change_requests"
+          expect(response).to have_http_status(:ok), response.body
+          row = response.parsed_body.fetch("data").find { |entry| entry["id"] == request_id }
+          get "/api/v1/client/employee_change_requests/#{request_id}"
+          expect(response).to have_http_status(:ok), response.body
+          detail = response.parsed_body.fetch("data")
+
+          [ row, detail ].each do |payload|
+            expect(payload).to include("people_request_kind" => kind, "requested_by_name" => "Emma Harbor")
+            if reader == viewer
+              expect(payload.values_at("request_notes", "review_notes")).to eq([ nil, nil ])
+              expect(payload.to_json).not_to include("Private #{kind} reason", "Staff #{kind} note")
+            else
+              expect(payload.values_at("request_notes", "review_notes"))
+                .to eq([ "Private #{kind} reason for Mia", "Staff #{kind} note for Mia" ])
+            end
+          end
+        end
+      end
+    end
+  end
+
   describe "review 2 fixes" do
     def approve_error
       response.parsed_body.fetch("error")

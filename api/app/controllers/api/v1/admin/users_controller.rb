@@ -806,7 +806,7 @@ module Api
         end
 
         def two_step_resettable?(user)
-          !StagingOutboundPolicy.staging? && TwoStepSignInReset.resettable_by?(current_user, user)
+          !impersonated_session? && !StagingOutboundPolicy.staging? && TwoStepSignInReset.resettable_by?(current_user, user)
         end
 
         # A revoked or signed-out session keeps a valid token until it
@@ -1413,7 +1413,8 @@ module Api
             invitation_pending: user.invitation_pending?,
             invite_email_status: user.invite_email_status,
             invite_email_status_at: user.invite_email_status_at,
-            can_recover_clerk_invitation: !StagingOutboundPolicy.staging? && PayrollInvitation.recoverable_by?(user, current_user),
+            can_recover_clerk_invitation: !impersonated_session? && !StagingOutboundPolicy.staging? &&
+              PayrollInvitation.recoverable_by?(user, current_user),
             can_reset_two_step: two_step_resettable?(user),
             invited_at: user.invited_at,
             invited_by_id: user.invited_by_id,

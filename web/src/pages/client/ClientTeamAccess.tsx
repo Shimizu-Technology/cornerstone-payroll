@@ -14,6 +14,8 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { formatGuamDateTime } from '@/lib/utils';
 import {
   ApiError,
@@ -65,6 +67,8 @@ function extractApiErrorCode(err: unknown): string | undefined {
 
 export function ClientTeamAccess(): ReactElement {
   const { user, isClient, isClientViewer } = useAuth();
+  // Sign in as or View As: no access request goes out as the client (the server refuses it).
+  const supportSession = useSupportSession();
   const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
   const firm = useFirmName();
   const Firm = sentenceStart(firm);
@@ -513,7 +517,7 @@ export function ClientTeamAccess(): ReactElement {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                {supportSession ? <SupportSessionNote /> : <form onSubmit={handleSubmit} className="space-y-4" noValidate>
                   <Select
                     label="What would you like to request?"
                     value={requestType}
@@ -655,7 +659,7 @@ export function ClientTeamAccess(): ReactElement {
                       </div>
                     )}
                   </div>
-                </form>
+                </form>}
               </CardContent>
             </Card>
           </div>

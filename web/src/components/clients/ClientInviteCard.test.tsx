@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClientInviteCard } from './ClientInviteCard';
 import { clientInviteAllowed } from '@/lib/client-invite';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 const ApiError = vi.hoisted(() => class ApiError extends Error {
@@ -202,5 +203,25 @@ describe('clientInviteAllowed', () => {
     expect(clientInviteAllowed({ organization_id: 1, test_workspace: true, test_workspace_purpose: 'training_replay' }, 1)).toBe(false);
     expect(clientInviteAllowed({ organization_id: 1, test_workspace: false }, undefined)).toBe(false);
     expect(clientInviteAllowed(null, 1)).toBe(false);
+  });
+});
+
+describe('ClientInviteCard during a support session', () => {
+  afterEach(() => setClerkImpersonating(false));
+
+  it('shows no Invite button and says why once', () => {
+    setClerkImpersonating(true);
+    render(<MemoryRouter><ClientInviteCard companyId={11} companyName="Harbor Finch Kitchen" approvalRequired /></MemoryRouter>);
+
+    expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe(SUPPORT_SESSION_ACCESS_NOTE);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('offers Invite someone in a normal session', () => {
+    render(<MemoryRouter><ClientInviteCard companyId={11} companyName="Harbor Finch Kitchen" approvalRequired /></MemoryRouter>);
+
+    expect(screen.getByRole('button', { name: 'Invite someone' })).toBeTruthy();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });
