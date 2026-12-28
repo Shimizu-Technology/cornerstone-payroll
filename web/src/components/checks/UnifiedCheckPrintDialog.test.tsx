@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -1727,7 +1728,7 @@ describe('UnifiedCheckPrintDialog', () => {
       apiMocks.createPrinterProfile.mockResolvedValue({ printer_profile: created });
       renderDialog();
 
-      expect(await screen.findByText('No printer is set up for this paper yet. Choose Set up a printer above; the checks you picked stay picked.')).toBeTruthy();
+      expect(await screen.findByText('No printer is set up for this paper yet. Choose Set up a printer above. Checks you picked stay picked if their details are still the same.')).toBeTruthy();
       expect(screen.getByText('Set up a printer first')).toBeTruthy();
       const first = screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement;
       const other = screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement;
@@ -1746,6 +1747,59 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(apiMocks.selectPrinterProfile).toHaveBeenCalledWith('bottom_check', 21);
       expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
       expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it('selects the saved printer after closing and reopening setup in Strict Mode', async () => {
+      const user = userEvent.setup();
+      const save = deferred<{ printer_profile: typeof created }>();
+      apiMocks.createPrinterProfile.mockReturnValue(save.promise);
+      // Strict Mode starts the initial work twice. Both reads before selection
+      // must still report no printer.
+      apiMocks.printQueue.mockImplementation(() => Promise.resolve(
+        apiMocks.selectPrinterProfile.mock.calls.length ? queueOn(created.id, created.name) : noPrinter
+      ));
+      render(<StrictMode><MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter></StrictMode>);
+
+      await user.click(await screen.findByRole('button', { name: 'Set up a printer' }));
+      let manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      await user.click(within(manager).getByRole('button', { name: 'Set up this printer' }));
+      await user.click(within(manager).getByRole('button', { name: 'Done' }));
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      expect((within(manager).getByRole('button', { name: 'Set up this printer' }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => save.resolve({ printer_profile: created }));
+
+      await waitFor(() => expect(screen.getByTestId('selected-printer').textContent).toBe(created.name));
+      expect(apiMocks.createPrinterProfile).toHaveBeenCalledOnce();
+      expect(apiMocks.selectPrinterProfile).toHaveBeenCalledExactlyOnceWith('bottom_check', created.id);
+    });
+
+    it.each([
+      ['amount', { amount: 501 }, '4102'],
+      ['payee', { payee: 'New Payee Demo' }, '4102'],
+      ['number', { check_number: '4103' }, '4103'],
+      ['status', { status: 'prepared' as const }, '4102'],
+    ])('takes out a check after its %s changes during setup and leaves it out of the package request', async (_field, changed, newNumber) => {
+      const user = userEvent.setup();
+      apiMocks.createPrinterProfile.mockResolvedValue({ printer_profile: created });
+      apiMocks.createPrintGeneration.mockResolvedValue({ check_print_generation: queuedGeneration });
+      apiMocks.printQueue.mockResolvedValueOnce(noPrinter).mockResolvedValue({
+        ...queueOn(created.id, created.name),
+        items: [noPrinter.items[0], { ...second, ...changed }],
+      });
+      renderDialog();
+
+      expect((await screen.findByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(true);
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+
+      expect(await screen.findByText(/taken out of the selection/)).toBeTruthy();
+      expect((screen.getByRole('checkbox', { name: `Select check ${newNumber}` }) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
+      await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
+      expect(apiMocks.createPrintGeneration).toHaveBeenCalledExactlyOnceWith(9, expect.objectContaining({
+        payrollItemIds: [7], nonEmployeeCheckIds: [], printerProfileId: created.id,
+      }));
     });
 
     it('offers no setup to someone who cannot add printers, and points them to who can', async () => {

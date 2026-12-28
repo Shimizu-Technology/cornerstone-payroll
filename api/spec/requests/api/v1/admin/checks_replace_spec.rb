@@ -84,6 +84,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
       post "/api/v1/admin/payroll_items/#{original_item.id}/replace_check",
            params: {
+             expected_check_number: original_item.check_number,
              corrected_inputs: { hours_worked: 80 },
              reason:           "Client reported 80h not 60h"
            },
@@ -105,6 +106,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
       post "/api/v1/admin/payroll_items/#{original_item.id}/replace_check",
            params: {
+             expected_check_number: original_item.check_number,
              corrected_inputs: { hours_worked: 80 },
              reason:           "Returned uncashed; corrected hours"
            },
@@ -120,7 +122,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
     it "returns 422 when the reason is too short" do
       post "/api/v1/admin/payroll_items/#{original_item.id}/replace_check",
-           params: { corrected_inputs: { hours_worked: 80 }, reason: "short" },
+           params: { expected_check_number: original_item.check_number, corrected_inputs: { hours_worked: 80 }, reason: "short" },
            as:    :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -129,7 +131,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
     it "returns 422 with a clear message when corrected inputs cause zero change" do
       post "/api/v1/admin/payroll_items/#{original_item.id}/replace_check",
-           params: { corrected_inputs: { hours_worked: 60 }, reason: "no change at all" },
+           params: { expected_check_number: original_item.check_number, corrected_inputs: { hours_worked: 60 }, reason: "no change at all" },
            as:    :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -141,6 +143,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
       post "/api/v1/admin/payroll_items/#{original_item.id}/replace_check",
            params: {
+             expected_check_number: original_item.check_number,
              corrected_inputs: { hours_worked: 80 },
              reason: "Correct hours on a legacy payroll row"
            },
@@ -180,6 +183,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
 
       post "/api/v1/admin/payroll_items/#{multirate_item.id}/replace_check",
            params: {
+             expected_check_number: multirate_item.check_number,
              corrected_inputs: {
                wage_rate_hours: [
                  { label: "Flight Hours", rate: 30.0, regular_hours: 14.3, is_primary: true },

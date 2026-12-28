@@ -162,7 +162,7 @@ export function PayrollLiabilityPanel({ reconciliation, loading, error }: Payrol
       )}
 
       <div className="border-t border-current/10 px-4 py-3 text-xs text-gray-600">
-        Posted means the obligation is recorded; it does not mean the recipient has been paid. Prepare payments, retain confirmation details, and track settlement in Checks &amp; Payments.
+        Posted means the obligation is recorded; it does not mean the recipient has been paid. Prepare payments, retain confirmation details, and track settlement in Payments &amp; check register.
       </div>
     </Card>
   );

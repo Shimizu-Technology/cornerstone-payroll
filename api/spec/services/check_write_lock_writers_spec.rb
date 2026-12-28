@@ -60,6 +60,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/remittance_settlements/record_remittance_service.rb#create_payment!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
     "app/services/replace_check_service.rb#replace!" => [ 2, "spec/services/replace_check_service_spec.rb" ],
+    "app/services/replace_liability_check.rb#self.call" => [ 1, "spec/requests/api/v1/admin/lost_check_reissue_spec.rb" ],
     "app/services/time_tracking/verified_history_rollout.rb#apply_deliveries!" =>
       [ 1, "Operator-run rollout of owner-attested history under the time source lock, before live check work begins." ],
     "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#ensure_delivered!" =>

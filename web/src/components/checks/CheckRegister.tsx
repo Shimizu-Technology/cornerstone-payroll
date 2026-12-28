@@ -414,7 +414,7 @@ function ReconciliationDialog({ row, action, onClose, onSaved }: { row: CheckReg
         )}
         {action === 'replacement_required' && (
           <div className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-5 text-warning-900">
-            This does not issue a second payment. {row.source_type === 'payroll_item' ? <>To make the new paycheck, choose <strong>Lost check</strong> on this row after saving.</> : 'Void this payment, then Clone it to make the new one, so the original history stays intact.'}
+            This does not issue a second payment. {row.source_type === 'payroll_item' ? <>To make the new paycheck, choose <strong>Lost check</strong> on this row after saving.</> : 'Open this payment from the register, then choose Lost check for the next step.'}
           </div>
         )}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}

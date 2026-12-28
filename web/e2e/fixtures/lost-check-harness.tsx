@@ -2,7 +2,10 @@ import { useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { Activity } from '@/pages/Activity';
 import { ChecksPanel } from '@/components/payroll/ChecksPanel';
+import { PayrollLiabilityPanel } from '@/components/payroll/PayrollLiabilityPanel';
+import { NonEmployeeChecksPanel } from '@/components/checks/NonEmployeeChecksPanel';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { ReplaceCheckModal } from '@/components/payroll/ReplaceCheckModal';
 import type { PayPeriod, PayrollItem } from '@/types';
@@ -13,7 +16,7 @@ import type { PayPeriod, PayrollItem } from '@/types';
 
 let root: Root | null = null;
 
-export type LostCheckScene = 'paychecks' | 'paychecks-empty' | 'register' | 'register-empty' | 'replace';
+export type LostCheckScene = 'paychecks' | 'paychecks-empty' | 'register' | 'register-empty' | 'replace' | 'liability-ledger' | 'other-payments' | 'activity';
 
 declare global { interface Window { __lostCheckCalls?: Array<{ method: string; url: string; body: unknown }> } }
 
@@ -25,7 +28,7 @@ const check = {
 const checks = [
   { ...check, id: 41, employee_name: 'Avery Sample', check_number: '8101', net_pay: 960.25, check_status: 'delivered', reconciliation_status: 'issued',
     events: [{ id: 1, event_type: 'delivered', check_number: '8101', user_name: 'Payroll Staff', created_at: '2026-12-31T01:00:00Z', reason: null }] },
-  { ...check, id: 42, employee_name: 'Blake Example', check_number: '8102', net_pay: 812.4, check_status: 'prepared', reconciliation_status: 'prepared' },
+  { ...check, id: 42, employee_name: 'Blake Example', check_number: '8102', net_pay: 812.4, check_status: 'unprinted', reconciliation_status: 'unprepared', check_exposure_recorded: true },
   { ...check, id: 43, employee_name: 'Casey Demo', check_number: '8103', net_pay: 640, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null },
   { ...check, id: 44, employee_name: 'Drew Placeholder', check_number: '8104', net_pay: 702.1, check_status: 'voided', reconciliation_status: 'voided', voided: true, void_reason: 'Printed on the wrong stock' },
 ];
@@ -42,6 +45,22 @@ const registerRows = [
   { ...registerRow, source_type: 'non_employee_check', source_id: 7, pay_period_id: null, check_type: 'grt', check_number: '5101', payee: 'Treasurer of Guam', amount: '1210.00' },
   { ...registerRow, source_id: 44, check_number: '8104', payee: 'Drew Placeholder', amount: '702.10', status: 'voided', reconciliation_status: 'not_reconcilable', issue_state: 'printed' },
 ];
+
+const activity = {
+  deploy_readiness: null,
+  online_now: {
+    counts: { last_5m: 1, last_15m: 1, last_60m: 1, staff_15m: 1, client_15m: 0 },
+    users: [{ id: 1, name: 'Payroll Staff Demo', role: 'accountant', role_group: 'staff', is_current_user: false,
+      organization_name: 'Harbor Finch Demo', company_id: 7, company_name: 'Harbor Finch Demo',
+      area: 'checks_payments', area_label: 'Payments & check register', pay_period_id: null,
+      last_active_at: '2026-12-31T02:00:00Z', seconds_ago: 120 }],
+  },
+  work_in_progress: { pay_runs: [], pending_reviews: [], background_jobs: null, mid_flight_tasks: [],
+    counts: { open_pay_runs: 0, in_flight_pay_runs: 0, pending_reviews: 0, active_check_prints: 0, mid_flight_tasks: 0 } },
+  analytics: { days: 30, daily_active_users: [], top_areas: [], summary: { unique_staff: 1, unique_clients: 0, avg_daily_active: 1, peak_day: null } },
+  meta: { scope: 'organization', organization_name: 'Harbor Finch Demo', generated_at: '2026-12-31T02:02:00Z',
+    guam_time: '12:02 PM ChST', windows_minutes: [5, 15, 60], analytics_days: 30 },
+};
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -60,6 +79,14 @@ function installFetch(empty: boolean): void {
       return json({ checks: list, direct_deposit_items: [], earnings_statement_items: [],
         meta: { total: list.length, unprinted: 1, prepared: 1, printed: 0, delivered: 1, voided: 1, direct_deposit_count: 0, check_stock_type: 'bottom_check' } });
     }
+    if (url.includes('/non_employee_checks/next_check_number')) return json({ suggested_check_number: '5102', next_check_number: 5102 });
+    if (url.includes('/non_employee_checks')) return json({ non_employee_checks: [{
+      id: 7, pay_period_id: 8, company_id: 7, payable_to: 'Saltwind Supplies Demo', amount: 125, check_number: '5101',
+      check_type: 'vendor', payment_method: 'check', payment_period_type: 'pay_period', check_status: 'paid', list_status: 'cleared',
+      paid_at: '2026-12-31T02:00:00Z', printed_at: '2026-12-30T08:00:00Z', print_count: 1, voided: false, line_items: [],
+      created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-31T02:00:00Z', version: 'v1',
+    }] });
+    if (url.includes('/admin/activity')) return json(activity);
     if (url.includes('/check_register')) {
       const rows = empty ? [] : registerRows;
       const zero = { count: 0, amount: '0.0' };
@@ -93,6 +120,14 @@ function Scene({ scene, linked }: { scene: LostCheckScene; linked: boolean }): R
   const [printOpened, setPrintOpened] = useState(0);
   if (scene === 'register' || scene === 'register-empty') return <CheckRegister companyId={7} />;
   if (scene === 'replace') return <ReplaceScene />;
+  if (scene === 'activity') return <Activity />;
+  if (scene === 'other-payments') return <NonEmployeeChecksPanel companyId={7} payPeriodId={8} payPeriodStatus="committed" />;
+  if (scene === 'liability-ledger') return <PayrollLiabilityPanel loading={false} error={null} reconciliation={{
+    status: 'posted', pay_period_id: 8, company_id: 7, liability_date: '2026-12-31',
+    payment_tracking_status: 'tracked_in_liability_center', historical_backfill_required: false,
+    net_liability: 125, totals_by_category: { guam_income_tax_withheld: 125 },
+    totals_by_authority: { 'Treasurer of Guam': 125 }, unclassified_components: [], postings: [],
+  }} />;
   return (
     <div className="space-y-2">
       {printOpened > 0 && <p role="status">Print checks opened</p>}

@@ -2,9 +2,6 @@
 
 require "rails_helper"
 
-# Lost check in the app opens the existing reissue (POST .../reprint) with
-# the reason "Lost check — stop payment requested at bank". These pin who may
-# send it and what it does, so the new path adds no new way to make a check.
 RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
   before { ensure_verified_test_tax_years(2026) }
 
@@ -28,8 +25,30 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
     { "Authorization" => "Bearer fake.jwt.token" }
   end
 
-  def reissue(target, headers: {})
-    post "/api/v1/admin/payroll_items/#{target.id}/reprint", params: { reason: lost_reason }, headers: headers
+  def reissue(target, headers: {}, number: target.check_number, bank_answer: "requested")
+    post "/api/v1/admin/payroll_items/#{target.id}/reprint",
+      params: { expected_check_number: number, purpose: "lost_check", bank_stop_payment: bank_answer, reason: "Caller-supplied text" }, headers:, as: :json
+  end
+
+  def record_package(*checks)
+    manifest = checks.map do |check|
+      {
+        "source_type" => check.class.model_name.singular,
+        "source_id" => check.id,
+        "check_number" => check.check_number,
+        "source_updated_at" => check.updated_at.iso8601(6)
+      }
+    end
+    CheckPrintRun.create!(company:, pay_period:, created_by: admin, status: "prepared",
+      check_stock_type: "bottom_check", starting_slot: 1, selected_count: checks.length,
+      manifest:, storage_key: SecureRandom.uuid, filename: "test.pdf", sha256: "a" * 64,
+      byte_size: 20, generated_at: Time.current)
+  end
+
+  def lose_payment(payment, number: payment.check_number, bank_answer: "requested")
+    post "/api/v1/admin/non_employee_checks/#{payment.id}/void_check", params: {
+      expected_check_number: number, purpose: "lost_check", bank_stop_payment: bank_answer, reason: "Caller-supplied text"
+    }, as: :json
   end
 
   def unchanged!(target, number)
@@ -37,6 +56,10 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
     expect(target.check_number).to eq(number)
     expect(target.reprint_of_check_number).to be_nil
     expect(target.check_events.where(event_type: %w[voided reprinted])).to be_empty
+  end
+
+  it "uses the Payments & check register page name in live activity" do
+    expect(ActivityPresence::Areas.label_for("checks_payments")).to eq("Payments & check register")
   end
 
   it "keeps the amount and voids only the old number, with the lost reason in the audit trail" do
@@ -83,10 +106,118 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
     reviewer = create(:user, company: company, organization: company.organization, role: "accountant")
     CompanyAssignment.create!(user: reviewer, company: workspace, workspace_access_level: "reviewer")
 
-    reissue(item, headers: sign_in_as(reviewer).merge("X-Company-Id" => workspace.id.to_s))
+    workspace_period = create(:pay_period, :calculated, company: workspace,
+      start_date: Date.new(2026, 3, 1), end_date: Date.new(2026, 3, 14), pay_date: Date.new(2026, 3, 19))
+    workspace_item = create(:payroll_item, :with_check, pay_period: workspace_period,
+      employee: create(:employee, company: workspace), check_number: "4000")
 
-    expect(response.status).to be_in([ 403, 404 ])
+    reissue(workspace_item, headers: sign_in_as(reviewer).merge("X-Company-Id" => workspace.id.to_s))
+
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["error"]).to eq("Your test workspace access does not allow this action")
+    unchanged!(workspace_item, "4000")
+  end
+
+  it "refuses a second operator's reissue and void of the number both saw" do
+    reissue(item, number: "4000")
+    expect(response).to have_http_status(:created)
+    initial_events = item.check_events.count
+
+    reissue(item, number: "4000")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("This check was already replaced by #4100")
+
+    post "/api/v1/admin/payroll_items/#{item.id}/void",
+      params: { expected_check_number: "4000", reason: "Old check was damaged" }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("This check was already replaced by #4100")
+    expect(item.reload).to have_attributes(check_number: "4100", voided: false)
+    expect(item.check_events.count).to eq(initial_events)
+    expect(company.reload.next_check_number).to eq(4101)
+  end
+
+  it "asks an older page to refresh when it submits without a reviewed number" do
+    post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { reason: "Old check was damaged" }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Refresh the page and review the check number")
     unchanged!(item, "4000")
+  end
+
+  it "requires the bank answer and records the answer the operator actually chose" do
+    reissue(item, bank_answer: nil)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("Answer the stop payment question before replacing this check")
+    unchanged!(item, "4000")
+
+    reissue(item, bank_answer: "destroyed_or_never_left")
+    expect(response).to have_http_status(:created)
+    expect(item.check_events.find_by!(event_type: "voided").reason).to eq(
+      "Lost check — stop payment not requested because the check was destroyed or never left the office"
+    )
+  end
+
+  it "reports the old print package after a pay date correction changed the live check data" do
+    record_package(item)
+    pay_period.update!(pay_date: pay_period.pay_date + 1.day)
+    item.touch
+
+    get "/api/v1/admin/pay_periods/#{pay_period.id}/checks"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("checks").first).to include(
+      "check_status" => "unprinted", "check_exposure_recorded" => true
+    )
+
+    reissue(item)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.fetch("reprint")).to include("check_exposure_recorded" => false)
+  end
+
+  context "with a non-employee tax check" do
+    let!(:payment) do
+      NonEmployeeCheck.create!(company:, pay_period:, created_by: admin, check_number: "4050", amount: 125,
+        payable_to: "Treasurer of Guam", check_type: "tax_deposit", payment_method: "check")
+    end
+
+    it "shows historical package evidence and refuses to void a renumbered payment" do
+      record_package(payment)
+      get "/api/v1/admin/non_employee_checks/#{payment.id}"
+      expect(response.parsed_body.fetch("non_employee_check")).to include("check_exposure_recorded" => true)
+
+      payment.update!(check_number: "4051")
+      lose_payment(payment, number: "4050")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("The check number changed to #4051")
+      expect(payment.reload).to have_attributes(check_number: "4051", voided: false)
+    end
+
+    it "replaces the tax reservation once, keeping the exact allocations and nothing available to pay twice" do
+      item.update!(withholding_tax: 125)
+      posting = PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      entry = posting.entries.find_by!(category: "guam_income_tax_withheld")
+      PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: payment, entry_ids: [ entry.id ])
+      original_allocations = payment.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount)
+      record_package(payment)
+
+      lose_payment(payment, bank_answer: nil)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(payment.reload).not_to be_voided
+
+      expect { lose_payment(payment, bank_answer: "destroyed_or_never_left") }.to change(NonEmployeeCheck, :count).by(1)
+      expect(response).to have_http_status(:ok)
+      expect(payment.reload).to be_voided
+      expect(payment.void_reason).to eq(CheckActionReview::BANK_ANSWERS.fetch("destroyed_or_never_left"))
+      replacement = NonEmployeeCheck.find(response.parsed_body.dig("replacement_check", "id"))
+      expect(replacement).to have_attributes(amount: payment.amount, check_number: nil, paid_at: nil, voided: false)
+      expect(replacement.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount)).to eq(original_allocations)
+      expect { lose_payment(payment) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      get "/api/v1/admin/payroll_liability_center", headers: { "X-Company-Id" => company.id.to_s }
+      expect(response).to have_http_status(:ok)
+      obligation = response.parsed_body.dig("payroll_liability_center", "obligations")
+        .find { |row| row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
+      expect(obligation).to include("prepared_amount" => 125.0, "unreserved_amount" => 0.0)
+    end
   end
 
   it "won't make a second check for one the register shows as cleared" do

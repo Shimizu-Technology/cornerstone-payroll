@@ -62,7 +62,19 @@ it('says plainly when the name is taken, and saves nothing', async () => {
   await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
   expect((await screen.findByRole('alert')).textContent).toBe('A printer called “Office printer (bottom check)” already exists. Give this one another name.');
   expect(onCreated).not.toHaveBeenCalled();
-  expect(mocks.list).not.toHaveBeenCalled();
+  expect(mocks.list).toHaveBeenCalledOnce();
+});
+
+it('uses a matching printer already saved under the same name', async () => {
+  const user = userEvent.setup();
+  const onCreated = vi.fn();
+  mocks.create.mockRejectedValue(apiError('Name has already been taken', 422));
+  mocks.list.mockResolvedValue({ printer_profiles: [saved] });
+  render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
+
+  await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(saved));
+  expect(mocks.create).toHaveBeenCalledOnce();
 });
 
 it('asks for a name rather than sending an empty one', async () => {
@@ -107,7 +119,7 @@ it('with no answer, never takes a same-named printer with other alignment as thi
   render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
 
   await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
-  expect((await screen.findByRole('alert')).textContent).toContain('already exists with other settings');
+  expect((await screen.findByRole('alert')).textContent).toContain('already exists. Give this one another name');
   expect(onCreated).not.toHaveBeenCalled();
 });
 

@@ -458,13 +458,22 @@ module Api
 
         # POST /api/v1/admin/non_employee_checks/:id/void_check
         def void_check
-          reason = params[:reason]
-          recorded = RemittanceSettlements::VoidPaymentRecord.call(payment: @check, actor: current_user,
-            reason:, released_reason: params[:released_reason],
-            confirmed_destroyed_or_unsent: params[:confirmed_destroyed_or_unsent] == true)
-          skip_default_audit_log! if recorded
-          render json: { non_employee_check: check_payload(@check.reload) }
-        rescue ArgumentError => e
+          reason = CheckActionReview.reason(params)
+          replacement = nil
+          NonEmployeeCheck.transaction do
+            recorded = RemittanceSettlements::VoidPaymentRecord.call(payment: @check, actor: current_user,
+              reason:, released_reason: params[:released_reason],
+              confirmed_destroyed_or_unsent: params[:confirmed_destroyed_or_unsent] == true,
+              expected_check_number: CheckActionReview.expected_number(params))
+            if params[:purpose] == "lost_check" && @check.liability_payment? && !recorded
+              replacement = ReplaceLiabilityCheck.call(original: @check, actor: current_user)
+            end
+            skip_default_audit_log! if recorded
+          end
+          payload = { non_employee_check: check_payload(@check.reload) }
+          payload[:replacement_check] = check_payload(replacement) if replacement
+          render json: payload
+        rescue ArgumentError, ActiveRecord::RecordInvalid, PayrollLiabilityCheckAllocationService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -910,6 +919,7 @@ module Api
             check_status: check.check_status,
             # The page's one status vocabulary (NonEmployeeCheckListQuery).
             list_status: details.status(check),
+            check_exposure_recorded: details.exposure_recorded?(check),
             # Why it exists: the pay run it came from, with its dates.
             pay_period: check.pay_period && {
               id: check.pay_period.id,
@@ -1019,7 +1029,7 @@ module Api
 
           advance = NextCheckNumberAdvance.new(company:, numbers: [ number ], **NextCheckNumberAdvance.confirmation_from(params))
           ConfirmedAdvance.new(advance, ->(payment) {
-            advance.apply!(actor: current_user, pay_period_id: payment.pay_period_id, reason: "Saved a check number on Checks & payments",
+            advance.apply!(actor: current_user, pay_period_id: payment.pay_period_id, reason: "Saved a check number on Payments",
               non_employee_check_id: payment.id,
               ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id)
           })

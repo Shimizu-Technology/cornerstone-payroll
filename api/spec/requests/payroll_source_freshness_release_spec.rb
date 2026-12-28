@@ -135,7 +135,7 @@ RSpec.describe "Native time release holds on checks and print runs", type: :requ
     change_time!
     original_number = item.check_number
 
-    post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { reason: "Check was damaged in the printer" }
+    post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { expected_check_number: item.check_number, reason: "Check was damaged in the printer" }
 
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include(stale_message)

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { checkPrintingSetupPath } from '@/lib/routes';
 import { QuickPrinterSetup } from './QuickPrinterSetup';
+import type { saveQuickPrinter } from './saveQuickPrinter';
 import type { PrinterProfile } from '@/services/api';
 import type { CheckStockType } from '@/types';
 
@@ -22,6 +23,8 @@ interface PrinterProfileManagerDialogProps {
    * reach a reopened copy of this dialog.
    */
   onSelected: (profile: PrinterProfile) => void;
+  setupPending: boolean;
+  onSetup: typeof saveQuickPrinter;
   /** Return false to stay (for example, to keep unsaved check numbers). */
   onBeforeNavigate?: () => boolean;
 }
@@ -44,6 +47,8 @@ export function PrinterProfileManagerDialog({
   busy = false,
   onOpenChange,
   onSelected,
+  setupPending,
+  onSetup,
   onBeforeNavigate,
 }: PrinterProfileManagerDialogProps) {
   // One choice per opening: the first closes the dialog, and nothing else in
@@ -69,7 +74,7 @@ export function PrinterProfileManagerDialog({
         </DialogHeader>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {busy && <p role="status" className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-950">Print checks is switching printers or saving check numbers. You can choose a printer when it finishes.</p>}
+          {(busy || setupPending) && <p role="status" className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-950">{setupPending ? 'Setting up your printer…' : 'Print checks is switching printers or saving check numbers. You can choose a printer when it finishes.'}</p>}
           <div className="space-y-2">
             {profiles.map((profile) => (
               <div key={profile.id} className={`rounded-xl border p-3 ${selectedProfileId === profile.id ? 'border-blue-300 bg-blue-50' : 'border-slate-200 bg-white'}`}>
@@ -91,7 +96,7 @@ export function PrinterProfileManagerDialog({
                 {profile.description && <p className="mt-2 text-xs leading-5 text-slate-600"><span className="font-semibold text-slate-700">Note:</span> {profile.description}</p>}
               </div>
             ))}
-            {profiles.length === 0 && <QuickPrinterSetup stockType={stockType} disabled={busy} onCreated={selectProfile} />}
+            {profiles.length === 0 && <QuickPrinterSetup stockType={stockType} disabled={busy || setupPending} onSave={onSetup} />}
           </div>
           <Link
             to={checkPrintingSetupPath(`${location.pathname}${location.search}${location.hash}`)}

@@ -34,7 +34,9 @@ import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
 import { canWriteCompany } from '@/lib/company-write-access';
-import { LOST_CHECK_LABEL, LOST_CHECK_REASON } from '@/components/checks/lostCheck';
+import { LOST_CHECK_LABEL } from '@/components/checks/lostCheck';
+import { StopPaymentQuestion } from '@/components/checks/StopPaymentQuestion';
+import type { BankStopPaymentAnswer } from '@/types';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
 import { cn, formatDateRange } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
@@ -202,6 +204,7 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 export function ChecksPayments() {
   const { activeCompanyId, activeCompany } = useCompany();
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
+  const canWrite = canWriteCompany(activeCompany);
   const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
   // The count and total of every payment the filters match, and which page
@@ -245,8 +248,11 @@ export function ChecksPayments() {
   // an earlier load (or none), so the page offers a retry and hides them.
   const [listFailed, setListFailed] = useState(false);
 
-  const [voidingId, setVoidingId] = useState<number | null>(null);
+  const [voidTarget, setVoidTarget] = useState<{ check: NonEmployeeCheck; lost: boolean } | null>(null);
+  const [bankAnswer, setBankAnswer] = useState<BankStopPaymentAnswer | ''>('');
+  const voidingId = voidTarget?.check.id;
   const [voidReason, setVoidReason] = useState('');
+  const [voidError, setVoidError, voidErrorAttempt] = useFeedbackState<string | null>(null);
   const [releasedReason, setReleasedReason] = useState<PaymentReleaseReason | ''>('');
   const [confirmedUnsent, setConfirmedUnsent] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -846,24 +852,56 @@ export function ChecksPayments() {
     }
   };
 
-  const handleVoid = async (check: NonEmployeeCheck) => {
-    if (!voidReason.trim() || (check.remittance_settlement_id && !releasedReason) || (check.confirm_destroyed_or_unsent && !confirmedUnsent)) return;
+  const openVoid = (check: NonEmployeeCheck, lost: boolean) => {
+    setVoidTarget({ check, lost });
+    setBankAnswer('');
+    setVoidReason('');
+    setReleasedReason('');
+    setConfirmedUnsent(false);
+    setVoidError(null);
+  };
+
+  const closeVoid = () => {
+    setVoidTarget(null);
+    setVoidError(null);
+  };
+
+  const handleVoid = async () => {
+    if (!canWrite || !voidTarget || busyId !== null) return;
+    const { check, lost } = voidTarget;
+    if (!(lost ? bankAnswer : voidReason.trim()) || (check.remittance_settlement_id && !releasedReason) ||
+      (check.confirm_destroyed_or_unsent && !(lost ? bankAnswer === 'destroyed_or_never_left' : confirmedUnsent))) return;
     setBusyId(check.id);
+    setVoidError(null);
     try {
-      const response = check.remittance_settlement_id && releasedReason
-        ? await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { released_reason: releasedReason })
-        : check.confirm_destroyed_or_unsent
-          ? await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { confirmed_destroyed_or_unsent: confirmedUnsent })
-          : await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
-      notify({ tone: 'success', message: 'Check voided.' });
-      // Shows the voided payment at once, in the list and on a linked
-      // payment's card, while the list, totals and linked payment reload.
+      const response = await nonEmployeeChecksApi.voidCheck(check.id, {
+        expected_check_number: check.check_number ?? null,
+        ...(lost && bankAnswer ? { purpose: 'lost_check', bank_stop_payment: bankAnswer } : { reason: voidReason.trim() }),
+        ...(releasedReason ? { released_reason: releasedReason } : {}),
+        ...(check.confirm_destroyed_or_unsent ? { confirmed_destroyed_or_unsent: lost ? bankAnswer === 'destroyed_or_never_left' : confirmedUnsent } : {}),
+      });
+      notify({ tone: 'success', message: response.replacement_check
+        ? 'Check voided. The new payment reserves the same tax amounts. Add its check number before printing.'
+        : 'Check voided.' });
       handleSavedCheck(response.non_employee_check, { refresh: false });
-      setVoidingId(null);
-      setVoidReason('');
+      closeVoid();
+      if (response.replacement_check) {
+        const replacement = response.replacement_check;
+        setCreatedPaymentId(replacement.id);
+        setSearchParams(previous => {
+          const next = new URLSearchParams(previous);
+          next.set('tab', 'payments');
+          next.set('payment', String(replacement.id));
+          return next;
+        });
+      } else if (lost && isPayrollTaxCheck(check)) {
+        setTab('taxes-owed');
+      } else if (lost) {
+        handleCloneCheck(response.non_employee_check);
+      }
       await Promise.all([refreshAfterChange(), loadLiabilities()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to void check');
+      setVoidError(err instanceof Error ? err.message : 'Failed to void check');
     } finally {
       setBusyId(null);
     }
@@ -1011,7 +1049,13 @@ export function ChecksPayments() {
   };
 
   // The actions a payment offers, the same in the list and on a linked payment.
-  const renderActions = (check: NonEmployeeCheck) => (
+  const renderActions = (check: NonEmployeeCheck) => {
+    const cleared = paymentStatusWord(check) === 'cleared';
+    const canVoid = !check.voided && !check.supersession && !cleared;
+    const reviewed = voidTarget?.check;
+    const lost = voidTarget?.lost;
+    const taxCheck = isPayrollTaxCheck(check);
+    return (
       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
         {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || hasNoCheckToPreview(check)} title={previewBlockedReason(check)}>
           <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
@@ -1019,6 +1063,7 @@ export function ChecksPayments() {
         <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
           <FileText className="mr-1.5 h-3.5 w-3.5" /> Voucher
         </Button>
+        {canWrite && <>
         {/* A caught-up payment was issued outside the app: the server refuses to print it. */}
         {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && !check.caught_up && (
           <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id || !check.check_number} title={!check.check_number ? 'Add a check number before printing' : undefined}>
@@ -1043,32 +1088,54 @@ export function ChecksPayments() {
         {!check.voided && !check.supersession && !check.pay_period_id && check.printed_at && !check.paid_at && check.payment_method === 'check' && !check.liability_payment && (
           <Button size="sm" variant="outline" onClick={() => void openPayrollLink(check)} disabled={busyId === check.id}>Link payroll duplicate</Button>
         )}
-        {!check.supersession && <Button size="sm" variant="outline" onClick={() => handleCloneCheck(check)}>
+        {!check.supersession && !taxCheck && <Button size="sm" variant="outline" onClick={() => handleCloneCheck(check)}>
           <Copy className="mr-1.5 h-3.5 w-3.5" /> Clone
         </Button>}
         {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
-        {/* A lost, stolen or damaged printed check: Void with the stop-payment reason, then Clone. */}
-        {!check.voided && !check.supersession && voidingId !== check.id && check.payment_method === 'check' && check.printed_at && (
-          <Button size="sm" variant="outline" className="border-orange-300 text-orange-700" aria-label={`${LOST_CHECK_LABEL}${check.check_number ? ` #${check.check_number}` : ''} to ${check.payable_to}`} onClick={() => { setVoidingId(check.id); setVoidReason(LOST_CHECK_REASON); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{LOST_CHECK_LABEL}</Button>
+        {canVoid && voidingId !== check.id && check.payment_method === 'check' && check.check_number && (
+          <Button size="sm" variant="outline" className="border-orange-300 text-orange-700" aria-label={`${LOST_CHECK_LABEL} #${check.check_number} to ${check.payable_to}`} onClick={() => openVoid(check, true)}>{LOST_CHECK_LABEL}</Button>
         )}
-        {!check.voided && !check.supersession && voidingId !== check.id && (
-          <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
+        {canVoid && voidingId !== check.id && (
+          <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => openVoid(check, false)}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
         )}
-        {voidingId === check.id && (
-          <>
-            {voidReason === LOST_CHECK_REASON && <p className="col-span-2 w-full text-sm text-neutral-700">If it was lost or stolen, ask the bank to stop payment; Payroll can&apos;t stop it being paid. Confirm to void it here, then choose <strong>Clone</strong> to write the new check.</p>}
-            <Input className="col-span-2 h-10 w-full sm:w-44" aria-label="Void reason" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-            {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
-            {check.confirm_destroyed_or_unsent && (
-              <label className="col-span-2 flex items-center gap-2 text-sm">
+        {check.voided && taxCheck && (
+          <Button size="sm" variant="outline" onClick={() => setTab('taxes-owed')}>View taxes owed</Button>
+        )}
+        {canVoid && reviewed && voidingId === check.id && (
+          <div className="col-span-2 w-full max-w-lg space-y-3 rounded-lg border border-neutral-200 p-3 sm:basis-full">
+            {lost && reviewed.check_number ? (
+              <>
+                <p className="text-sm font-semibold">Lost, stolen or damaged check #{reviewed.check_number}</p>
+                <p className="text-sm text-neutral-700">
+                  {hasPaymentExposureRecord(reviewed)
+                    ? 'Payroll has a record of this check being prepared, printed or issued. It may already be on paper.'
+                    : 'Payroll has no record of this check being printed or issued. Was it printed outside Payroll?'}
+                  {' '}Ask the bank to stop payment if the check was lost or stolen.
+                </p>
+                <StopPaymentQuestion checkNumber={reviewed.check_number} value={bankAnswer} onChange={setBankAnswer} disabled={busyId === check.id} />
+                <p className="text-sm text-neutral-700">
+                  {taxCheck && check.liability_payment && !reviewed.remittance_settlement_id && !reviewed.confirm_destroyed_or_unsent
+                    ? 'The new payment reserves the same tax amounts. Add its check number before printing.'
+                    : taxCheck
+                      ? 'After you void this check, use Taxes owed to prepare a payment for the same tax amounts.'
+                      : 'When you confirm, you can review the details for the new payment.'}
+                </p>
+              </>
+            ) : <Input aria-label="Void reason" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />}
+            {reviewed.remittance_settlement_id && <PaymentReleaseReasonSelect paper={reviewed.payment_method === 'check'} value={releasedReason} onChange={setReleasedReason} />}
+            {reviewed.confirm_destroyed_or_unsent && !lost && (
+              <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
                 This check was destroyed or never sent
               </label>
             )}
-            <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>Confirm</Button>
-            <Button size="sm" variant="outline" disabled={busyId === check.id}
-              onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
-          </>
+            {reviewed.confirm_destroyed_or_unsent && lost && <p className="text-sm text-neutral-700">To void this check here, it must have been destroyed or never sent.</p>}
+            {voidError && <ActionFeedback retryKey={voidErrorAttempt} tone="error" message={voidError} />}
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="destructive" onClick={() => void handleVoid()} disabled={busyId === check.id || !(lost ? bankAnswer : voidReason.trim()) || (!!reviewed.remittance_settlement_id && !releasedReason) || (!!reviewed.confirm_destroyed_or_unsent && !(lost ? bankAnswer === 'destroyed_or_never_left' : confirmedUnsent))}>Confirm</Button>
+              <Button size="sm" variant="outline" disabled={busyId === check.id} onClick={closeVoid}>Cancel</Button>
+            </div>
+          </div>
         )}
         {/* A payment with catch-up history, even a reversed one, is kept for it: Void only. */}
         {!check.liability_payment && !check.catch_up_history && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
@@ -1086,8 +1153,10 @@ export function ChecksPayments() {
             </div>
           </div>
         )}
+        </>}
       </div>
-  );
+    );
+  };
 
   const renderRow = (check: NonEmployeeCheck, { pinned = false }: { pinned?: boolean } = {}) => {
     const status = paymentStatusWord(check);
@@ -1167,8 +1236,8 @@ export function ChecksPayments() {
                 <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> Check printing setup
               </Link>
             )}
-            {tab === 'payments' && <CatchUpMenu />}
-            {tab === 'payments' && <Button onClick={toggleCreateForm}>
+            {canWrite && tab === 'payments' && <CatchUpMenu />}
+            {canWrite && tab === 'payments' && <Button onClick={toggleCreateForm}>
               {showForm ? 'Cancel' : 'New Payment'}
             </Button>}
           </>
@@ -1540,7 +1609,7 @@ export function ChecksPayments() {
           />
         )}
 
-        {tab === 'register' && <CheckRegister companyId={activeCompanyId} readOnly={!canWriteCompany(activeCompany)} refreshVersion={checkRegisterRefreshVersion} />}
+        {tab === 'register' && <CheckRegister companyId={activeCompanyId} readOnly={!canWrite} refreshVersion={checkRegisterRefreshVersion} />}
         </div>
       </div>
 
@@ -1691,6 +1760,15 @@ function formatVoucherDate(value: string) {
 // never called a draft.
 function isUnnumberedDraft(check: NonEmployeeCheck) {
   return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
+}
+
+function isPayrollTaxCheck(check: NonEmployeeCheck): boolean {
+  return Boolean(check.liability_payment || check.auto_generated_type === 'fit_deposit');
+}
+
+function hasPaymentExposureRecord(check: NonEmployeeCheck): boolean {
+  return Boolean(check.check_exposure_recorded || check.printed_at || check.prepared_at || check.paid_at ||
+    ['prepared', 'printed', 'paid', 'replacement_needed'].includes(paymentStatusWord(check)));
 }
 
 function liabilityBadgeLabel(check: NonEmployeeCheck) {

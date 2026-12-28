@@ -35,7 +35,7 @@ export function VoidCheckModal({ item, operation = 'void', readOnly = false, onC
     setLoading(true);
     setError(null);
     // The dialog keeps its own error line; a failed reload after saving is a warning.
-    const outcome = await run(() => (reversing ? checksApi.reversePaycheck(item.id, reason.trim()) : checksApi.void(item.id, reason.trim())), {
+    const outcome = await run(() => (reversing ? checksApi.reversePaycheck(item.id, reason.trim(), item.check_number) : checksApi.void(item.id, reason.trim(), item.check_number)), {
       success: reversing ? 'Paycheck reversed.' : 'Check voided.',
       error: reversing ? 'Failed to reverse paycheck' : 'Failed to void check',
       silent: () => true,

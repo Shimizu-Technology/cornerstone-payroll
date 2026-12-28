@@ -320,6 +320,7 @@ export function ReplaceCheckModal({
       const result = await checksApi.replaceCheck(payrollItem.id, {
         corrected_inputs: correctedInputs,
         reason: form.reason.trim(),
+        expected_check_number: payrollItem.check_number ?? null,
       });
       onReplaced(result);
       notify({ tone: 'success', message: 'Replacement check created.' });
@@ -689,12 +690,12 @@ function ModeBanner({ mode, originalCheckNumber, payrollItem }: ModeBannerProps)
       <p className="font-semibold">
         {isReissue
           ? `Mode: void & reissue (check #${originalCheckNumber} was ${payrollItem.check_printed_at ? 'already printed' : 'prepared in a saved package'})`
-          : `Mode: in-place edit (check #${originalCheckNumber} not yet prepared or printed)`}
+          : `Keeps check #${originalCheckNumber}`}
       </p>
       <p className="mt-1">
         {isReissue
           ? 'The old check number will be invalidated in the audit trail. A new number will be assigned; generate a new package for the corrected check.'
-          : 'Because this check has not been prepared or printed, its number can be reused. Confirm the corrected values.'}
+          : 'Use this option if the check was never printed or you still have it. Review the corrected values before saving.'}
       </p>
     </div>
   );

@@ -186,7 +186,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     fireEvent.change(screen.getByLabelText('What happened to the money?'), { target: { value: 'bookkeeping_reallocation' } });
     fireEvent.click(confirm);
     expect((await screen.findByRole('alert')).textContent).toContain('Synthetic void error');
-    expect(api.voidCheck).toHaveBeenCalledWith(check.id, 'Incorrect allocation', { released_reason: 'bookkeeping_reallocation' });
+    expect(api.voidCheck).toHaveBeenCalledWith(check.id, { reason: 'Incorrect allocation', expected_check_number: null, released_reason: 'bookkeeping_reallocation' });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Void payment record' }));
     expect(screen.queryByRole('alert')).toBeNull();

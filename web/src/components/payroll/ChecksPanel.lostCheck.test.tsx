@@ -17,8 +17,6 @@ vi.mock('@/services/api', () => ({
   payStubsApi: { batchPdf: apiMocks.batchPdf },
 }));
 
-const LOST_REASON = 'Lost check — stop payment requested at bank';
-
 const base = {
   id: 42,
   pay_period_id: 8,
@@ -61,10 +59,11 @@ afterEach(cleanup);
 describe('Lost check on the pay period check list', () => {
   it.each([
     ['in a saved print package', { check_status: 'prepared' as const }],
+    ['in an outdated package', { check_status: 'unprinted' as const, check_exposure_recorded: true }],
     ['printed', { check_status: 'printed' as const, check_printed_at: '2026-12-30T09:00:00Z' }],
     ['issued', { check_status: 'delivered' as const, reconciliation_status: 'issued' as const }],
     ['a replacement for an earlier check', { check_status: 'prepared' as const, reprint_of_check_number: '8001' }],
-  ])('opens the reissue with the stop-payment reason for a check %s, and keeps the amount', async (_label, change) => {
+  ])('requires a stop-payment answer for a check %s, and keeps the amount', async (_label, change) => {
     renderPanel([{ ...base, ...change }]);
 
     const buttons = await lostButtons();
@@ -73,34 +72,41 @@ describe('Lost check on the pay period check list', () => {
     fireEvent.click(buttons[0]);
 
     const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
-    expect((within(dialog).getByLabelText(/Reason/) as HTMLTextAreaElement).value).toBe(LOST_REASON);
+    const yes = within(dialog).getByRole('radio', { name: 'Yes' }) as HTMLInputElement;
+    const no = within(dialog).getByRole('radio', { name: /^No, because/ }) as HTMLInputElement;
+    expect([yes.checked, no.checked]).toEqual([false, false]);
+    expect((within(dialog).getByRole('button', { name: 'Make the new check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).queryByText(/no record of this check being printed/)).toBeNull();
     expect(within(dialog).getByText(/ask the bank to stop payment on it/)).toBeTruthy();
-    expect(within(dialog).getByText(/can't stop the bank paying it/)).toBeTruthy();
+    expect(within(dialog).getByText(/Payroll can only update its own records/)).toBeTruthy();
     expect(within(dialog).getByText('Payroll wages, taxes, deductions, and net pay stay exactly the same.')).toBeTruthy();
     expect(within(dialog).queryByText(/can't be cashed|cannot be cashed/i)).toBeNull();
 
+    fireEvent.click(yes);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make the new check' }));
-    await waitFor(() => expect(apiMocks.reprint).toHaveBeenCalledWith(42, LOST_REASON, undefined));
+    await waitFor(() => expect(apiMocks.reprint).toHaveBeenCalledWith(42, {
+      purpose: 'lost_check', expected_check_number: '8101', bank_stop_payment: 'requested', replacement_check_number: undefined,
+    }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /Lost, stolen or damaged/ })).toBeNull());
   });
 
-  it('says when a check in a package was never recorded as handed over', async () => {
+  it('says a check in a package may already be on paper', async () => {
     renderPanel([base]);
     fireEvent.click((await lostButtons())[0]);
-    expect(screen.getByText(/no record of it being handed over/)).toBeTruthy();
+    expect(screen.getByText(/may already be on paper/)).toBeTruthy();
   });
 
-  it('says a check with no print package was never printed, and offers Print checks instead', async () => {
+  it('asks about an outside print and offers Print checks for a check with no print record', async () => {
     const onPrintChecks = vi.fn();
     renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }], { onPrintChecks });
 
     fireEvent.click((await lostButtons())[0]);
 
-    const dialog = screen.getByRole('dialog', { name: 'Check #8101 was never printed' });
-    expect(within(dialog).getByText(/no paper check to replace/)).toBeTruthy();
+    const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
+    expect(within(dialog).getByText(/Was it printed outside Payroll/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Print checks' }));
     expect(onPrintChecks).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('dialog', { name: 'Check #8101 was never printed' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Lost, stolen or damaged check #8101' })).toBeNull();
     expect(apiMocks.reprint).not.toHaveBeenCalled();
   });
 

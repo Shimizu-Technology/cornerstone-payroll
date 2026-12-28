@@ -23,6 +23,11 @@ class NonEmployeeCheckDetails
     statuses[check.id] || "draft"
   end
 
+  def exposure_recorded?(check)
+    check.printed_at.present? || check.prepared_at.present? || check.paid_at.present? ||
+      %w[cleared replacement_needed].include?(status(check)) || packaged_numbers.include?(check.check_number)
+  end
+
   def printed_by(check)
     return unless check.printed_at
 
@@ -47,6 +52,10 @@ class NonEmployeeCheckDetails
 
   def catch_up_ids
     @catch_up_ids ||= CheckCatchUp.where(company_id:, non_employee_check_id: checks.map(&:id)).distinct.pluck(:non_employee_check_id).to_set
+  end
+
+  def packaged_numbers
+    @packaged_numbers ||= CheckExposureHistory.packaged_numbers(company_id:, checks:)
   end
 
   def statuses

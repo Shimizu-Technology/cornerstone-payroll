@@ -40,7 +40,7 @@ interface ChecksPanelProps {
   onChecksChanged?: () => Promise<void>;
   onChangePaymentMethod?: (payrollItemId: number) => void;
   timeTrackingReviewHref?: string;
-  /** Opens Print checks, offered when a lost check was never printed. */
+  /** Opens Print checks, offered when Payroll has no record of printing or issue. */
   onPrintChecks?: () => void;
   /** A check a link points at (the register, the employee's page): shown and, with openLost, its Lost check opened. */
   linkedCheckId?: number | null;

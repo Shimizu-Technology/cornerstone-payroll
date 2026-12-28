@@ -464,7 +464,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     it "requires the reviewed number, so an old screen can't record a reissued check" do
       item_b.mark_printed!(user: admin_user)
       fingerprint_before_reissue = item_b.reload.issue_fingerprint
-      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { expected_check_number: item_b.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
       expect(item_b.reload.check_number).to eq("3789")
       item_b.mark_printed!(user: admin_user)
@@ -498,7 +498,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       item_a.mark_printed!(user: admin_user)
       old_request = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true,
                       expected_check_number: "3000", expected_net_pay: "960.00", expected_fingerprint: item_a.reload.issue_fingerprint }
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
 
       patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "3000", reason: "Back to the old number" }
@@ -509,7 +509,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       # The worksheet names the voided check (Checks & payments Phase B).
       expect(response.parsed_body["error"]).to start_with("Check number 3000 belongs to voided check #3000")
-      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "3000" }
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { expected_check_number: item_b.check_number, reason: "Damaged in the printer tray", replacement_check_number: "3000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq(retired)
       expect(item_a.reload.check_number).to eq("3789")
@@ -529,7 +529,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     it "compares check numbers as numbers, so leading zeros can't bring back a voided number or slip past another check" do
       retired = "Check number 03000 belongs to a check that was voided or replaced. Use a new number."
       item_a.mark_printed!(user: admin_user)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
 
       patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "03000", reason: "Back to the old number" }
@@ -538,7 +538,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "03000" } ] }
       # The worksheet names the voided check (Checks & payments Phase B).
       expect(response.parsed_body["error"]).to start_with("Check number 03000 belongs to voided check #3000")
-      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "003000" }
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { expected_check_number: item_b.check_number, reason: "Damaged in the printer tray", replacement_check_number: "003000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(item_a.reload.check_number).to eq("3789")
 
@@ -613,7 +613,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
     it "keeps a voided or used number off a draft paycheck, padded or not" do
       item_a.mark_printed!(user: admin_user)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
 
       patch "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items/#{draft_item.id}",
@@ -634,7 +634,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
     it "applies the same rules, under the check write lock, to a number typed on a new draft paycheck" do
       item_a.mark_printed!(user: admin_user)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
       path = "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items"
 
@@ -864,7 +864,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
     it "refuses the whole batch when a check was reissued after it was reviewed" do
       reviewed_before = reviewed(item_a, item_b)
-      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { expected_check_number: item_b.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
       item_b.reload.mark_printed!(user: admin_user)
 
@@ -1208,46 +1208,46 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     let(:valid_reason) { "Paper jam — physical check destroyed during print run" }
 
     it "voids the check and returns 200" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: valid_reason }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: valid_reason }
       expect(response).to have_http_status(:ok)
       expect(item_a.reload.voided).to be true
     end
 
     it "includes the voided item in the response" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: valid_reason }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: valid_reason }
       expect(response.parsed_body["payroll_item"]["voided"]).to be true
     end
 
     it "returns 422 without a reason" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: "" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: "" }
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
     it "returns 422 with a too-short reason" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: "short" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: "short" }
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
     it "returns 422 when voiding an already-voided check" do
       item_a.update!(voided: true, voided_at: Time.current, void_reason: valid_reason)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: valid_reason }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: valid_reason }
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
     it "creates a voided check_event" do
       expect {
-        post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: valid_reason }
+        post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: valid_reason }
       }.to change { CheckEvent.where(event_type: "voided").count }.by(1)
     end
 
     it "returns 422 for uncommitted pay periods" do
-      post "/api/v1/admin/payroll_items/#{draft_item.id}/void", params: { reason: valid_reason }
+      post "/api/v1/admin/payroll_items/#{draft_item.id}/void", params: { expected_check_number: draft_item.check_number, reason: valid_reason }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to match(/committed pay periods/)
     end
 
     it "records IP address on voided audit event" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { reason: valid_reason }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/void", params: { expected_check_number: item_a.check_number, reason: valid_reason }
       event = CheckEvent.where(event_type: "voided", payroll_item_id: item_a.id).order(:created_at).last
       expect(event.ip_address).to be_present
     end
@@ -1261,7 +1261,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     before { company.update!(next_check_number: 3002) }
 
     it "returns 201 with original_check_number and reprint data" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check — stop payment requested" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check — stop payment requested" }
       expect(response).to have_http_status(:created)
       json = response.parsed_body
       expect(json["original_check_number"]).to eq("3000")
@@ -1269,18 +1269,18 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     end
 
     it "does NOT void the payroll item (payroll obligation stays active)" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" }
       expect(item_a.reload.voided).to be false
     end
 
     it "assigns a new check number from the sequence" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" }
       expect(item_a.reload.check_number).to eq("3002")
     end
 
     it "allows the operator to specify the replacement check number" do
       post "/api/v1/admin/payroll_items/#{item_a.id}/reprint",
-        params: { reason: "Lost check — stop payment requested", replacement_check_number: "3105" }
+        params: { expected_check_number: item_a.check_number, reason: "Lost check — stop payment requested", replacement_check_number: "3105" }
 
       expect(response).to have_http_status(:created)
       expect(response.parsed_body["replacement_check_number"]).to eq("3105")
@@ -1290,7 +1290,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
     it "rejects a replacement check number that is already used" do
       post "/api/v1/admin/payroll_items/#{item_a.id}/reprint",
-        params: { reason: "Lost check", replacement_check_number: item_b.check_number }
+        params: { expected_check_number: item_a.check_number, reason: "Lost check", replacement_check_number: item_b.check_number }
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("already in use")
@@ -1298,30 +1298,30 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     end
 
     it "stores reprint_of_check_number on the item" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" }
       expect(item_a.reload.reprint_of_check_number).to eq("3000")
     end
 
     it "clears check_printed_at so item is ready for printing again" do
       item_a.mark_printed!(user: admin_user)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Damaged check stock" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Damaged check stock" }
       expect(item_a.reload.check_printed_at).to be_nil
     end
 
     it "advances the company next_check_number" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" }
       expect(company.reload.next_check_number).to eq(3003)
     end
 
     it "creates a reprinted check_event" do
       expect {
-        post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" }
+        post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" }
       }.to change { CheckEvent.where(event_type: "reprinted").count }.by(1)
     end
 
     it "creates a voided check_event for the old check number" do
       expect {
-        post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check — stop payment requested" }
+        post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check — stop payment requested" }
       }.to change { CheckEvent.where(event_type: "voided", check_number: "3000").count }.by(1)
       expect(CheckEvent.where(event_type: "voided", check_number: "3000").last.reason).to eq("Lost check — stop payment requested")
     end
@@ -1330,7 +1330,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       item_a.mark_printed!(user: admin_user)
       allow(AirePayrollEntryAcknowledgement).to receive(:record_for_check_event!).and_call_original
 
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check — stop payment requested" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check — stop payment requested" }
 
       expect(response).to have_http_status(:created)
       expect(item_a.reload).not_to be_voided
@@ -1341,14 +1341,14 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
     end
 
     it "returns 422 when the reissue reason is blank" do
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq("A reason is required to reissue a check")
     end
 
     it "reissues a retired check without creating duplicate earned wages" do
       item_a.update!(voided: true, voided_at: Time.current, void_reason: "Was already voided before test")
-      expect { post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check" } }.not_to change(PayrollItem, :count)
+      expect { post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check" } }.not_to change(PayrollItem, :count)
       expect(response).to have_http_status(:created)
       expect(item_a.reload).to have_attributes(voided: false, gross_pay: 1200, net_pay: 960)
     end
@@ -2436,7 +2436,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
     it "refuses a typed number that is voided, repeated or already used, padded or not" do
       item_a.mark_printed!(user: admin_user)
-      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { expected_check_number: item_a.check_number, reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
       expect(response).to have_http_status(:created)
 
       [ [ "3000", nil, "Check number 3000 belongs to a check that was voided or replaced. Use a new number." ],

@@ -8,13 +8,13 @@ import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
 
-// Lost check on a printed tax or other payment: the existing Void, with the
-// stop-payment reason, then Clone. Fictional demo payments only.
+// Fictional payments in the main Payments view and a linked payment.
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
-const companyState = vi.hoisted(() => ({ id: 7 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: companyState.id, activeOrganizationId: 1 }) }));
+const companyState = vi.hoisted(() => ({ id: 7, viewOnly: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: companyState.id, activeOrganizationId: 1, activeCompany: { id: companyState.id, workspace_can_write: !companyState.viewOnly } }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => <p>Register body</p> }));
+vi.mock('@/lib/app-scroll', () => ({ appScroller: () => ({ scrollTo: () => undefined }) }));
 vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({
   PayrollLiabilityCenter: ({ center }: { center: { as_of: string } | null }) => <p>Taxes owed as of {center?.as_of ?? 'nothing yet'}</p>,
 }));
@@ -50,7 +50,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); companyState.id = 7; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); companyState.id = 7; companyState.viewOnly = false; });
 
 const isList = (url: URL) => url.pathname.endsWith('/admin/non_employee_checks');
 
@@ -58,10 +58,8 @@ function renderPage(path = '/checks-payments') {
   return render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 }
 
-const LOST_REASON = 'Lost check — stop payment requested at bank';
-
-it('voids a printed check with the stop-payment reason and says to Clone it for the new one', async () => {
-  const printed = payment(3, 'Harbor Supply Demo', { printed_at: '2026-12-20T00:00:00Z', check_status: 'printed', list_status: 'printed', print_count: 1 });
+it('requires a stop-payment answer for a prepared check and sends the reviewed number', async () => {
+  const printed = payment(3, 'Harbor Supply Demo', { prepared_at: '2026-12-20T00:00:00Z', check_status: 'prepared', list_status: 'prepared' });
   let sent: Record<string, unknown> | null = null;
   handler = (url, options) => {
     if (url.pathname.endsWith('/non_employee_checks/3/void_check') && options?.method === 'POST') {
@@ -75,25 +73,56 @@ it('voids a printed check with the stop-payment reason and says to Clone it for 
   renderPage();
 
   await user.click(await screen.findByRole('button', { name: 'Lost check #4003 to Harbor Supply Demo' }));
-  expect((screen.getByRole('textbox', { name: 'Void reason' }) as HTMLInputElement).value).toBe(LOST_REASON);
-  expect(screen.getByText(/ask the bank to stop payment/).textContent).toContain('Clone');
+  expect(screen.queryByRole('textbox', { name: 'Void reason' })).toBeNull();
+  expect(screen.getByText(/may already be on paper/)).toBeTruthy();
+  expect(screen.getByText(/review the details for the new payment/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(true);
+  const no = screen.getByRole('radio', { name: /^No, because/ }) as HTMLInputElement;
+  expect(no.checked).toBe(false);
+  await user.click(no);
   expect(screen.queryByText(/can't be cashed|cannot be cashed/i)).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
-  await waitFor(() => expect(sent).toMatchObject({ reason: LOST_REASON }));
+  await waitFor(() => expect(sent).toEqual({ expected_check_number: '4003', purpose: 'lost_check', bank_stop_payment: 'destroyed_or_never_left' }));
+  expect(await screen.findByRole('button', { name: 'Create Payment' })).toBeTruthy();
   expect(calls.filter(({ method, url }) => method === 'POST' && !url.pathname.endsWith('/void_check'))).toHaveLength(0);
 });
 
-it('offers no Lost check on a check that was never printed, a voided one, or an electronic payment', async () => {
+it('asks about outside printing and offers no Lost check or Void for a cleared payment', async () => {
   handler = (url) => isList(url) ? json(listBody([
     payment(4, 'Unprinted Demo'),
-    payment(5, 'Voided Demo', { printed_at: '2026-12-20T00:00:00Z', voided: true, list_status: 'voided' }),
-    payment(6, 'Transfer Demo', { payment_method: 'ach', check_number: undefined, printed_at: undefined }),
+    payment(5, 'Cleared Demo', { printed_at: '2026-12-20T00:00:00Z', list_status: 'cleared' }),
   ])) : undefined;
+  const user = userEvent.setup();
   renderPage();
 
-  await screen.findByText('Unprinted Demo');
-  expect(screen.queryByRole('button', { name: /Lost check/ })).toBeNull();
+  const cleared = (await screen.findByText('Cleared Demo')).closest('[data-payment-id]') as HTMLElement;
+  expect(within(cleared).getByText('Cleared')).toBeTruthy();
+  expect(within(cleared).queryByRole('button', { name: /Lost check|Void/ })).toBeNull();
+  await user.click(screen.getByRole('button', { name: /Lost check #4004/ }));
+  expect(screen.getByText(/Was it printed outside Payroll/)).toBeTruthy();
+});
+
+it('keeps Clone off payroll tax reservations and links an existing voided check to Taxes owed', async () => {
+  handler = (url) => isList(url) ? json(listBody([
+    payment(4, 'Allocated tax demo', { liability_payment: true, voided: true, list_status: 'voided' }),
+  ])) : undefined;
+  const user = userEvent.setup();
+  renderPage();
+
+  await screen.findByText('Allocated tax demo');
+  expect(screen.queryByRole('button', { name: 'Clone' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'View taxes owed' }));
+  expect(screen.getByRole('tab', { name: 'Taxes owed', selected: true })).toBeTruthy();
+});
+
+it('offers no check changes to a view-only person in this company', async () => {
+  companyState.viewOnly = true;
+  handler = (url) => isList(url) ? json(listBody([payment(4, 'Checked in the same workspace', { list_status: 'prepared' })])) : undefined;
+  renderPage();
+
+  await screen.findByText('Checked in the same workspace');
+  expect(screen.queryByRole('button', { name: /Lost check|Void|Clone|Edit/ })).toBeNull();
 });
 
 it('points to the Paychecks tab when there are no tax or other payments', async () => {

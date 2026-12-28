@@ -17,7 +17,7 @@ describe('lostCheckState', () => {
   });
 
   it('says a check with a number but no print package was never printed', () => {
-    expect(lostCheckState({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toEqual({ kind: 'not_printed' });
+    expect(lostCheckState({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toEqual({ kind: 'no_print_record' });
     expect(offersLostCheck({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toBe(true);
   });
 

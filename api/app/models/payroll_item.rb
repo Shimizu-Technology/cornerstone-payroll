@@ -610,7 +610,7 @@ class PayrollItem < ApplicationRecord
     raise ActiveRecord::RecordInvalid, self
   end
 
-  def void!(user:, reason:, ip_address: nil, payroll_obligation_retained: true)
+  def void!(user:, reason:, ip_address: nil, payroll_obligation_retained: true, expected_check_number: CheckActionReview::UNSPECIFIED)
     # p5.04: a detached AIRE check is retired by bank proof, checked under
     # lock below, never by the detached source's cancellation support.
     detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
@@ -634,6 +634,7 @@ class PayrollItem < ApplicationRecord
       CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
       Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
         lock! # SELECT ... FOR UPDATE to prevent concurrent double-void
+        CheckActionReview.verify!(self, expected_check_number)
         # p5.04: a detached AIRE check is voided only with bank non-clearing proof.
         detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
         Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.require_void_authority!(self) if detached

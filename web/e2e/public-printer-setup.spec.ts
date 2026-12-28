@@ -52,4 +52,33 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       expect.objectContaining({ method: 'PUT', url: expect.stringContaining('/admin/printer_profile_selections/bottom_check'), body: { printer_profile_id: 61 } }),
     ]);
   });
+  test(`at ${size.width} wide, finishes a pending setup and packages only the unchanged picked checks`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto('/');
+    await page.addScriptTag({ type: 'module', content: `import { mountPrinterSetupHarness } from '${harnessModule}'; mountPrinterSetupHarness(true);` });
+    const box = (number: string) => page.getByRole('checkbox', { name: `Select check ${number}` }).filter({ visible: true });
+    await expect(box('8102')).toBeChecked();
+    await box('8103').uncheck();
+    const setUp = page.getByRole('button', { name: 'Set up a printer' });
+    await setUp.click();
+    const manager = page.getByRole('dialog', { name: 'Set up a printer' });
+    await manager.getByRole('button', { name: 'Set up this printer' }).click();
+    await manager.getByRole('button', { name: 'Done' }).click();
+    await setUp.click();
+    await expect(manager.getByText('Setting up your printer…', { exact: true })).toBeVisible();
+    await page.evaluate(() => window.__finishPrinterSetup?.());
+    await expect(manager).toBeHidden();
+    await expect(page.getByTestId('selected-printer')).toHaveText('Office printer (bottom check)');
+    await expect(box('8101')).toBeChecked();
+    await expect(box('8102')).not.toBeChecked();
+    await expect(box('8103')).not.toBeChecked();
+    const notice = page.getByText(/taken out of the selection.*different amount/);
+    await notice.scrollIntoViewIfNeeded();
+    await expect(notice).toBeVisible();
+    await picture(page, 'printer-changed-selection');
+    await page.getByRole('button', { name: 'Generate and save package' }).click();
+    await expect.poll(() => page.evaluate(() => window.__printerSetupCalls?.filter(call => call.url.endsWith('/check_print_generations')).map(call => call.body)))
+      .toEqual([expect.objectContaining({ payroll_item_ids: [41], non_employee_check_ids: [], printer_profile_id: 61 })]);
+  });
+
 }
