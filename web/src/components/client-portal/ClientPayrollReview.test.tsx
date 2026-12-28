@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 const Wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter><FeedbackProvider>{children}</FeedbackProvider></MemoryRouter>;
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: Wrapper, ...options });
-vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn(), requestChanges: vi.fn(), previewPdf: vi.fn() } }));
+vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn(), requestChanges: vi.fn(), takeBackChangeRequest: vi.fn(), previewPdf: vi.fn() } }));
 vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
@@ -312,4 +312,77 @@ it('does not promise a newer draft when staff took one back', () => {
   );
   expect(screen.getByText(/No longer current/)).toBeTruthy();
   expect(screen.queryByText(/newer draft/)).toBeNull();
+});
+
+const asked = { ...period, can_decide_payroll_review: false, can_take_back_change_request: true,
+  payroll_review: { ...period.payroll_review!, status: 'changes_requested' as const, change_request_open: true, change_request_note: 'Add two hours',
+    changes_requested_by_name: 'Pat Manager', changes_requested_at: '2026-11-18T00:00:00Z' } } as PayPeriod;
+it('takes back a change request after a short confirm that says what happens next', async () => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockResolvedValueOnce(undefined as never);
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(screen.getByText('Take back your request?')).toBeTruthy();
+  expect(screen.getByText(/won’t make this change\. This same draft comes back to you, and you can approve it or ask for a change again\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep my request' }));
+  expect(screen.queryByText('Take back your request?')).toBeNull();
+  expect(clientPayPeriodsApi.takeBackChangeRequest).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  await waitFor(() => expect(clientPayPeriodsApi.takeBackChangeRequest).toHaveBeenCalledWith(5, 3, { revision_id: 11 }));
+  expect(clientPayPeriodsApi.takeBackChangeRequest).toHaveBeenCalledTimes(1);
+  expect(onDone).toHaveBeenCalled();
+  expect((await screen.findByText(/Request taken back\. You can approve this payroll or ask for a change again\./))).toBeTruthy();
+});
+it('says what is true when the firm already started on the change', async () => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockRejectedValueOnce(Object.assign(new Error('Cornerstone has already started on your change, so it can’t be taken back here.'), { status: 409, data: { code: 'change_already_started' } }));
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(await screen.findByText(/already started on your change/)).toBeTruthy();
+  await waitFor(() => expect(onDone).toHaveBeenCalled());
+});
+it.each([
+  ['change_already_started', 'Tasa Bookkeeping already shared a new draft of this payroll. Look over that one: you can approve it or ask for a change there.'],
+  ['change_request_taken_back', 'This request was already taken back.'],
+  ['payroll_already_approved', 'This payroll is already approved, so there’s no request to take back.'],
+  ['payroll_finalized', 'This payroll is already finalized, so there’s no request to take back.'],
+  ['no_change_request', 'There’s no change request to take back on this draft.'],
+])('shows the server’s answer and reloads the page for %s', async (code, message) => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockRejectedValueOnce(Object.assign(new Error(message), { status: 409, data: { code } }));
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+});
+it('keeps an unknown failure on the page without reloading', async () => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockRejectedValueOnce(Object.assign(new Error('Connection lost'), { status: 500, data: {} }));
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(await screen.findByText(/Connection lost|Could not take back your request/)).toBeTruthy();
+  expect(onDone).not.toHaveBeenCalled();
+});
+it('never offers a take-back to a client viewer or during Sign in as', () => {
+  auth.isClientViewer = true;
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  expect(screen.queryByRole('button', { name: 'Take back my request' })).toBeNull();
+  expect(screen.getByText(/can take back this request/)).toBeTruthy();
+  cleanup();
+  auth.isClientViewer = false;
+  setClerkImpersonating(true);
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  expect(screen.queryByRole('button', { name: 'Take back my request' })).toBeNull();
+  expect(screen.getByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeTruthy();
+});
+it('hides the take-back when the server says no, and shows each take-back in history', () => {
+  render(<ClientPayrollReview payPeriod={{ ...asked, can_take_back_change_request: false, payroll_review_history: [
+    { ...period.payroll_review!, id: 10, revision: 1, status: 'superseded', change_request_note: 'Earlier request', changes_requested_by_name: 'Pat Manager',
+      changes_requested_at: '2026-11-17T01:00:00Z', change_request_withdrawn_at: '2026-11-17T02:00:00Z', change_request_withdrawn_by_name: 'Pat Manager',
+      supersession_reason: 'The change request was taken back. The same payroll was shared again for approval.' },
+  ] }} companyId={3} onDone={onDone} />);
+  expect(screen.queryByRole('button', { name: 'Take back my request' })).toBeNull();
+  expect(screen.getByText(/· Request taken back/)).toBeTruthy();
+  expect(screen.getByText(/Taken back by Pat Manager/)).toBeTruthy();
+  expect(screen.queryByText(/The change request was taken back\. The same payroll was shared again/)).toBeNull();
 });

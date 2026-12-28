@@ -629,6 +629,7 @@ module Api
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
                 use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
+                refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) if use_manual_hours && !payroll_item.correction_entry?
                 if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
                 elsif use_manual_hours && Timekeeping::NativeExactPay.requires_buckets?(payroll_item)
@@ -906,8 +907,12 @@ module Api
         # POST /api/v1/admin/pay_periods/:id/unapprove
         # Roll back an approved pay period to calculated status.
         def unapprove
-          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]))
+          # "Unapprove to make changes" sends the change request it acts on.
+          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]),
+            change_request_revision_id: params[:change_request_revision_id].presence)
           render json: { pay_period: pay_period_json(@pay_period) }
+        rescue PayrollReview::RevisionService::ChangeRequestNotOpenError => e
+          render json: { error: e.message, code: e.code }, status: :conflict
         rescue ArgumentError, PayPeriodLifecycleService::Error, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -1884,7 +1889,9 @@ module Api
             json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
             json[:can_record_client_approval] = !impersonated_session? && StaffRolePolicy.allowed?(current_user, :override_client_approval)
             json[:can_override_client_approval] = json[:can_record_client_approval]
-            reviews = pay_period.payroll_review_packages.summary.includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+            reviews = pay_period.payroll_review_packages.summary
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
             # Fetch only current/shared rows in one query, preserving the detail
             # query budget even when there is no current review.
             reviews = reviews.current.or(reviews.shared_history).to_a
@@ -2274,6 +2281,24 @@ module Api
           entries = CertifiedPayrollTimeEntry.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id).in_day_order.includes(:project).to_a
           problem = ::CertifiedPayroll::FinalGate.period_problem(entries, start_date: @pay_period.start_date, end_date: @pay_period.end_date)
           raise ::CertifiedPayroll::CalculationError, problem if problem
+        end
+
+        # Hours typed on the worksheet that no paycheck in this period could hold
+        # (PayrollHoursLimit, the rule the paycheck windows use). The employee's
+        # row is refused before anything is saved; hours no higher than the
+        # paycheck already has are never refused.
+        def refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours)
+          saved = PayrollHoursLimit.hours_of(payroll_item)
+          entered = if wage_rate_hours.present?
+            PayrollHoursLimit.across_entries(wage_rate_hours)
+          else
+            typed = { "hours_worked" => :regular, "overtime_hours" => :overtime, "holiday_hours" => :holiday, "pto_hours" => :pto }
+              .filter_map { |field, key| [ field, hours_data[key] ] if hours_data[key] }.to_h
+            saved.merge(typed)
+          end
+          already = wage_rate_hours.present? && payroll_item.wage_rate_hours.any? ? PayrollHoursLimit.across_entries(payroll_item.wage_rate_hours) : saved
+          message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
+          raise ArgumentError, message if message
         end
 
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)

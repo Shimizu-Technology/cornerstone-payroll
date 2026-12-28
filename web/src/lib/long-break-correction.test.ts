@@ -58,7 +58,7 @@ const recordedClock = { clockInIso: '2026-12-07T21:30:00.250000+10:00', clockOut
 function draft(change: Partial<RealBreakDraft> = {}): RealBreakDraft {
   return {
     enabled: true, start: '2026-12-07T23:30:00', end: '2026-12-08T04:05:00',
-    startEdited: false, endEdited: false, reliefBasis: 'confirmed_with_worker', touched: true, ...change,
+    startEdited: false, endEdited: false, reliefBasis: 'confirmed_with_worker', keepPaid: false, touched: true, ...change,
   };
 }
 
