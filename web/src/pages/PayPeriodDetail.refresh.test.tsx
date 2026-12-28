@@ -294,9 +294,12 @@ it('lets only an admin on the writable active client approve a late-correction p
     expect(release.dataset.canApprove).toBe('true');
     expect(release.dataset.refreshKey).toBe('1');
 
+    const checks = await screen.findByTestId('processing-check-list-refresh-token');
+    const previousToken = checks.textContent;
     await user.click(within(release).getByRole('button', { name: 'Record plan from release' }));
     await waitFor(() => expect(screen.getByTestId('source-freshness-work').dataset.refreshKey).toBe('2'));
     expect(screen.getByTestId('source-freshness-release').dataset.refreshKey).toBe('2');
+    expect(checks.textContent).not.toBe(previousToken);
 
     cleanup();
     sessionMocks.auth = { hasCapability: capability => capability === 'payroll_operations' };
