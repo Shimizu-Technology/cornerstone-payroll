@@ -222,6 +222,7 @@ code - api/app/services/certified_payroll/final_gate.rb
 code - api/app/services/certified_payroll/lines.rb
 code - api/app/services/certified_payroll/paycheck_calculation.rb
 code - api/app/services/certified_payroll/retained_employee.rb
+code - api/app/services/check_catch_ups/fit_links.rb
 code - api/app/services/check_number_identity.rb
 code - api/app/services/check_write_lock.rb
 code - api/app/services/client_document_file_validator.rb
@@ -311,6 +312,7 @@ code - api/app/services/payroll_item_activity.rb
 code - api/app/services/payroll_labels.rb
 code - api/app/services/payroll_legacy_employer_components.rb
 code - api/app/services/payroll_liability_backfill_service.rb
+code - api/app/services/payroll_liability_old_fit_check_link.rb
 code - api/app/services/payroll_liability_posting_service.rb
 code - api/app/services/payroll_loan_configuration_guard.rb
 code - api/app/services/payroll_operational_deadlines.rb
@@ -362,6 +364,7 @@ code - api/app/services/quickbooks_history/ytd_bridge_preview_service.rb
 code - api/app/services/quickbooks_payroll_report_data.rb
 code - api/app/services/r2_storage_service.rb
 code - api/app/services/remittance_estimate_readiness.rb
+code - api/app/services/remittance_settlements/fit_check_status.rb
 code - api/app/services/salary_payroll_calculator.rb
 code - api/app/services/signed_correction_earnings.rb
 code - api/app/services/staging_quarantine.rb
