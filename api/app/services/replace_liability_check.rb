@@ -6,6 +6,7 @@ class ReplaceLiabilityCheck
   CHECK_FIELDS = %w[
     company_id pay_period_id payable_to amount check_type payment_method payment_period_type
     memo description reference_number tax_year tax_quarter tax_month due_date payee_employee_id
+    auto_generated_type
   ].freeze
   LINE_FIELDS = %w[position description reference_number service_period amount].freeze
 

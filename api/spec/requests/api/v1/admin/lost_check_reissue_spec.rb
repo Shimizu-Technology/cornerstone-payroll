@@ -218,6 +218,23 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
         .find { |row| row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
       expect(obligation).to include("prepared_amount" => 125.0, "unreserved_amount" => 0.0)
     end
+
+    it "keeps a replaced Auto FIT check as the pay run's FIT check, so Generate FIT check finds it" do
+      item.update!(withholding_tax: 125)
+      PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      payment.update!(auto_generated_type: "fit_deposit")
+      PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: payment, pay_period:, actor: admin)
+      record_package(payment)
+
+      lose_payment(payment)
+      expect(response).to have_http_status(:ok)
+      replacement = NonEmployeeCheck.find(response.parsed_body.dig("replacement_check", "id"))
+      expect(replacement.auto_generated_type).to eq("fit_deposit")
+
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check", as: :json }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("check_id" => replacement.id, "outcome" => "draft", "created" => false)
+    end
   end
 
   it "won't make a second check for one the register shows as cleared" do
