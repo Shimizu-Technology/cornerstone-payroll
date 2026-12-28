@@ -184,6 +184,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [reverseTarget, setReverseTarget] = useState<CheckItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<CheckItem | null>(null);
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
+  const lostReturnFocus = useRef<HTMLElement | null>(null);
   const [lostTarget, setLostTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<CheckItem | null>(null);
@@ -256,6 +257,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     const visible = Array.from(document.querySelectorAll<HTMLElement>(`[data-check-row="${item.id}"]`)).find((element) => element.getClientRects().length > 0);
     if (visible && typeof visible.scrollIntoView === 'function') visible.scrollIntoView({ block: 'center' });
     if (openLost && !readOnly && offersLostCheck(item)) {
+      lostReturnFocus.current = visible ?? null;
       setLostTarget(item);
       onLinkedLostOpened?.();
     }
@@ -801,7 +803,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               );
 
               return (
-                <div key={item.id} data-check-row={item.id}>
+                <div key={item.id} data-check-row={item.id} tabIndex={-1}>
                 <MobileRecordCard tone={item.voided ? 'muted' : 'default'} className={linkedCheckId === item.id ? 'ring-2 ring-primary-300' : undefined}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -870,7 +872,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                       </Button>
                     )}
                     {!readOnly && offersLostCheck(item) && (
-                      <Button size="sm" variant="outline" onClick={() => setLostTarget(item)} disabled={actionLoading?.id === item.id} aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`} className="border-orange-300 text-orange-700 hover:bg-orange-50">
+                      <Button size="sm" variant="outline" onClick={() => { lostReturnFocus.current = null; setLostTarget(item); }} disabled={actionLoading?.id === item.id} aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`} className="border-orange-300 text-orange-700 hover:bg-orange-50">
                         {LOST_CHECK_LABEL}
                       </Button>
                     )}
@@ -908,7 +910,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {filteredChecks.map((item) => (
                 <tr
                   key={item.id}
-                  data-check-row={item.id}
+                  data-check-row={item.id} tabIndex={-1}
                   className={`border-b border-gray-100 hover:bg-gray-50 ${item.voided ? 'opacity-60' : ''} ${linkedCheckId === item.id ? 'bg-primary-50 ring-2 ring-inset ring-primary-300' : ''}`}
                 >
                   <td className="px-3 py-2 text-gray-800">
@@ -1012,7 +1014,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setLostTarget(item)}
+                          onClick={() => { lostReturnFocus.current = null; setLostTarget(item); }}
                           disabled={actionLoading?.id === item.id}
                           aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`}
                           className="text-xs px-2 py-1 text-orange-700 border-orange-300 hover:bg-orange-50"
@@ -1088,6 +1090,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         <LostCheckDialog
           readOnly={readOnly}
           item={lostTarget}
+          returnFocusRef={lostReturnFocus}
           onClose={() => setLostTarget(null)}
           onComplete={handleReprintComplete}
           onPrintChecks={onPrintChecks}

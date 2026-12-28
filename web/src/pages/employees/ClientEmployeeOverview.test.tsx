@@ -341,7 +341,7 @@ describe('ClientEmployeeOverview', () => {
     fireEvent.change(screen.getByLabelText('Email for Dina Deposit'), { target: { value: 'dina.review@example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Dina Deposit' }));
 
-    const request = await screen.findByRole('link', { name: 'Sent to Cornerstone for review' });
+    const request = await screen.findByRole('link', { name: 'Sent to your payroll firm for review' });
     expect(request.getAttribute('href')).toBe('/change-requests?request_id=41');
     expect(screen.getByText('dina.old@example.net')).toBeTruthy();
     expect(screen.queryByText(/^Saved$/)).toBeNull();

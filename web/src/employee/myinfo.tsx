@@ -1,8 +1,9 @@
+import { sentenceStart } from '@/lib/firmName';
 // My info: the employee's own contact details (M4-7, D4).
 // - Mobile phone, personal email and emergency contacts apply right away,
 //   after the person confirms it's them (step-up, M4-1).
 // - A home address change is a request the company approves.
-// - Legal name and SSN stay with Cornerstone.
+// - Legal name and SSN stay with the payroll firm.
 // Former employees and view-only "Sign in as" see everything read-only.
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
@@ -10,7 +11,7 @@ import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledErro
 import { askManager, type EmployeeBrand } from './brand';
 import { contractorWording } from './contractor-wording';
 import type { Address, AddressRequest, EmergencyContact, EmployeeProfile } from './contracts';
-import { useBrand, useEmployeeAuth, useIsContractor, useReadySession } from './contexts';
+import { usePayrollFirmName, useBrand, useEmployeeAuth, useIsContractor, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
 import { MyJobCard } from './job';
 import { formatPhone } from '@/lib/display-phone';
@@ -579,6 +580,7 @@ function EmergencyCard({ profile, onSaved, editable, notice }: ProfileProps): Re
 // ---------- Read-only details ----------
 
 function LegalCard({ profile }: { profile: EmployeeProfile }): ReactElement {
+  const firm = usePayrollFirmName();
   const brand = useBrand();
   // A contractor may file under an EIN, and has no manager: plain words for them (round 1, I2).
   if (useIsContractor()) {
@@ -588,7 +590,7 @@ function LegalCard({ profile }: { profile: EmployeeProfile }): ReactElement {
           <DetailRow label="Legal name" value={profile.legalName} />
           <div className="emp-notice-inline" role="note">
             <p className="font-bold">{askManager(brand, 'To change these, ask your manager', true)}</p>
-            <p className="text-neutral-700">Cornerstone runs payroll and keeps your legal name and tax number on your tax records.</p>
+            <p className="text-neutral-700">{sentenceStart(firm)} runs payroll and keeps your legal name and tax number on your tax records.</p>
           </div>
         </div>
       </Card>
@@ -599,9 +601,9 @@ function LegalCard({ profile }: { profile: EmployeeProfile }): ReactElement {
       <div className="space-y-4">
         <DetailRow label="Legal name" value={profile.legalName} />
         <div className="emp-notice-inline" role="note">
-          <p className="font-bold">To change these, ask your manager to put you in touch with Cornerstone.</p>
+          <p className="font-bold">To change these, ask your manager to put you in touch with {firm}.</p>
           <p className="text-neutral-700">
-            Cornerstone runs payroll and keeps your legal name and Social Security number on your tax records. Have these ready:
+            {sentenceStart(firm)} runs payroll and keeps your legal name and Social Security number on your tax records. Have these ready:
           </p>
           <ul className="emp-bullets">
             <li>Your Social Security card showing the new name or number</li>

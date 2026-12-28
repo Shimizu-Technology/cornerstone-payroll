@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Eye, FileText, ShieldCheck, UploadCloud, Trash2, X } from 'lucide-react';
@@ -105,6 +106,7 @@ function fileAccessBlocked(document: ClientDocument, isClient: boolean): boolean
 }
 
 export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canReview = false, className, headerAction, onReadinessChange }: EmployeeDocumentsPanelProps) {
+  const firm = useFirmName();
   const { user } = useAuth();
   const canReviewDocuments = !isClient && canWrite && canReview;
   const [documents, setDocuments] = useState<ClientDocument[]>([]);
@@ -459,7 +461,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
                 Pay setup checklist
               </h3>
               <p className="mt-2 text-sm leading-6 text-neutral-600">
-                Cornerstone staff review documents submitted for these items. Required items must be verified or waived before payroll can be approved.
+                Payroll staff at {firm} review documents submitted for these items. Required items must be verified or waived before payroll can be approved.
               </p>
             </div>
             {readinessLoadStatus === 'available' && readyForPayroll !== null && (requirements.length > 0 || !readyForPayroll) && (
@@ -484,7 +486,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
             </div>
           ) : requirements.length === 0 ? (
             <p className="mt-4 rounded-xl border border-dashed border-neutral-200 bg-neutral-50 px-4 py-4 text-sm text-neutral-600">
-              {readyForPayroll ? 'There are no document checklist items for this employee.' : 'Checklist items are missing. Contact Cornerstone to complete this employee’s checklist.'}
+              {readyForPayroll ? 'There are no document checklist items for this employee.' : `Checklist items are missing. Contact ${firm} to complete this employee’s checklist.`}
             </p>
           ) : (
             <div className="mt-4 grid gap-4">

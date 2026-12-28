@@ -1,3 +1,4 @@
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { EmployeeCredentialsCard } from '@/components/employees/EmployeeCredentialsCard';
 import { EmployeePoliciesCard } from '@/components/employees/EmployeePoliciesCard';
@@ -161,6 +162,7 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
   loadReportRoster: LoadReportRoster;
 }) {
   const noteHintId = useId();
+  const firm = useFirmName();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ message: string; checklistOff: boolean }>();
@@ -175,7 +177,7 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
       (taskKey !== 'i9_section_1' || details.form_choice === 'new_form') && ['open', 'done'].includes(task.status)));
   const w4Task = taskKey === 'complete_your_w4';
   // The employee signs their W-4 online or on paper: the task says which once it's done, never assumes paper.
-  const owner = { client: staff ? 'Client' : 'You', cornerstone: 'Cornerstone', employee: w4Task ? 'Employee' : 'Employee (on paper)' }[task.owner_party];
+  const owner = { client: staff ? 'Client' : 'You', cornerstone: staff ? 'Cornerstone' : sentenceStart(firm), employee: w4Task ? 'Employee' : 'Employee (on paper)' }[task.owner_party];
   // A done W-4 has nothing left to be due.
   const showDue = Boolean(task.due_on) && taskKey !== 'i9_section_2' && !(w4Task && task.status !== 'open');
 

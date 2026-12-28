@@ -148,7 +148,7 @@ it('says what it said before when the server sends no state yet', () => {
 const named = (name: string): Row => rows.find(row => row.name === name) as Row;
 const olderServer = { client_state: undefined, pay_date_expected: undefined };
 
-it.each([['open and waiting', 'Waiting for files'], ['files sent', 'Sent to Cornerstone'], ['in review', 'In review']])('keeps the files card right on an older server: %s', async (name, badge) => {
+it.each([['open and waiting', 'Waiting for files'], ['files sent', 'Sent'], ['in review', 'In review']])('keeps the files card right on an older server: %s', async (name, badge) => {
   show('files card', named(name), olderServer);
   const area = await region('files card');
   expect(within(area).getByText(badge)).toBeTruthy();

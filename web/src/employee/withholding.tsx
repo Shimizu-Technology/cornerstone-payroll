@@ -1,7 +1,8 @@
+import { sentenceStart } from '@/lib/firmName';
 import { useCallback, useState, type ReactElement } from 'react';
 import { Navigate } from 'react-router';
 import { Download } from 'lucide-react';
-import { useHideAmounts, useReadySession } from './contexts';
+import { usePayrollFirmName, useHideAmounts, useReadySession } from './contexts';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { DeliveryNotice } from './deliveryNotice';
@@ -93,6 +94,7 @@ const reviewLabels: Record<W4SignatureHistory['status'], string> = {
 
 function W4HistoryCards(): ReactElement {
   const { api, state: session, readOnly, reportError } = useReadySession();
+  const firm = usePayrollFirmName();
   const { hidden } = useHideAmounts();
   const [discard, setDiscard] = useState<'idle' | 'confirm' | 'working' | 'failed' | 'done'>('idle');
   const { state, reload, update } = useEmployeeData<History>('w4-history', async (api, linkId, signal) => {
@@ -129,7 +131,7 @@ function W4HistoryCards(): ReactElement {
         {election ? <>
           <p>In effect since {longDate(election.effective_on)}.</p>
           {election.default_withholding && <p>Your employer is using default withholding.</p>}
-          {election.nonresident_alien && <p>Cornerstone figures your withholding by hand.</p>}
+          {election.nonresident_alien && <p>{sentenceStart(firm)} figures your withholding by hand.</p>}
           <W4Selections entries={election} hideAmounts={hidden} />
         </> : <p>Your current withholding hasn’t been posted here yet.</p>}
         {signingOpen && summary.can_sign && discard !== 'working' && <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen} block>

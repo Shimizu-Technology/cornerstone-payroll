@@ -294,7 +294,7 @@ describe('EmployeeContactDetails', () => {
     await screen.findAllByText('Rowan Fixture');
     fireEvent.change(field('Email for Rowan Fixture'), { target: { value: 'after@example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Rowan Fixture' }));
-    const links = await screen.findAllByRole('link', { name: 'Sent to Cornerstone for review' });
+    const links = await screen.findAllByRole('link', { name: 'Sent to your payroll firm for review' });
     expect(links[0].getAttribute('href')).toBe('/change-requests?request_id=41');
     expect(screen.getAllByText('before@example.test').length).toBeGreaterThan(0);
     expect(screen.queryByText(/^Saved$/)).toBeNull();

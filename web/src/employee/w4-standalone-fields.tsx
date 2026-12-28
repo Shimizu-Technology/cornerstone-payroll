@@ -214,7 +214,7 @@ export function StepFields({
           <p className="text-sm leading-6 text-neutral-700">{official(copy.credits.intro)}</p>
           {nra && (
             <p className="text-sm leading-6 text-neutral-700">
-              See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.
+              See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Your payroll firm reviews entries you make here.
             </p>
           )}
         </>

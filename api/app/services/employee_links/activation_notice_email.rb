@@ -152,7 +152,7 @@ module EmployeeLinks
         heading: "Your employee app account is set up",
         paragraphs: [
           "Your #{brand.name} employee app account was set up on #{date_guam} (Guam time).",
-          "If this wasn't you, contact #{brand.name} or Cornerstone right away."
+          "If this wasn't you, contact #{brand.name} right away."
         ],
         action: (app_url && { label: "Open the employee app", url: app_url }),
         preheader: "Your account was set up on #{date_guam}."

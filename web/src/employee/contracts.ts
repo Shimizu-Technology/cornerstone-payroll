@@ -93,6 +93,7 @@ export type W2Delivery = 'mailed' | 'handed_out';
 
 export interface EmployeeContextInfo {
   firstName: string | null;
+  payrollFirmName?: string;
   status: 'active' | 'former';
   /** "1099" for a contractor: no taxes withheld, no W-2GU or W-4. parseContext always sets it; missing means W-2. */
   workerType?: 'w2' | '1099';
@@ -164,6 +165,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
     ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
+  const payrollFirmName = text(body.payroll_firm_name);
   // Only a contractor has a W-9 (ContextController#open_w9_request).
   const w9Request = body.worker_type === '1099' ? parseW9Request(body.w9_request) : null;
   const due = record(body.tax_forms_due);
@@ -171,6 +173,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const taxFormsDue = dueOn && typeof due?.tax_year === 'number' && Number.isInteger(due.tax_year) ? { taxYear: due.tax_year, dueOn } : null;
   return {
     firstName: text(body.first_name),
+    ...(payrollFirmName ? { payrollFirmName } : {}),
     status: body.status === 'former' ? 'former' : 'active',
     workerType: body.worker_type === '1099' ? '1099' : 'w2',
     formerAccessUntil: accessDay(body.former_access_until),

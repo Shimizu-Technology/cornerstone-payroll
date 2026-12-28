@@ -124,7 +124,7 @@ describe('Employee list lifecycle modes', () => {
     await screen.findAllByRole('button', { name: 'Dina Deposit' });
     expect(screen.getByText('Employee intake settings')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: /Needs attention/ })).toBeNull();
-    expect(screen.queryByLabelText('Cornerstone review')).toBeNull();
+    expect(screen.queryByLabelText('Review by your payroll firm')).toBeNull();
     expect(screen.queryByText(/Incomplete.*paid yet/)).toBeNull();
     expect(screen.queryByText('Not chosen')).toBeNull();
     expect(apiMocks.get).not.toHaveBeenCalledWith('/client/verification_items', expect.anything());

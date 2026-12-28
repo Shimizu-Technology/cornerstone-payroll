@@ -53,6 +53,9 @@ export function clientPeriodState(period: ClientPeriodFacts, firm = UNNAMED_FIRM
   if (!known) {
     // "preparing" is all that server says about a payroll with no preview, so its label for the files says more.
     const review = period.client_payroll_status;
+    if ((!review || review === 'preparing') && period.status_label === 'Sent to Cornerstone') {
+      return { ...STATES.files_sent(firm, formatGuam(period.last_submitted_at)), payDateLabel: label };
+    }
     const preparing = STATES.preparing(firm, '');
     const badge = review && review !== 'preparing' ? clientPayrollStatus(review) : period.status_label ?? preparing.badge;
     return { badge, sentence: badge === preparing.badge ? preparing.sentence : '', payDateLabel: label };

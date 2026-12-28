@@ -1784,7 +1784,7 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
         }, as: :json
 
         expect(response).to have_http_status(:ok), response.body
-        expect(response.parsed_body["message"]).to eq("Your paper W-4 was sent to Cornerstone for review.")
+        expect(response.parsed_body["message"]).to eq("Your paper W-4 was sent to #{company.organization.name} for review.")
         expect(own.employee_w4_elections.where(source: "client_direct")).to be_empty
       end
     end

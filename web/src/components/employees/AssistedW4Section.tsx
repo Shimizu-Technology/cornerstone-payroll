@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Download, FileCheck2, ShieldAlert, UserCheck } from 'lucide-react';
@@ -63,6 +64,7 @@ export function AssistedW4Section({
   readOnly = false,
 }: AssistedW4SectionProps): ReactElement | null {
   const { signOut } = useAuth();
+  const firm = useFirmName();
 
   const [eligibility, setEligibility] = useState<AssistedW4Eligibility | null>(null);
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
@@ -389,7 +391,7 @@ export function AssistedW4Section({
             {copiesError && <Alert tone="error" role="alert">{copiesError}</Alert>}
             {clientCopyDenied && (
               <Alert tone="info" role="status">
-                Client manager W-4 PDF access is off for this company. Ask Cornerstone staff to fulfill this worker’s in-person copy request directly.
+                Client manager W-4 PDF access is off for this company. Ask {firm} to fulfill this worker’s in-person copy request directly.
               </Alert>
             )}
             {copiesData && copiesData.copies.length > 0 && (

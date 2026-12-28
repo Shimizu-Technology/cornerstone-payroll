@@ -1,3 +1,4 @@
+import type { PayPeriod } from '@/types';
 import type { CompanyListItem, ImportSourceDocument, MosaSourceRow, PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 // Default MoSa descriptor fallback used only when a caller or legacy test
@@ -204,6 +205,10 @@ export function intakeAdaptersForPayPeriod(
     if (key === 'cornerstone_workbook') return [DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR];
     return [];
   });
+}
+
+export function canUsePayRunClientFiles(period: Pick<PayPeriod, 'client_files' | 'status'>): boolean {
+  return period.client_files?.status === 'waiting' && ['draft', 'calculated'].includes(period.status);
 }
 
 export function intakeMenuLabel(descriptor: PayrollIntakeDescriptor): string {

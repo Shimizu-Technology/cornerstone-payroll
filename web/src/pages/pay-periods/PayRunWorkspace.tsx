@@ -341,6 +341,15 @@ interface PayRunChecksProps {
 function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = true, searchTerm, onChecksLoaded, readOnly, companyId, payRun, items, returnTo, workspaceReturnTo, onChanged, isRehearsal }: PayRunChecksProps): ReactElement {
   const { isAdmin } = useAuth();
   const linkedCheck = useLinkedCheck();
+  const paymentListRef = useRef<HTMLDivElement>(null);
+  const linkedPaymentId = readOnly ? linkedCheck.linkedCheckId : null;
+  const linkedPaymentExists = linkedPaymentId !== null && items.some(item => item.id === linkedPaymentId);
+  useEffect(() => {
+    if (!linkedPaymentExists) return;
+    const rows = paymentListRef.current?.querySelectorAll<HTMLElement>('[data-linked-payment]');
+    const visible = Array.from(rows ?? []).find(row => row.getClientRects().length > 0);
+    visible?.scrollIntoView?.({ block: 'center' });
+  }, [linkedPaymentExists, linkedPaymentId, payRun.id]);
   const [checkPrintOpen, setCheckPrintOpen] = useState(false);
   const [mockPreviewBusy, setMockPreviewBusy] = useState(false);
   const [mockPreviewError, setMockPreviewError, mockPreviewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -479,14 +488,15 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
     }
   };
 
-  const paymentRecords = <>
+  const paymentRecords = <div ref={paymentListRef}>
     {items.length ? (
             <>
             <div className="divide-y divide-neutral-200 sm:hidden">
               {items.map((item) => {
                 const display = payRunPaymentDisplay(item, { committed: payRun.status === 'committed', rehearsal: isRehearsal, canPreview: canPreviewMockChecks });
                 return (
-                  <div key={item.id} className="space-y-3 px-4 py-4" role="group" aria-label={`Payment record for ${item.employee_name}`}>
+                  <div key={item.id} data-linked-payment={linkedPaymentId === item.id ? '' : undefined}
+                    className={`space-y-3 px-4 py-4 ${linkedPaymentId === item.id ? 'bg-primary-50 ring-2 ring-inset ring-primary-300' : ''}`} role="group" aria-label={`Payment record for ${item.employee_name}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <Link className="font-semibold text-primary-700 hover:text-primary-900" to={employeePath(companyId, item.employee_id, 'overview', { returnTo })}>{item.employee_name}</Link>
@@ -513,7 +523,8 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
                 {items.map((item) => {
                   const display = payRunPaymentDisplay(item, { committed: payRun.status === 'committed', rehearsal: isRehearsal, canPreview: canPreviewMockChecks });
                   return (
-                    <TableRow key={item.id}>
+                    <TableRow key={item.id} data-linked-payment={linkedPaymentId === item.id ? '' : undefined}
+                      className={linkedPaymentId === item.id ? 'bg-primary-50 ring-2 ring-inset ring-primary-300' : undefined}>
                       <TableCell><Link className="font-semibold text-primary-700 hover:text-primary-900" to={employeePath(companyId, item.employee_id, 'overview', { returnTo })}>{item.employee_name}</Link></TableCell>
                       <TableCell>{display.method}</TableCell>
                       <TableCell>{display.check}</TableCell>
@@ -536,7 +547,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
             </div>
             </>
           ) : <WorkspaceEmptyState icon={Printer} message="No checks or payment records are available for this run." actionLabel="Back to overview" actionHref={payRunPath(companyId, payRun.id, 'overview', { returnTo: workspaceReturnTo })} />}
-  </>;
+  </div>;
 
   return (
     <>

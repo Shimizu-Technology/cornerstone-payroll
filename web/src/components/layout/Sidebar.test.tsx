@@ -514,11 +514,11 @@ describe('Client portal sidebar branding', () => {
     expect(screen.queryByText('CP')).toBeNull();
   });
 
-  it('falls back to Cornerstone Payroll when the client has no logo and keeps staff unchanged', () => {
+  it('uses a neutral portal label when the client has no logo or firm name', () => {
     actor.role = 'client';
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByText('CP')).toBeTruthy();
-    expect(screen.getByText('Cornerstone Payroll')).toBeTruthy();
+    expect(screen.getByText('Client portal')).toBeTruthy();
+    expect(screen.queryByText('Cornerstone Payroll')).toBeNull();
     expect(getBlobMock).not.toHaveBeenCalled();
 
     // Staff view stays Cornerstone Payroll even when the active company has a logo.

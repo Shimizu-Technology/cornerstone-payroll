@@ -426,7 +426,7 @@ function ChecksPaymentsRegisterPanel() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Checks & Payments Register</CardTitle>
+        <CardTitle>Paycheck History</CardTitle>
         <CardDescription>
           Review and export standalone checks for GRT, estimated tax, vendors, reimbursements,
           and other payments that are not tied to a payroll period.
@@ -4343,7 +4343,7 @@ const reports: ReportDefinition[] = [
   },
   {
     id: 'checks-payments-register',
-    title: 'Checks & Payments Register',
+    title: 'Paycheck History',
     description: 'Standalone non-pay-period checks and payments by payee, date, type, and check number.',
     category: 'checks',
     basis: 'Check date',

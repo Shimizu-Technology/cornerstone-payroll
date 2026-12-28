@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import type { CheckItem } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -10,6 +11,7 @@ interface LostCheckDialogProps {
   item: CheckItem;
   readOnly?: boolean;
   onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
   /** Opens Print checks for this pay run, when the page has it. */
   onPrintChecks?: () => void;
@@ -17,7 +19,7 @@ interface LostCheckDialogProps {
 
 const REGISTER_HREF = '/checks-payments?tab=register';
 
-export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, onPrintChecks }: LostCheckDialogProps) {
+export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, onPrintChecks, returnFocusRef }: LostCheckDialogProps) {
   const state = lostCheckState(item);
 
   const wouldReplace = state.kind === 'replace' || state.kind === 'no_print_record';
@@ -27,7 +29,7 @@ export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, o
     ? (holdCode ? SOURCE_HOLD_BODY[holdCode] : item.source_payment_blocker)
     : null;
   if (wouldReplace && !hold) {
-    return <ReprintCheckModal purpose="lost" readOnly={readOnly} item={item} onClose={onClose} onComplete={onComplete} onPrintChecks={onPrintChecks} />;
+    return <ReprintCheckModal purpose="lost" returnFocusRef={returnFocusRef} readOnly={readOnly} item={item} onClose={onClose} onComplete={onComplete} onPrintChecks={onPrintChecks} />;
   }
   if (state.kind === 'none') return null;
 
@@ -38,7 +40,7 @@ export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, o
     : `Check #${item.check_number} is already voided`;
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open returnFocusRef={returnFocusRef} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

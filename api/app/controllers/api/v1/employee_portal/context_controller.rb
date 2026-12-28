@@ -37,6 +37,7 @@ module Api
           w9 = open_w9_request if contractor
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
+            payroll_firm_name: employee_access_context.company.organization&.name.to_s.squish.presence,
             status: employee_access_context.status,
             # "1099" for a contractor: the app says so and that no tax is withheld.
             worker_type: contractor ? "1099" : "w2",

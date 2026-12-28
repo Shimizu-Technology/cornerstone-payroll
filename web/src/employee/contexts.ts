@@ -1,3 +1,4 @@
+import { UNNAMED_FIRM } from '@/lib/firmName';
 import { createContext, useContext, type ComponentType } from 'react';
 import { brandFrom, type EmployeeBrand } from './brand';
 import type { EmployeeApi, EmployeeLink, EmployeeProblem } from './api';
@@ -129,6 +130,12 @@ export function useEmployeeSession(): EmployeeSessionValue {
   const value = useContext(EmployeeSessionContext);
   if (!value) throw new Error('useEmployeeSession needs EmployeeSessionProvider');
   return value;
+}
+
+/** The active job's payroll firm, using neutral copy on older servers. */
+export function usePayrollFirmName(): string {
+  const session = useContext(EmployeeSessionContext);
+  return (session?.state.status === 'ready' && session.state.info.payrollFirmName) || UNNAMED_FIRM;
 }
 
 /** A 1099 contractor (context worker_type). False outside a session, so it is safe anywhere. */

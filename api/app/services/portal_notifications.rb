@@ -37,7 +37,7 @@ module PortalNotifications
     },
     "payroll_viewer_updates" => {
       audience: "client", default_mode: "digest", label: "Payroll decisions",
-      description: "Cornerstone records a decision on a payroll."
+      description: "Your payroll firm records a decision on a payroll."
     },
     "contact_confirmations" => {
       audience: "staff", default_mode: "digest", label: "Contact changes to confirm",
@@ -73,15 +73,15 @@ module PortalNotifications
     },
     "employee_verification_followups" => {
       audience: "client", default_mode: "immediate", label: "Employee updates to review",
-      description: "Cornerstone sends an employee update back for your review."
+      description: "Your payroll firm sends an employee update back for your review."
     },
     "portal_replies" => {
-      audience: "client", default_mode: "immediate", label: "Messages from Cornerstone",
-      description: "Cornerstone replies to you or starts a conversation."
+      audience: "client", default_mode: "immediate", label: "Messages from your payroll firm",
+      description: "Your payroll firm replies to you or starts a conversation."
     },
     "employee_change_decisions" => {
       audience: "client", default_mode: "digest", label: "Change request decisions",
-      description: "Cornerstone approves or declines a change you requested."
+      description: "Your payroll firm approves or declines a change you requested."
     },
     "address_approvals" => {
       audience: "client", default_mode: "immediate", label: "Address requests to review",
@@ -101,7 +101,7 @@ module PortalNotifications
     },
     "payroll_updates" => {
       audience: "client", default_mode: "immediate", label: "Pay period updates",
-      description: "Cornerstone confirms your payroll files arrived or posts a draft for your review."
+      description: "Your payroll firm confirms your files arrived or posts a draft for your review."
     },
     "payroll_commit_receipts" => {
       audience: "staff", default_mode: "immediate", label: "Payroll commit receipts",

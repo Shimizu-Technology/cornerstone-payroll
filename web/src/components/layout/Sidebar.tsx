@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useResolvedPath } from 'react-router';
 import {
+  Building2,
   ChevronDown,
   Search,
   PanelLeftClose,
@@ -338,7 +339,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
   // Empty in a support view (AuthContext), so View-As never offers the switch.
   const taxPortals = user?.tax_portal_workspaces ?? [];
-  const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
+  const { activeCompany, activeCompanyId, activeOrganizationId, activeOrganizationName, canViewClientManagement, companies } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
@@ -364,7 +365,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
-  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
+  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Client portal';
   const expandButtonRef = useRef<HTMLButtonElement | null>(null);
   const commandButtonRef = useRef<HTMLButtonElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
@@ -464,16 +465,16 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             </div>
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-600 to-primary-800 text-white shadow-md shadow-primary-700/25">
-              <span className="text-sm font-bold tracking-tight">CP</span>
+              {isClient ? <Building2 className="size-5" aria-hidden="true" /> : <span className="text-sm font-bold tracking-tight">CP</span>}
             </div>
           )}
           {!collapsed && (
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
-                {showClientBrand ? clientBrandName : 'Cornerstone Payroll'}
+                {isClient ? (showClientBrand ? clientBrandName : activeOrganizationName?.trim() || 'Client portal') : 'Cornerstone Payroll'}
               </p>
               {isClient
-                ? <p className="truncate text-xs font-semibold text-primary-700">Client portal</p>
+                ? (showClientBrand || activeOrganizationName?.trim()) && <p className="truncate text-xs font-semibold text-primary-700">Client portal</p>
                 : <p className="text-xs text-neutral-600">Payroll workspace</p>}
             </div>
           )}

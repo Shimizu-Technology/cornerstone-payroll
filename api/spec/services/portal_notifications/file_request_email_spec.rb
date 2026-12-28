@@ -45,7 +45,7 @@ RSpec.describe PortalNotifications::Email, :portal_notifications do
     expect(email.link).to eq("https://payroll.example.test/companies/#{company.id}/messages?request=#{request.id}&thread_id=#{thread.id}")
     # The firm's own name is escaped in the HTML, never markup.
     expect(email.html).to include("Tasa &lt;b&gt;Bookkeeping&lt;/b&gt; &amp; Co asked for a file")
-    expect(email.html).not_to include("<b>Bookkeeping</b>")
+    expect(email.html).not_to include("<b>Bookkeeping</b>", "Cornerstone Payroll")
     [ email.subject, email.text, email.html ].each { |part| expect(part).not_to include("Riley", "medical") }
   end
 

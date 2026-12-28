@@ -105,7 +105,44 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
 
     test('a link from the register or the employee page opens Lost check on that check', async ({ page }) => {
       await mount(page, 'paychecks', { linked: true });
-      await expect(page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' })).toBeVisible();
+      const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await picture(page, 'linked-lost-check-closed', { window: true });
+      await expect(page.locator('[data-check-row="41"]').filter({ visible: true })).toBeFocused();
+    });
+
+    test('a read-only payment link highlights and scrolls to the named check', async ({ page }) => {
+      const company = { id: 7, name: 'Harbor Finch Demo', organization_id: 4, organization_name: 'Tasa Bookkeeping',
+        active: true, payroll_environment: 'live', workspace_can_write: false, demo: true };
+      const items = Array.from({ length: 24 }, (_, index) => ({
+        id: index + 1, employee_id: index + 1, employee_name: `Demo Worker ${index + 1}`, payroll_included: true,
+        check_number: String(8100 + index), check_status: 'delivered', effective_payment_delivery_method: 'paper_check',
+        gross_pay: 1200, net_pay: 960,
+      }));
+      await page.route('**/api/v1/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+          id: 1, role: 'accountant', name: 'Demo Accountant', organization_id: 4, company_id: 7, assigned_company_ids: [7],
+        } } });
+        if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [company], current_company_id: 7 } });
+        if (path.endsWith('/admin/pay_periods/8')) return route.fulfill({ json: { pay_period: {
+          id: 8, company_id: 7, status: 'committed', run_purpose: 'regular', start_date: '2026-12-14',
+          end_date: '2026-12-27', pay_date: '2026-12-31', payroll_items: items,
+        } } });
+        return route.fulfill({ status: 404, json: { error: 'Unused fixture endpoint' } });
+      });
+
+      await page.goto('/companies/7/pay-runs/8/checks?check=24&lost=1');
+      const employee = page.getByRole('link', { name: 'Demo Worker 24', exact: true }).filter({ visible: true });
+      await expect(employee).toBeVisible();
+      await picture(page, 'read-only-linked-payment', { window: true });
+      await expect(employee).toBeInViewport();
+      const target = page.locator('[data-linked-payment]').filter({ visible: true });
+      await expect(target).toContainText('Demo Worker 24');
+      await expect(target).toHaveClass(/ring-primary-300/);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
     });
 
     test('a tap on a register row opens that check; Lost check opens it with the window', async ({ page }) => {

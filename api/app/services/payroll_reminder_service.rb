@@ -5,7 +5,6 @@ require "digest"
 require "net/http"
 
 class PayrollReminderService
-  BRAND_NAME = "Cornerstone Payroll"
   IDEMPOTENCY_KEY_PREFIX = "payroll-reminder-v1-"
   # How far ahead to look for pay cycles whose firm deadlines are close: the
   # largest deadline offset plus the largest reminder window, with headroom for
@@ -661,7 +660,7 @@ class PayrollReminderService
       freq_label = company.pay_frequency.gsub("semimonthly", "semi-monthly")
       pay_periods_link = "#{frontend_url}/pay-periods"
 
-      email_wrapper do
+      email_wrapper(firm: company.organization&.name) do
         <<~CONTENT
           <!-- Badge -->
           <tr>
@@ -747,7 +746,7 @@ class PayrollReminderService
       urgency_label = days_until <= 0 ? "Today" : days_until == 1 ? "Tomorrow" : "in #{days_until} days"
       pay_periods_link = "#{frontend_url}/pay-periods/#{pay_period.id}"
 
-      email_wrapper do
+      email_wrapper(firm: company.organization&.name) do
         <<~CONTENT
           <!-- Badge -->
           <tr>
@@ -802,7 +801,7 @@ class PayrollReminderService
       days_overdue = (PayrollBusinessClock.today - pay_period.pay_date).to_i
       pay_periods_link = "#{frontend_url}/pay-periods/#{pay_period.id}"
 
-      email_wrapper do
+      email_wrapper(firm: company.organization&.name) do
         <<~CONTENT
           <!-- Badge -->
           <tr>
@@ -1009,7 +1008,7 @@ class PayrollReminderService
         CTA
       end
 
-      email_wrapper do
+      email_wrapper(firm: company.organization&.name) do
         <<~CONTENT
           <!-- Badge -->
           <tr>
@@ -1098,7 +1097,7 @@ class PayrollReminderService
         [ "Pay date:", "#{Date.iso8601(alert[:pay_date]).strftime('%B %d, %Y')}#{' (from the pay schedule)' if alert[:dates_provisional] && !alert[:pay_period_id]}" ]
       ]
 
-      email_wrapper do
+      email_wrapper(firm: company.organization&.name) do
         <<~CONTENT
           <!-- Badge -->
           <tr>
@@ -1219,8 +1218,10 @@ class PayrollReminderService
       HTML
     end
 
-    def email_wrapper
+    def email_wrapper(firm: nil)
       content = yield
+      brand_name = firm.to_s.squish.presence || "Payroll reminders"
+      monogram = brand_name.split.first(2).map { |word| word[0] }.join.upcase
 
       <<~HTML
         <!doctype html>
@@ -1228,7 +1229,7 @@ class PayrollReminderService
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>#{h(BRAND_NAME)} — Payroll Reminder</title>
+            <title>#{h(brand_name)} — Payroll Reminder</title>
           </head>
           <body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6;">
@@ -1247,10 +1248,10 @@ class PayrollReminderService
                         <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto;">
                           <tr>
                             <td style="width: 36px; height: 36px; background-color: #2563eb; border-radius: 8px; text-align: center; vertical-align: middle;">
-                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">CP</span>
+                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">#{h(monogram)}</span>
                             </td>
                             <td style="padding-left: 10px; vertical-align: middle;">
-                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(BRAND_NAME)}</span>
+                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(brand_name)}</span>
                             </td>
                           </tr>
                         </table>
@@ -1275,7 +1276,7 @@ class PayrollReminderService
                           <tr><td style="height: 1px; background-color: #e5e7eb; font-size: 0;">&nbsp;</td></tr>
                         </table>
                         <p style="margin: 16px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280; text-align: center;">
-                          This is an automated payroll reminder from #{h(BRAND_NAME)}.<br>
+                          This is an automated payroll reminder.<br>
                           To change reminder settings, visit your company's Payroll Reminders configuration.
                         </p>
                       </td>

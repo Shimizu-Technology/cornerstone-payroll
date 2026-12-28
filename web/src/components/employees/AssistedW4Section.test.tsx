@@ -177,7 +177,7 @@ describe('AssistedW4Section', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Ask Cornerstone staff to fulfill this worker/i)).toBeTruthy();
+    expect(await screen.findByText(/Ask your payroll firm to fulfill this worker/i)).toBeTruthy();
   });
 
   it('ignores malformed non-object copies responses without crashing the employee workspace', async () => {

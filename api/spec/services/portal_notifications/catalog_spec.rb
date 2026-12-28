@@ -136,6 +136,7 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
   end
 
   it "shows the client logo in client portal emails when public logo is live and falls back for staff or disabled subdomains" do
+    company.organization.update!(name: "Tasa Bookkeeping")
     company.update!(
       subdomain_slug: "synthetic-client",
       branding: { "display_name" => "Synthetic Cafe" },
@@ -157,38 +158,38 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
     previous_origins = ENV.to_h.slice(*origin_keys)
     origin_keys.each { |k| ENV.delete(k) }
     begin
-      # Without any configured public API origin, client emails fall back cleanly to Cornerstone badge.
+      # Without any configured public API origin, client emails fall back to the firm name.
       unconfigured_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
       expect(unconfigured_email.html).not_to include("/tenant_branding/logo/")
-      expect(unconfigured_email.html).to include("Cornerstone Payroll")
+      expect(unconfigured_email.html).to include("Tasa Bookkeeping")
 
       # An API URL with a path (e.g. /api/v1) also falls back cleanly instead of producing broken URLs.
       ENV["EMPLOYEE_API_URL"] = "https://employee-api.example.com/api/v1"
       invalid_origin_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
       expect(invalid_origin_email.html).not_to include("/tenant_branding/logo/")
-      expect(invalid_origin_email.html).to include("Cornerstone Payroll")
+      expect(invalid_origin_email.html).to include("Tasa Bookkeeping")
 
       # Uses EMPLOYEE_API_URL (already configured on production web/worker) without requiring PUBLIC_API_URL.
       ENV["EMPLOYEE_API_URL"] = "https://employee-api.example.com"
       client_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
       expect(client_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
       expect(client_email.html).to include('alt="Synthetic Cafe"')
-      expect(client_email.html).to include("Cornerstone Payroll · Portal")
+      expect(client_email.html).to include("Tasa Bookkeeping")
 
       review_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "immediate", events: [ review_event ])
       expect(review_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
-      expect(review_email.html).to include("Cornerstone Payroll · Client portal")
+      expect(review_email.html).to include("Tasa Bookkeeping")
 
       # Staff emails never switch to the client's logo.
       staff_email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "digest", events: [ event ])
       expect(staff_email.html).not_to include("/tenant_branding/logo/")
       expect(staff_email.html).to include("Cornerstone Payroll")
 
-      # Disabled subdomain falls back to the Cornerstone Payroll badge (no public leak).
+      # Disabled subdomain falls back to the firm name.
       profile.update!(options: { subdomain_enabled: false })
       disabled_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
       expect(disabled_email.html).not_to include("/tenant_branding/logo/")
-      expect(disabled_email.html).to include("Cornerstone Payroll")
+      expect(disabled_email.html).to include("Tasa Bookkeeping")
     ensure
       origin_keys.each { |k| ENV[k] = previous_origins[k] }
     end

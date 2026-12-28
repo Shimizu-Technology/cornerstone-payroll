@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { useRef, useState } from 'react';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -11,6 +12,7 @@ import { employeeIntakeApi } from '@/services/employee-intake-api';
 import { formatGuamDateTime } from '@/lib/utils';
 
 export function EmployeeIntakeSettingsPanel({ companyId, isClient, readOnly = false }: { companyId: number; isClient: boolean; readOnly?: boolean }) {
+  const firm = useFirmName();
   const { activeCompany } = useCompany();
   const canAdministerClient = useSelectedCompanyCapability('manage_client_administration', companyId);
   const effectiveReadOnly = readOnly || !canAdministerClient || !canWriteCompany(activeCompany, 'manage_client_administration');
@@ -56,7 +58,7 @@ export function EmployeeIntakeSettingsPanel({ companyId, isClient, readOnly = fa
       <p className="mt-1 text-sm leading-6 text-neutral-600">{settings.enabled
         ? `Enabled by ${settings.enabled_by_name || 'an authorized operator'} until ${formatGuamDateTime(settings.expires_at || '')}. ${settings.reason || ''}`
         : isClient
-          ? 'Each new employee needs a Social Security number, date of birth and address before Cornerstone can pay them.'
+          ? `Each new employee needs a Social Security number, date of birth, and address before ${firm} can pay them.`
           : 'An administrator or an accountant with Client management can temporarily allow missing personal details for this client.'}</p>
       {settings.enabled && <p className="mt-2 text-sm text-warning-800">Missing information stays on the employee checklist. Payroll documents and filing requirements still apply.</p>}
       {settings.can_manage && !effectiveReadOnly && (

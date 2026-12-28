@@ -52,7 +52,7 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
         expect(captured_portal_emails.size).to eq(1)
         mail = captured_portal_emails.sole
         expect(mail[:to]).to eq("casey.manager@example.test")
-        expect(mail[:from]).to eq(%("Cornerstone Payroll" <alerts@example.test>))
+        expect(mail[:from]).to eq(%("Cornerstone Practice via Cornerstone Payroll" <alerts@example.test>))
         expect(mail[:subject]).to eq("Payroll ready for approval — Pacific Harbor Grill (Nov 1 – Nov 14, 2026)")
 
         expected_link = "https://payroll.example.test/companies/#{company.id}/pay-runs/#{pay_period.id}/overview"

@@ -1,7 +1,8 @@
+import { sentenceStart } from '@/lib/firmName';
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
-import { useEmployeeAuth, useReadySession } from './contexts';
+import { usePayrollFirmName, useEmployeeAuth, useReadySession } from './contexts';
 import { DeliveryNotice } from './deliveryNotice';
 import { keepFormNames } from './formNames';
 import { focusHeadingOnNextScreen } from './focus';
@@ -105,6 +106,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
   screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; year: number; copy: W4Copy;
   entries: W4Entries; setEntry: (key: string, value: string | boolean) => void;
 }): ReactElement {
+  const firm = usePayrollFirmName();
   const nra = entries.nonresident_alien === true;
   const exempt = entries.exempt_intent === true;
   const pages = w4PageLayout(year);
@@ -151,7 +153,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
     </>}
     {screen === 'credits' && <>
       <p>{official(copy.credits.intro)}</p>
-      {nra && <p>See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.</p>}
+      {nra && <p>See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. {sentenceStart(firm)} reviews entries you make here.</p>}
     </>}
     {screen === 'adjustments' && nra && <p>{official('Notice 1392')} explains limits on itemized deductions that may apply to you.</p>}
     {(screen === 'credits' || screen === 'adjustments') && amountFields[screen].map(([key, label]) => (
@@ -164,6 +166,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
 
 function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => void }): ReactElement {
   const { api, state, memory, reportError } = useReadySession();
+  const firm = usePayrollFirmName();
   const who = useWhoToTell();
   const { stepUp } = useEmployeeAuth();
   const linkId = state.link.id;
@@ -304,8 +307,8 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         {index >= 0 && <p className="text-sm text-neutral-700">Page {index + 1} of {W4_STEPS.length}</p>}
       </div>
       {receipt && <Card><div className="space-y-4">
-        <p>Received {longDate(receipt.received_on)}. Cornerstone is reviewing your <span className="emp-nowrap">W-4</span>.</p>
-        {receipt.expected_pay_date && <p>Cornerstone usually applies it to the payroll paid {longDate(receipt.expected_pay_date)}.</p>}
+        <p>Received {longDate(receipt.received_on)}. {sentenceStart(firm)} is reviewing your <span className="emp-nowrap">W-4</span>.</p>
+        {receipt.expected_pay_date && <p>{sentenceStart(firm)} usually applies it to the payroll paid {longDate(receipt.expected_pay_date)}.</p>}
         <p>{receipt.apply_by_pay_date ? `It should apply no later than the payroll paid ${longDate(receipt.apply_by_pay_date)}.` :
           `It should apply no later than the first payroll paid on or after ${longDate(receipt.due_on)}.`}</p>
         <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />

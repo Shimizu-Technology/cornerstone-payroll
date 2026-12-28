@@ -22,6 +22,7 @@ import { AirePayrollRecordsDialog } from '@/components/payroll/AirePayrollRecord
 
 import { PayrollCommitDialog } from '@/components/payroll/PayrollCommitDialog';
 
+import { PayRunClientFiles } from './PayRunBlockers';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunDialogs({
@@ -33,6 +34,7 @@ export function PayRunDialogs({
   clientApprovalLoading,
   clientApprovalNotes,
   clientApprovalOpen,
+  closeRevelSourceChoice,
   clientApproverId,
   clientApprovers,
   commitPeriodId,
@@ -66,6 +68,7 @@ export function PayRunDialogs({
   recordClientApproval,
   reloadSavedSourceImport,
   replacingItem,
+  revelSourceChoiceOpen,
   reviewedHoursAdapter,
   setAdditionalEmployeeIds,
   setAireRecordsOpen,
@@ -94,6 +97,24 @@ export function PayRunDialogs({
 }: PayRunSectionProps<'dialogs'>) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(Number(companyId));
   return (<>
+    <Dialog open={revelSourceChoiceOpen} onOpenChange={open => { if (!open) closeRevelSourceChoice(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Import Revel hours</DialogTitle>
+          <DialogDescription>The client sent files for this payday.</DialogDescription>
+        </DialogHeader>
+        <PayRunClientFiles key={payPeriod.id} payPeriod={payPeriod} canEdit
+          onApplied={updated => {
+            closeRevelSourceChoice();
+            if (updated) handleImportComplete(updated);
+            else void loadPayPeriod(payPeriod.id, true, true);
+          }}
+          onChooseAnotherFile={() => {
+            closeRevelSourceChoice();
+            setImportModalOpen(true);
+          }} />
+      </DialogContent>
+    </Dialog>
 <ImportModal
         open={importModalOpen}
         onOpenChange={setImportModalOpen}

@@ -90,7 +90,7 @@ const secondReviewedDescriptor: PayrollIntakeDescriptor = {
   parser_version: 'custom_reviewed_workbook:v1',
 };
 
-it('passes the selected second reviewed-hours descriptor to ImportModal when multiple reviewed-hours adapters are enabled', async () => {
+it.each([false, true])('uses the selected reviewed-hours source with client files present: %s', async (hasClientFiles) => {
   const period = {
     id: 12,
     company_id: 7,
@@ -101,6 +101,7 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
     cycle: 'regular',
     run_purpose: 'regular',
     payroll_items: [],
+    client_files: hasClientFiles ? { period_id: 9, submission_id: 22, revision: 1, submitted_at: '2026-09-20T00:00:00Z', status: 'waiting' } : null,
     payroll_intake_source_types: ['mosa_revel', 'custom_reviewed_workbook'],
     payroll_intake_adapters: [mosaDescriptor, secondReviewedDescriptor],
     time_tracking: { active_source_types: [], linked_aire_records: [] },
@@ -131,6 +132,14 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
 
   fireEvent.click(moreActions);
   fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  if (hasClientFiles) {
+    const chooser = await screen.findByRole('dialog', { name: 'Import Revel hours' });
+    const useClientFiles = within(chooser).getByRole('button', { name: 'Use the client’s files' });
+    const chooseAnother = within(chooser).getByRole('button', { name: 'Choose another file' });
+    expect(useClientFiles.compareDocumentPosition(chooseAnother) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Reviewed-hours import modal' })).toBeNull();
+    fireEvent.click(chooseAnother);
+  }
   const firstDialog = await screen.findByRole('dialog', { name: 'Reviewed-hours import modal' });
   expect(firstDialog.getAttribute('data-descriptor-key')).toBe('mosa_revel');
 });
