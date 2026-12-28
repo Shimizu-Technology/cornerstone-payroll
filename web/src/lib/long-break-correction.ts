@@ -128,29 +128,58 @@ export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts
   });
 }
 
-/** A correction's "Keep this break paid" answers, as break id to when each was given (ms). */
-export function keptPaidAnswerTimes(correction: TimekeepingShiftReviewItem['corrections'][number] | undefined): Map<string, number> {
-  const times = new Map<string, number>();
-  for (const row of correction?.kept_paid_breaks ?? []) {
-    const at = row.answered_at ? Date.parse(row.answered_at) : Number.NaN;
-    if (Number.isFinite(at)) times.set(String(row.break_id), at);
-  }
-  return times;
-}
+type ReviewShift = Pick<TimekeepingShiftReviewItem, 'long_break_corrections' | 'corrections' | 'exceptions'>;
 
 /**
- * Whether the reviewer's "Keep this break paid" answer for this flagged break still stands: the
- * latest correction gave it at or after the break's latest flag. A newer flag asks again.
+ * The "Keep this break paid" answers that stand, as break id to when each was given (ms). The same
+ * function as Timekeeping::ShiftReview.standing_kept_paid_answers; the drawer, the list, bulk approve
+ * and the server all read it (docs/contracts/fixtures/unsettled_long_break.v1.json).
+ *
+ * An answer stands when it was given at or after its break's latest flag, so a newer flag asks again.
+ * Only the latest correction's answers count. When that correction was saved before answers were
+ * recorded (its kept_paid_breaks is missing or null), the old rule stands in for the shift's only
+ * flagged break: an old correction saved since the flag that marks no new lunch paid keeps it paid,
+ * dated when that correction was saved.
  */
-export function longBreakKeptPaid(shift: TimekeepingShiftReviewItem, sourceBreakId: string): boolean {
-  const source = (shift.long_break_corrections ?? []).find((row) => String(row.source_break_id) === sourceBreakId);
-  if (!source) return false;
-  const latest = [...(shift.corrections ?? [])].sort((a, b) => a.revision_number - b.revision_number).at(-1);
-  const answered = keptPaidAnswerTimes(latest).get(sourceBreakId);
-  if (answered === undefined) return false;
-  const flaggedAt = (shift.exceptions ?? []).filter((exc) => source.exception_ids.includes(exc.id))
-    .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
-  return flaggedAt.length > 0 && answered >= Math.max(...flaggedAt);
+export function standingKeptPaidAnswers(shift: ReviewShift): Map<string, number> {
+  const standing = new Map<string, number>();
+  const sources = shift.long_break_corrections ?? [];
+  const corrections = [...(shift.corrections ?? [])].sort((a, b) => a.revision_number - b.revision_number);
+  const latest = corrections.at(-1);
+  if (sources.length === 0 || !latest) return standing;
+
+  const latestFlag = (source: TimekeepingLongBreakCorrectionSource): number | undefined => {
+    const flaggedAt = (shift.exceptions ?? []).filter((exc) => source.exception_ids.map(String).includes(String(exc.id)))
+      .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
+    return flaggedAt.length > 0 ? Math.max(...flaggedAt) : undefined;
+  };
+
+  if (latest.kept_paid_breaks != null) {
+    for (const row of latest.kept_paid_breaks) {
+      const id = String(row.break_id);
+      const source = sources.find((item) => String(item.source_break_id) === id);
+      const flaggedAt = source ? latestFlag(source) : undefined;
+      const answeredAt = row.answered_at ? Date.parse(row.answered_at) : Number.NaN;
+      if (flaggedAt !== undefined && Number.isFinite(answeredAt) && answeredAt >= flaggedAt) standing.set(id, answeredAt);
+    }
+    return standing;
+  }
+
+  if (sources.length !== 1) return standing;
+  const flaggedAt = latestFlag(sources[0]);
+  if (flaggedAt === undefined) return standing;
+  const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
+  const oldAnswers = corrections
+    .filter((row, index) => row.kept_paid_breaks == null && markedPaid(index).length <= markedPaid(index - 1).length)
+    .map((row) => Date.parse(row.recorded_at))
+    .filter((at) => Number.isFinite(at) && at >= flaggedAt);
+  if (oldAnswers.length > 0) standing.set(String(sources[0].source_break_id), Math.max(...oldAnswers));
+  return standing;
+}
+
+/** Whether this flagged break's "Keep this break paid" answer stands (standingKeptPaidAnswers). */
+export function longBreakKeptPaid(shift: ReviewShift, sourceBreakId: string): boolean {
+  return standingKeptPaidAnswers(shift).has(String(sourceBreakId));
 }
 
 interface CandidateRow {

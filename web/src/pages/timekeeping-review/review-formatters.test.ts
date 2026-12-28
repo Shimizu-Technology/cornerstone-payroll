@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
+import { standingKeptPaidAnswers } from '@/lib/long-break-correction';
 import {
   breakName,
   formatBreakLabel,
@@ -301,10 +302,13 @@ describe('"Worked during lunch" badge (WG-Fix-2)', () => {
 // The server refuses to approve the same shifts (Timekeeping::ShiftReview.unsettled_long_break_ids).
 describe('unsettled long breaks match the server (docs/contracts/fixtures/unsettled_long_break.v1.json)', () => {
   const contract = JSON.parse(readFileSync(path.resolve(__dirname, '../../../../docs/contracts/fixtures/unsettled_long_break.v1.json'), 'utf8')) as {
-    cases: { name: string; shift: unknown; unsettled_break_ids: string[] }[];
+    cases: { name: string; shift: unknown; unsettled_break_ids: string[]; kept_paid_break_ids: string[] }[];
   };
 
   it.each(contract.cases.map((row) => [row.name, row] as const))('%s', (_name, row) => {
     expect(hasUnsettledLongBreak(row.shift as TimekeepingShiftReviewItem)).toBe(row.unsettled_break_ids.length > 0);
+    // What the drawer shows ticked: the same answers on both sides.
+    expect([...standingKeptPaidAnswers(row.shift as TimekeepingShiftReviewItem).keys()].sort((a, b) => Number(a) - Number(b)))
+      .toEqual(row.kept_paid_break_ids);
   });
 });

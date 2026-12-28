@@ -7,7 +7,7 @@ import type {
   TimekeepingShiftExceptionItem,
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
-import { keptPaidAnswerTimes, sameLocalSecond } from '@/lib/long-break-correction';
+import { sameLocalSecond, standingKeptPaidAnswers } from '@/lib/long-break-correction';
 import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
 // A break recorded from Dec 26, 2026 has minimum 0 (a lunch of any length is unpaid); one recorded earlier has 1800.
@@ -293,35 +293,23 @@ export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolea
 
 /**
  * A break flagged as long (it ran past the company's limit, so it was saved paid) that no reviewer has
- * settled yet. It's settled by a real lunch time saved inside it, by marking that lunch paid, or, when
- * it's the shift's only flagged break, by a correction saved since the flag that keeps it paid.
- * "Mark lunch paid" on another lunch says nothing about this one, and with several flagged breaks a
- * correction doesn't say which it looked at, so those stay unsettled.
+ * settled yet. It's settled only by what the drawer shows: a real lunch time saved inside it, the latest
+ * correction marking that lunch paid, or a "Keep this break paid" answer that stands
+ * (standingKeptPaidAnswers). The same rule as Timekeeping::ShiftReview.unsettled_long_break_ids.
  * Bulk Approve leaves such a shift out; the reviewer opens it and enters the real lunch or keeps it paid.
  */
 export function hasUnsettledLongBreak(shift: TimekeepingShiftReviewItem): boolean {
   const sources = shift.long_break_corrections ?? [];
   if (sources.length === 0) return false;
-  const corrections = [...shift.corrections].sort((a, b) => a.revision_number - b.revision_number);
-  const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
+  const latest = [...shift.corrections].sort((a, b) => a.revision_number - b.revision_number).at(-1);
   const settledBreakIds = new Set([
     ...(shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)),
-    ...markedPaid(corrections.length - 1).map(String),
+    ...(latest?.worked_meal_break_ids ?? []).map(String),
   ]);
-  const keptPaidAt = corrections
-    .filter((_, index) => markedPaid(index).length <= markedPaid(index - 1).length)
-    .map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite);
-  const answeredAt = keptPaidAnswerTimes(corrections.at(-1));
+  const standing = standingKeptPaidAnswers(shift);
   return sources.some((source) => {
-    if (settledBreakIds.has(String(source.source_break_id))) return false;
-    const flaggedAt = shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id))
-      .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
-    // No flag time to compare with: leave it for a person.
-    if (flaggedAt.length === 0) return true;
-    const answered = answeredAt.get(String(source.source_break_id));
-    if (answered !== undefined && answered >= Math.max(...flaggedAt)) return false;
-    if (sources.length > 1) return true;
-    return !keptPaidAt.some((at) => at >= Math.max(...flaggedAt));
+    const id = String(source.source_break_id);
+    return !settledBreakIds.has(id) && !standing.has(id);
   });
 }
 

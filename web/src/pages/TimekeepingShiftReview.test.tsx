@@ -3184,6 +3184,36 @@ describe('TimekeepingShiftReview', () => {
         dialog = await openDrawerFor('Ana Cruz');
         expect(within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Keep this break paid' }).checked).toBe(false);
       });
+
+      it('shows an old correction that kept the only break paid as ticked, and unticking it sends no answer', async () => {
+        const base = longBreakShift();
+        const flag = { ...base.exceptions[0], id: '9', exception_type: 'long_break_review' as const, recorded_at: '2026-12-08T04:05:00+10:00' };
+        // Saved before answers were recorded: no kept_paid_breaks at all.
+        const old = { ...keptCorrection(base, '2026-12-19T18:00:00+10:00'), kept_paid_breaks: null };
+        const shift = { ...base, exceptions: [flag], corrections: [old] };
+        vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+        vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+        vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+          action: 'correct_shift', correction: { ...old, kept_paid_breaks: [] }, shift,
+        });
+
+        render(<TimekeepingShiftReview />);
+        const dialog = await openDrawerFor('Ana Cruz');
+        const keep = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Keep this break paid' });
+        expect(keep.checked).toBe(true);
+        const saveOnly = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' });
+        expect(saveOnly.disabled).toBe(true);
+
+        fireEvent.click(keep);
+        expect(keep.checked).toBe(false);
+        fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'They took the lunch after all' } });
+        expect(saveOnly.disabled).toBe(false);
+        fireEvent.click(saveOnly);
+
+        await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1]).toMatchObject({ kept_paid_break_ids: [] });
+        expect(timekeepingReviewsApi.createDecision).not.toHaveBeenCalled();
+      });
     });
   });
 

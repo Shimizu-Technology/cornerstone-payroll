@@ -15,6 +15,9 @@ RSpec.describe "Timekeeping::ShiftReview.unsettled_long_break_ids" do
   contract.fetch("cases").each do |row|
     it row.fetch("name") do
       expect(Timekeeping::ShiftReview.unsettled_long_break_ids(row.fetch("shift"))).to eq(row.fetch("unsettled_break_ids"))
+      # What the drawer shows ticked: the same answers on both sides.
+      expect(Timekeeping::ShiftReview.standing_kept_paid_answers(row.fetch("shift")).keys.sort_by(&:to_i))
+        .to eq(row.fetch("kept_paid_break_ids"))
     end
   end
 end

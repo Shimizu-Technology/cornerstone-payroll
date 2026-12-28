@@ -1952,11 +1952,20 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(s1)["current_review_status"]).to eq("approved")
     end
 
-    it "approves the only flagged break once a correction saved after the flag keeps it paid, but not two flagged breaks" do
+    # A correction saved before "Keep this break paid" answers were recorded has no
+    # kept_paid_break_ids in its metadata: the old one-break rule reads only those.
+    def save_correction_before_answers_were_recorded!(...)
+      RSpec::Mocks.with_temporary_scope do
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:kept_paid_correction_metadata).and_return({})
+        correct!(...)
+      end
+    end
+
+    it "approves the only flagged break once a correction saved after the flag, before answers were recorded, keeps it paid, but not two flagged breaks" do
       setup_team!
       s1 = create_shift!(ana, 3, 9, 15)
       add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
-      correct!(s1, 3, 9, 15, key: "p1c-keep-paid")
+      save_correction_before_answers_were_recorded!(s1, 3, 9, 15, key: "p1c-keep-paid")
       decide!(s1, status: "approved", key: "p1c-kept-paid")
       expect(response).to have_http_status(:created), response.body
 
@@ -2152,8 +2161,9 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         travel 2.hours
         # A later correction that leaves the answers out carries them forward with their own time.
         correct!(s1, 3, 8, 18, key: "p1c-kp-carry")
+        # Only the answer that still stands carries forward: the drawer shows the first one unticked.
         expect(corrections_for(s1).last.metadata).to include("kept_paid_break_ids_source" => "carried_forward",
-          "kept_paid_break_ids" => [ first.id.to_s, second.id.to_s ])
+          "kept_paid_break_ids" => [ second.id.to_s ])
         decide!(s1, status: "approved", key: "p1c-kp-carried-approve")
         expect(response).to have_http_status(:conflict), response.body
         expect(response.parsed_body["unsettled_break_ids"]).to eq([ first.id.to_s ])
@@ -2227,6 +2237,117 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
             .merge(action_key: "p1c-kp-sup-approve", review_status: "approved", reason: "Checked").to_json,
           headers: staff_headers(supervisor_front)
         expect(response).to have_http_status(:created), response.body
+      end
+    end
+
+    describe "only what the drawer shows settles a break" do
+      def kept_paid_metadata(shift_id)
+        TenantScope.with_company(company.id) do
+          TimekeepingShiftCorrection.where(company_id: company.id, shift_id: shift_id).order(:revision_number).last
+            .metadata.slice("kept_paid_break_ids", "kept_paid_break_answered_at", "kept_paid_break_ids_source")
+        end
+      end
+
+      def expect_refused(shift_id, key)
+        decide!(shift_id, status: "approved", key: key)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "unsettled_long_break", "error" => long_break_words)
+        expect(saved_for(shift_id)[:decisions]).to eq(0)
+      end
+
+      it "leaves the only flagged break unsettled after the answer is unticked and saved" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        correct!(s1, 3, 9, 15, key: "p1c-r3-tick", kept_paid_break_ids: [ brk.id ])
+        correct!(s1, 3, 9, 15, key: "p1c-r3-untick", kept_paid_break_ids: [])
+        expect(kept_paid_metadata(s1)).to eq("kept_paid_break_ids" => [], "kept_paid_break_answered_at" => {},
+          "kept_paid_break_ids_source" => "request")
+        expect_refused(s1, "p1c-r3-untick-approve")
+      end
+
+      it "records no answer, and settles nothing, when a correction only moves the clock-out" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        correct!(s1, 3, 9, 16, key: "p1c-r3-clock-out")
+        expect(kept_paid_metadata(s1)).to eq("kept_paid_break_ids" => [], "kept_paid_break_answered_at" => {},
+          "kept_paid_break_ids_source" => "carried_forward")
+        expect_refused(s1, "p1c-r3-clock-out-approve")
+      end
+
+      it "leaves the only flagged break unsettled when its real lunch is cleared without another answer" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        correct!(s1, 3, 9, 15, key: "p1c-r3-lunch", unpaid_meal_intervals: [
+          { started_at: guam.local(2026, 12, 3, 11, 0).iso8601(6), ended_at: guam.local(2026, 12, 3, 11, 30).iso8601(6),
+            source_break_id: brk.id, relief_basis: "confirmed_with_worker" }
+        ])
+        correct!(s1, 3, 9, 15, key: "p1c-r3-lunch-cleared", unpaid_meal_intervals: [])
+        expect_refused(s1, "p1c-r3-lunch-cleared-approve")
+      end
+
+      it "doesn't settle the only flagged break with a stale answer carried past its flag" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ], flagged_at: 1.hour.from_now)
+        correct!(s1, 3, 9, 15, key: "p1c-r3-stale", kept_paid_break_ids: [ brk.id ])
+        travel 2.hours
+        correct!(s1, 3, 9, 15, key: "p1c-r3-stale-carried")
+        expect(kept_paid_metadata(s1)["kept_paid_break_ids"]).to eq([])
+        expect_refused(s1, "p1c-r3-stale-approve")
+      ensure
+        travel_back
+      end
+
+      it "keeps the first time an answer was given when it is sent again, and dates a new one now" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        correct!(s1, 3, 9, 15, key: "p1c-r3-first", kept_paid_break_ids: [ brk.id ])
+        first_at = kept_paid_metadata(s1).dig("kept_paid_break_answered_at", brk.id.to_s)
+        travel 1.hour
+        correct!(s1, 3, 9, 16, key: "p1c-r3-resend", kept_paid_break_ids: [ brk.id ])
+        expect(kept_paid_metadata(s1).dig("kept_paid_break_answered_at", brk.id.to_s)).to eq(first_at)
+        correct!(s1, 3, 9, 16, key: "p1c-r3-cleared", kept_paid_break_ids: [])
+        correct!(s1, 3, 9, 16, key: "p1c-r3-new", kept_paid_break_ids: [ brk.id ])
+        expect(Time.iso8601(kept_paid_metadata(s1).dig("kept_paid_break_answered_at", brk.id.to_s)))
+          .to be_within(1.second).of(Time.current)
+        decide!(s1, status: "approved", key: "p1c-r3-new-approve")
+        expect(response).to have_http_status(:created), response.body
+      ensure
+        travel_back
+      end
+
+      it "keeps an old correction's answer standing, shows it, and carries it forward dated when that correction was saved" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        before = shift_detail(s1)["effective"].slice("worked_seconds", "paid_break_seconds", "unpaid_break_seconds")
+        save_correction_before_answers_were_recorded!(s1, 3, 9, 15, key: "p1c-r3-old")
+        old = shift_detail(s1)["corrections"].sole
+        expect(old["kept_paid_breaks"]).to be_nil
+
+        travel 1.hour
+        correct!(s1, 3, 9, 15, key: "p1c-r3-after-old", reason: "Checked the clock-out")
+        expect(kept_paid_metadata(s1)).to eq(
+          "kept_paid_break_ids" => [ brk.id.to_s ],
+          "kept_paid_break_answered_at" => { brk.id.to_s => old["recorded_at"] },
+          "kept_paid_break_ids_source" => "carried_forward"
+        )
+        expect(shift_detail(s1)["effective"].slice("worked_seconds", "paid_break_seconds", "unpaid_break_seconds")).to eq(before)
+        decide!(s1, status: "approved", key: "p1c-r3-old-approve")
+        expect(response).to have_http_status(:created), response.body
+      ensure
+        travel_back
+      end
+
+      it "writes no answers on a shift with no flagged long break" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        correct!(s1, 3, 9, 16, key: "p1c-r3-no-flag")
+        expect(kept_paid_metadata(s1)).to eq({})
       end
     end
 

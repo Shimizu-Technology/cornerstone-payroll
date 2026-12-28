@@ -139,7 +139,8 @@ export interface TimekeepingShiftCorrectionItem {
   /** Every lunch marked paid because the worker worked through it, up to this correction. */
   worked_meal_break_ids?: string[];
   /** Flagged long breaks the reviewer chose to keep paid, each with when that answer was given. */
-  kept_paid_breaks?: { break_id: string; answered_at: string | null }[];
+  /** Null on a correction saved before "Keep this break paid" answers were recorded. */
+  kept_paid_breaks?: { break_id: string; answered_at: string | null }[] | null;
   reason: string;
   recorded_at: string;
   metadata: Record<string, unknown>;
