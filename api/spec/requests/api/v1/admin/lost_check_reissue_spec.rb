@@ -10,6 +10,7 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
 
   let(:lost_reason) { "Lost check — stop payment requested at bank" }
   let!(:company) { create(:company, name: "Sample Grill", next_check_number: 4100, check_stock_type: "bottom_check") }
+  let!(:admin) { User.create!(company: company, email: "lost-check-admin@example.com", name: "Lost Check Admin", role: "admin", active: true) }
   let!(:pay_period) do
     create(:pay_period, :committed, company: company,
       start_date: Date.new(2026, 3, 1), end_date: Date.new(2026, 3, 14), pay_date: Date.new(2026, 3, 19))
@@ -89,7 +90,6 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
   end
 
   it "won't make a second check for one the register shows as cleared" do
-    admin = create(:user, company: company, organization: company.organization, role: "admin")
     item.mark_printed!(user: admin)
     item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
       user: admin, delivered_on: item.pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
