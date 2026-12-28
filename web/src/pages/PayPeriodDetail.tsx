@@ -183,7 +183,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       reviewId={payPeriod.rollback_review_id} canRetry={payPeriod.can_retry_payroll_job}
       onReviewComplete={() => void sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />}
     {props.navigation}
-    <h2 className="sr-only">{activeTab === 'checks' ? 'Checks and payments' : activeTab === 'reports' ? 'Reports' : activeTab === 'activity' ? 'Activity' : 'Payroll'}</h2>
+    <h2 className="sr-only">{activeTab === 'checks' ? 'Paychecks' : activeTab === 'reports' ? 'Reports' : activeTab === 'activity' ? 'Activity' : 'Payroll'}</h2>
     <div className="min-h-[24rem] space-y-4 p-4 sm:p-6 lg:px-8">
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
@@ -214,11 +214,11 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
           <PayRunCloseoutChecklist key={`${payPeriod.id}:${payPeriod.status}:${payPeriod.correction_status ?? ''}`} companyId={companyId}
             payPeriodId={payPeriod.id} voided={payPeriod.correction_status === 'voided'} />
         )}
-        {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Checks &amp; payments</Link></p>}
+        {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Paychecks</Link></p>}
         {payPeriod.status !== 'draft' && <p className="text-sm text-neutral-700">Payroll reports, final record, sign-off and liabilities: <Link className="font-semibold text-primary-700 underline" to={route('reports')}>Reports</Link></p>}
         {(payPeriod.notes || payPeriod.correction_status || payPeriod.run_purpose === 'correction') && <p className="text-sm text-neutral-700">Run notes, history and corrections: <Link className="font-semibold text-primary-700 underline" to={route('activity')}>Activity</Link></p>}
       </section>
-      <section hidden={activeTab !== 'checks'} aria-label="Checks and payments workspace" className="space-y-6">
+      <section hidden={activeTab !== 'checks'} aria-label="Paychecks workspace" className="space-y-6">
         <DeferredTab opened={opened('checks')} label="Loading checks and payments">
           <PayRunSourceFreshness payPeriod={payPeriod} placement="release" canApprovePlan={canApproveLateCorrection}
             refreshKey={freshnessKey} onChanged={onFreshnessChanged} />

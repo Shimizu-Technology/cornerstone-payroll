@@ -32,6 +32,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
 import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
+import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
+import { canWriteCompany } from '@/lib/company-write-access';
+import { LOST_CHECK_LABEL, LOST_CHECK_REASON } from '@/components/checks/lostCheck';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
 import { cn, formatDateRange } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
@@ -197,7 +200,7 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 }
 
 export function ChecksPayments() {
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, activeCompany } = useCompany();
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
@@ -1044,12 +1047,17 @@ export function ChecksPayments() {
           <Copy className="mr-1.5 h-3.5 w-3.5" /> Clone
         </Button>}
         {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
+        {/* A lost, stolen or damaged printed check: Void with the stop-payment reason, then Clone. */}
+        {!check.voided && !check.supersession && voidingId !== check.id && check.payment_method === 'check' && check.printed_at && (
+          <Button size="sm" variant="outline" className="border-orange-300 text-orange-700" aria-label={`${LOST_CHECK_LABEL}${check.check_number ? ` #${check.check_number}` : ''} to ${check.payable_to}`} onClick={() => { setVoidingId(check.id); setVoidReason(LOST_CHECK_REASON); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{LOST_CHECK_LABEL}</Button>
+        )}
         {!check.voided && !check.supersession && voidingId !== check.id && (
           <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
         )}
         {voidingId === check.id && (
           <>
-            <Input className="col-span-2 h-10 w-full sm:w-44" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
+            {voidReason === LOST_CHECK_REASON && <p className="col-span-2 w-full text-sm text-neutral-700">If it was lost or stolen, ask the bank to stop payment; Payroll can&apos;t stop it being paid. Confirm to void it here, then choose <strong>Clone</strong> to write the new check.</p>}
+            <Input className="col-span-2 h-10 w-full sm:w-44" aria-label="Void reason" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
             {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
             {check.confirm_destroyed_or_unsent && (
               <label className="col-span-2 flex items-center gap-2 text-sm">
@@ -1147,8 +1155,8 @@ export function ChecksPayments() {
   return (
     <div className="min-h-full bg-neutral-50">
       <Header
-        title="Checks & payments"
-        description="Prepare checks and electronic payments, track the payroll taxes owed, and reconcile paper checks."
+        title="Payments & check register"
+        description="Prepare tax and other payments, track the payroll taxes owed, and reconcile every paper check. Paychecks are printed from each payday's Paychecks tab."
         actions={
           <>
             {canUsePrinterProfiles && (
@@ -1169,7 +1177,7 @@ export function ChecksPayments() {
 
       <div ref={pageRef} className="min-w-0 space-y-4 p-4 sm:p-6 lg:p-8">
         <div className="space-y-2">
-          <div role="tablist" aria-label="Checks & payments" onKeyDown={onTabKeyDown}
+          <div role="tablist" aria-label="Payments & check register" onKeyDown={onTabKeyDown}
             className="grid grid-cols-3 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
             {TABS.map(item => (
               <button
@@ -1382,7 +1390,7 @@ export function ChecksPayments() {
               className="mt-4"
             />
             {form.payment_method === 'check' && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
-              Checks &amp; payments uses the same stock type and X/Y alignment as payroll checks.
+              Payments &amp; check register uses the same stock type and X/Y alignment as payroll checks.
               Before printing on live check stock, test on plain paper or a photocopy of the real check first.
               {canUsePrinterProfiles && (
                 <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
@@ -1494,7 +1502,7 @@ export function ChecksPayments() {
           {loading && checks.length === 0 ? (
             <div className="p-6 text-sm text-neutral-500">Loading checks...</div>
           ) : checks.length === 0 ? (listFailed ? null :
-            <div className="p-6 text-sm text-neutral-500">{filtering ? 'No payments match these filters.' : 'No payments found.'}</div>
+            <div className="space-y-2 p-6 text-sm text-neutral-500"><p>{filtering ? 'No payments match these filters.' : 'No tax or other payments yet.'}</p><PaychecksPointer companyId={activeCompanyId} /></div>
           ) : (
             <div className={cn('divide-y', loading && 'opacity-60')}>
               {checks.map(check => renderRow(check))}
@@ -1532,7 +1540,7 @@ export function ChecksPayments() {
           />
         )}
 
-        {tab === 'register' && <CheckRegister companyId={activeCompanyId} refreshVersion={checkRegisterRefreshVersion} />}
+        {tab === 'register' && <CheckRegister companyId={activeCompanyId} readOnly={!canWriteCompany(activeCompany)} refreshVersion={checkRegisterRefreshVersion} />}
         </div>
       </div>
 

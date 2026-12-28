@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 /**
- * The filters above a Checks & payments list. Below the lg breakpoint they
+ * The filters above a Payments & check register list. Below the lg breakpoint they
  * sit on one line that scrolls sideways (hidden scrollbar, snap, and a fade
  * on the right edge as the cue that more controls follow). From lg up they
  * wrap, so every control is visible on a desktop screen.

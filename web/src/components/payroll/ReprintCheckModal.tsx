@@ -11,23 +11,29 @@ import { checksApi } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
+import { LOST_CHECK_REASON, lostCheckState } from '@/components/checks/lostCheck';
 
 interface ReprintCheckModalProps {
   item: CheckItem;
   readOnly?: boolean;
+  /** lost: opened from Lost check, so it starts with the stop-payment reason. */
+  purpose?: 'reissue' | 'lost';
   onClose: () => void;
   onComplete: () => Promise<void>;
 }
 
 const reasonExamples = [
-  'Lost check — stop payment requested at bank',
+  LOST_CHECK_REASON,
   'Damaged check stock',
   'Printer alignment issue',
   'Original check never received',
 ];
 
-export function ReprintCheckModal({ item, readOnly = false, onClose, onComplete }: ReprintCheckModalProps) {
-  const [reason, setReason] = useState('');
+export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete }: ReprintCheckModalProps) {
+  const lost = purpose === 'lost';
+  const lostState = lostCheckState(item);
+  const notHandedOver = lost && lostState.kind === 'replace' && !lostState.handedOver;
+  const [reason, setReason] = useState(lost ? LOST_CHECK_REASON : '');
   const [replacementCheckNumber, setReplacementCheckNumber] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -68,7 +74,7 @@ export function ReprintCheckModal({ item, readOnly = false, onClose, onComplete 
     <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-black/50 p-4`}>
       <div role="dialog" aria-modal="true" aria-labelledby="reprint-check-title" className="w-full max-w-lg space-y-5 rounded-xl bg-white p-6 shadow-xl">
         <div>
-          <h2 id="reprint-check-title" className="text-lg font-semibold text-orange-800">Reissue Check #{item.check_number}</h2>
+          <h2 id="reprint-check-title" className="text-lg font-semibold text-orange-800">{lost ? `Lost, stolen or damaged check #${item.check_number}` : `Reissue Check #${item.check_number}`}</h2>
           <p className="mt-1 text-sm text-gray-600">
             Employee: <span className="font-medium">{item.employee_name}</span> &mdash;{' '}
             Net pay:{' '}
@@ -83,8 +89,16 @@ export function ReprintCheckModal({ item, readOnly = false, onClose, onComplete 
           )}
         </div>
 
+        {lost && (
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
+            <p className="font-semibold">If check #{item.check_number} was lost or stolen, ask the bank to stop payment on it.</p>
+            <p className="mt-1">Payroll only changes its own records: it can't see whether the bank has paid the check, and it can't stop the bank paying it. A damaged check you still hold? Choose that reason below instead.</p>
+            {notHandedOver && <p className="mt-2">Payroll has check #{item.check_number} in a saved print package, with no record of it being handed over. If it was never printed, close this and print it from <strong>Print checks</strong> instead.</p>}
+          </div>
+        )}
+
         <div className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-900">
-          <strong>Physical check replacement only:</strong>
+          <strong>{lost ? 'What this does:' : 'Physical check replacement only:'}</strong>
           <ul className="mt-1 list-inside list-disc space-y-1">
             <li>Check #{item.check_number} is recorded as voided in the check audit trail.</li>
             <li>Enter the replacement check number below, or leave it blank to use the next available company check number.</li>
@@ -157,7 +171,7 @@ export function ReprintCheckModal({ item, readOnly = false, onClose, onComplete 
             disabled={readOnly || !canSubmit}
             className="bg-orange-600 text-white hover:bg-orange-700"
           >
-            {loading ? 'Processing…' : 'Reissue Check'}
+            {loading ? 'Processing…' : lost ? 'Make the new check' : 'Reissue Check'}
           </Button>
         </div>
       </div>

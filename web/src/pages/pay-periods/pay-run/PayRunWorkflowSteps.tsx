@@ -77,7 +77,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       {hasFeedback && state.current === 'commit' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
       {!state.committed && <PayRunStepAction {...sections.processing} step="commit" />}
       <PayRunBlockers {...sections.blockers} part="approval" />
-      {state.committed && <p className="text-sm text-neutral-700">{committedSummary}. Review payments on Checks &amp; payments and the final record on Reports.</p>}
+      {state.committed && <p className="text-sm text-neutral-700">{committedSummary}. Review payments on Paychecks and the final record on Reports.</p>}
     </Step>
   </div>;
 }

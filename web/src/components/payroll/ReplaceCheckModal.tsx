@@ -23,6 +23,8 @@ import type {
   ReplaceCheckResult,
 } from '@/types';
 import { overtimeMultiplier } from '@/lib/overtime';
+import { InAppLink } from '@/components/checks/InAppLink';
+import { LOST_CHECK_LABEL, paycheckPath } from '@/components/checks/lostCheck';
 
 // ---------------------------------------------------------------------------
 // ReplaceCheckModal
@@ -318,6 +320,11 @@ export function ReplaceCheckModal({
   const corrected = preview?.corrected;
   const mode = preview?.mode;
   const employeeName = payrollItem.employee_name ?? 'this employee';
+  // The right tool for a lost, stolen or damaged check: the same amount on a new check.
+  const lostCheckHref = payPeriod.company_id ? paycheckPath(payPeriod.company_id, payPeriod.id, payrollItem.id, { lost: true }) : null;
+  const lostCheckLink = lostCheckHref
+    ? <InAppLink to={lostCheckHref} onClick={() => onOpenChange(false)} className="font-semibold text-primary-700 underline">{LOST_CHECK_LABEL}</InAppLink>
+    : <strong>{LOST_CHECK_LABEL}</strong>;
   const handleDialogOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && submitting) return;
     onOpenChange(nextOpen);
@@ -340,6 +347,10 @@ export function ReplaceCheckModal({
             reports update atomically.
           </DialogDescription>
         </DialogHeader>
+
+        <div role="note" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
+          <p><strong>This is for changing the amount.</strong> Check lost, stolen or damaged, and the amount is right? This is the wrong tool: use {lostCheckLink}{lostCheckHref ? '' : ' on the pay run\'s Paychecks tab'}. It makes a new check for the same amount.</p>
+        </div>
 
         <ModeBanner mode={mode} originalCheckNumber={payrollItem.check_number} payrollItem={payrollItem} />
 
@@ -527,8 +538,7 @@ export function ReplaceCheckModal({
             {preview?.meta.is_zero_change && (
               <p className="text-sm text-gray-600">
                 The corrected inputs match the original — nothing to replace.
-                If the check is just lost or damaged, use the standard reissue
-                action instead.
+                If the check is just lost or damaged, use {lostCheckLink}{lostCheckHref ? '' : ' on the pay run\'s Paychecks tab'} instead.
               </p>
             )}
 

@@ -48,6 +48,7 @@ import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
 import { forgetPayRunWorksheet, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
+import { useLinkedCheck } from '@/components/checks/useLinkedCheck';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
@@ -66,7 +67,7 @@ const RecordActivityTimeline = lazy(() => import('@/components/records/RecordAct
 
 const tabs: Array<{ id: PayRunWorkspaceTab; label: string; mobileLabel: string; icon: typeof ClipboardList }> = [
   { id: 'work', label: 'Payroll', mobileLabel: 'Payroll', icon: Banknote },
-  { id: 'checks', label: 'Checks & payments', mobileLabel: 'Checks', icon: Printer },
+  { id: 'checks', label: 'Paychecks', mobileLabel: 'Paychecks', icon: Printer },
   { id: 'reports', label: 'Reports', mobileLabel: 'Reports', icon: ReceiptText },
   { id: 'activity', label: 'Activity', mobileLabel: 'Activity', icon: Activity },
 ];
@@ -236,7 +237,7 @@ export function PayRunWorkspace(): ReactElement {
   if (readOnlyMode) return <div>
     <PayRunRecordHeader payRun={payRun} client={activeCompany?.name} returnTo={returnTo} totals={<PayRunReadOnlyTotals items={reportableItems} />} attention={<span className="inline-flex items-center gap-2"><LockKeyhole className="h-4 w-4" aria-hidden="true" />{readOnlyMode === 'training_baseline' ? 'Locked reference history' : readOnlyMode === 'backup_snapshot' ? 'Read-only snapshot' : 'Read-only workspace'}<HelpTip label="read-only workspace">{isTrainingBaseline ? 'This copied payroll is view-only and preserves the year-to-date starting point for safe testing.' : companyReadOnlyMessage(activeCompany)}</HelpTip></span>} />
     {navigation}
-    <h2 className="sr-only">{activeTab === 'reports' ? 'Reports' : activeTab === 'activity' ? 'Activity' : activeTab === 'checks' ? 'Checks and payments' : 'Payroll'}</h2>
+    <h2 className="sr-only">{activeTab === 'reports' ? 'Reports' : activeTab === 'activity' ? 'Activity' : activeTab === 'checks' ? 'Paychecks' : 'Payroll'}</h2>
     <div className="min-h-[24rem] space-y-6 p-4 sm:p-6 lg:p-8">
       {activeTab === 'work' && <PayRunOverview companyId={companyId} payRun={payRun} items={reportableItems} returnTo={currentPath} workspaceReturnTo={returnTo} readOnlyMode={readOnlyMode} />}
       <Suspense fallback={<WorkspaceLoader label="Loading this section" minHeightClassName="min-h-[12rem]" />}>
@@ -339,6 +340,7 @@ interface PayRunChecksProps {
 
 function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = true, searchTerm, onChecksLoaded, readOnly, companyId, payRun, items, returnTo, workspaceReturnTo, onChanged, isRehearsal }: PayRunChecksProps): ReactElement {
   const { isAdmin } = useAuth();
+  const linkedCheck = useLinkedCheck();
   const [checkPrintOpen, setCheckPrintOpen] = useState(false);
   const [mockPreviewBusy, setMockPreviewBusy] = useState(false);
   const [mockPreviewError, setMockPreviewError, mockPreviewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -608,7 +610,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
       </Card>
       {!readOnly && !isRehearsal && payRun.status === 'committed' && (
         <>
-          <ChecksPanel searchTerm={searchTerm} timeTrackingReviewHref={`${payRunPath(companyId, payRun.id, 'work', { returnTo: workspaceReturnTo })}#time-tracking-sync`} payPeriod={payRun} refreshToken={effectiveCheckRefreshToken} onChecksChanged={refreshPayRunSummary} onChangePaymentMethod={id => setSwitchItem(items.find(item => item.id === id) || null)} />
+          <ChecksPanel {...linkedCheck} onPrintChecks={() => setCheckPrintOpen(true)} searchTerm={searchTerm} timeTrackingReviewHref={`${payRunPath(companyId, payRun.id, 'work', { returnTo: workspaceReturnTo })}#time-tracking-sync`} payPeriod={payRun} refreshToken={effectiveCheckRefreshToken} onChecksChanged={refreshPayRunSummary} onChangePaymentMethod={id => setSwitchItem(items.find(item => item.id === id) || null)} />
           <NonEmployeeChecksPanel
             payPeriodId={payRun.id} companyId={companyId} payPeriodStatus={payRun.status}
             payPeriodVoided={payRun.correction_status === 'voided'} payDate={payRun.pay_date}

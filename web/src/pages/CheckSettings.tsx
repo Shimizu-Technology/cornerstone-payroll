@@ -1630,8 +1630,8 @@ function NextNumberSource({ source }: { source?: NextCheckNumberSource }) {
   );
 }
 
-// The pay run's tab for checks, named as it shows at every size: the pay run
-// shortens it to "Checks" on a phone (PayRunWorkspace mobileLabel).
+// The pay run's tab for checks, named as it shows at every size
+// (PayRunWorkspace label and mobileLabel).
 function PayRunChecksTab() {
-  return <><strong>Checks &amp; payments</strong> tab (<strong>Checks</strong> on a phone)</>;
+  return <><strong>Paychecks</strong> tab</>;
 }

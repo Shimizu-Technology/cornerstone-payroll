@@ -15,6 +15,8 @@ import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { FilterRow } from '@/components/checks/FilterRow';
 import { PAYMENT_TYPE_LABELS } from './savedPayeeLabels';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
+import { PaychecksPointer } from './PaychecksPointer';
+import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
 
 // The register's reconciliation filter, in the page's status words. The
 // server files a printed check that isn't issued yet under prepared
@@ -36,6 +38,8 @@ type ReconciliationAction = 'cleared' | 'clearing_reversed' | 'replacement_requi
 
 interface CheckRegisterProps {
   companyId: number | null;
+  /** View-only people see every check but aren't offered Lost check. */
+  readOnly?: boolean;
   refreshVersion?: number;
 }
 
@@ -54,7 +58,20 @@ function formatCurrency(value: string | number): string {
   return Number(value).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
 
-export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps) {
+// Where a row opens: a paycheck on its payday's Paychecks tab, another payment on Payments.
+function rowPath(row: CheckRegisterRow, companyId: number | null, lost = false): string | null {
+  if (row.source_type === 'non_employee_check') return paymentLinkPath(row.source_id);
+  if (!row.pay_period_id || !companyId) return null;
+  return paycheckPath(companyId, row.pay_period_id, row.source_id, { lost });
+}
+
+// Lost check goes with every paycheck that has a number and isn't voided. The
+// Paychecks tab then says what can be done: reissue, or why not yet.
+function offersLostCheck(row: CheckRegisterRow): boolean {
+  return row.source_type === 'payroll_item' && Boolean(row.check_number) && row.status !== 'voided' && row.status !== 'not_reconcilable';
+}
+
+export function CheckRegister({ companyId, readOnly = false, refreshVersion }: CheckRegisterProps) {
   const navigate = useNavigate();
   const [register, setRegister] = useState<CheckRegisterData | null>(null);
   const [from, setFrom] = useState(guamYearStart());
@@ -229,7 +246,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
         {loading ? (
           <div className="py-8 text-center text-sm text-neutral-500">Loading check register…</div>
         ) : error && rows.length === 0 ? null : rows.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-300 py-8 text-center text-sm text-neutral-500">{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</div>
+          <div className="space-y-2 rounded-xl border border-dashed border-neutral-300 px-4 py-8 text-center text-sm text-neutral-500"><p>{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</p><PaychecksPointer companyId={companyId} /></div>
         ) : (
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
             {rows.map((row) => {
@@ -238,8 +255,14 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
               // column: on a phone, an empty cell would double the gap; on a
               // wide screen it keeps the columns lined up.
               const hasDetails = Boolean(issue || row.issuance_reference || row.latest_reconciliation_event);
+              const openPath = rowPath(row, companyId);
+              const lostPath = !readOnly && offersLostCheck(row) ? rowPath(row, companyId, true) : null;
               return (
-              <div key={`${row.source_type}-${row.source_id}`} className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center">
+              <div key={`${row.source_type}-${row.source_id}`}
+                data-testid={`register-row-${row.source_type}-${row.source_id}`}
+                // A tap anywhere on the row opens the check; its buttons and links keep their own jobs.
+                onClick={openPath ? (event) => { if (!(event.target as HTMLElement).closest('a,button,input,select,textarea,label')) navigate(openPath); } : undefined}
+                className={`grid gap-4 p-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center${openPath ? ' cursor-pointer hover:bg-neutral-50' : ''}`}>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>
@@ -249,8 +272,8 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                     <Badge variant="outline">{sourceLabel(row)}</Badge>
                   </div>
                   <p className="mt-2 truncate font-medium text-neutral-900">
-                    {row.source_type === 'non_employee_check'
-                      ? <Link to={paymentLinkPath(row.source_id)} className="hover:underline">{row.payee}</Link>
+                    {openPath
+                      ? <Link to={openPath} className="hover:underline" aria-label={`Open check ${row.check_number ? `#${row.check_number} ` : ''}for ${row.payee}`}>{row.payee}</Link>
                       : row.payee}
                   </p>
                   <p className="mt-2 text-sm text-neutral-500">
@@ -277,8 +300,11 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                     </>
                   )}
                   {row.status === 'cleared' && <Button size="sm" variant="outline" onClick={() => openAction(row, 'clearing_reversed')}>Correct Clearing</Button>}
-                  {row.status === 'replacement_required' && row.pay_period_id && (
-                    <Button size="sm" onClick={() => navigate(`/pay-periods/${row.pay_period_id}`)}>Open Payroll</Button>
+                  {lostPath && (
+                    <Button size="sm" variant={row.status === 'replacement_required' ? 'primary' : 'outline'} aria-label={`${LOST_CHECK_LABEL} #${row.check_number} for ${row.payee}`} onClick={() => navigate(lostPath)}>{LOST_CHECK_LABEL}</Button>
+                  )}
+                  {!lostPath && row.status === 'replacement_required' && openPath && row.source_type === 'payroll_item' && (
+                    <Button size="sm" onClick={() => navigate(openPath)}>Open check</Button>
                   )}
                   {row.source_type === 'non_employee_check' && (
                     <Button size="sm" variant="outline" onClick={() => navigate(paymentLinkPath(row.source_id))}>Open payment</Button>
@@ -388,7 +414,7 @@ function ReconciliationDialog({ row, action, onClose, onSaved }: { row: CheckReg
         )}
         {action === 'replacement_required' && (
           <div className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-5 text-warning-900">
-            This does not issue a second payment. Reissue the employee check from its payroll period, or void and recreate an other payment, so the original history stays intact.
+            This does not issue a second payment. {row.source_type === 'payroll_item' ? <>To make the new paycheck, choose <strong>Lost check</strong> on this row after saving.</> : 'Void this payment, then Clone it to make the new one, so the original history stays intact.'}
           </div>
         )}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}

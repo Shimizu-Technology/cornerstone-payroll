@@ -46,7 +46,7 @@ export function PayRunCorrections({
                     a button on their row when tax detail is shown, or in the <span aria-hidden="true">⋯</span> menu on their row (“More actions”)
                     when it isn’t. That pays the difference on a separate check and leaves this payroll as it is.
                   </p>
-                  {replacesCheck && <p className="mt-1">For an uncashed paper check, choose <strong>Replace check</strong> the same way.</p>}
+                  {replacesCheck && <p className="mt-1">For an uncashed paper check with the wrong amount, choose <strong>Replace check</strong> the same way. A lost, stolen or damaged check with the right amount goes to <strong>Lost check</strong> on the Paychecks tab.</p>}
                   <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>
                 </div>
               )}
