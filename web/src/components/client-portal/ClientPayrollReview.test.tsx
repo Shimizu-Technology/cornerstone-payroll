@@ -402,3 +402,15 @@ it('hides the take-back when the server says no, and shows each take-back in his
   expect(screen.getByText(/Taken back by Pat Manager/)).toBeTruthy();
   expect(screen.queryByText(/The change request was taken back\. The same payroll was shared again/)).toBeNull();
 });
+
+it('after approving, says who approved it, that the firm is finishing it, and when the final copy shows', () => {
+  const { container } = render(<ClientPayrollReview payPeriod={{ ...period, pay_date: '2026-12-31', payroll_review: {
+    ...period.payroll_review!, status: 'approved', approval_method: 'client_portal', approved_by_name: 'Example Manager',
+  } } as PayPeriod} companyId={3} onDone={onDone} />);
+  expect(screen.getByRole('heading', { name: 'Payroll you approved' })).toBeTruthy();
+  const text = container.textContent ?? '';
+  expect(text).toContain('You approved this payroll. Your payroll firm is finishing it. The final copy shows on this page when your payroll firm finishes it, before the Dec 31, 2026 payday.');
+  expect(text).not.toMatch(/draft|Not final yet/i);
+  expect(screen.getByRole('button', { name: 'Download the copy you approved' })).toBeTruthy();
+  expect(text).not.toMatch(/\bis final\b/i);
+});

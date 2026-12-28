@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { clientPayPeriodsApi } from '@/services/api';
-import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { formatDate, formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
@@ -97,7 +97,9 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         ? await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id, 'all_stubs')
         : await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id);
       const filename = file.filename || `Payroll_PREVIEW_rev${review.revision}.pdf`;
-      if (view) setArtifact({ blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
+      if (view) setArtifact(youApproved
+        ? { blob: file.blob, filename, title: 'The payroll you approved', note: `It says PREVIEW until ${firm} finishes it. ${finalCopyWhen}` }
+        : { blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
       else {
         const url = URL.createObjectURL(file.blob);
         const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename;
@@ -164,17 +166,21 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   return <Card className="border-primary-200">
     <CardContent className="space-y-4 pt-6 [&_button]:min-h-11">
       <div>
-        <h2 className="text-xl font-semibold text-neutral-950">Draft payroll</h2>
-        <p className="mt-1 text-sm text-neutral-700">{canReview
+        <h2 className="text-xl font-semibold text-neutral-950">{youApproved ? 'Payroll you approved' : 'Draft payroll'}</h2>
+        <p className="mt-1 text-sm text-neutral-700">{youApproved
+          ? `${review?.approval_method === 'cornerstone_override' ? `Approved for you by ${firm}` : 'You approved this payroll'}. ${Firm} is finishing it. ${finalCopyWhen}`
+          : canReview
           ? `${review?.published_at ? `Shared ${formatGuam(review.published_at)}. ` : ''}${canDecide ? 'Look it over, then approve it or ask for a change.' : 'Not final yet.'}`
           : 'This draft is closed. See what happened so far below.'}</p>
       </div>
       {canReview && <>
         <div className="flex flex-wrap gap-3">
-          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>View draft</Button>
-          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>Download draft</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>{youApproved ? 'View the copy you approved' : 'View draft'}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>{youApproved ? 'Download the copy you approved' : 'Download draft'}</Button>
         </div>
-        <p className="text-sm text-neutral-600">The draft shows the paper checks, plus pay stubs for people paid by bank deposit.</p>
+        <p className="text-sm text-neutral-600">{youApproved
+          ? `This copy says PREVIEW until ${firm} finishes the payroll. It shows the paper checks, plus pay stubs for people paid by bank deposit.`
+          : 'The draft shows the paper checks, plus pay stubs for people paid by bank deposit.'}</p>
         <Button variant="outline" className="h-auto whitespace-normal text-left" disabled={busy} onClick={() => void preview(false, true)}>All pay stubs (including paper-check employees)</Button>
       </>}
       {review?.approval_method === 'cornerstone_override' && <div role="status" className="text-success-800">
