@@ -11,6 +11,7 @@ module Api
 
         audit_actions :approve_review
         before_action :set_pay_period, only: %i[show approve_review request_changes preview_pdf]
+        before_action :set_take_back_pay_period, only: :take_back_change_request
 
         def index
           result = PayrollHistoryQuery.new(
@@ -66,6 +67,27 @@ module Api
           package = PayrollReview::RevisionService.new(pay_period: @pay_period, actor: current_user)
             .request_changes!(revision_id: params[:revision_id], note: params[:note])
           render json: { payroll_review: PayrollReview::PackagePresenter.call(package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::StaleRevisionError => e
+          render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
+        rescue PayrollReview::RevisionService::Error => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # The client takes back their change request; the same payroll comes
+        # back for them to approve or ask about again.
+        def take_back_change_request
+          unless current_user&.client?
+            return render json: { error: "A client portal user must take back a change request." }, status: :forbidden
+          end
+
+          package = PayrollReview::RevisionService.new(pay_period: @pay_period, actor: current_user)
+            .take_back_change_request!(revision_id: params[:revision_id])
+          render json: { payroll_review: PayrollReview::PackagePresenter.call(package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::ChangeAlreadyStartedError,
+          PayrollReview::RevisionService::TakeBackRefusedError,
+          PayrollReview::RevisionService::TimeChangedError => e
+          message = e.is_a?(PayrollReview::RevisionService::TimeChangedError) ? e.class::CLIENT_MESSAGE : e.message
+          render json: { error: message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e
@@ -146,6 +168,21 @@ module Api
           render json: { error: "Pay period not found" }, status: :not_found
         end
 
+        # Like set_pay_period, but a payroll the firm has taken back to edit is
+        # hidden from the client, so it also loads when revision_id is a draft
+        # of this pay period that was shared with this company. Nothing is
+        # decided here: the service says where the request stands, and a
+        # support session reaches its own refusal. Everything else is 404.
+        def set_take_back_pay_period
+          period = PayPeriod.reportable_periods.where(company_id: current_company_id).find_by(id: params[:id])
+          shared = period && period.payroll_review_packages.where(company_id: current_company_id)
+            .where.not(published_at: nil).exists?(id: params[:revision_id].to_s)
+          @pay_period = period if period && (client_visible_period?(period) || shared)
+          return if @pay_period
+
+          render json: { error: "Pay period not found" }, status: :not_found
+        end
+
         def client_pay_items(pay_period)
           pay_period.payroll_items.reportable.includes(
             :employee,
@@ -180,16 +217,19 @@ module Api
           json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
           review = if pay_period.client_payroll_approval_required?
             pay_period.payroll_review_packages.summary.current.where.not(published_at: nil)
-              .includes(:generated_by, :approved_by, :approval_recorded_by).order(revision: :desc).first
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc).first
           end
           json[:payroll_review] = PayrollReview::PackagePresenter.call(review, include_notification_status: true)
           json[:can_decide_payroll_review] = pay_period.approved? &&
             PayrollReview::RevisionService.client_can_decide?(review, current_user) == true
+          json[:can_take_back_change_request] = pay_period.approved? &&
+            PayrollReview::RevisionService.client_can_take_back?(review, current_user) == true
 
           if include_items
             json[:payroll_review_history] = pay_period.payroll_review_packages.where.not(published_at: nil)
               .select(PayrollReviewPackage.column_names - %w[calculation_snapshot source_manifest])
-              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
               .map { |package| PayrollReview::PackagePresenter.call(package, include_source_manifest: false) }
             json[:payroll_review_history] = [] unless pay_period.client_payroll_approval_required?
             json[:payroll_items] = items.map { |item| pay_item_summary(item, pay_period) }

@@ -11,11 +11,17 @@ import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
+import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
+
+// Answers to a take-back that say where the request stands now; the page
+// reloads after each so it shows that.
+const TAKE_BACK_ANSWERS = new Set(['change_already_started', 'change_request_taken_back', 'payroll_already_approved',
+  'payroll_finalized', 'no_change_request']);
 
 const REVIEW_STATUS: Record<string, string> = {
   pending: 'Waiting for approval',
@@ -43,6 +49,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [note, setNote] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [confirmTakeBack, setConfirmTakeBack] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<PdfArtifact | null>(null);
@@ -52,6 +59,10 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   // controls hidden even if a stale payload says otherwise.
   const decisionOpen = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
   const canDecide = decisionOpen && !supportSession;
+  const openRequest = canReview && hasOpenChangeRequest(review);
+  // Taking a request back is the client's own decision too.
+  const takeBackOpen = !viewOnly && openRequest && payPeriod.can_take_back_change_request === true;
+  const canTakeBack = takeBackOpen && !supportSession;
 
   const handleFailure = async (cause: unknown, fallback: string) => {
     if (!active.current) return;
@@ -70,7 +81,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       try { await onDone(); } catch { /* Keep the recovery message if reload fails. */ }
     } else setError(cause instanceof Error ? cause.message : fallback);
   };
-  useEffect(() => { setConfirmed(false); setArtifact(null); }, [review?.id]);
+  useEffect(() => { setConfirmed(false); setConfirmTakeBack(false); setArtifact(null); }, [review?.id]);
 
   const preview = async (view: boolean, allStubs = false) => {
     if (!review) return;
@@ -113,6 +124,32 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
     if (!outcome.ok) await handleFailure(outcome.error, 'Could not send your decision. Your note is still here.');
     setBusy(false);
   };
+  const takeBack = async (): Promise<void> => {
+    if (!review || !canTakeBack) return;
+    setBusy(true); setError(null);
+    const outcome = await run(async () => {
+      await clientPayPeriodsApi.takeBackChangeRequest(payPeriod.id, companyId, { revision_id: review.id });
+    }, {
+      success: 'Request taken back. You can approve this payroll or ask for a change again.',
+      error: 'Could not take back your request. Try again.',
+      silent: () => true,
+      refresh: async () => {
+        if (!active.current) return;
+        setConfirmTakeBack(false); await onDone();
+      },
+    });
+    if (!outcome.ok && active.current) {
+      setConfirmTakeBack(false);
+      // Where the request stands now (the firm started, a newer draft, already
+      // taken back, approved or finished): say so and show it.
+      const code = apiErrorCode(outcome.error);
+      if (code && TAKE_BACK_ANSWERS.has(code)) {
+        setError(outcome.error instanceof Error && outcome.error.message ? outcome.error.message : 'Your request changed. See where it stands below.');
+        try { await onDone(); } catch { /* Keep the message if reload fails. */ }
+      } else await handleFailure(outcome.error, 'Could not take back your request. Try again.');
+    }
+    setBusy(false);
+  };
   if (payPeriod.client_payroll_approval_required === false || (!review?.published_at && !payPeriod.payroll_review_history?.length)) return null;
   const decisionNotificationCopy = review?.notification_status === 'sent'
     ? `${Firm} was notified by email.`
@@ -140,11 +177,22 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         {review.notification_status && <p>{decisionNotificationCopy}</p>}
       </div>}
       {review?.status === 'approved' && review.approval_method !== 'cornerstone_override' && <p role="status" className="font-semibold text-success-800">Approved by {review.approved_by_name}. {decisionNotificationCopy}</p>}
-      {review?.change_request_note && <div role="status" className="space-y-2 rounded-lg bg-warning-50 p-4 text-warning-950">
+      {review && hasOpenChangeRequest(review) && <div role="status" className="space-y-2 rounded-lg bg-warning-50 p-4 text-warning-950">
         <p className="font-semibold">You asked for a change. {Firm} is working on it. This payroll isn’t approved yet.</p>
         <p className="whitespace-pre-wrap break-words">“{review.change_request_note}”</p>
         <p className="text-sm">Asked by {review.changes_requested_by_name}{review.changes_requested_at ? `, ${formatGuam(review.changes_requested_at)}` : ''}. {decisionNotificationCopy} You don’t need to send your files again. {Firm} will share a new draft for you to look over.</p>
+        {canTakeBack && !confirmTakeBack && <Button variant="outline" className="bg-white" disabled={busy} onClick={() => setConfirmTakeBack(true)}>Take back my request</Button>}
+        {canTakeBack && confirmTakeBack && <div className="space-y-3 rounded-lg border border-warning-200 bg-white p-4 text-neutral-900">
+          <p className="font-semibold">Take back your request?</p>
+          <p className="text-sm">{Firm} won’t make this change. This same draft comes back to you, and you can approve it or ask for a change again.</p>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Button disabled={busy} onClick={() => void takeBack()}>Take back my request</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setConfirmTakeBack(false)}>Keep my request</Button>
+          </div>
+        </div>}
       </div>}
+      {takeBackOpen && supportSession && <SupportSessionNote className="max-w-3xl" />}
+      {viewOnly && openRequest && <ViewOnlyNotice className="max-w-3xl" does="can take back this request" />}
       {canDecide && <div className="max-w-3xl space-y-4">
         <label className="block text-sm font-medium" htmlFor="review-note">Note for {firm} (needed to request changes)</label>
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />
@@ -168,13 +216,14 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         <summary className="min-h-11 cursor-pointer py-3 font-semibold">What happened so far</summary>
         <ol className="space-y-4">
           {payPeriod.payroll_review_history.map(entry => <li key={entry.id} className="space-y-1 border-t border-neutral-200 pt-3 text-sm">
-            <p className="font-semibold">{entry.published_at ? `Draft shared ${formatGuam(entry.published_at)}` : 'Draft'} · {REVIEW_STATUS[entry.status] ?? entry.status.replace('_', ' ')}</p>
+            <p className="font-semibold">{entry.published_at ? `Draft shared ${formatGuam(entry.published_at)}` : 'Draft'} · {entry.change_request_withdrawn_at ? 'Request taken back' : REVIEW_STATUS[entry.status] ?? entry.status.replace('_', ' ')}</p>
             {entry.approved_at && <p>{entry.approval_method === 'cornerstone_override' ? `Approved by ${firm} on your behalf` : `Approved by ${entry.approved_by_name}`} · {formatGuam(entry.approved_at)}</p>}
             {entry.override_reason && <p className="whitespace-pre-wrap break-words">{entry.override_reason}</p>}
             {entry.approval_notes && <p className="whitespace-pre-wrap break-words">{entry.approval_notes}</p>}
             {entry.changes_requested_at && <p>Change asked for by {entry.changes_requested_by_name} · {formatGuam(entry.changes_requested_at)}</p>}
             {entry.change_request_note && <p className="whitespace-pre-wrap break-words">{entry.change_request_note}</p>}
-            {entry.supersession_reason && <p>{entry.supersession_reason}</p>}
+            {entry.change_request_withdrawn_at && <p>Taken back by {entry.change_request_withdrawn_by_name} · {formatGuam(entry.change_request_withdrawn_at)}. The same draft came back for approval.</p>}
+            {entry.supersession_reason && !entry.change_request_withdrawn_at && <p>{entry.supersession_reason}</p>}
           </li>)}
         </ol>
       </details>}

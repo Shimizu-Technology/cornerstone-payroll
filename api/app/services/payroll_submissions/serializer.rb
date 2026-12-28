@@ -59,7 +59,7 @@ module PayrollSubmissions
           payload[:status] = "paid"
           payload[:status_label] = "Paid"
         elsif pay_period.approved? && published
-          payload[:status], payload[:status_label] = if published.changes_requested_at
+          payload[:status], payload[:status_label] = if published.change_request_open?
             [ "changes_requested", "Changes requested on payroll preview" ]
           elsif published.approved?
             [ "approved", published.cornerstone_override? ? override_approval_label : "Client approved payroll preview" ]

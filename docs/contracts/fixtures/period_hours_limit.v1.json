@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "about": "Hours no paycheck could hold. Read by api/spec/services/payroll_hours_limit_spec.rb (PayrollHoursLimit, which refuses the save on the server) and web/src/lib/periodHours.test.ts (tooManyHoursMessage, which stops the window). hours is what is being saved, already what the paycheck has (null for a new one), and message the words shown, or null when the hours are allowed.",
+  "cases": [
+    {
+      "name": "refuses 9,080 typed into hours_worked",
+      "hours": {
+        "hours_worked": 9080
+      },
+      "already": {
+        "hours_worked": 80
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "refuses 9,080 typed into overtime_hours",
+      "hours": {
+        "overtime_hours": 9080
+      },
+      "already": {
+        "overtime_hours": 80
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "refuses 9,080 typed into holiday_hours",
+      "hours": {
+        "holiday_hours": 9080
+      },
+      "already": {
+        "holiday_hours": 80
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "allows a large PTO payout, not a typo",
+      "hours": {
+        "hours_worked": 40,
+        "pto_hours": 400
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "refuses 9,080 PTO hours",
+      "hours": {
+        "pto_hours": 9080
+      },
+      "already": {
+        "pto_hours": 80
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "9,080 PTO hours is too many for one paycheck. Check the PTO hours."
+    },
+    {
+      "name": "allows a year of PTO exactly",
+      "hours": {
+        "pto_hours": 2080
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "refuses PTO just past a year",
+      "hours": {
+        "pto_hours": 2080.5
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "2,080.5 PTO hours is too many for one paycheck. Check the PTO hours."
+    },
+    {
+      "name": "allows every real amount",
+      "hours": {
+        "hours_worked": 80,
+        "overtime_hours": 10,
+        "holiday_hours": 16
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "allows an earlier period paid in a two-day payroll",
+      "hours": {
+        "hours_worked": 160
+      },
+      "already": null,
+      "start_date": "2026-12-28",
+      "end_date": "2026-12-29",
+      "message": null
+    },
+    {
+      "name": "allows a long month",
+      "hours": {
+        "hours_worked": 400
+      },
+      "already": null,
+      "start_date": "2026-12-01",
+      "end_date": "2026-12-31",
+      "message": null
+    },
+    {
+      "name": "allows exactly 24 hours a day for the period",
+      "hours": {
+        "hours_worked": 744
+      },
+      "already": null,
+      "start_date": "2026-12-01",
+      "end_date": "2026-12-31",
+      "message": null
+    },
+    {
+      "name": "refuses past 24 hours a day for the period",
+      "hours": {
+        "hours_worked": 744.01
+      },
+      "already": null,
+      "start_date": "2026-12-01",
+      "end_date": "2026-12-31",
+      "message": "744.01 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "allows exactly two weeks around the clock",
+      "hours": {
+        "hours_worked": 300,
+        "overtime_hours": 36
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "refuses past two weeks around the clock",
+      "hours": {
+        "hours_worked": 300,
+        "overtime_hours": 36.01
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "336.01 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "a one-week period still allows two weeks around the clock",
+      "hours": {
+        "hours_worked": 336
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "never blocks other corrections to a paycheck that already has the same",
+      "hours": {
+        "hours_worked": 350
+      },
+      "already": {
+        "hours_worked": 350
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "never blocks lowering hours a paycheck already has",
+      "hours": {
+        "hours_worked": 340
+      },
+      "already": {
+        "hours_worked": 350
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "still refuses far more than the paycheck had",
+      "hours": {
+        "hours_worked": 3500
+      },
+      "already": {
+        "hours_worked": 350
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "3,500 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "compares worked hours as one total, not field by field",
+      "hours": {
+        "hours_worked": 340.3
+      },
+      "already": {
+        "hours_worked": 170.1,
+        "overtime_hours": 170.2
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "still catches a typo when the dates are missing",
+      "hours": {
+        "hours_worked": 9080
+      },
+      "already": null,
+      "start_date": null,
+      "end_date": null,
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "still catches a typo when the dates are backwards",
+      "hours": {
+        "hours_worked": "9080"
+      },
+      "already": null,
+      "start_date": "2026-12-27",
+      "end_date": "2026-12-14",
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "reads only the date part of a date and time",
+      "hours": {
+        "hours_worked": 744
+      },
+      "already": null,
+      "start_date": "2026-12-01T00:00:00Z",
+      "end_date": "2026-12-31T23:59:59Z",
+      "message": null
+    },
+    {
+      "name": "is not thrown off by decimals that do not add up exactly",
+      "hours": {
+        "hours_worked": 335.8,
+        "overtime_hours": 0.1,
+        "holiday_hours": 0.1
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
+      "name": "reads typed text as numbers and a blank or junk box as zero",
+      "hours": {
+        "hours_worked": " 400 ",
+        "overtime_hours": "",
+        "holiday_hours": "abc"
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "400 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "shows at most two decimals with thousands commas",
+      "hours": {
+        "hours_worked": 12345.678
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "12,345.68 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "names worked hours first when both are too many",
+      "hours": {
+        "hours_worked": 9080,
+        "pto_hours": 9080
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "a paycheck with no hours is fine",
+      "hours": {},
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    }
+  ]
+}
