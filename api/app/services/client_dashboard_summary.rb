@@ -171,7 +171,7 @@ class ClientDashboardSummary
         .order(:revision).index_by(&:pay_period_id)
       periods.filter_map do |period|
         package = packages[period.id]
-        [ period, package ] if package&.pending? && package.changes_requested_at.nil?
+        [ period, package ] if package&.pending? && !package.change_request_open?
       end
     end
   end

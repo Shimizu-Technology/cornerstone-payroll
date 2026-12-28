@@ -2071,6 +2071,7 @@ export interface PayPeriod {
   can_override_client_approval?: boolean;
   payroll_review?: PayrollReviewPackage | null;
   can_decide_payroll_review?: boolean;
+  can_take_back_change_request?: boolean;
   payroll_review_history?: PayrollReviewPackage[];
   /** Client pay period page: the run's totals from the server (the commit receipt's numbers). */
   totals?: ClientPayrollTotals | null;
@@ -2145,6 +2146,10 @@ export interface PayrollReviewPackage {
   changes_requested_at?: string | null;
   changes_requested_by_name?: string | null;
   change_request_note?: string | null;
+  /** The client asked and nobody took it back (PayrollReviewPackage#change_request_open?). */
+  change_request_open?: boolean;
+  change_request_withdrawn_at?: string | null;
+  change_request_withdrawn_by_name?: string | null;
   source_manifest?: Record<string, unknown>;
   generated_at: string;
   generated_by_name?: string | null;

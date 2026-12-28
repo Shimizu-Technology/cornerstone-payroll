@@ -198,8 +198,8 @@ module Parity
         ]
       }),
       exempt_actions("app/controllers/api/v1/client/pay_periods_controller.rb", {
-        "Client pay period list and review approval/change-request mutations (figures covered via #show and #preview_pdf)" => %w[
-          index approve_review request_changes
+        "Client pay period list and review approval/change-request/take-back mutations (figures covered via #show and #preview_pdf)" => %w[
+          index approve_review request_changes take_back_change_request
         ]
       }),
       exempt_actions("app/controllers/api/v1/client/reports_controller.rb", {
