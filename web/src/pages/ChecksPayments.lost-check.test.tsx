@@ -88,7 +88,7 @@ it('offers no Lost check on a check that was never printed, a voided one, or an 
   handler = (url) => isList(url) ? json(listBody([
     payment(4, 'Unprinted Demo'),
     payment(5, 'Voided Demo', { printed_at: '2026-12-20T00:00:00Z', voided: true, list_status: 'voided' }),
-    payment(6, 'Transfer Demo', { payment_method: 'ach', check_number: null, printed_at: null }),
+    payment(6, 'Transfer Demo', { payment_method: 'ach', check_number: undefined, printed_at: undefined }),
   ])) : undefined;
   renderPage();
 

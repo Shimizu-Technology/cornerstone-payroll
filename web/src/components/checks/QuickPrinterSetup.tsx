@@ -7,7 +7,7 @@ import { printerProfilesApi, type PrinterProfile } from '@/services/api';
 import type { CheckStockType } from '@/types';
 
 /** Printer names are unique across every paper type, so the default names its paper. */
-export function defaultPrinterName(stockType: CheckStockType): string {
+function defaultPrinterName(stockType: CheckStockType): string {
   if (stockType === 'first_hawaiian_4up') return 'Office printer (First Hawaiian 4-up)';
   return stockType === 'top_check' ? 'Office printer (top check)' : 'Office printer (bottom check)';
 }

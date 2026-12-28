@@ -72,6 +72,7 @@ function installFetch(empty: boolean): void {
   };
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 function Where(): ReactNode {
   const location = useLocation();
   return <p data-testid="harness-location" className="sr-only">{location.pathname}{location.search}</p>;
@@ -79,6 +80,7 @@ function Where(): ReactNode {
 
 const payPeriod = { id: 8, company_id: 7, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2026-12-31', period_description: 'Dec 14 – 27, 2026' } as PayPeriod;
 
+// eslint-disable-next-line react-refresh/only-export-components
 function ReplaceScene(): ReactNode {
   const [open, setOpen] = useState(true);
   const item = { id: 41, employee_id: 1, employee_name: 'Avery Sample', employment_type: 'hourly', pay_rate: 15, hours_worked: 80,
@@ -86,6 +88,7 @@ function ReplaceScene(): ReactNode {
   return <ReplaceCheckModal open={open} onOpenChange={setOpen} payPeriod={payPeriod} payrollItem={item} onReplaced={() => undefined} />;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 function Scene({ scene, linked }: { scene: LostCheckScene; linked: boolean }): ReactNode {
   const [printOpened, setPrintOpened] = useState(0);
   if (scene === 'register' || scene === 'register-empty') return <CheckRegister companyId={7} />;

@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { QuickPrinterSetup, defaultPrinterName } from './QuickPrinterSetup';
+import { QuickPrinterSetup } from './QuickPrinterSetup';
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn() }));
 vi.mock('@/services/api', () => ({ printerProfilesApi: mocks }));
@@ -28,10 +28,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('names the paper in the default, since printer names are shared across papers', () => {
-  expect(defaultPrinterName('bottom_check')).toBe('Office printer (bottom check)');
-  expect(defaultPrinterName('top_check')).toBe('Office printer (top check)');
-  expect(defaultPrinterName('first_hawaiian_4up')).toBe('Office printer (First Hawaiian 4-up)');
+it.each([
+  ['bottom_check', 'Office printer (bottom check)'],
+  ['top_check', 'Office printer (top check)'],
+  ['first_hawaiian_4up', 'Office printer (First Hawaiian 4-up)'],
+] as const)('names the paper in the default for %s, since printer names are shared across papers', (stockType, name) => {
+  render(<QuickPrinterSetup stockType={stockType} onCreated={vi.fn()} />);
+  expect((screen.getByLabelText('Printer name') as HTMLInputElement).value).toBe(name);
 });
 
 it('sets up a printer with standard alignment and hands it back once', async () => {
