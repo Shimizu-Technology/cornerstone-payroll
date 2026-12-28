@@ -1924,7 +1924,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       decide!(s1, status: "approved", key: "p1c-single")
       expect(response).to have_http_status(:conflict), response.body
       expect(response.parsed_body).to include("code" => "unsettled_long_break", "error" => long_break_words)
-      expect(response.parsed_body.dig("details", "unsettled_break_ids")).to eq([ brk.id.to_s ])
+      expect(response.parsed_body["unsettled_break_ids"]).to eq([ brk.id.to_s ])
       expect(saved_for(s1)).to eq(decisions: 0, batches: 0)
       expect(shift_detail(s1)).to include("current_review_status" => "pending")
       TenantScope.with_company(company.id) do

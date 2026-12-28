@@ -1119,7 +1119,7 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
     end
 
     it "grows the limit with the days in the period" do
-      pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31))
+      pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31), pay_date: Date.new(2024, 2, 5))
       patch path, params: { payroll_item: { hours_worked: 744 } }, as: :json
       expect(response).to have_http_status(:ok), response.body
 
