@@ -11,10 +11,22 @@ module PayrollReview
     # is undone; the client is told what is true.
     class ChangeAlreadyStartedError < Error
       CODE = "change_already_started"
-      STARTED = "Cornerstone has already started on your change, so it can't be taken back here. " \
-        "They'll share a new draft for you to look over. To stop the change, send them a message."
-      PAYROLL_CHANGED = "This payroll changed after it was shared with you, so Cornerstone will share a new draft " \
-        "for you to look over. Your request stays with them."
+
+      # The client reads these, so they name the client's own payroll firm.
+      def self.started(company)
+        new("#{firm(company, start: true)} has already started on your change, so it can't be taken back here. " \
+          "They'll share a new draft for you to look over. To stop the change, send them a message.")
+      end
+
+      def self.payroll_changed(company)
+        new("This payroll changed after it was shared with you, so #{firm(company)} will share a new draft " \
+          "for you to look over. Your request stays with them.")
+      end
+
+      def self.firm(company, start: false)
+        company.organization&.name.presence || (start ? "Your payroll firm" : "your payroll firm")
+      end
+      private_class_method :firm
 
       def code = CODE
     end
@@ -177,13 +189,13 @@ module PayrollReview
         raise Error, "This payroll is already approved, so there's no request to take back." if requested.approved?
         raise Error, "There's no change request to take back on this draft." unless requested.change_request_open?
         unless pay_period.approved? && current&.id == requested.id
-          raise ChangeAlreadyStartedError, ChangeAlreadyStartedError::STARTED
+          raise ChangeAlreadyStartedError.started(pay_period.company)
         end
 
         begin
           verify_current_checksum!(requested)
         rescue StaleRevisionError
-          raise ChangeAlreadyStartedError, ChangeAlreadyStartedError::PAYROLL_CHANGED
+          raise ChangeAlreadyStartedError.payroll_changed(pay_period.company)
         end
         verify_source_freshness!
 

@@ -176,8 +176,8 @@ module Api
           return if @pay_period
 
           if period && period.payroll_review_packages.where.not(published_at: nil).where.not(changes_requested_at: nil).exists?
-            return render json: { error: PayrollReview::RevisionService::ChangeAlreadyStartedError::STARTED,
-              code: PayrollReview::RevisionService::ChangeAlreadyStartedError::CODE }, status: :conflict
+            started = PayrollReview::RevisionService::ChangeAlreadyStartedError.started(period.company)
+            return render json: { error: started.message, code: started.code }, status: :conflict
           end
 
           render json: { error: "Pay period not found" }, status: :not_found

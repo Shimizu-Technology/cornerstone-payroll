@@ -19,6 +19,7 @@ RSpec.describe "Taking back a payroll change request", type: :request do
 
   before do
     ensure_verified_test_tax_years(2024)
+    company.organization.update!(name: "Tasa Bookkeeping")
     create(:company_assignment, user: client, company: company)
     create(:company_assignment, user: staff, company: company)
     PortalNotificationRecipient.create!(company: company, user: staff)
@@ -50,6 +51,12 @@ RSpec.describe "Taking back a payroll change request", type: :request do
   def client_approve(id = review.id)
     @actor = client
     post "#{base}/approve_review", params: { revision_id: id, acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT }
+  end
+
+  # The client reads this, so it names their own payroll firm.
+  def started_message
+    "Tasa Bookkeeping has already started on your change, so it can't be taken back here. " \
+      "They'll share a new draft for you to look over. To stop the change, send them a message."
   end
 
   def firm_unapprove!
@@ -275,7 +282,7 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       firm_unapprove!
       take_back(asked.id)
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body).to eq("error" => PayrollReview::RevisionService::ChangeAlreadyStartedError::STARTED,
+      expect(response.parsed_body).to eq("error" => started_message,
         "code" => "change_already_started")
       expect(period.reload.status).not_to eq("approved")
       expect(asked.reload).to have_attributes(status: "superseded", change_request_withdrawn_at: nil, change_request_note: "Add two hours for Sam")
@@ -294,7 +301,7 @@ RSpec.describe "Taking back a payroll change request", type: :request do
 
       take_back(asked.id)
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body).to eq("error" => PayrollReview::RevisionService::ChangeAlreadyStartedError::STARTED,
+      expect(response.parsed_body).to eq("error" => started_message,
         "code" => "change_already_started")
       expect(newer.reload).to have_attributes(status: "pending", superseded_at: nil)
       expect(asked.reload.change_request_withdrawn_at).to be_nil
@@ -320,7 +327,9 @@ RSpec.describe "Taking back a payroll change request", type: :request do
         .and_raise(PayrollReview::RevisionService::StaleRevisionError, "Payroll changed")
       take_back(asked.id)
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body.fetch("error")).to eq(PayrollReview::RevisionService::ChangeAlreadyStartedError::PAYROLL_CHANGED)
+      expect(response.parsed_body.fetch("error")).to eq(
+        "This payroll changed after it was shared with you, so Tasa Bookkeeping will share a new draft for you to look over. Your request stays with them."
+      )
       expect_unchanged(asked)
     end
 
