@@ -4422,6 +4422,123 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
   end
 
   describe "payroll summary by employee Excel sheets" do
+    it "matches payday cost across the PDF, workbook and on-screen selected payroll" do
+      company.update!(name: "Payroll Cost Test Company")
+      employee.update!(first_name: "Test", last_name: "Fixture Staff")
+      source = create(:pay_period, :committed, company: company)
+      period = create(:pay_period, :committed, company: company, cycle: "supplemental",
+        run_purpose: "correction", corrects_pay_period: source)
+      staff_line = create(:payroll_item, company: company, pay_period: period, employee: employee,
+        gross_pay: 1_000, net_pay: 945, total_deductions: 100, non_taxable_pay: 25,
+        employer_social_security_tax: 62, employer_medicare_tax: 14.50,
+        employer_retirement_match: 25, employer_roth_retirement_match: 10,
+        payroll_adjustments: [ { "label" => "Mileage", "treatment" => "non_taxable_addition", "amount" => 15 } ])
+      staff_line.payroll_item_field_entries.create!(label: "Parking", kind: "addition", tax_treatment: "non_taxable_addition",
+        category: "other", source: "manual", amount: 5)
+      health = company.deduction_types.create!(name: "Employer Health", category: "employer_contribution", sub_category: "benefit")
+      staff_line.payroll_item_deductions.create!(deduction_type: health, label: health.name, category: health.category, amount: 30)
+      field_type = company.deduction_types.create!(name: "Payroll Field: Employer Benefit", category: "employer_contribution", sub_category: "benefit")
+      staff_line.payroll_item_field_entries.create!(label: "Employer Benefit", kind: "employer_contribution",
+        tax_treatment: "employer_contribution", category: "other", source: "manual", amount: 9,
+        metadata: { "deduction_mirror" => { "version" => 1, "deduction_type_id" => field_type.id, "payroll_field_definition_id" => nil } })
+      staff_line.payroll_item_deductions.create!(deduction_type: field_type, label: "Employer Benefit", category: field_type.category, amount: 9)
+
+      contractor = create(:employee, :contractor, company: company, first_name: "Test", last_name: "Fixture Contractor")
+      # Cancelling a paper check alone leaves its payroll cost intact.
+      create(:payroll_item, :voided, company: company, pay_period: period, employee: contractor, employment_type: "contractor",
+        gross_pay: 300, net_pay: 320, non_taxable_pay: 20, total_deductions: 0,
+        withholding_tax: 0, social_security_tax: 0, medicare_tax: 0)
+      voided = create(:payroll_item, :voided, company: company, pay_period: period,
+        employee: create(:employee, company: company, first_name: "Test", last_name: "Fixture Voided"))
+      voided.update_columns(payroll_reversed_at: Time.current, payroll_reversed_by_id: admin_user.id, payroll_reversal_reason: "Fixture wage reversal")
+
+      corrected_employee = create(:employee, company: company, first_name: "Test", last_name: "Fixture Correction")
+      original = create(:payroll_item, company: company, pay_period: source, employee: corrected_employee, gross_pay: 500)
+      create(:payroll_item, company: company, pay_period: period, employee: corrected_employee,
+        correction_for_payroll_item: original, gross_pay: -100, net_pay: -102, total_deductions: -8, non_taxable_pay: -10,
+        employer_social_security_tax: -6.20, employer_medicare_tax: -1.45)
+
+      expected = { employee.id => 1_195.50, contractor.id => 320.00, corrected_employee.id => -117.65 }
+      total = 1_397.85
+      client = create(:user, role: "client", client_access_level: "viewer", company: company)
+      CompanyAssignment.create!(user: client, company: company)
+      allow_any_instance_of(Api::V1::Client::PayPeriodsController).to receive(:current_user).and_return(client)
+      allow_any_instance_of(Api::V1::Client::PayPeriodsController).to receive(:current_company_id).and_return(company.id)
+      get "/api/v1/client/pay_periods/#{period.id}"
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("pay_period").fetch("totals")).to include(
+        "paycheck_count" => 3, "total_payroll_cost" => "1397.85"
+      )
+
+      aggregate_failures do
+        get "/api/v1/admin/reports/ytd_summary", params: {
+          start_date: period.pay_date, end_date: period.pay_date, pay_run_key: "native:#{period.id}", include_zero_pay: false
+        }
+        expect(response).to have_http_status(:ok), response.body
+        report = response.parsed_body.fetch("report")
+        expect(report.fetch("employees").to_h { |row| row.values_at("employee_id", "employer_payroll_cost") }).to eq(expected)
+        expect(report.dig("company_totals", "employer_payroll_cost")).to eq(total)
+
+        get "/api/v1/admin/reports/payroll_summary_by_employee_pdf", params: { pay_period_id: period.id }
+        expect(response).to have_http_status(:ok)
+        pdf = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(pdf.scan(/Total payroll cost +(-?\$[\d.]+)/i).flatten)
+          .to eq([ "$1397.85", "$320.00", "-$117.65", "$1195.50" ])
+        expect(pdf).not_to include("Fixture Voided")
+
+        get "/api/v1/admin/reports/payroll_summary_by_employee_xlsx", params: { pay_period_id: period.id }
+        expect(response).to have_http_status(:ok)
+        workbook = Roo::Excelx.new(StringIO.new(response.body))
+        matrix = workbook.sheet("QB Summary Matrix")
+        cost_row = matrix.to_a.find { |row| row.first == "Total payroll cost" }
+        expect(cost_row[1]).to eq(total)
+        expect(cost_row.drop(2)).to eq([ 320.00, -117.65, 1_195.50 ])
+        { "Employee Summary" => [ -117.65, 1_195.50 ], "Contractor Summary" => [ 320.00 ] }.each do |sheet_name, costs|
+          sheet = workbook.sheet(sheet_name)
+          cost_column = sheet.row(1).index("Total Payroll Cost")
+          expect(sheet.drop(1).map { |row| row[cost_column] }).to match_array(costs)
+        end
+        expect(workbook.sheet("Totals").to_a).to include([ "Total Payroll Cost", 1_077.85 ])
+        expect(workbook.sheet("Contractor Totals").to_a).to include([ "Total Payroll Cost", 320.00 ])
+
+        get "/api/v1/admin/reports/paycheck_history_xlsx", params: { pay_period_id: period.id }
+        expect(response).to have_http_status(:ok)
+        workbook = Roo::Excelx.new(StringIO.new(response.body))
+        { "Payroll Detail" => "Employer Cost", "Payroll Register Rows" => "Employer Payroll Cost" }.each do |sheet_name, heading|
+          rows = workbook.sheet(sheet_name).to_a
+          header = rows.find_index { |row| row.include?(heading) }
+          cost_column = rows[header].index(heading)
+          costs = rows.drop(header + 1).to_h { |row| [ row.compact.find { |cell| cell.to_s.include?("Fixture") }, row[cost_column] ] }
+          { "Contractor" => 320.00, "Correction" => -117.65, "Staff" => 1_195.50 }.each do |name, cost|
+            expect(costs.find { |employee_name, _| employee_name.to_s.include?(name) }&.last).to eq(cost), "#{sheet_name} #{name}: #{costs}"
+          end
+        end
+      end
+    end
+
+    it "limits the client summary exports to the viewer's company and denies worker accounts" do
+      viewer = create(:user, :with_client_assignment, role: "client", client_access_level: "viewer", company: company)
+      own_period = create(:pay_period, :committed, company: company)
+      other_period = create(:pay_period, :committed)
+      allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_user).and_return(viewer)
+      allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_company_id).and_return(company.id)
+
+      %w[pdf xlsx].each do |format|
+        route = "/api/v1/client/reports/payroll_summary_by_employee_#{format}"
+        get route, params: { pay_period_id: own_period.id }
+        expect(response).to have_http_status(:ok)
+        get route, params: { pay_period_id: other_period.id }
+        expect(response).to have_http_status(:not_found)
+      end
+
+      worker = create(:user, role: "employee", company: company)
+      allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_user).and_return(worker)
+      %w[pdf xlsx].each do |format|
+        get "/api/v1/client/reports/payroll_summary_by_employee_#{format}", params: { pay_period_id: own_period.id }
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+
     it "uses a summary-specific workbook instead of payroll register sheets" do
       report = {
         summary: {
@@ -4466,7 +4583,8 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
             employer_social_security_tax: 62.00,
             employer_medicare_tax: 14.50,
             employer_retirement_match: 20.00,
-            employer_roth_retirement_match: 15.00
+            employer_roth_retirement_match: 15.00,
+            employer_payroll_cost: 1_111.50
           }
         ],
         contractors: [
@@ -4493,7 +4611,8 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
             employer_social_security_tax: 0.00,
             employer_medicare_tax: 0.00,
             employer_retirement_match: 0.00,
-            employer_roth_retirement_match: 0.00
+            employer_roth_retirement_match: 0.00,
+            employer_payroll_cost: 600.00
           }
         ]
       }

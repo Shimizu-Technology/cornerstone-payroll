@@ -44,8 +44,7 @@ class PayrollRunTotals
   end
 
   def call
-    gross = sum_items(&:gross_pay)
-    non_taxable = sum_items { |item| non_taxable_pay(item) }
+    costs = items.map { |item| PayrollCost.for_item(item) }
     emp_taxes = sum_items { |item| self.class.employee_taxes(item) }
     tips_out = sum_items(&:tips_paid_out)
     loans = sum_items { |item| employee_loan_repayments(item) }
@@ -60,15 +59,12 @@ class PayrollRunTotals
     dd_total = dd_items.sum(0.to_d) { |item| item.net_pay.to_d }
     non_disbursed = net - check_total - dd_total
 
-    er_taxes = sum_items { |item| employer_taxes(item) }
-    er_contributions = sum_items { |item| PayrollEmployerContributions.total(item) }
-    total_cost = gross + non_taxable + er_taxes + er_contributions
     tips = sum_items(&:reported_tips)
 
     {
       "paycheck_count" => items.length,
-      "gross_pay" => money(gross),
-      "non_taxable_pay" => money(non_taxable),
+      "gross_pay" => money(costs.sum(0.to_d, &:gross_pay)),
+      "non_taxable_pay" => money(costs.sum(0.to_d, &:non_taxable_pay)),
       "employee_taxes" => money(emp_taxes),
       "other_employee_deductions" => money(other_deductions),
       "loan_repayments" => money(loans),
@@ -79,9 +75,9 @@ class PayrollRunTotals
       "direct_deposit_count" => dd_items.length,
       "direct_deposit_disbursement_total" => money(dd_total),
       "non_disbursed_adjustment" => money(non_disbursed),
-      "employer_taxes" => money(er_taxes),
-      "employer_contributions" => money(er_contributions),
-      "total_payroll_cost" => money(total_cost),
+      "employer_taxes" => money(costs.sum(0.to_d, &:employer_taxes)),
+      "employer_contributions" => money(costs.sum(0.to_d, &:employer_contributions)),
+      "total_payroll_cost" => money(costs.sum(0.to_d, &:total)),
       "no_pay_count" => methods.values.count("none"),
       "reported_tips" => money(tips),
       "tips_in_checks" => money(tips - tips_out)
@@ -99,10 +95,6 @@ class PayrollRunTotals
 
   private
 
-  def employer_taxes(item)
-    item.employer_social_security_tax.to_d + item.employer_medicare_tax.to_d
-  end
-
   def employee_loan_repayments(item)
     deductions = item.payroll_item_deductions.select do |deduction|
       deduction.post_tax? && (deduction.employee_loan_id.present? || deduction.deduction_type&.loan?)
@@ -110,12 +102,6 @@ class PayrollRunTotals
     return item.loan_deduction.to_d + deductions.sum(0.to_d) { |deduction| deduction.amount.to_d } if deductions.any?
 
     item.loan_deduction.to_d.nonzero? || item.loan_payment.to_d
-  end
-
-  def non_taxable_pay(item)
-    return item.net_pay.to_d - item.gross_pay.to_d + item.total_deductions.to_d if item.correction_entry?
-
-    item.non_taxable_pay.to_d + item.non_taxable_payroll_adjustments_total.to_d + item.non_taxable_payroll_field_entries_total.to_d
   end
 
   def sum_items(&)
