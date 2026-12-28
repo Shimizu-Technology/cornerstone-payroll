@@ -56,6 +56,31 @@ module EmployeeLinks
       recipients.each { |recipient| schedule_notice!(employee, recipient[:email]) }
     end
 
+    # The address stays on file (certified payroll retention keeps it), but it
+    # is a shared placeholder inbox, so what was emailed there closes as if
+    # the address had changed away from it: an emailed W-4 link and its
+    # sessions, a contractor's W-9 links, and an app invite emailed there. No notice
+    # is sent, since nothing about the address changed. Called by the bulk
+    # clear of a shared placeholder email, which holds the employee lock.
+    # Returns true when it closed anything.
+    def close_shared_inbox_access!(employee:, actor:)
+      w9 = employee.contractor? ? W9Routes.close_others!(employee: employee, reason: "email_changed", actor: actor) : []
+      w4 = employee.contractor? ? [] : W4Routes.close_others!(employee: employee, reason: "email_changed", actor: actor)
+      # Only an invite still open and emailed to this address: a printed
+      # sign-up code never went to the shared inbox (and is the way to reach
+      # a kept worker), and a closed invite stays closed, so a retry closes
+      # and audits nothing.
+      now = Time.current
+      invites = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
+        .where.not(status: "revoked").order(:id).lock
+        .select { |link| link.invite_open?(now) && link.invite_delivery == "email" && EmployeeLinks.same_email?(link.invite_email, employee.email) }
+      if invites.any?
+        audit_actor = change_actor(actor)
+        EmployeeLinks.side_effect_audit { invites.each { |link| close_invite!(link, now, actor, audit_actor) } }
+      end
+      w9.any? || w4.any? || invites.any?
+    end
+
     # Who hears about the change: the previous email on file, and the email
     # of each login that signed up for or claimed this record, when it
     # differs (a printed-code sign-up or a claimed login can use another
