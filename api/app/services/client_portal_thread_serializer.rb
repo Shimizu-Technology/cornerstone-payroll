@@ -95,6 +95,9 @@ class ClientPortalThreadSerializer
       last_response_message_id: request.last_response_message_id,
       responded_by_name: request.responded_by&.name,
       responded_at: request.responded_at,
+      # Who set the last sent file aside (the client saying it was wrong, or
+      # staff asking again) while the request waits for the right one.
+      last_response_set_aside_by: last_response_set_aside_by(request),
       resolved_by_name: request.resolved_by&.name,
       resolved_at: request.resolved_at,
       created_at: request.created_at,
@@ -133,6 +136,13 @@ class ClientPortalThreadSerializer
   end
 
   private
+
+  def last_response_set_aside_by(request)
+    return nil unless request.status == "requested" && request.last_response_message_id
+
+    request.messages.where(kind: "file_request_asked_again").where("id > ?", request.last_response_message_id)
+      .order(:id).last&.author_audience
+  end
 
   MESSAGE_INCLUDES = [ :author, { client_document: [ :employee, :uploaded_by ] },
     { attachments: { client_document: [ :employee, :uploaded_by ] } },

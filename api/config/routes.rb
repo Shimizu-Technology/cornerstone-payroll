@@ -667,6 +667,7 @@ Rails.application.routes.draw do
         end
         resources :portal_file_requests, only: [] do
           post :respond, on: :member
+          post :mark_wrong_file, on: :member
         end
         resources :employee_change_requests, only: [ :index, :show, :create ] do
           get :contact_changes, on: :collection

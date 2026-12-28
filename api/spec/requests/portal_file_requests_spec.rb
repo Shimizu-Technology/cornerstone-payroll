@@ -119,6 +119,67 @@ RSpec.describe "Portal file requests", type: :request do
       .order(:id).pluck(:action)).to eq(%w[portal_file_requests#create portal_file_requests#respond portal_file_requests#ask_again portal_file_requests#respond portal_file_requests#accept])
   end
 
+  it "lets the client say the sent file was wrong, so the request waits for the right one" do
+    request_file
+    request = PortalFileRequest.find(data.fetch("id"))
+    as_client
+    respond_with(request.id, [ client_file ])
+    answer = response.parsed_body.dig("message", "id")
+
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:created)
+    expect(data).to include("status" => "requested", "last_response_message_id" => answer, "last_response_set_aside_by" => "client")
+    expect(response.parsed_body.fetch("message")).to include("kind" => "file_request_asked_again", "author_audience" => "client")
+    expect(request.reload.status).to eq("requested")
+    expect(PortalNotificationEvent.where(event_type: "file_request_responded").count).to eq(2)
+    expect(AuditLog.where(company_id: company.id, action: "portal_file_requests#mark_wrong_file").count).to eq(1)
+
+    # A retry replays; a second try on a request already waiting is refused.
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:ok)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-2" }
+    expect(response).to have_http_status(:conflict)
+
+    # Staff see the same state.
+    as_staff
+    get "/api/v1/admin/portal_threads/#{request.client_portal_thread_id}"
+    expect(data.dig("messages", 0, "file_request")).to include("status" => "requested", "last_response_set_aside_by" => "client")
+
+    # The right file clears the mark.
+    as_client
+    respond_with(request.id, [ client_file(title: "Right one.pdf") ])
+    expect(data).to include("status" => "responded", "last_response_set_aside_by" => nil)
+  end
+
+  it "refuses a wrong-file step for an older file, another company, a view-only client or an employee" do
+    request_file
+    request = PortalFileRequest.find(data.fetch("id"))
+    as_client
+    respond_with(request.id, [ client_file ])
+    first = response.parsed_body.dig("message", "id")
+    respond_with(request.id, [ client_file(title: "Second.pdf") ])
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: first }
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("A newer file was sent. Look at that one first.")
+    current = request.reload.last_response_message_id
+
+    other_client = create(:user, company: other_company, organization: org, role: "client")
+    create(:company_assignment, user: other_client, company: other_company)
+    viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+    create(:company_assignment, user: viewer, company: company)
+    employee_user = create(:user, company: company, organization: org, role: "employee")
+
+    as_client(other_client, other_company)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: current }
+    expect(response).to have_http_status(:not_found)
+    [ viewer, employee_user ].each do |user|
+      as_client(user, company)
+      post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: current }
+      expect(response).to have_http_status(:forbidden), user.role
+    end
+    expect(request.reload.status).to eq("responded")
+  end
+
   it "keeps an unresolved request from marking the pay period complete" do
     company.update!(payroll_intake_source_types: [ "mosa_revel" ])
     period = PayrollSubmissions::Catalog.new(company: company).then { |catalog| catalog.materialize!(catalog.resolve(period_ref)) }

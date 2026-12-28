@@ -84,6 +84,18 @@ module PortalFileRequests
       end
     end
 
+    # The client says the file they sent was the wrong one and the right one
+    # is coming. The request goes back to waiting for a file, the same state
+    # as when staff ask again, and the sent file stays in the conversation.
+    def mark_wrong_file!(request, params)
+      body = message_body(params[:body])
+      step!(request, params, kind: "file_request_asked_again", body: body) do |locked, _message|
+        require_current_response!(locked, params, newer: "A newer file was sent. Look at that one first.")
+        locked.update!(status: "requested")
+        [ "portal_file_requests#mark_wrong_file", "file_request_responded" ]
+      end
+    end
+
     # Staff accept the exact answer they reviewed.
     def accept!(request, params)
       body = message_body(params[:body])
@@ -155,13 +167,17 @@ module PortalFileRequests
     # Staff review a specific answer. If the client sent another file in
     # the meantime, they must look at that one first.
     def require_reviewed_response!(request, params)
+      require_current_response!(request, params, newer: "The client sent a newer file. Review it first.")
+    end
+
+    def require_current_response!(request, params, newer:)
       raise Conflict, "This request is already #{request.status_label.downcase}" unless request.outstanding?
       raise Conflict, "Nothing has been sent for this request yet" unless request.status == "responded"
 
       reviewed = Integer(params[:response_message_id].to_s, 10)
       return if reviewed == request.last_response_message_id
 
-      raise Conflict, "The client sent a newer file. Review it first."
+      raise Conflict, newer
     rescue ArgumentError
       raise Invalid, { "response_message_id" => [ "Choose the file you reviewed" ] }
     end

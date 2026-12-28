@@ -6026,6 +6026,8 @@ export interface PortalFileRequest {
   last_response_message_id?: number | null;
   responded_by_name?: string | null;
   responded_at?: string | null;
+  /** Who set the last sent file aside while the request waits for the right one. */
+  last_response_set_aside_by?: 'client' | 'staff' | 'unknown' | null;
   resolved_by_name?: string | null;
   resolved_at?: string | null;
   created_at: string;
@@ -6453,6 +6455,8 @@ export const adminPortalThreadsApi = {
 export const clientPortalFileRequestsApi = {
   respond: (id: number, data: PortalMessagePayload): Promise<PortalFileRequestStep> =>
     api.post<PortalFileRequestStep>(`/client/portal_file_requests/${id}/respond`, data),
+  markWrongFile: (id: number, data: { response_message_id: number; idempotency_key: string }): Promise<PortalFileRequestStep> =>
+    api.post<PortalFileRequestStep>(`/client/portal_file_requests/${id}/mark_wrong_file`, data),
 };
 
 export type NewPortalFileRequest = {

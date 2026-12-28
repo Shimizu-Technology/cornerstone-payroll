@@ -14,7 +14,7 @@ import { useDisplayedMessages } from './useDisplayedMessages';
 import { MessageComposer, type ComposerSend, type ComposerSent } from './MessageComposer';
 import { MessageAttachments } from './MessageAttachments';
 import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
-import { stepLabel, type PortalDocumentsApi } from './portalFiles';
+import { sentFileMarkedWrong, stepLabel, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
 import { hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -904,6 +904,9 @@ function MessageBubble({ message, documents, documentsApi, audience, onChanged }
   // A later file for the same request replaced this one; the file itself stays.
   const replaced = message.kind === 'file_response' && Boolean(message.file_request?.last_response_message_id)
     && message.file_request?.last_response_message_id !== message.id;
+  // The latest file, which the client then said was the wrong one.
+  const wrongFile = message.kind === 'file_response' && message.file_request?.last_response_message_id === message.id
+    && sentFileMarkedWrong(message.file_request);
   return (
     <article data-message-id={message.id} className={`rounded-lg border px-4 py-3 shadow-sm ${fromStaff ? 'border-neutral-200 bg-white' : 'border-primary-100 bg-white'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -913,7 +916,10 @@ function MessageBubble({ message, documents, documentsApi, audience, onChanged }
         </p>
         <p className="text-xs text-neutral-500"><time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time></p>
       </div>
-      {step && <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-700">{step}{replaced && <Badge variant="default">Replaced</Badge>}</p>}
+      {step && <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-700">{step}{replaced && <Badge variant="default">Replaced</Badge>}{wrongFile && <Badge variant="warning">Wrong file</Badge>}</p>}
+      {wrongFile && <p className="mt-1 text-xs text-neutral-600">{audience === 'client'
+        ? 'You said this was the wrong file. The request is still open.'
+        : 'The client said this was the wrong file. The right one is coming.'}</p>}
       {replaced && <p className="mt-1 text-xs text-neutral-600">{audience === 'client' ? 'You sent a different file after this one.' : 'The client sent a different file after this one.'}</p>}
       {message.body && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-neutral-700">{message.body}</p>}
       <MessageAttachments documents={documents} api={documentsApi} />

@@ -1,4 +1,4 @@
-import type { BlobDownload, ClientDocument, ClientPortalMessage } from '@/services/api';
+import type { BlobDownload, ClientDocument, ClientPortalMessage, PortalFileRequest } from '@/services/api';
 import type { ResourceActivityApi } from './ResourceActivity';
 
 // The document endpoints both audiences already use. Preview and download go
@@ -56,5 +56,15 @@ const STEP_TEXT: Record<string, (title: string) => string> = {
 
 export function stepLabel(message: ClientPortalMessage): string | null {
   if (!message.file_request || !message.kind || message.kind === 'message' || message.kind === 'file_request') return null;
+  // The client's own "that was the wrong file" uses the asked-again step.
+  if (message.kind === 'file_request_asked_again' && message.author_audience === 'client') {
+    return `Said the file sent for “${message.file_request.title}” was the wrong one. The right one is coming.`;
+  }
   return STEP_TEXT[message.kind]?.(message.file_request.title) ?? null;
+}
+
+/** The client said the last file sent was the wrong one: the file is still needed. */
+export function sentFileMarkedWrong(request: PortalFileRequest): boolean {
+  return request.status === 'requested' && request.last_response_set_aside_by === 'client'
+    && Boolean(request.last_response_message_id && request.responded_at);
 }
