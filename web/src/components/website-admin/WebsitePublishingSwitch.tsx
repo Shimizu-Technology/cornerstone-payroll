@@ -12,6 +12,8 @@ import { websiteErrorCode, websiteErrorMessage } from '@/lib/website-admin';
 import { moduleSwitchesApi } from '@/services/module-switches';
 import { ORGANIZATION_SWITCH_REASON_MAX_LENGTH, organizationModuleSwitchesApi } from '@/services/organization-module-switches';
 import type { WebsiteDomain, WebsiteScope } from '@/services/website-admin';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 
 const ORG_KEY = 'org.website.publishing';
 const COMPANY_KEY = 'company.website.publishing';
@@ -78,6 +80,8 @@ interface WebsitePublishingSwitchProps {
  */
 export function WebsitePublishingSwitch({ scope, publishingOn, canManage, domains, domainsHref, onChanged }: WebsitePublishingSwitchProps): ReactElement {
   const ids = useId();
+  // Sign in as: the publishing switch isn't turned on or off as someone else (the server refuses it).
+  const supportSession = useSupportSession();
   const [view, setView] = useState<SwitchView | null>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -144,7 +148,7 @@ export function WebsitePublishingSwitch({ scope, publishingOn, canManage, domain
           </p>
           {view?.on && view.turnedOnAt && <p className="mt-1 text-xs text-neutral-600">Turned on {formatGuamDateTime(view.turnedOnAt, { second: undefined })} (Guam time).</p>}
         </div>
-        {canManage && view && (view.on
+        {canManage && view && !supportSession && (view.on
           ? !turningOff && <Button type="button" variant="outline" onClick={() => { setFailure(undefined); setTurningOff(true); }}>Turn off</Button>
           : (
             <Button type="button" disabled={!canTurnOn} loading={busy} onClick={() => change(true)}>
@@ -153,6 +157,7 @@ export function WebsitePublishingSwitch({ scope, publishingOn, canManage, domain
           ))}
       </div>
 
+      {canManage && view && supportSession && <SupportSessionNote />}
       {!canManage && (
         <p className="text-sm text-neutral-700">
           {scope.kind === 'company' ? 'Your payroll firm turns website publishing on and off.' : 'An organization administrator turns website publishing on and off.'}

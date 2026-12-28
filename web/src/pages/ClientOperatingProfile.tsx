@@ -7,6 +7,7 @@ import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employe
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { TimeLockSettings } from '@/components/timekeeping/TimeLockSettings';
+import { SelfApprovalSettings } from '@/components/timekeeping/SelfApprovalSettings';
 import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
@@ -31,6 +32,8 @@ import { ProvenanceChangeDialog } from '@/components/platform/layered/Provenance
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
 import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
 import { useGuamToday } from '@/lib/useGuamToday';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
@@ -429,6 +432,13 @@ function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfile
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
+  // Sign in as: the profile (client and employee portals, phone sign-in, lifecycle mode) and the
+  // client's modules are read only here; the server refuses a change.
+  const supportSession = useSupportSession();
+  // A delegated accountant can hold Client management for this company only.
+  const companyClientAdministration = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
+  // The company whose grants endpoint refused (403): its card and jump link stay hidden. Keyed by company, so it resets on a switch.
+  const [selfApprovalForbiddenFor, setSelfApprovalForbiddenFor] = useState<number | null>(null);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies, activeCompany } = useCompany();
@@ -456,7 +466,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     .map(field => field.id === rulesFormatKey && Array.isArray(field.allowed)
       ? { ...field, allowed: field.allowed.filter((value): value is string => typeof value === 'string' && value !== 'inherit') }
       : field);
-  const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
+  const editable = (id: string) => !supportSession && visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
   const earliestDate = profile.available_effective_dates[0];
   const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
@@ -524,17 +534,20 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const editingScheduled = Boolean(latest) && latest.effective_on > profile.as_of;
   const fieldLayered = (editingScheduled && profile.scheduled_layered_settings) || layered;
   const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
-  const canAdopt = Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
+  const canAdopt = !supportSession && Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
   const showModules = auth?.hasCapability('payroll_operations') === true;
   // The server refuses these settings in a support view and on a practice copy.
   const practiceCopy = activeCompany?.id === companyId && isTestWorkspaceCompany(activeCompany) && activeCompany?.demo !== true;
   const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
+  // Who reviews time and whether approvers may approve their own: Client management.
+  const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy && selfApprovalForbiddenFor !== companyId;
   const jumpLinks = [
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),
     ...sections.map(({ id }) => ({ id: `profile-section-${id}`, label: sectionLabels[id] ?? settingLabel(id) })),
     ...(showModules ? [{ id: 'profile-modules', label: 'Modules' }] : []),
     ...(showTimeLock ? [{ id: 'profile-time-lock', label: 'Time lock' }] : []),
+    ...(showSelfApproval ? [{ id: 'profile-self-approval', label: 'Own time approval' }] : []),
     ...(profile.history.length > 0 ? [{ id: 'profile-version-history', label: 'Version history' }] : []),
   ];
 
@@ -662,12 +675,13 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
               : <p className="text-sm text-neutral-600">No configuration gaps detected.</p>}
           </CardContent>
         </Card>
+        {supportSession && <SupportSessionNote />}
         {layered && <FirmDefaultsCard id="profile-firm-defaults" layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />}
         {provenanceChange && fieldLayered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
           layered={provenanceChange.kind === 'reset' ? fieldLayered : layered}
           onClose={() => setProvenanceChange(null)} onDone={provenanceSaved} />}
         {profile.hours_sources && <PrimaryHoursSourceForm id="profile-hours-sources" sources={profile.hours_sources}
-          editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
+          editable={!supportSession && profile.editable_keys.includes('hours_source')} companyId={companyId}
           onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />}
         <form className="space-y-5" onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-5">
@@ -741,12 +755,17 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         </form>
         {auth && showModules && (
           <div id="profile-modules" className="scroll-mt-24 lg:scroll-mt-44">
-            <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} />
+            <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} supportSessionNote={false} />
           </div>
         )}
         {showTimeLock && (
           <div id="profile-time-lock" className="scroll-mt-24 lg:scroll-mt-44">
             <TimeLockSettings key={companyId} />
+          </div>
+        )}
+        {showSelfApproval && (
+          <div id="profile-self-approval" className="scroll-mt-24 lg:scroll-mt-44">
+            <SelfApprovalSettings key={companyId} onForbidden={() => setSelfApprovalForbiddenFor(companyId)} />
           </div>
         )}
         {profile.history.length > 0 && (

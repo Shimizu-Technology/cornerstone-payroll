@@ -64,6 +64,9 @@ module KioskPinHelpActions
   def custom_reset? = request.request_parameters["mode"].to_s.strip == "custom"
 
   def limit_typed_pins!
+    # A support session's PIN change is refused (SupportSessionRefusal) and spends nothing.
+    return if support_session_refusal_pending?
+
     kind = Timekeeping::KioskTypedPinLimiter.kind_for_mode(request.request_parameters["mode"])
     return unless kind
 

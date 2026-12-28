@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem, PayScheduleSettingsResponse, payScheduleSettingsApi } from '@/services/api';
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn<(params?: { effective_on?: string }, options?: { signal?: AbortSignal }) => Promise<PayScheduleSettingsResponse>>(),
   update: vi.fn<(data: ScheduleUpdate) => Promise<PayScheduleSettingsResponse>>(),
   paydayCalendar: vi.fn((): Promise<unknown> => Promise.resolve({ payday_calendar: null, reason: 'No automatic pay schedule is set up.' })),
+  upcomingPaydays: vi.fn((): Promise<unknown> => Promise.resolve({ upcoming_paydays: [], firm_ops_enabled: false, reason: 'No automatic pay schedule is set up.' })),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   isLoading: mocks.authLoading,
@@ -26,7 +27,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: mocks.activeCompany && { ...mocks.activeCompany, client_capabilities: mocks.capabilities }, activeCompanyId: mocks.activeCompanyId, loading: mocks.companyLoading,
 }) }));
 vi.mock('@/lib/useStepUpPost', () => ({ useStepUpPut: () => vi.fn() }));
-vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: (data: ScheduleUpdate) => mocks.update(data), paydayCalendar: mocks.paydayCalendar } }));
+vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: (data: ScheduleUpdate) => mocks.update(data), paydayCalendar: mocks.paydayCalendar, upcomingPaydays: mocks.upcomingPaydays } }));
 
 function company(overrides: Partial<CompanyListItem> = {}): CompanyListItem {
   return {
@@ -403,11 +404,32 @@ describe('C-01 firm schedule dates', () => {
       files_due_overridden: false, approval_due_overridden: false, warnings: [],
     },
   } };
+  // The retained schedule pays every two weeks on Friday (Monday start, five days after the period ends).
+  const fridayPaydays = (warnings: string[] = []) => ({
+    upcoming_paydays: [
+      { start_date: '2026-11-30', end_date: '2026-12-13', pay_date: '2026-12-18', files_due_on: '2026-12-14', approval_due_on: '2026-12-16', files_due_overridden: false, approval_due_overridden: false, warnings },
+      { start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2027-01-01', files_due_on: '2026-12-28', approval_due_on: '2026-12-30', files_due_overridden: false, approval_due_overridden: false, warnings: [] },
+    ],
+    firm_ops_enabled: true, reason: null,
+  });
+  const withSchedule = (schedule: Partial<PayScheduleSettingsResponse['pay_schedule_settings']['pay_schedule']>): PayScheduleSettingsResponse => ({
+    pay_schedule_settings: { ...firmSettings.pay_schedule_settings, pay_schedule: { ...firmSettings.pay_schedule_settings.pay_schedule, ...schedule } },
+  });
+  const select = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
 
-  it('hides firm deadline controls and never sends offsets while payroll.firm_ops is off', async () => {
+  beforeEach(() => {
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve(fridayPaydays()));
+  });
+
+  it('says the deadlines come with the firm payroll tools, and never sends offsets, while payroll.firm_ops is off', async () => {
     const user = userEvent.setup();
     await openPage();
-    expect(screen.queryByText('Firm schedule dates')).toBeNull();
+    expect(screen.getByText('Files due and Approve by')).toBeTruthy();
+    expect(screen.getByText('These deadlines are part of the firm payroll tools, which are off for this client.')).toBeTruthy();
+    expect(screen.getByText(/also add the Payroll runs board in the Inbox, worksheet autosave, the steps after a payroll is finished/)).toBeTruthy();
+    expect(screen.getByText(/An owner or admin at your firm turns them on for this client under How this client runs/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open How this client runs' }).getAttribute('href')).toBe('/companies/2/operating-profile');
+    expect(screen.queryByLabelText('Files due')).toBeNull();
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
     await waitForSaveReady();
@@ -417,79 +439,210 @@ describe('C-01 firm schedule dates', () => {
     expect(mocks.update.mock.calls[0][0].pay_schedule).not.toHaveProperty('client_approval_due_days_before_payday');
   });
 
-  it('shows firm dates apart from tax deposit dates and saves ordered offsets', async () => {
+  it('puts the deadlines first, offers weekdays for a Friday payday, previews the dates and saves ordered offsets', async () => {
     mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
     const user = userEvent.setup();
     await openPage();
-    expect(screen.getByText('Firm schedule dates')).toBeTruthy();
-    expect(screen.getByText(/These are not statutory tax deposit dates/)).toBeTruthy();
-    expect(screen.getByText('Files due')).toBeTruthy();
-    expect(screen.getByText('Approve by')).toBeTruthy();
-    expect(screen.getByText('Mon, Dec 14, 2026')).toBeTruthy();
-    expect(screen.getByText('Wed, Dec 16, 2026')).toBeTruthy();
-    expect(screen.getByText('Fri, Dec 18, 2026')).toBeTruthy();
+    const group = screen.getByRole('group', { name: 'Pay schedule and legal workweek configuration' });
+    expect(group.firstElementChild?.textContent).toContain('Files due and Approve by');
+    expect(screen.getByText(/These are your firm’s working deadlines, not tax deposit dates/)).toBeTruthy();
+    expect(select('Files due').value).toBe('');
+    expect([...select('Files due').options].map(option => option.text).slice(0, 5)).toEqual([
+      'Usual: Monday (4 days before payday)', 'Friday (payday itself)', 'Thursday (1 day before payday)', 'Wednesday (2 days before payday)', 'Tuesday (3 days before payday)',
+    ]);
+    expect([...select('Files due').options].some(option => option.text === 'Thursday the week before (8 days before payday)')).toBe(true);
+    // Weekend days land on the Friday before, so they aren't offered as their own choice.
+    expect([...select('Files due').options].map(option => option.text).filter(text => /^(Saturday|Sunday)/.test(text))).toEqual([]);
+    // The deadline card's own preview, not the Coming paydays list, which loads the same dates sooner.
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    expect(await within(deadlineCard).findByText('Mon, Dec 14, 2026')).toBeTruthy();
+    expect(within(deadlineCard).getByText('Wed, Dec 16, 2026')).toBeTruthy();
+    expect(within(deadlineCard).getByText('Fri, Dec 18, 2026')).toBeTruthy();
 
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
-    change('Files due (calendar days before payday)', '1');
+    change('Files due', '1');
+    await waitFor(() => expect(mocks.upcomingPaydays).toHaveBeenLastCalledWith(
+      expect.objectContaining({ files_due_days: 1, approval_due_days: '', effective_on: '2099-02-01' }), expect.anything(),
+    ));
     await waitForSaveReady();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     expect(screen.getByText('Files due must be at least as many days before payday as Approve by.')).toBeTruthy();
     expect(mocks.update).not.toHaveBeenCalled();
 
-    change('Files due (calendar days before payday)', '5');
-    change('Approve by (calendar days before payday)', '3');
+    // Files by Tuesday, approve by Wednesday.
+    change('Files due', '3');
+    change('Approve by', '2');
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
-      payroll_cutoff_days_before: 7, client_files_due_days_before_payday: 5, client_approval_due_days_before_payday: 3,
+      payroll_cutoff_days_before: 7, client_files_due_days_before_payday: 3, client_approval_due_days_before_payday: 2,
     });
   });
 
-  it('shows a non-blocking calendar warning', async () => {
-    const warningSettings: PayScheduleSettingsResponse = {
-      pay_schedule_settings: {
-        ...firmSettings.pay_schedule_settings,
-        next_firm_schedule: {
-          ...firmSettings.pay_schedule_settings.next_firm_schedule!,
-          warnings: ['Guam holidays for 2028 aren’t loaded yet, so firm dates in 2028 skip weekends only. Check them against the holiday calendar.'],
-        },
-      },
-    };
-    mocks.get.mockImplementation(async (params) => withEffectiveRule(warningSettings, params));
+  it('keeps the schedule’s Friday payday when Christmas and New Year move two of four paydays to Thursday', async () => {
+    // Weekly from Monday, paid five days after the period ends: Fridays.
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ frequency: 'weekly', period_rule: 'weekly', period_anchor_date: null }), params));
+    const row = (start: string, end: string, pay: string) => ({
+      start_date: start, end_date: end, pay_date: pay, files_due_on: null, approval_due_on: null,
+      files_due_overridden: false, approval_due_overridden: false, warnings: [],
+    });
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve({
+      upcoming_paydays: [
+        row('2026-12-14', '2026-12-20', '2026-12-24'), // Fri Dec 25 is Christmas
+        row('2026-12-21', '2026-12-27', '2026-12-31'), // Fri Jan 1 is New Year's Day
+        row('2026-12-28', '2027-01-03', '2027-01-08'),
+        row('2027-01-04', '2027-01-10', '2027-01-15'),
+      ],
+      firm_ops_enabled: true, reason: null,
+    }));
+    await openPage();
+    expect((await screen.findAllByText('Thu, Dec 24, 2026')).length).toBeGreaterThan(0);
+    expect(select('Files due').options[0].text).toBe('Usual: Monday (4 days before payday)');
+    expect(screen.getAllByText('Payday is usually a Friday.').length).toBe(2);
+  });
+
+  it('names a deadline two weeks before payday as two weeks, not the week before', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ client_files_due_days_before_payday: 13, client_approval_due_days_before_payday: 8 }), params));
+    await openPage();
+    await screen.findAllByText('Mon, Dec 14, 2026');
+    const files = select('Files due');
+    expect(files.options[files.selectedIndex].text).toBe('Friday two weeks before (13 days before payday is a Saturday)');
+    const approval = select('Approve by');
+    expect(approval.options[approval.selectedIndex].text).toBe('Thursday the week before (8 days before payday)');
+  });
+
+  it('says why there are no dates, in both lists, when the server gives no reason', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve({ upcoming_paydays: [], firm_ops_enabled: true, reason: null }));
+    await openPage();
+    // The deadline preview waits a moment before it asks, so wait for both lists.
+    await waitFor(() => expect(screen.getAllByText('No coming paydays are set yet.').length).toBe(2));
+    expect(screen.queryByText(/Loading the coming dates|Loading coming paydays/)).toBeNull();
+  });
+
+  it('refreshes the deadline dates after a conflict reload, though the draft keeps the same days', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    mocks.update.mockImplementationOnce(async () => { throw Object.assign(new Error('Conflict'), { status: 409 }); });
+    // The draft's days match the saved ones, so the card reads the saved dates (no offsets, no effective date).
+    const previewCalls = () => (mocks.upcomingPaydays.mock.calls as unknown as [{ count: number; effective_on?: string }][])
+      .filter(([params]) => params.count === 4).length;
+    const user = userEvent.setup();
+    await openPage();
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
+    await waitFor(() => expect(previewCalls()).toBe(1));
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    const reload = await screen.findByRole('button', { name: 'Reload latest settings' });
+    expect(previewCalls()).toBe(1);
+    await user.click(reload);
+    await screen.findByText(/Latest settings loaded/);
+    expect(select('Files due').value).toBe('');
+    await waitFor(() => expect(previewCalls()).toBe(2));
+  });
+
+  it('keeps the saved deadline dates on screen when only the effective date changes', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    await openPage();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    await within(deadlineCard).findByText('Mon, Dec 14, 2026');
+    change('Effective date', '2099-02-01');
+    expect(within(deadlineCard).getByText('Mon, Dec 14, 2026')).toBeTruthy();
+    expect(within(deadlineCard).queryByText('Loading the coming dates…')).toBeNull();
+  });
+
+  it('clears the dates for the last choices as soon as Files due changes, until the new dates arrive', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    await openPage();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    await within(deadlineCard).findByText('Mon, Dec 14, 2026');
+    let resolvePreview!: (value: unknown) => void;
+    mocks.upcomingPaydays.mockImplementation(() => new Promise(resolve => { resolvePreview = resolve; }));
+    change('Files due', '3');
+    expect(within(deadlineCard).queryByText('Mon, Dec 14, 2026')).toBeNull();
+    expect(within(deadlineCard).getByText('Loading the coming dates…')).toBeTruthy();
+    await waitFor(() => expect(resolvePreview).toBeDefined());
+    const tuesday = fridayPaydays();
+    tuesday.upcoming_paydays[0].files_due_on = '2026-12-15';
+    await act(async () => { resolvePreview(tuesday); });
+    expect(await within(deadlineCard).findByText('Tue, Dec 15, 2026')).toBeTruthy();
+  });
+
+  it('says the preview paydays are the saved ones when set weekdays or the holiday rule change', async () => {
+    const note = 'Paydays here are from the saved schedule. Save the schedule change to see its new paydays.';
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    const view = await openPage();
+    await waitForSaveReady();
+    expect(screen.queryByText(note)).toBeNull();
+    change('If a payday falls on a bank holiday', 'no_shift');
+    expect(screen.getByText(note)).toBeTruthy();
+    view.unmount();
+
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({
+      frequency: 'semimonthly', period_rule: 'semimonthly_nth_weekdays', period_start_weekday: null, period_anchor_date: null,
+      semimonthly_weekday: 3, semimonthly_first_ordinal: 2, semimonthly_second_ordinal: 4,
+      pay_date_rule: 'days_after_period_end', pay_date_offset_days: 0,
+    }), params));
+    await openPage();
+    await screen.findByLabelText('Payday weekday');
+    expect(screen.queryByText(note)).toBeNull();
+    change('Payday weekday', '5');
+    expect(screen.getByText(note)).toBeTruthy();
+  });
+
+  it('reloads Coming paydays after a conflict reload brings a new future schedule', async () => {
+    let serverUpdated = false;
+    const future = { ...firmSettings.pay_schedule_settings.pay_schedule, id: 31, effective_on: '2027-03-01', pay_date_offset_days: 6 };
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(serverUpdated
+      ? { pay_schedule_settings: { ...firmSettings.pay_schedule_settings, upcoming_pay_schedule: future } }
+      : firmSettings, params));
+    mocks.update.mockImplementationOnce(async () => {
+      serverUpdated = true;
+      throw Object.assign(new Error('Conflict'), { status: 409 });
+    });
+    const comingCalls = () => (mocks.upcomingPaydays.mock.calls as unknown as [{ count: number }][]).filter(([params]) => params.count === 6).length;
+    const user = userEvent.setup();
+    await openPage();
+    await waitFor(() => expect(comingCalls()).toBe(1));
+    change('Effective date', '2099-02-01');
+    change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await user.click(await screen.findByRole('button', { name: 'Reload latest settings' }));
+    await screen.findByText(/Latest settings loaded/);
+    await waitFor(() => expect(comingCalls()).toBe(2));
+  });
+
+  it('asks for days before payday when payday is not on a set weekday', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({
+      frequency: 'semimonthly', period_rule: 'semimonthly', period_start_weekday: null, period_anchor_date: null,
+      pay_date_rule: 'semimonthly_15th_and_month_end', pay_date_offset_days: null,
+    }), params));
+    await openPage();
+    const files = screen.getByLabelText('Files due (days before payday)') as HTMLInputElement;
+    expect(files.tagName).toBe('INPUT');
+    expect(screen.getByLabelText('Approve by (days before payday)')).toBeTruthy();
+    expect(screen.getAllByText('Calendar days. Leave blank to use 4.').length).toBe(1);
+  });
+
+  it('shows a non-blocking calendar warning from the coming dates', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    mocks.upcomingPaydays.mockImplementation(() => Promise.resolve(fridayPaydays(['Guam holidays for 2028 aren’t loaded yet, so firm dates in 2028 skip weekends only. Check them against the holiday calendar.'])));
     await openPage();
     await waitForSaveReady();
-    expect(screen.getByText(/Guam holidays for 2028 aren’t loaded yet/)).toBeTruthy();
+    expect(await screen.findByText(/Guam holidays for 2028 aren’t loaded yet/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
   });
 
-  it('keeps blank firm offsets null on focus/blur and lets staff clear saved offsets back to default', async () => {
-    const blankFirmSettings: PayScheduleSettingsResponse = {
-      pay_schedule_settings: {
-        ...firmSettings.pay_schedule_settings,
-        pay_schedule: {
-          ...firmSettings.pay_schedule_settings.pay_schedule,
-          client_files_due_days_before_payday: null,
-          client_approval_due_days_before_payday: null,
-        },
-      },
-    };
+  it('keeps blank firm offsets null and lets staff go back to the usual day', async () => {
+    const blankFirmSettings = withSchedule({ client_files_due_days_before_payday: null, client_approval_due_days_before_payday: null });
     mocks.get.mockImplementation(async (params) => withEffectiveRule(blankFirmSettings, params));
     mocks.update.mockResolvedValue(blankFirmSettings);
     const user = userEvent.setup();
     await openPage();
-
-    const filesInput = screen.getByLabelText('Files due (calendar days before payday)') as HTMLInputElement;
-    const approvalInput = screen.getByLabelText('Approve by (calendar days before payday)') as HTMLInputElement;
-    expect(filesInput.value).toBe('');
-    expect(approvalInput.value).toBe('');
-
-    fireEvent.focus(filesInput);
-    fireEvent.blur(filesInput);
-    fireEvent.focus(approvalInput);
-    fireEvent.blur(approvalInput);
-    expect(filesInput.value).toBe('');
-    expect(approvalInput.value).toBe('');
+    expect(select('Files due').value).toBe('');
+    expect(select('Approve by').value).toBe('');
 
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
@@ -501,20 +654,87 @@ describe('C-01 firm schedule dates', () => {
       client_approval_due_days_before_payday: null,
     });
 
-    // Clearing previously saved offsets sends null (default), not 0.
+    // Going back to the usual day sends null (default), not 0.
     mocks.update.mockClear();
-    change('Files due (calendar days before payday)', '5');
-    change('Approve by (calendar days before payday)', '3');
-    change('Files due (calendar days before payday)', '');
-    fireEvent.blur(filesInput);
-    change('Approve by (calendar days before payday)', '');
-    fireEvent.blur(approvalInput);
+    change('Files due', '5');
+    change('Approve by', '3');
+    change('Files due', '');
+    change('Approve by', '');
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
       client_files_due_days_before_payday: null,
       client_approval_due_days_before_payday: null,
     });
+  });
+
+  // A client who changes nothing keeps the same saved days, whatever its pay frequency,
+  // so every date worked out from them stays the same.
+  it.each([
+    { frequency: 'weekly', schedule: { frequency: 'weekly', period_rule: 'weekly', period_start_weekday: 1, period_anchor_date: null, pay_date_rule: 'days_after_period_end', pay_date_offset_days: 5 }, picker: 'select' },
+    { frequency: 'every two weeks', schedule: {}, picker: 'select' },
+    { frequency: 'twice a month', schedule: { frequency: 'semimonthly', period_rule: 'semimonthly_nth_weekdays', period_start_weekday: null, period_anchor_date: null, semimonthly_weekday: 3, semimonthly_first_ordinal: 2, semimonthly_second_ordinal: 4, pay_date_rule: 'days_after_period_end', pay_date_offset_days: 0 }, picker: 'input', effective: '2099-02-12' },
+    { frequency: 'monthly', schedule: { frequency: 'monthly', period_rule: 'manual', period_start_weekday: null, period_anchor_date: null, pay_date_rule: 'manual', pay_date_offset_days: null }, picker: 'input' },
+  ] as const)('keeps saved days unchanged on save for $frequency', async (row) => {
+    const { schedule, picker } = row;
+    // Twice a month on set weekdays: the new schedule must start the day after a payday.
+    const effective = ('effective' in row && row.effective) || '2099-02-01';
+    for (const [files, approval] of [[9, 1], [null, null], [20, 6]] as const) {
+      cleanup();
+      mocks.update.mockClear();
+      const saved = withSchedule({ ...schedule, client_files_due_days_before_payday: files, client_approval_due_days_before_payday: approval } as Partial<PayScheduleSettingsResponse['pay_schedule_settings']['pay_schedule']>);
+      mocks.get.mockImplementation(async (params) => withEffectiveRule(saved, params));
+      mocks.update.mockResolvedValue(saved);
+      const user = userEvent.setup();
+      await openPage();
+      const field = screen.getByLabelText(picker === 'select' ? 'Files due' : 'Files due (days before payday)');
+      expect(field.tagName).toBe(picker === 'select' ? 'SELECT' : 'INPUT');
+      expect((field as HTMLInputElement).value).toBe(files === null ? '' : String(files));
+      change('Effective date', effective);
+      change('Confirmation source / notes', 'Confirmed revised employer agreement');
+      await waitForSaveReady();
+      await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+      await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+      expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
+        client_files_due_days_before_payday: files,
+        client_approval_due_days_before_payday: approval,
+      });
+    }
+  });
+
+  it('shows the saved deadlines on a read-only page, the same as Coming paydays, when a later schedule has its own', async () => {
+    mocks.activeCompany = company({ test_workspace: false, payroll_environment: 'live' });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({ client_files_due_days_before_payday: 4, client_approval_due_days_before_payday: 2 }), params));
+    // Saved: the Jan 1 payday belongs to a later schedule with its own deadlines (Tue and Wed).
+    // A preview of today's 4 and 2 days would put Mon Dec 28 and Wed Dec 30 on it instead.
+    mocks.upcomingPaydays.mockImplementation((...args: unknown[]) => {
+      const saved = fridayPaydays();
+      saved.upcoming_paydays[1].files_due_on = '2026-12-29';
+      saved.upcoming_paydays[1].approval_due_on = '2026-12-31';
+      const params = args[0] as { files_due_days?: unknown };
+      return Promise.resolve('files_due_days' in params ? fridayPaydays() : saved);
+    });
+    render(<PayScheduleSettings />);
+    expect(await screen.findByText('Read-only schedule.')).toBeTruthy();
+    const deadlineCard = document.getElementById('client-deadlines') as HTMLElement;
+    const coming = document.getElementById('coming-paydays') as HTMLElement;
+    expect(await within(deadlineCard).findByText('Tue, Dec 29, 2026')).toBeTruthy();
+    expect(within(deadlineCard).queryByText('Mon, Dec 28, 2026')).toBeNull();
+    await waitFor(() => expect(within(coming).getByText('Tue, Dec 29, 2026')).toBeTruthy());
+    expect(within(deadlineCard).getByText('Thu, Dec 31, 2026')).toBeTruthy();
+    const calls = mocks.upcomingPaydays.mock.calls as unknown as [Record<string, unknown>][];
+    expect(calls.every(([params]) => !('files_due_days' in params) && !('approval_due_days' in params))).toBe(true);
+    expect(calls).toContainEqual([{ count: 4 }, expect.anything()]);
+  });
+
+  it('lists the coming paydays from the saved schedule', async () => {
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
+    await openPage();
+    const card = (await screen.findByText('Coming paydays')).closest('[id="coming-paydays"]') as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(mocks.upcomingPaydays).toHaveBeenCalledWith({ count: 6 }, expect.anything());
+    await waitFor(() => expect(card.textContent).toContain('Fri, Jan 1, 2027'));
   });
 });
 

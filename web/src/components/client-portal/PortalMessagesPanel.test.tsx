@@ -1,21 +1,23 @@
 // @vitest-environment jsdom
 
-import { MemoryRouter, useLocation } from 'react-router';
-import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
+import { Link, MemoryRouter, useLocation } from 'react-router';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import type { ClientPortalThread } from '@/services/api';
 import { PortalMessagesPanel } from './PortalMessagesPanel';
-import { clearAllDrafts } from './messageDrafts';
+import { clearAllDrafts, EMPTY_DRAFT, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 type Callbacks = { onConnected: () => void; onUnavailable: () => void; onError: () => void; onThread: (value: { thread: ClientPortalThread }) => void };
-const mocks = vi.hoisted(() => ({ company: 2, refresh: vi.fn(), subscribe: vi.fn(), callbacks: [] as Callbacks[] }));
+const mocks = vi.hoisted(() => ({ company: 2, firm: undefined as string | undefined, refresh: vi.fn(), subscribe: vi.fn(), callbacks: [] as Callbacks[] }));
 const auth = vi.hoisted(() => ({ user: { id: 5 }, isClientViewer: false }));
+const support = vi.hoisted(() => ({ token: null as string | null }));
+vi.mock('@/support/grant', async original => ({ ...await original<typeof import('@/support/grant')>(), get supportToken() { return support.token; } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalAuth: () => auth }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.company, refreshCompanies: mocks.refresh }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.company, activeOrganizationName: mocks.firm, refreshCompanies: mocks.refresh }) }));
 vi.mock('@/services/clientPortalCable', () => ({ subscribeToClientPortalThreads: mocks.subscribe }));
 const thread = (companyId: number, subject: string) => ({ id: companyId, company_id: companyId, subject, status: 'open', created_at: '2026-10-12T00:00:00Z', updated_at: '2026-10-12T00:00:00Z', unread: false, messages: [] } as ClientPortalThread);
 type ThreadsApi = ComponentProps<typeof PortalMessagesPanel>['api'];
@@ -29,7 +31,7 @@ beforeEach(() => {
   mocks.subscribe.mockImplementation((_company: number, callbacks: Callbacks) => { mocks.callbacks.push(callbacks); return Promise.resolve(vi.fn()); });
   api = { unreadCount: vi.fn().mockResolvedValue({ data: { unread_count: 0 } }), activity: vi.fn().mockResolvedValue({ data: [], meta: {} }), markRead: vi.fn(), list: vi.fn<ThreadsApi['list']>().mockResolvedValue({ data: [] }), get: vi.fn<ThreadsApi['get']>(), create: vi.fn<ThreadsApi['create']>(), update: vi.fn<ThreadsApi['update']>(), createMessage: vi.fn<ThreadsApi['createMessage']>() };
 });
-afterEach(() => { cleanup(); auth.isClientViewer = false; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.token = null; mocks.firm = undefined; });
 
 it('shows a client viewer conversations without starting or replying', async () => {
   auth.isClientViewer = true;
@@ -429,28 +431,247 @@ it('returns from a phone conversation to the same filter and keeps the reply dra
   await waitFor(() => expect((screen.getByPlaceholderText('Reply client') as HTMLTextAreaElement).value).toBe('Half-written answer'));
 });
 
-it('lets the client answer a file request with an upload, scoped to the requested file type', async () => {
+const riley = { id: 3, thread_id: 2, title: 'Riley timesheet', category: 'payroll_source', employee_id: 8, employee_name: 'Riley Cook', payroll_submission_period_label: 'Nov 2–15, 2026', due_on: '2026-11-18', status: 'requested', status_label: 'Waiting for the file', created_at: '2026-11-12T00:00:00Z', lock_version: 0 } as import('@/services/api').PortalFileRequest;
+const requestThread = (request: import('@/services/api').PortalFileRequest, extra: ClientPortalThread['messages'] = []): ClientPortalThread => ({ ...thread(2, 'Payroll Nov 2–15'), open_file_request_count: 1, messages: [
+  { id: 1, thread_id: 2, kind: 'file_request', body: 'Please send it', author_name: 'Dafne', author_audience: 'staff', created_at: '2026-11-11T00:00:00Z', file_request: request },
+  ...(extra || []),
+] } as ClientPortalThread);
+
+it('answers a file request outside the conversation, with one upload button and one form at a time, then says when it was sent', async () => {
+  mocks.firm = 'Tasa Bookkeeping';
   const files = documentsApi();
   files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
-  const request = { id: 3, thread_id: 2, title: 'Riley timesheet', category: 'payroll_source', employee_id: 8, employee_name: 'Riley Cook', payroll_submission_period_label: 'Nov 2–15, 2026', due_on: '2026-11-18', status: 'requested', status_label: 'Waiting for the file', created_at: '2026-11-12T00:00:00Z', lock_version: 0 } as import('@/services/api').PortalFileRequest;
-  const conversation = { ...thread(2, 'Payroll Nov 2–15'), open_file_request_count: 1, messages: [{ id: 1, thread_id: 2, kind: 'file_request', body: 'Please send it', author_name: 'Dafne', author_audience: 'staff', created_at: '2026-11-11T00:00:00Z', file_request: request }] } as ClientPortalThread;
-  api.list.mockResolvedValue({ data: [conversation] }); api.get.mockResolvedValue({ data: conversation });
-  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: { ...request, status: 'responded', status_label: 'File sent' }, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:00:00Z' } });
-  const { container } = render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="client" description="Client messages" />));
-  expect(await screen.findByText('Waiting for the file')).toBeTruthy();
-  expect(screen.getByText(/For Riley Cook · Pay period Nov 2–15, 2026 · Needed by Nov 18, 2026/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Upload requested file' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Send requested file' }));
+  const responded = { ...riley, status: 'responded' as const, status_label: 'File sent, waiting for Cornerstone', responded_at: '2026-11-12T00:33:00Z', responded_by_name: 'Wren Example', last_response_message_id: 2 };
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: responded, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:33:00Z' } });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="Tasa Bookkeeping" description="Client messages" />));
+  const answer = await screen.findByRole('region', { name: 'Tasa Bookkeeping asked for: Riley timesheet' });
+  expect(answer.textContent).toContain('Payroll file or timesheet · For Riley Cook · Pay period Nov 2–15, 2026 · Needed by Nov 18, 2026');
+  // Outside the scrolling conversation, and the only form open: one upload button, Send in view.
+  expect(answer.closest('.overflow-y-auto')).toBeNull();
+  // The conversation pane (the left column's New conversation form is separate).
+  const pane = answer.parentElement!.parentElement!;
+  expect(within(pane).getAllByRole('button', { name: 'Choose the file' })).toHaveLength(1);
+  expect(within(pane).queryByRole('button', { name: 'Upload and attach' })).toBeNull();
+  expect(within(pane).queryByRole('button', { name: 'Choose existing file' })).toBeNull();
+  expect(screen.queryByPlaceholderText('Reply Tasa Bookkeeping')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Write a message instead' })).toBeTruthy();
+  // The card in the conversation says what the app knows, in the client's words.
+  expect(screen.getAllByText('Waiting for your file').length).toBeGreaterThan(0);
+  expect(document.body.textContent).not.toMatch(/opened|Cornerstone/);
+
+  const send = (): void => { fireEvent.click(within(pane).getByRole('button', { name: 'Send' })); };
+  send();
   expect(await screen.findByText('Attach the requested file first.')).toBeTruthy();
-  const section = screen.getByRole('region', { name: 'File request: Riley timesheet' });
-  const input = section.querySelector('input[type="file"]') as HTMLInputElement;
-  fireEvent.change(input, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send requested file' }));
+  fireEvent.change(answer.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  let refreshed!: () => void;
+  api.get.mockReturnValue(new Promise(resolve => { refreshed = () => resolve({ data: requestThread(responded) }); }));
+  // A double tap in one render sends once.
+  const sendForm = answer.querySelector('form') as HTMLFormElement;
+  act(() => { sendForm.requestSubmit(); sendForm.requestSubmit(); });
   await waitFor(() => expect(respond).toHaveBeenCalledWith(3, expect.objectContaining({ document_ids: [90] })));
+  expect(files.upload).toHaveBeenCalledTimes(1);
+  // Until the conversation refreshes it still says Sending, never "Send the file" again.
+  expect(within(pane).getByRole('button', { name: 'Sending…' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  await act(async () => { refreshed(); });
+  expect(respond).toHaveBeenCalledTimes(1);
   const form = files.upload.mock.calls[0][0] as FormData;
   expect(form.get('category')).toBe('payroll_source');
   expect(form.get('employee_id')).toBe('8');
-  expect(container).toBeTruthy();
+
+  // Sent: the time, a way to send a different file, and the reply box is back.
+  const sent = await screen.findByRole('region', { name: 'Tasa Bookkeeping asked for: Riley timesheet' });
+  expect(await screen.findByText('Sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(sent.textContent).not.toMatch(/opened/);
+  expect(document.body.textContent).not.toContain('You send the file below the messages.');
+  expect(await screen.findByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Wrong file? Send a different one' }));
+  expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(screen.queryByPlaceholderText('Reply Tasa Bookkeeping')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
+  expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
+  respond.mockRestore();
+});
+
+it('opens a reply already drafted for the conversation in the reply box, even with a file request open', async () => {
+  mocks.firm = 'Tasa Bookkeeping';
+  writeDraft('5:2:thread:2', { ...EMPTY_DRAFT, body: "Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived." });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="Tasa Bookkeeping" description="Client messages" />));
+  await waitFor(() => expect((screen.getByPlaceholderText('Reply Tasa Bookkeeping') as HTMLTextAreaElement).value)
+    .toBe("Mia Sample's paper check from the Dec 31, 2026 payday hasn't arrived."));
+  expect(screen.queryByRole('button', { name: 'Write a message instead' })).toBeNull();
+  // The request is still there to answer.
+  expect(screen.getAllByText(/Riley timesheet/).length).toBeGreaterThan(0);
+
+  // Cleared to rewrite it, then a live update arrives: the reply box stays.
+  fireEvent.change(screen.getByPlaceholderText('Reply Tasa Bookkeeping'), { target: { value: '' } });
+  await waitFor(() => expect(mocks.callbacks).toHaveLength(1));
+  api.get.mockResolvedValue({ data: { ...requestThread(riley), updated_at: '2026-11-12T02:00:00Z' } });
+  await act(async () => mocks.callbacks[0].onThread({ thread: { id: 2 } as ClientPortalThread }));
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Write a message instead' })).toBeNull();
+});
+
+it('opens a linked request even when a reply is drafted for the conversation', async () => {
+  writeDraft('5:2:thread:2', { ...EMPTY_DRAFT, body: 'A drafted question.' });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Write a message instead' })).toBeTruthy();
+  expect(screen.queryByPlaceholderText('Reply your payroll firm')).toBeNull();
+});
+
+it('marks an earlier file for a request Replaced and keeps it in the conversation', async () => {
+  const responded = { ...riley, status: 'responded' as const, status_label: 'File sent, waiting for Cornerstone', responded_at: '2026-11-12T01:00:00Z', last_response_message_id: 6 };
+  const conversation = requestThread(responded, [
+    { id: 5, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T00:33:00Z', file_request: responded, documents: [doc(80, 'wrong-week')] },
+    { id: 6, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T01:00:00Z', file_request: responded, documents: [doc(81, 'right-week')] },
+  ] as ClientPortalThread['messages']);
+  api.list.mockResolvedValue({ data: [conversation] }); api.get.mockResolvedValue({ data: conversation });
+  const { container } = render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" />));
+  await screen.findByText('You sent a different file after this one.');
+  const older = container.querySelector('[data-message-id="5"]') as HTMLElement;
+  const newer = container.querySelector('[data-message-id="6"]') as HTMLElement;
+  expect(older.textContent).toContain('Replaced');
+  expect(older.textContent).toContain('wrong-week');
+  expect(newer.textContent).not.toContain('Replaced');
+});
+
+it('opens a linked request in view, and a view-only client sees it without a form', async () => {
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const heading = await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' });
+  await waitFor(() => expect(document.activeElement).toBe(heading));
+  cleanup();
+
+  // On a phone too, where opening a conversation focuses its subject first.
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /><Link to="/messages?thread_id=2&request=3">Same link</Link></MemoryRouter>);
+  const phoneHeading = await screen.findByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' });
+  await waitFor(() => expect(document.activeElement).toBe(phoneHeading));
+  // Back to the list, then the same link again: the request comes into view again.
+  fireEvent.click(screen.getByRole('button', { name: 'Back to conversations' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Same link' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Your payroll firm asked for: Riley timesheet' })));
+  cleanup();
+
+  // An old email for a request that is now closed still lands on that request.
+  const closed = { ...riley, status: 'accepted' as const, status_label: 'Accepted' };
+  api.get.mockResolvedValue({ data: requestThread(closed) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const closedCard = await screen.findByRole('region', { name: 'File request: Riley timesheet' });
+  await waitFor(() => expect(document.activeElement).toBe(closedCard));
+  expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  cleanup();
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+
+  auth.isClientViewer = true;
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByText(/A manager at your company sends requested files/)).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('region', { name: 'File request: Riley timesheet' })));
+  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send the file' })).toBeNull();
+  cleanup();
+
+  // Staff looking through View As see the request, never a form.
+  auth.isClientViewer = false;
+  support.token = 'p'.repeat(43);
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('region', { name: 'File request: Riley timesheet' })).toBeTruthy();
+  for (const name of ['Choose the file', 'Upload and attach', 'Send', 'Start Conversation']) expect(screen.queryByRole('button', { name })).toBeNull();
+  expect(document.body.textContent).not.toContain('You send the file below the messages.');
+});
+
+it('a send that finishes late closes only its own form', async () => {
+  const other = { ...riley, id: 4, title: 'Riley W-4' };
+  const both = (first: typeof riley): ClientPortalThread => { const base = requestThread(first); return { ...base, messages: [...(base.messages || []), { ...base.messages![0], id: 9, file_request: other }] }; };
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [both(riley)] }); api.get.mockResolvedValue({ data: both(riley) });
+  const responded = { ...riley, status: 'responded' as const, responded_at: '2026-11-12T00:33:00Z', last_response_message_id: 2 };
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: responded, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:33:00Z' } });
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" />));
+  const first = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(first.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  let refreshed!: () => void;
+  api.get.mockReturnValue(new Promise(resolve => { refreshed = () => resolve({ data: both(responded) }); }));
+  fireEvent.click(within(first).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(respond).toHaveBeenCalled());
+  const second = screen.getByRole('region', { name: 'Your payroll firm asked for: Riley W-4' });
+  fireEvent.click(within(second).getByRole('button', { name: 'Send the file' }));
+  await act(async () => { refreshed(); });
+  await screen.findByText(/^Sent Nov 12/, { selector: 'p.font-medium' });
+  expect(within(second).getByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  respond.mockRestore();
+});
+
+it('a send that finishes after leaving and coming back keeps the next request open', async () => {
+  const other = { ...riley, id: 4, title: 'Riley W-4' };
+  const both = (first: typeof riley): ClientPortalThread => { const base = requestThread(first); return { ...base, messages: [...(base.messages || []), { ...base.messages![0], id: 9, file_request: other }] }; };
+  const elsewhere = { ...requestThread({ ...riley, id: 7, thread_id: 5, title: 'Pat timesheet' }), id: 5, subject: 'Another topic' };
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [both(riley), elsewhere] });
+  api.get.mockImplementation(id => Promise.resolve({ data: id === 5 ? elsewhere : both(riley) }));
+  const responded = { ...riley, status: 'responded' as const, responded_at: '2026-11-12T00:33:00Z', last_response_message_id: 2 };
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockResolvedValue({ data: responded, message: { id: 2, thread_id: 2, created_at: '2026-11-12T00:33:00Z' } });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2']}><PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
+  const first = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(first.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  let refreshed!: () => void;
+  api.get.mockImplementationOnce(() => new Promise(resolve => { refreshed = () => resolve({ data: both(responded) }); }));
+  fireEvent.click(within(first).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(refreshed).toBeTruthy());
+  // The file is on its way, so its form can't be cancelled as if it weren't.
+  expect((within(first).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Coming back while it is still on its way: the same form, still locked, so it can't be sent twice.
+  fireEvent.click(screen.getByRole('button', { name: /Another topic/ }));
+  await screen.findByRole('region', { name: 'Your payroll firm asked for: Pat timesheet' });
+  fireEvent.click(screen.getByRole('button', { name: /Payroll Nov 2–15/ }));
+  const back = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  for (const name of ['Sending…', 'Choose the file', 'Cancel', /^Remove/]) {
+    expect((await within(back).findByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+  }
+  fireEvent.submit(back.querySelector('form') as HTMLFormElement);
+  expect(respond).toHaveBeenCalledTimes(1);
+
+  api.get.mockImplementation(id => Promise.resolve({ data: id === 5 ? elsewhere : both(responded) }));
+  fireEvent.click(screen.getByRole('button', { name: /Another topic/ }));
+  await screen.findByRole('region', { name: 'Your payroll firm asked for: Pat timesheet' });
+  fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
+  fireEvent.click(screen.getByRole('button', { name: /Payroll Nov 2–15/ }));
+  const second = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley W-4' });
+  expect(await within(second).findByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  await act(async () => { refreshed(); });
+  expect(within(second).getByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  respond.mockRestore();
+});
+
+it('a failed send leaves the request waiting, with its form open and the uploaded file kept', async () => {
+  const files = documentsApi();
+  files.upload.mockResolvedValue({ data: [doc(90, 'riley')] });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
+  const respond = vi.spyOn((await import('@/services/api')).clientPortalFileRequestsApi, 'respond').mockRejectedValue(new Error('No connection.'));
+  render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={files} audienceLabel="your payroll firm" description="Client messages" />));
+  const answer = await screen.findByRole('region', { name: 'Your payroll firm asked for: Riley timesheet' });
+  fireEvent.change(answer.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['%PDF'], 'riley.pdf', { type: 'application/pdf' })] } });
+  fireEvent.click(within(answer).getByRole('button', { name: 'Send' }));
+  expect(await screen.findByText(/No connection\. Your text and files are kept/)).toBeTruthy();
+  const again = await within(answer).findByRole('button', { name: 'Send' });
+  expect((within(answer).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(within(answer).getByRole('list', { name: 'Files to send' }).textContent).toContain('riley');
+  expect(answer.textContent).toContain('Waiting for your file');
+  fireEvent.click(again);
+  await waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+  expect(files.upload).toHaveBeenCalledTimes(1);
+  expect(respond.mock.calls[1][1]).toEqual(respond.mock.calls[0][1]);
   respond.mockRestore();
 });
 

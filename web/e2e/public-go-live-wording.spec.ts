@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 // Set E2E_SCREENSHOT_DIR to save shots.
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 const companyId = 3;
-const company = { id: companyId, name: 'Starfruit Lane Kitchen', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' };
+const company = { id: companyId, name: 'Starfruit Lane Kitchen', organization_name: 'Tasa Bookkeeping', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' };
 
 async function mockApi(page: Page, user: object, bodies: Record<string, unknown>): Promise<void> {
   await page.route('**/api/v1/**', async (route) => {
@@ -38,7 +38,7 @@ for (const width of [390, 1280]) {
     });
     await page.goto('/app');
     await expect(page.getByText(/^Expected pay date .*Dec.* 24, 2026 · Not started yet$/)).toBeVisible();
-    await expect(page.getByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.')).toBeVisible();
+    await expect(page.getByText('Tasa Bookkeeping hasn’t started this payroll yet. The pay date is set when they do.')).toBeVisible();
     await expect(page.getByText(/Being prepared/)).toHaveCount(0);
     await expect(page.getByText(/Expected/)).toHaveCount(1);
     await expectNoSidewaysScroll(page);

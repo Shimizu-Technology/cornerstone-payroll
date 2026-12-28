@@ -19,6 +19,26 @@ module Api
           render json: { invoice_billing_profile: profile_payload(@profile) }
         end
 
+        # What the book's owner already saved about itself, to fill in its
+        # first sender. Nothing is saved. A client's own book uses that
+        # client's details; the firm's book uses the firm's (the same sources
+        # ensure_default_for! uses).
+        def firm_details
+          organization = current_organization
+          book = current_finance_book
+          firm_company = book.company if book.kind == "client"
+          firm_company ||= organization.primary_company if organization.primary_company&.live_payroll?
+          firm_company ||= organization.companies.live_payroll.order(:id).first
+          render json: {
+            firm_details: {
+              name: book.legal_name.presence || (book.kind == "client" ? firm_company&.name : nil) || organization.name,
+              email: firm_company&.email.presence,
+              phone: firm_company&.phone.presence,
+              address: InvoiceBillingProfile.company_address(firm_company)
+            }
+          }
+        end
+
         def create
           profile = current_finance_book.invoice_billing_profiles.build(profile_attributes.merge(organization: current_organization))
 

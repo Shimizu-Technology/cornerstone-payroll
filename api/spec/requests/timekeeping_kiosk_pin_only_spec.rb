@@ -112,6 +112,14 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
     end
   end
 
+  def next_worker_number
+    highest = TenantScope.with_company(company.id) do
+      TimekeepingKioskWorkerCredential.where(company_id: company.id)
+        .where("worker_code ~ '^[0-9]{1,18}$'").maximum(Arel.sql("worker_code::bigint")).to_i
+    end
+    ([ highest, 1000 ].max + 1).to_s
+  end
+
   def unused_pin(*taken)
     (900_001..999_999).lazy.map(&:to_s).find { |pin| !taken.include?(pin) }
   end
@@ -829,6 +837,9 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         stub_const("#{limiter}::STRICT", budgets)
         update_settings!(pin_length: 4)
         taken = assign_pin!(employee_a)
+        # A random 4-digit PIN can equal the time clock number employee_b would
+        # get next (worker numbers count up from 1001); that check answers first.
+        taken = assign_pin!(employee_a) while taken == next_worker_number
         4.times do |i|
           check_pin(employee_b, taken)
           travel 2.hours if i < 3

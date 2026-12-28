@@ -112,7 +112,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
-/** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
+/** Opens every folded sidebar group (This client's setup, Your firm…) and the account menu. */
 function openEverything(): void {
   for (const fold of screen.queryAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'))) {
     fireEvent.click(fold);
@@ -167,17 +167,17 @@ describe('Accountant personal connection navigation', () => {
 
 });
 
-describe('Re-keying log navigation', () => {
+describe('Time spent copying into the books navigation', () => {
   it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     unmount();
 
     actor.accountingHandoff = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.getByRole('link', { name: 'Re-keying log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+    expect(screen.getByRole('link', { name: 'Time spent copying into the books' }).getAttribute('href')).toBe('/reports/accounting-handoff');
   });
 
   it('never shows it to client users or staff without payroll operations', () => {
@@ -185,14 +185,14 @@ describe('Re-keying log navigation', () => {
     actor.allowed = false;
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
     unmount();
 
     actor.allowed = true;
     actor.role = 'client';
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Time spent copying into the books' })).toBeNull();
   });
 });
 
@@ -415,35 +415,35 @@ it('hides all 3 Employee app links from client users when employee_portal_enable
   actor.employeePortalEnabled = false;
   const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
 
   // Fail closed when omitted from company payload.
   actor.employeePortalEnabled = undefined;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
 
   // Client manager sees all 3 once employee_portal_enabled turns on.
   actor.employeePortalEnabled = true;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/7/employee-app/rollout');
-  expect(screen.getByRole('link', { name: 'Employee app status' }).getAttribute('href')).toBe('/companies/7/employee-app/status');
+  expect(screen.getByRole('link', { name: 'App sign-ups' }).getAttribute('href')).toBe('/companies/7/employee-app/status');
   expect(screen.getByRole('link', { name: 'Employee app branding & help' }).getAttribute('href')).toBe('/companies/7/employee-app');
 
   // Client viewer sees rollout + status when on, never branding & help.
   actor.access = 'viewer';
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Employee app' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Employee app status' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'App sign-ups' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
 
   // Client viewer with employee_portal_enabled off sees none of the 3.
   actor.employeePortalEnabled = false;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
 
   // Staff visibility is unchanged even when employee_portal_enabled is false.
@@ -453,7 +453,7 @@ it('hides all 3 Employee app links from client users when employee_portal_enable
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   openEverything();
   expect(screen.getByRole('link', { name: 'Employee app' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Employee app status' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'App sign-ups' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Employee app branding & help' })).toBeTruthy();
 });
 

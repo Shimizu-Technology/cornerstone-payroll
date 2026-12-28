@@ -188,6 +188,12 @@ export const inviteEmailMessages: Record<EmailStatus, string> = {
   failed: 'Invite created, but the email could not be sent. Resend it from the employee record.',
 };
 
+/** The group can't be followed any more (too old, or no longer allowed): asking again won't help. */
+export function groupGone(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 403 || status === 404;
+}
+
 export function inviteOutcomeMessage(row: InviteBatch['results'][number]): string {
   if (row.message) return row.message;
   if (row.outcome === 'error' || row.outcome === 'already_sent') return 'Check this person’s app status.';

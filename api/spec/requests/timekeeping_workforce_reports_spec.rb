@@ -427,12 +427,15 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
   describe "role scoping and confidentiality" do
     it "limits a time supervisor to its review groups and never exposes pay data" do
       shifts = build_team!
+      TenantScope.with_company(company.id) { create(:company_pay_schedule, company: company) }
 
       get export_path("supervisor"), params: { from_date: from_date, to_date: to_date }, headers: headers_for(supervisor)
       expect(response).to have_http_status(:ok), response.body
       body = response.parsed_body
       expect(body["audience"]).to eq("supervisor")
       expect(body["pay_periods"]).to eq([])
+      expect(body["quick_pay_periods"].keys).to contain_exactly("current", "last")
+      expect(body["quick_pay_periods"].values.map(&:keys)).to all(contain_exactly("start_date", "end_date"))
       expect(body["scope"]["review_groups"].map { |group| group["id"] }).to eq([ @north.id ])
       expect(body["rows"].map { |row| row["shift_id"] }).not_to include(shifts[:b_7].id, shifts[:b_8].id)
       expect(body["workers"].map { |worker| worker["name"] }).to contain_exactly("Ana Cruz", "Mina Reyes")
@@ -441,6 +444,7 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
       get export_path, params: { from_date: from_date, to_date: to_date, review_group_id: @north.id }, headers: headers_for(org_admin)
       expect(response.parsed_body["totals"]).to eq(body["totals"])
       expect(response.parsed_body["reference"]).to eq(body["reference"])
+      expect(response.parsed_body["quick_pay_periods"]).to eq(body["quick_pay_periods"])
 
       forbidden = /27\.35|31\.40|98,?765|pay_?rate|pay basis|pay_basis|salary|hourly|exempt|wage|ssn|\$/i
       expect(response.body).not_to match(forbidden)

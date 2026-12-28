@@ -2,10 +2,10 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction } from '@/services/api';
+import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction, type ClientOpenFileRequest } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2 }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone' }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => <p>Legacy pay period files card</p> }));
 vi.mock('@/services/api', () => ({
@@ -126,7 +126,7 @@ it('refreshes the next action when portal work changes', async () => {
   await nextActionRegion('Send payroll files');
   await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
   const region = await nextActionRegion('Waiting on Cornerstone');
-  expect(within(region).getByText('Sent to Cornerstone')).toBeTruthy();
+  expect(within(region).getByText('Sent')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Send payroll files' })).toBeNull();
 });
 
@@ -148,12 +148,23 @@ it('asks for payroll files when the period is open', async () => {
   expect(within(region).getByText('Waiting for files')).toBeTruthy();
 });
 
+it('after the client asks for a change, says the firm is working on it and never asks for files again', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'changes_requested', status_label: 'Changes requested', client_state: 'changes_requested', can_act: false, period_ref: '41', pay_period_id: 702, ...period }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('You asked for a change. Cornerstone is working on it. This payroll isn’t approved yet. You don’t need to do anything right now.')).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'View the draft' })).toBeTruthy();
+  expect(region.textContent).not.toMatch(/send (updated|payroll) files/i);
+  expect(screen.queryByRole('heading', { name: 'Send payroll files' })).toBeNull();
+});
+
 it('says Files sent after upload with no Send payroll files card anywhere', async () => {
   renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', client_state: 'files_sent', can_act: false, period_ref: '41', last_submitted_at: '2026-12-13T01:00:00Z', ...period }));
   const region = await nextActionRegion('Waiting on Cornerstone');
   // The status shows once, as the badge, not repeated as the heading.
-  expect(within(region).getAllByText('Sent to Cornerstone')).toHaveLength(1);
-  expect(within(region).getByText(/Cornerstone has your files/)).toBeTruthy();
+  expect(within(region).getAllByText('Sent')).toHaveLength(1);
+  // Only what the app knows: when the files went, and that the firm hasn't confirmed yet.
+  expect(within(region).getByText(/Sent Dec 13, 11:00 AM ChST\. Waiting for Cornerstone to confirm they have your files\./)).toBeTruthy();
+  expect(region.textContent).not.toMatch(/opened|has your files/);
   expect(within(region).getByRole('link', { name: 'View what you sent' }).getAttribute('href')).toBe('/payroll-files/41');
   expect(screen.queryByText(/Send payroll files/)).toBeNull();
   expect(screen.queryByText('Being prepared')).toBeNull();
@@ -256,4 +267,29 @@ it.each([390, 1280])('keeps the same single next action and 44px targets at %ipx
   // Stacked on a phone, side by side from lg.
   expect(region.parentElement?.parentElement?.className).toContain('lg:grid-cols-5');
   expect(screen.getAllByRole('heading', { name: 'Send payroll files' })).toHaveLength(1);
+});
+
+it.each([
+  ['off', (requests: ClientOpenFileRequest[]) => ({ data: { enabled: false, open_file_requests: requests } as ClientDashboardSummary })],
+  ['on', (requests: ClientOpenFileRequest[]) => enabled({ kind: 'none' }, { open_file_requests: requests })],
+])('lists what the firm asked for, by when, with a button to each request, with firm_ops %s', async (_switch, summary) => {
+  renderDashboard(summary([
+    { id: 7, title: 'Signed timesheet', due_on: '2026-12-30', thread_id: 41, payroll_submission_period_label: 'Dec 14–27, 2026', requested_at: '2026-12-26T00:00:00Z' },
+    { id: 8, title: 'Insurance card', due_on: null, thread_id: 42, employee_name: 'Wren Example', requested_at: '2026-12-26T00:00:00Z' },
+  ]));
+  const region = await screen.findByRole('region', { name: 'Cornerstone asked for 2 files' });
+  expect(within(region).getByText('Needed by Dec 30, 2026 · Pay period Dec 14–27, 2026')).toBeTruthy();
+  expect(within(region).getByText('No due date · For Wren Example')).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'Send the file: Signed timesheet' }).getAttribute('href')).toBe('/messages?thread_id=41&request=7');
+  expect(within(region).getByRole('link', { name: 'Send the file: Insurance card' }).getAttribute('href')).toBe('/messages?thread_id=42&request=8');
+});
+
+it('shows no request card when nothing is asked for, and a view-only link when the client can only read', async () => {
+  renderDashboard(enabled({ kind: 'none' }, { open_file_requests: [] }));
+  await screen.findByRole('heading', { name: 'No payroll in progress' });
+  expect(screen.queryByRole('region', { name: /asked for/ })).toBeNull();
+  cleanup();
+  renderDashboard(enabled({ kind: 'none' }, { can_act: false, open_file_requests: [{ id: 7, title: 'Signed timesheet', due_on: null, thread_id: 41, requested_at: '2026-12-26T00:00:00Z' }] }));
+  const region = await screen.findByRole('region', { name: 'Cornerstone asked for a file' });
+  expect(within(region).getByRole('link', { name: 'View the request: Signed timesheet' })).toBeTruthy();
 });

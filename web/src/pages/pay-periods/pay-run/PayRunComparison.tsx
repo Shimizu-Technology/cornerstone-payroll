@@ -61,18 +61,18 @@ export function PayRunComparison({
                 <p className="text-sm text-neutral-600">Loading comparison…</p>
               ) : comparison?.previous_pay_period ? (
                 <>
-                  <div className="overflow-x-auto pb-1">
-                    <div className="grid min-w-[58rem] grid-cols-6 gap-3">
+                  <div>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-6">
                       {comparisonHighlights.map((metric) => {
                       const isCount = metric.key === 'employee_count';
                       const deltaClass = metric.delta > 0 ? 'text-emerald-700' : metric.delta < 0 ? 'text-danger-700' : 'text-neutral-600';
                       return (
-                        <div key={metric.key} className="rounded-xl border border-white/70 bg-white px-3 py-3 shadow-sm">
+                        <div key={metric.key} className="min-w-0 rounded-xl border border-white/70 bg-white px-3 py-3 shadow-sm">
                           <p className="text-xs font-semibold text-neutral-600">{comparisonMetricLabels[metric.key]}</p>
-                          <p className="mt-1 text-lg font-semibold text-neutral-900">
+                          <p className="mt-1 break-words text-lg font-semibold tabular-nums text-neutral-900">
                             {isCount ? metric.current : formatCurrency(metric.current)}
                           </p>
-                          <p className={`mt-0.5 text-xs font-medium ${deltaClass}`}>
+                          <p className={`mt-0.5 break-words text-xs font-medium tabular-nums ${deltaClass}`}>
                             {isCount ? formatSignedNumber(metric.delta) : formatSignedCurrency(metric.delta)}
                             {metric.percent_delta !== null && ` · ${metric.percent_delta > 0 ? '+' : ''}${metric.percent_delta}%`}
                           </p>

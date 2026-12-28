@@ -10,6 +10,7 @@ module Api
         before_action :set_employee_portal_no_store
         before_action :authenticate_employee_user!, :enforce_mfa!
         include ViewAsEnforcement
+        include SupportSessionRefusal
         before_action :require_live_runtime_protections!
         before_action :require_employee_link!
         before_action :require_guarded_demo_process!

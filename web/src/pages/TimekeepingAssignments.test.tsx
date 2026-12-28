@@ -6,11 +6,13 @@ import { ApiError } from '@/services/api';
 import { clientTimekeepingAssignmentsApi, parseTimeToMinutes, timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerDetail } from '@/services/timekeeping-assignments';
 import TimekeepingAssignments from './TimekeepingAssignments';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setClerkImpersonating(false);
 });
 
 const workspaceFixture: TimekeepingAssignmentsWorkspace = {
@@ -159,6 +161,25 @@ describe('parseTimeToMinutes', () => {
 });
 
 describe('TimekeepingAssignments', () => {
+  it('shows reviewers during Sign in as but no assign or revoke, and says why once', async () => {
+    setClerkImpersonating(true);
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue({
+      ...workspaceFixture,
+      can_manage_reviewers: true,
+      review_groups: [{ ...workspaceFixture.review_groups[0], reviewers: [{ user_id: 101, user_name: 'Taylor Reed' }] }],
+      eligible_reviewers: [{ id: 102, name: 'Casey Cruz', email: '', role: 'manager' }],
+    } as TimekeepingAssignmentsWorkspace);
+
+    render(<TimekeepingAssignments />);
+    expect(await screen.findByText('Taylor Reed')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Assign reviewer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revoke / })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Select reviewer for Field Crew A' })).toBeNull();
+    // Ordinary set-up still works.
+    expect(screen.getByRole('button', { name: 'Add group' })).toBeTruthy();
+  });
+
   it('clears a selected reviewer when a refreshed catalog drops that candidate', async () => {
     const user = userEvent.setup();
     const removedReviewer = { id: 101, name: 'Taylor Reed', email: '', role: 'manager' };

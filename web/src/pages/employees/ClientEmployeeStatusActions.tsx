@@ -11,6 +11,7 @@ import { clientEmployeeLifecycleApi, lifecycleErrorCode, maskLifecycleNote, type
 import { withholdingLettersApi } from '@/services/w4-withholding-letters';
 import type { Employee } from '@/types';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const terminationReasons = [
   { value: 'voluntary', label: 'Voluntary resignation' },
@@ -83,6 +84,7 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
   onClose: () => void;
   onSaved: (employee: Employee, result: { message: string; warnings?: string[] }) => void;
 }) {
+  const firm = useFirmName();
   const terminating = transition === 'terminate';
   const { activeCompany, refreshCompanies } = useCompany();
   const digitalW4 = activeCompany?.w4_digital_enabled === true;
@@ -177,9 +179,9 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
             {name} remains eligible for final pay for work through {formatDate(date)}. Regular payroll excludes them after that date.
             Existing employee app access becomes read-only for {context.former_access_years} {context.former_access_years === 1 ? 'year' : 'years'} from termination.
           </p>}
-          {paidAfterTermination && <Alert>Payroll was already finalized for a period ending after this date. Cornerstone will review the payment for a possible correction.</Alert>}
-          {needsReapproval && <Alert>This date falls within an approved payroll. Cornerstone will reopen and recalculate it, then ask you to approve the updated payroll again.</Alert>}
-          {needsUnapproval && <Alert>Cornerstone needs to reopen an approved payroll before you can save this termination date.</Alert>}
+          {paidAfterTermination && <Alert>Payroll was already finalized for a period ending after this date. {sentenceStart(firm)} will review the payment for a possible correction.</Alert>}
+          {needsReapproval && <Alert>This date falls within an approved payroll. {sentenceStart(firm)} will reopen and recalculate it, then ask you to approve the updated payroll again.</Alert>}
+          {needsUnapproval && <Alert>{sentenceStart(firm)} needs to reopen an approved payroll before you can save this termination date.</Alert>}
           {!terminating && date && lockedOn === date && <Alert>Locked by tax agency. The withholding letter still applies on this rehire date.</Alert>}
           {!terminating && context.rehire_readiness && <EmployeeReadinessCard readiness={context.rehire_readiness} preview />}
           {error && <Alert tone="error">{error}</Alert>}

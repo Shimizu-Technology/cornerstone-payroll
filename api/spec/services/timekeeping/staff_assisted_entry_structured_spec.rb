@@ -86,7 +86,7 @@ RSpec.describe Timekeeping::StaffAssistedEntry do
     end
   end
 
-  it "pays rests and short, interrupted or uncertain meals, and leaves only a fully relieved 30-minute meal unpaid" do
+  it "pays rests and interrupted or uncertain meals, and leaves fully relieved meals of any length unpaid" do
     result = record(breaks: [
       { "break_type" => "paid_rest", "started_at" => "2026-12-09T10:00:00+10:00", "ended_at" => "2026-12-09T10:15:00+10:00" },
       { "break_type" => "unpaid_meal", "started_at" => "2026-12-09T12:00:00+10:00", "ended_at" => "2026-12-09T12:30:00+10:00",
@@ -99,11 +99,11 @@ RSpec.describe Timekeeping::StaffAssistedEntry do
     ])
 
     shift = result.payload["shift"]
-    expect(shift["unpaid_break_seconds"]).to eq(1800)
-    expect(shift["paid_break_seconds"]).to eq(900 + 1200 + 2400 + 1800)
-    expect(shift["worked_seconds"]).to eq((8.5 * 3600).to_i - 1800)
+    expect(shift["unpaid_break_seconds"]).to eq(1800 + 1200)
+    expect(shift["paid_break_seconds"]).to eq(900 + 2400 + 1800)
+    expect(shift["worked_seconds"]).to eq((8.5 * 3600).to_i - 1800 - 1200)
     expect(shift["breaks"].map { |brk| [ brk["duration_seconds"], brk["paid"], brk["qualifying_unpaid_meal"] ] }).to eq([
-      [ 900, true, false ], [ 1800, false, true ], [ 1200, true, false ], [ 2400, true, false ], [ 1800, true, false ]
+      [ 900, true, false ], [ 1800, false, true ], [ 1200, false, true ], [ 2400, true, false ], [ 1800, true, false ]
     ])
     TenantScope.with_company(company.id) do
       expect(TimekeepingBreak.where(shift_id: shift["id"].to_i).pluck(:capture_channel, :actor_user_id, :employee_account_link_id).uniq)

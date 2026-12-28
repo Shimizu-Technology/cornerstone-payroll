@@ -7,6 +7,8 @@ import { PageSkeleton } from '@/components/ui/skeleton';
 import { Link, useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { staffKioskPinHelpApi, clientKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
@@ -101,6 +103,9 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   // The app's shared toasts sit above dialogs (the PIN slips open in one) and
   // pause while hovered or focused.
   const feedback = useFeedback();
+  // Sign in as or View As: no kiosk setup code or worker PIN is made or changed
+  // (the server refuses them). Said once here, above the tabs.
+  const supportSession = useSupportSession();
   const notify = useCallback((tone: KioskToastTone, message: string) => {
     feedback.notify({ tone, message });
   }, [feedback]);
@@ -385,6 +390,8 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
         </div>
       )}
 
+      {supportSession && <SupportSessionNote />}
+
       {/* One horizontal row that scrolls instead of wrapping (UI-01). */}
       <div role="tablist" aria-label="Site kiosks sections" data-scroll-row className="-mx-4 flex flex-nowrap gap-1 overflow-x-auto border-b border-neutral-200 px-4 sm:mx-0 sm:px-0">
         {TABS.map((key) => {
@@ -420,7 +427,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
 
       {visited.includes('devices') && (
         <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
-            <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+            {!supportSession && <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
                 <Link
@@ -542,7 +549,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
                 </div>
                 );
               })()}
-            </section>
+            </section>}
 
             <KioskDevicesPanel
               workspace={workspace}
@@ -594,6 +601,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
             showSlips={showSlips}
             switchToWorkerCode={switchToWorkerCode}
             onBusyChange={setWorkersBusy}
+            supportSessionNote={false}
           />
         </div>
       )}
@@ -629,7 +637,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
         </div>
       )}
 
-      <KioskPinHelpPanel helpApi={audience === 'client' ? clientKioskPinHelpApi : staffKioskPinHelpApi} audience={audience} refreshKey={pinHelpRefresh} />
+      <KioskPinHelpPanel helpApi={audience === 'client' ? clientKioskPinHelpApi : staffKioskPinHelpApi} audience={audience} refreshKey={pinHelpRefresh} supportSessionNote={false} />
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
     </div>
@@ -637,9 +645,9 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
 }
 
 function staffBreakPolicy({ settings, version, break_types, break_options, custom_break_types }: TimekeepingPolicySettingsResponse): BreakPolicy {
-  const { rest_break_minutes, minimum_unpaid_meal_minutes } = settings;
-  if (!break_types || !rest_break_minutes || !minimum_unpaid_meal_minutes) throw new Error('Missing break settings');
-  return { ...settings, rest_break_minutes, minimum_unpaid_meal_minutes, break_types, break_options, custom_break_types, version };
+  const { rest_break_minutes } = settings;
+  if (!break_types || !rest_break_minutes) throw new Error('Missing break settings');
+  return { ...settings, rest_break_minutes, break_types, break_options, custom_break_types, version };
 }
 
 function KioskBreakSettings({ companyId, audience, onBusyChange }: {

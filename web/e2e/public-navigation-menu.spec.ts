@@ -79,7 +79,7 @@ test.describe('Payroll menu on a computer', () => {
     const nav = page.getByRole('navigation', { name: 'Main menu' });
     await expect(nav.getByRole('link', { name: 'Inbox' })).toBeVisible();
     expect(await groupHeadings(page)).toEqual([
-      'All clients', 'Payroll', 'Client portal', 'People', 'Time & shifts', 'Client setup', 'Your firm (all clients)', 'Firm finances (all clients)',
+      'All clients', 'Payroll', 'Client portal', 'People', 'Time & shifts', "This client's setup", 'Your firm (all clients)', 'Firm finances (all clients)',
     ]);
     const frame = nav.getByRole('region', { name: 'Working on Harbor Finch Kitchen' });
     await expect(frame.getByRole('link', { name: 'Client overview' })).toHaveAttribute('aria-current', 'page');
@@ -131,8 +131,8 @@ test.describe('Payroll menu on a computer', () => {
     await dialog.getByRole('button', { name: /^Payroll reminders/ }).click();
     await expect(page).toHaveURL(/\/payroll-reminders$/);
     await expect(page.getByRole('heading', { name: 'Payroll reminders', level: 1 })).toBeVisible();
-    // Client setup opens by itself on one of its own pages.
-    await expect(page.getByRole('button', { name: /^Client setup/ })).toHaveAttribute('aria-expanded', 'true');
+    // This client's setup opens by itself on one of its own pages.
+    await expect(page.getByRole('button', { name: /^This client's setup/ })).toHaveAttribute('aria-expanded', 'true');
   });
 
   test('Hide menu leaves an icon rail with a clear Show menu button', async ({ page }) => {
@@ -149,10 +149,10 @@ test.describe('Payroll menu on a computer', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockApi(page, 'manager');
     await page.goto('/app');
-    expect(await groupHeadings(page)).toEqual(['All clients', 'Payroll', 'Client portal', 'People', 'Client setup', 'Your firm (all clients)']);
+    expect(await groupHeadings(page)).toEqual(['All clients', 'Payroll', 'Client portal', 'People', "This client's setup", 'Your firm (all clients)']);
     await page.getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
     const firm = page.getByRole('group', { name: 'Your firm (all clients)' });
-    await expect(firm.getByRole('link')).toHaveText(['All clients', 'Exceptions & approvals']);
+    await expect(firm.getByRole('link')).toHaveText(['Client list', 'Rules skipped, and who allowed it']);
   });
 
   test('a client manager keeps a short menu with nothing firm-wide', async ({ page }) => {
@@ -174,10 +174,10 @@ test.describe('Time & shifts for a client without time tracking', () => {
     await mockApi(page, 'org_admin', noTimeTracking);
     await page.goto('/app');
     expect(await groupHeadings(page)).toEqual([
-      'All clients', 'Payroll', 'Client portal', 'People', 'Client setup', 'Your firm (all clients)', 'Firm finances (all clients)',
+      'All clients', 'Payroll', 'Client portal', 'People', "This client's setup", 'Your firm (all clients)', 'Firm finances (all clients)',
     ]);
     const nav = page.getByRole('navigation', { name: 'Main menu' });
-    await nav.getByRole('button', { name: /^Client setup/ }).click();
+    await nav.getByRole('button', { name: /^This client's setup/ }).click();
     await expect(nav.getByRole('link', { name: 'Time-clock connections' })).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Time-clock kiosks' })).toHaveCount(0);
     await expect(nav.getByRole('link', { name: 'Site location rules' })).toHaveCount(0);

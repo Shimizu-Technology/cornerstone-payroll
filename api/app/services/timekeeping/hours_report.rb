@@ -315,6 +315,7 @@ module Timekeeping
       revisions = current_revisions(logs.values.map(&:id))
       load_decision_currency(shifts)
       @boundary_sessions = load_boundary_sessions(shifts.map(&:id))
+      short_lunches = short_lunches_by_shift_id(shifts)
 
       shifts.each do |shift|
         employee = shift.clock_subject&.employee
@@ -372,9 +373,22 @@ module Timekeeping
           "work_date" => session[:work_date].iso8601, "person" => person, "entry_source" => shift.entry_source,
           "review_group_id" => shift[:report_group_id],
           "worked_minutes" => session[:minutes], "total_minutes" => session[:minutes], "version" => log&.version || 0,
-          "review_status" => log&.review_status, "lines" => serialized
+          "review_status" => log&.review_status, "lines" => serialized,
+          "short_lunches" => short_lunches.fetch(shift.id, [])
         }
       end
+    end
+
+    # The manager's short-lunch note (ShortLunch) for completed sessions. It
+    # rides on the targets only: rows, totals, the fingerprint, saved export
+    # snapshots and the CSV and PDF never read it.
+    def short_lunches_by_shift_id(shifts)
+      ids = shifts.select(&:completed?).map(&:id)
+      return {} if ids.empty?
+
+      ShortLunch.by_shift_id(
+        TimekeepingShift.where(company_id: @company.id, id: ids).includes(:breaks, :corrections, :shift_exceptions).to_a
+      )
     end
 
     def add_day_log_rows

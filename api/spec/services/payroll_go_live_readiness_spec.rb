@@ -86,4 +86,94 @@ RSpec.describe PayrollGoLiveReadiness do
     expect(readiness.facts.fetch("employee_document_gaps")).to eq(0)
     expect(readiness.blockers).not_to include("Resolve every required employee document checklist")
   end
+
+  describe "work profile coverage from the go-live date" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:blocker) { "Confirm every active worker's work profile from the go-live date on the Work profiles page" }
+    let(:go_live) { review.effective_on } # Thu Oct 1, 2026
+
+    around { |example| travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 24, 10)) { example.run } }
+
+    def worker!(**attrs)
+      create(:employee, company:, hire_date: Date.new(2026, 1, 5), **attrs)
+    end
+
+    def unconfirmed
+      { confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil }
+    end
+
+    def copied_profile!(employee, **attrs)
+      create(:employee_work_profile, employee:, effective_on: go_live, source: "production_migration", **attrs)
+    end
+
+    def gaps
+      described_class.new(review).facts.fetch("work_profile_gaps")
+    end
+
+    it "blocks cutover while a copied profile is unconfirmed or its overtime status needs review" do
+      copied_profile!(worker!, **unconfirmed)
+      copied_profile!(worker!, overtime_status: "needs_review")
+
+      readiness = described_class.new(review)
+
+      expect(readiness.blockers).to include(blocker)
+      expect(readiness.facts.fetch("work_profile_gaps")).to eq(2)
+    end
+
+    it "clears once every active worker is covered by confirmed, reviewed profiles from the go-live date through today" do
+      copied_profile!(worker!)
+      replaced = worker!
+      copied_profile!(replaced, ends_on: Date.new(2026, 12, 12))
+      create(:employee_work_profile, employee: replaced, effective_on: Date.new(2026, 12, 13))
+      copied_profile!(worker!(status: "inactive"), **unconfirmed)
+      worker!(employment_type: "contractor", status: "inactive", pay_rate: 0, w9_intake_pending: true)
+
+      readiness = described_class.new(review)
+
+      expect(readiness.facts.fetch("work_profile_gaps")).to eq(0)
+      expect(readiness.blockers).not_to include(blocker)
+    end
+
+    it "is not cleared by a later confirmed replacement that leaves the copy's dates unconfirmed" do
+      employee = worker!
+      copied_profile!(employee, ends_on: Date.new(2026, 12, 12), **unconfirmed)
+      create(:employee_work_profile, employee:, effective_on: Date.new(2026, 12, 13))
+
+      expect(gaps).to eq(1)
+    end
+
+    it "is not cleared by a copy that ended with no replacement" do
+      copied_profile!(worker!, ends_on: Date.new(2026, 11, 30))
+
+      expect(gaps).to eq(1)
+    end
+
+    it "is not cleared by a replacement that is itself unconfirmed or needs review" do
+      unconfirmed_next = worker!
+      copied_profile!(unconfirmed_next, ends_on: Date.new(2026, 12, 12), **unconfirmed)
+      create(:employee_work_profile, employee: unconfirmed_next, effective_on: Date.new(2026, 12, 13), **unconfirmed)
+      review_next = worker!
+      copied_profile!(review_next, ends_on: Date.new(2026, 12, 12), overtime_status: "needs_review")
+      create(:employee_work_profile, employee: review_next, effective_on: Date.new(2026, 12, 13), overtime_status: "needs_review")
+
+      expect(gaps).to eq(2)
+    end
+
+    it "counts an active worker with no work profile at all" do
+      worker!
+
+      expect(gaps).to eq(1)
+    end
+
+    it "checks through the first open pay period when it ends after today" do
+      employee = worker!
+      copied_profile!(employee, ends_on: Date.new(2026, 12, 26))
+      # Before go-live approval the open period is a parallel comparison run.
+      build(:pay_period, company:, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 29), pay_date: Date.new(2027, 1, 1),
+        parallel_run: true).save!(validate: false)
+
+      expect(gaps).to eq(1)
+    end
+  end
 end

@@ -653,4 +653,67 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
       expect(connection.column_exists?(:timekeeping_shift_corrections, :corrected_unpaid_meal_intervals)).to be(true)
     end
   end
+  describe "a lunch left open when the shift closes itself (piece 1b)" do
+    def open_shift_on_lunch!(in_at:, lunch_at:)
+      TenantScope.with_company(company.id) do
+        work_date = PayrollBusinessClock.date_for(in_at)
+        shift = TimekeepingShift.create!(
+          company: company, clock_subject: @subject_a, module_switch: @activation, status: "on_break", timezone: "Pacific/Guam",
+          clocked_in_at: in_at, clock_in_work_date: work_date, workweek_started_on: work_date - work_date.wday
+        )
+        TimekeepingBreak.create!(
+          company: company, clock_subject: @subject_a, employee: employee_a, shift: shift, module_switch: @activation,
+          actor_user: org_admin, break_type: "unpaid_meal", capture_channel: "manual_recovery", status: "active",
+          started_at: lunch_at, start_work_date: work_date, workweek_started_on: work_date - work_date.wday,
+          timezone: "Pacific/Guam", start_action_key: "auto-lunch-#{SecureRandom.hex(4)}", minimum_unpaid_meal_seconds: 0
+        )
+        shift
+      end
+    end
+
+    it "flags the lunch for review with nobody on record, and once settled and approved the lunch leaves the payroll hours" do
+      shift = open_shift_on_lunch!(in_at: guam_ts("2026-12-18", "06:00:00"), lunch_at: guam_ts("2026-12-18", "12:00:00"))
+      Timekeeping::StuckShifts.new.close_overdue!(company: company, shift_id: shift.id)
+
+      lunch = TenantScope.with_company(company.id) do
+        shift.reload
+        expect(shift.clocked_out_at).to eq(guam_ts("2026-12-18", "18:00:00"))
+        brk = shift.breaks.sole
+        # Six hours is past the 90-minute limit: saved paid until a reviewer settles it.
+        expect(brk).to have_attributes(paid: true, fully_relieved: nil, duration_seconds: 6 * 3600, end_capture_channel: nil)
+        review = shift.shift_exceptions.sole
+        expect(review).to have_attributes(exception_type: "long_break_review", capture_channel: "system", actor_user_id: nil,
+          employee_account_link_id: nil, employee_id: employee_a.id, actor_label: "System")
+        expect(review.metadata).to include("break_id" => brk.id.to_s, "threshold_seconds" => 90 * 60)
+        brk
+      end
+
+      detail = shift_detail(shift)
+      expect(detail.fetch("has_exceptions")).to be(true)
+      expect(detail.fetch("exceptions").map { |exc| exc.values_at("exception_type", "actor_label") }).to eq([ [ "long_break_review", "System" ] ])
+      expect(detail.fetch("long_break_corrections").pluck("source_break_id")).to eq([ lunch.id.to_s ])
+
+      # The reviewer puts the real 30-minute lunch inside the long break and the real clock-out time.
+      body = post_correction(shift, action_key: "auto-close-settle", clocked_in_at: iso("2026-12-18", "06:00:00"),
+        clocked_out_at: iso("2026-12-18", "17:00:00"),
+        unpaid_meal_intervals: [ real_meal(lunch, from: "2026-12-18 12:00:00", to: "2026-12-18 12:30:00") ])
+      expect(response).to have_http_status(:created), response.body
+      expect(body.dig("correction", "corrected_worked_seconds")).to eq((10 * 3600) + 1800)
+      approve_shift!(shift)
+
+      day = projected_days.fetch("2026-12-18")
+      expect(day["worked_seconds"]).to eq((10 * 3600) + 1800)
+      expect(day.fetch("break_summary")).to include("unpaid_break_seconds" => 1800, "paid_break_seconds" => 0)
+    end
+
+    it "leaves shifts closed automatically before this change as they were" do
+      shift, = create_completed_shift!(in_at: guam_ts("2026-12-17", "06:00:00"), out_at: guam_ts("2026-12-17", "18:00:00"),
+        breaks: [ { break_type: "unpaid_meal", paid: true, started_at: guam_ts("2026-12-17", "12:00:00"), ended_at: guam_ts("2026-12-17", "18:00:00"), minimum: 0 } ])
+      expect(Timekeeping::StuckShifts.new.close_overdue!(company: company, shift_id: shift.id)).to be_nil
+      TenantScope.with_company(company.id) do
+        expect(shift.reload.shift_exceptions).to be_empty
+        expect(shift.breaks.sole).to have_attributes(paid: true)
+      end
+    end
+  end
 end

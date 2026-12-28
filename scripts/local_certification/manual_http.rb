@@ -159,7 +159,8 @@ items = periods.each_with_index.map do |period, index|
     { employee_id: payroll.fetch("manual_employee_id"), payroll_item: { hours_worked: regular, overtime_hours: overtime } })
   item = response.fetch("payroll_item").fetch("id")
   calculation = api.call("post", "/api/v1/admin/pay_periods/#{period}/run_payroll", 200)
-  assert.call(calculation.dig("results", "errors") == [], "manual payroll calculation failed")
+  calculation_errors = calculation.dig("results", "errors")
+  assert.call(calculation_errors == [], "manual payroll calculation failed: #{JSON.generate(calculation_errors)}")
   row = calculation.fetch("pay_period").fetch("payroll_items").find { |candidate| candidate["id"] == item }
   assert.call(decimal.call(row["hours_worked"]) == regular && decimal.call(row["overtime_hours"]) == overtime &&
     decimal.call(row["gross_pay"]) == regular * 25 + overtime * BigDecimal("37.5"), "manual REG/OT or gross changed")

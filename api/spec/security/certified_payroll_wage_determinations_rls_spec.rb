@@ -91,7 +91,7 @@ RSpec.describe "Certified payroll wage determination tables RLS isolation", :rls
 
   it "keeps the guards working under payroll_app: kept revisions, identity, and the layer's dates" do
     TenantScope.with_company(company_a.id) do
-      { "DELETE FROM certified_payroll_wage_determinations WHERE id = #{@a.fetch(:wd).id}" => /kept, never deleted/,
+      { "DELETE FROM certified_payroll_wage_determinations WHERE id = #{@a.fetch(:wd).id}" => /certified_retention_locked/,
         "UPDATE certified_payroll_wage_determinations SET project_regime_id = #{@a.fetch(:layer).id + 1000} WHERE id = #{@a.fetch(:wd).id}" =>
           /keeps its project, regime layer and creator/,
         "UPDATE certified_payroll_wd_rates SET classification_id = #{@a.fetch(:classification).id + 1000} WHERE id = #{@a.fetch(:rate).id}" =>

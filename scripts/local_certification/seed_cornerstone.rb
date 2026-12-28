@@ -47,7 +47,8 @@ end
 # The real database clock pins the calendar to the coming weeks, so near a year
 # end these paydays fall in a year whose withholding Payroll refuses until it is
 # approved. Say so here rather than failing mid-certificate.
-unsupported_years = [pay_date, manual_pay_date].map(&:year).uniq.reject do |year|
+payday_years = [pay_date, manual_pay_date].map(&:year).uniq
+unsupported_years = payday_years.reject do |year|
   AnnualTaxConfig.supported_withholding_year?(year)
 end
 if unsupported_years.any?
@@ -188,6 +189,26 @@ fixture = ApplicationRecord.transaction do
   accountant = User.create!(organization: organization, company: company,
     email: "manual-accountant@example.test", name: "Assigned Manual Accountant", role: "accountant", active: true)
   CompanyAssignment.create!(user: accountant, company: company, granted_by: admin)
+  # db:seed leaves a Worksheet 1A year (2027 on) as an unverified FICA-only draft,
+  # as production holds it until an operator imports and verifies the final IRS
+  # tables. A payday in such a year needs those tables here too: import the
+  # audited final manifest committed for the year and verify it, the same two
+  # steps production takes. The PDF is not committed, so a stand-in PDF signs
+  # the manifest, as in spec/services/worksheet_1a_final_2027_spec.rb.
+  payday_years.reject { |year| AnnualTaxConfig.verified_for_year?(year) }.each do |year|
+    manifest_path = Rails.root.join("spec/fixtures/worksheet_1a/final_#{year}.json")
+    abort "Certification needs verified #{year} withholding, and no final #{year} Worksheet 1A manifest is committed at #{manifest_path}" unless manifest_path.file?
+    manifest = JSON.parse(manifest_path.read)
+    abort "The committed #{year} Worksheet 1A manifest is a placeholder" if manifest["placeholder"] == true
+    stand_in_pdf = "%PDF-1.7\nStand-in for the final IRS Pub 15-T (#{year}) PDF, local certification only\n"
+    manifest["source"] = manifest.fetch("source").merge("sha256" => Digest::SHA256.hexdigest(stand_in_pdf))
+    importer = Worksheet1aImport.new(manifest.to_json, source_pdf: stand_in_pdf)
+    config = importer.apply!(approved_manifest_sha256: importer.dry_run.fetch(:manifest_sha256), imported_by: accountant.id)
+    config.verify!(actor: admin, source_note: "Local certification: audited final #{year} Worksheet 1A fixture",
+      reviewed_digest: config.review_digest)
+  end
+  unverified_years = payday_years.reject { |year| AnnualTaxConfig.verified_for_year?(year) }
+  abort "Certification could not verify #{unverified_years.join(', ')} withholding" if unverified_years.any?
   ManualPrinterFixture.seed!(company: company, accountant: accountant, admin: admin)
   TimeTrackingDelegation.create!(company: company, time_tracking_source: source,
     user: accountant, token: aire.fetch("manual_delegation_token"))

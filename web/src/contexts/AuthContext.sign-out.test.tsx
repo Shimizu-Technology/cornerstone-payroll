@@ -42,6 +42,13 @@ vi.mock('@/lib/sentry', async (importOriginal) => ({
   clearPendingSentryReports: sentry.clear,
 }));
 
+// The firm contact a client reads (who to call) belongs to the account too.
+const firmContact = vi.hoisted(() => ({ reset: vi.fn() }));
+vi.mock('@/hooks/useFirmContact', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useFirmContact')>()),
+  resetFirmContactCache: firmContact.reset,
+}));
+
 /** clerk-js: ends the session, then runs the callback in place of its own page change. */
 const confirmSignOut = async (callback: SignOutCallback): Promise<void> => {
   clerk.set({ isLoaded: false, isSignedIn: undefined });
@@ -50,6 +57,7 @@ const confirmSignOut = async (callback: SignOutCallback): Promise<void> => {
 
 beforeEach(() => {
   sentry.clear.mockReset();
+  firmContact.reset.mockReset();
   clerk.set({ isLoaded: true, isSignedIn: true });
   clerk.getToken.mockReset().mockResolvedValue('synthetic-token');
   clerk.signOut.mockReset();
@@ -166,13 +174,14 @@ it('clears everything, then opens /login itself, once Clerk confirms', async () 
   const { assign, logout } = await renderWorkspace();
   const seenAtNavigation: unknown[] = [];
   assign.mockImplementation((url) => {
-    seenAtNavigation.push(url, hasDraft('thread:7'), readStoredAuthReturnPath(), logout.mock.calls.length, sentry.clear.mock.calls.length > 0);
+    seenAtNavigation.push(url, hasDraft('thread:7'), readStoredAuthReturnPath(), logout.mock.calls.length, sentry.clear.mock.calls.length > 0,
+      firmContact.reset.mock.calls.length > 0);
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
 
   await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
-  expect(seenAtNavigation).toEqual(['/login', false, null, 1, true]);
+  expect(seenAtNavigation).toEqual(['/login', false, null, 1, true, true]);
   expect(clerk.signOut).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
   expect(screen.queryByText('Login page')).toBeNull();
 });

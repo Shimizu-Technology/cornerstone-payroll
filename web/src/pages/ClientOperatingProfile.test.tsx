@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { operatingProfileApi, type CatalogEntry, type OperatingProfileResponse } from '@/services/operating-profile';
 import { ClientOperatingProfile } from './ClientOperatingProfile';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const lifecycleMocks = vi.hoisted(() => ({ retry: vi.fn(), revert: vi.fn() }));
 vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
@@ -20,6 +21,7 @@ vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
     : null,
 }));
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
+vi.mock('@/components/timekeeping/SelfApprovalSettings', () => ({ SelfApprovalSettings: () => <p>Self-approval settings</p> }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
   operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
@@ -87,9 +89,20 @@ beforeEach(() => {
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture);
 });
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); setClerkImpersonating(false); });
 
 describe('Client operating profile editor', () => {
+  it('shows the profile read only during Sign in as, with no save, and says why once', async () => {
+    setClerkImpersonating(true);
+    open();
+    const tips = await screen.findByRole('combobox', { name: 'Tips default' });
+    expect(tips).toHaveProperty('disabled', true);
+    expect((screen.getByRole('combobox', { name: 'Hours source' }) as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByText('Save operating profile')).toBeNull();
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+  });
+
   it.each([
     { source: 'manual', adapter: null, label: 'Manual entry' },
     { source: 'connected_app', adapter: null, label: 'Connected time tracking (AIRE)' },
@@ -688,6 +701,15 @@ describe('Employee lifecycle controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry activation' }));
     await screen.findByText('Client-managed mode is active.');
     expect(lifecycleMocks.retry).toHaveBeenCalledWith(34);
+  });
+
+  it('shows a blocked switch but no retry or revert during Sign in as', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, locked_keys: [], employee_lifecycle_preflight: pendingChecks });
+    open();
+    expect(await screen.findByRole('heading', { name: 'Scheduled employee lifecycle switch blocked' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry activation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Revert to Cornerstone approval' })).toBeNull();
   });
 
   it('explains by Save why the selected mode cannot be saved', async () => {

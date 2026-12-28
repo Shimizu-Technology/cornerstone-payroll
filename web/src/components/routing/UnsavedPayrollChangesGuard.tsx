@@ -1,19 +1,23 @@
-import { useContext, useEffect, useRef } from 'react';
+import { useContext, useEffect, useRef, type RefObject } from 'react';
 import { PAYROLL_SCOPE_CHANGE_EVENT } from '@/lib/payroll-scope-change';
 import { UNSAFE_DataRouterContext, useBeforeUnload, useBlocker, useLocation } from 'react-router';
 
 export const UNSAVED_PAYROLL_MESSAGE = 'You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?';
 
-type GuardProps = { dirty: boolean; message?: string; blockSearchChanges?: boolean };
+/** The same page moving to its permanent address: nothing typed is lost, so it never asks. */
+export type AddressMove = { from: string; to: string };
+type GuardProps = { dirty: boolean; message?: string; blockSearchChanges?: boolean; addressMove?: RefObject<AddressMove | null> };
 
-function PayrollRouteBlocker({ dirty, message, blockSearchChanges }: Required<GuardProps>) {
+function PayrollRouteBlocker({ dirty, message, blockSearchChanges, addressMove }: Required<Omit<GuardProps, 'addressMove'>> & Pick<GuardProps, 'addressMove'>) {
   const location = useLocation();
   const acceptedScopeChange = useRef<string | null>(null);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
     const scopeAccepted = acceptedScopeChange.current === currentLocation.key;
     const leavesForm = currentLocation.pathname !== nextLocation.pathname
       || (blockSearchChanges && currentLocation.search !== nextLocation.search);
-    return dirty && leavesForm && !scopeAccepted && !window.confirm(message);
+    const move = addressMove?.current;
+    const samePage = historyAction === 'REPLACE' && !!move && move.from === currentLocation.pathname && move.to === nextLocation.pathname;
+    return dirty && leavesForm && !scopeAccepted && !samePage && !window.confirm(message);
   });
   useEffect(() => {
     const onScopeChange = (event: Event) => {
@@ -43,10 +47,10 @@ function PayrollRouteBlocker({ dirty, message, blockSearchChanges }: Required<Gu
 }
 
 export function UnsavedPayrollChangesGuard({
-  dirty, message = UNSAVED_PAYROLL_MESSAGE, blockSearchChanges = false,
+  dirty, message = UNSAVED_PAYROLL_MESSAGE, blockSearchChanges = false, addressMove,
 }: GuardProps) {
   const router = useContext(UNSAFE_DataRouterContext);
   // The application uses a data router. Isolated declarative-router embeds
   // can render the worksheet without registering a second navigation owner.
-  return router ? <PayrollRouteBlocker dirty={dirty} message={message} blockSearchChanges={blockSearchChanges} /> : null;
+  return router ? <PayrollRouteBlocker dirty={dirty} message={message} blockSearchChanges={blockSearchChanges} addressMove={addressMove} /> : null;
 }

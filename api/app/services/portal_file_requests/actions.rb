@@ -221,7 +221,8 @@ module PortalFileRequests
       title = params[:title].to_s.strip.squeeze(" ")
       errors["title"] = [ "Say which file you need" ] if title.blank?
       errors["title"] = [ "Keep the file name under 200 characters" ] if title.length > 200
-      category = params[:category].presence || "payroll_source"
+      # Staff choose the type every time; a blank one is never filed as a payroll file.
+      category = params[:category].to_s.strip
       errors["category"] = [ "Choose a file type" ] unless ClientDocument::CATEGORIES.include?(category)
       due_on = parse_date(params[:due_on], errors)
       body = message_body(params[:body])

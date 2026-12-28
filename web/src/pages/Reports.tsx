@@ -32,6 +32,7 @@ import { PayrollRegisterPreviewContent } from '@/components/reports/PayrollRegis
 import { PdfPreviewProvider, useMountedPdfPreview, usePdfPreview } from '@/components/documents/PdfPreview';
 import { ReportDownloadMenu, type ReportDownloadFormat } from '@/components/reports/ReportDownloadMenu';
 import { PayrollSourceNotice } from '@/components/reports/PayrollSourceNotice';
+import { unconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
 import { FilingResponsibilityPanel } from '@/components/reports/FilingResponsibilityPanel';
 import { FederalDepositDeterminationEditor } from '@/components/reports/FederalDepositDeterminationEditor';
 import { FilingEvidencePanel } from '@/components/reports/FilingEvidencePanel';
@@ -2241,6 +2242,7 @@ function AnnualPayrollSummaryPanel() {
                       <div><dt className="text-neutral-500">Total cost</dt><dd className="font-semibold">{fmt(row.total_payroll_cost)}</dd></div>
                     </dl>
                     {row.excluded_unlinked_paycheck_count > 0 && <p className="mt-3 text-xs font-semibold text-amber-700">{row.excluded_unlinked_paycheck_count} unlinked imported paycheck{row.excluded_unlinked_paycheck_count === 1 ? '' : 's'} excluded ({fmt(row.excluded_unlinked_gross_pay)} gross / {fmt(row.excluded_unlinked_net_pay)} net).</p>}
+                    {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && <p className="mt-2 text-xs font-semibold text-amber-700">{unconfirmedEmployerNote(row.unconfirmed_employer_paycheck_count ?? 0)}</p>}
                     <details className="mt-3 border-t border-neutral-100 pt-3 text-sm"><summary className="cursor-pointer font-semibold text-primary-700">All annual totals</summary><dl className="mt-3 grid grid-cols-2 gap-3"><div><dt>Hours</dt><dd>{row.hours.toLocaleString('en-US', { maximumFractionDigits: 4 })}</dd></div><div><dt>Non-taxable pay</dt><dd>{fmt(row.non_taxable_pay)}</dd></div><div><dt>Adjusted gross</dt><dd>{fmt(row.adjusted_gross)}</dd></div><div><dt>Pre-tax deductions</dt><dd>{fmt(row.pretax_deductions)}</dd></div><div><dt>Employee taxes</dt><dd>{fmt(row.employee_taxes)}</dd></div><div><dt>After-tax deductions</dt><dd>{fmt(row.after_tax_deductions)}</dd></div><div><dt>Employer taxes</dt><dd>{fmt(row.employer_taxes)}</dd></div><div><dt>Employer contributions</dt><dd>{fmt(row.employer_contributions)}</dd></div></dl></details>
                   </div>
                 ))}
@@ -2275,6 +2277,9 @@ function AnnualPayrollSummaryPanel() {
                           <p className="mt-2 text-xs font-semibold text-amber-700">
                             {row.excluded_unlinked_paycheck_count} unlinked imported paycheck{row.excluded_unlinked_paycheck_count === 1 ? '' : 's'} excluded ({fmt(row.excluded_unlinked_gross_pay)} gross / {fmt(row.excluded_unlinked_net_pay)} net)
                           </p>
+                        )}
+                        {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && (
+                          <p className="mt-2 text-xs font-semibold text-amber-700">{unconfirmedEmployerNote(row.unconfirmed_employer_paycheck_count ?? 0)}</p>
                         )}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{row.employee_count}</TableCell>

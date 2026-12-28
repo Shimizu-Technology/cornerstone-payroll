@@ -224,7 +224,9 @@ export function ClientDocuments() {
 
   return (
     <div>
-      <Header title="Documents" description="Upload and store company or employee files like W-4s, tax notices, and onboarding paperwork." />
+      <Header title="Documents" description={viewOnly
+        ? 'See company and employee files like W-4s, tax notices, and onboarding paperwork.'
+        : 'Upload and store company or employee files like W-4s, tax notices, and onboarding paperwork.'} />
 
       <div className="space-y-8 p-4 sm:p-6 lg:p-8">
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}

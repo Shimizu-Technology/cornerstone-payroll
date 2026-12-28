@@ -237,7 +237,8 @@ class Efw2W2GuGenerator
       validate_identity(@submitter, "Submitter", submitter_problems)
       validate_widths(@submitter, "Submitter", { name: 57, contact_name: 27 }, submitter_problems)
       validate_text(@submitter, "Submitter", %i[name address_line1 address_line2 city contact_name], submitter_problems)
-      add_problem(submitter_problems, :email_invalid, "Submitter contact email must follow SSA email formatting rules") unless valid_contact_email?(@submitter.contact_email)
+      submitter_email_issue = contact_email_issue(@submitter.contact_email)
+      add_problem(submitter_problems, :email_invalid, "Submitter contact email #{submitter_email_issue}", rule: email_issue_rule(@submitter.contact_email)) if submitter_email_issue
       add_problem(submitter_problems, :phone_invalid, "Submitter contact phone must contain 10 digits") unless @submitter.contact_phone.to_s.gsub(/\D/, "").match?(/\A\d{10}\z/)
     end
     problems.concat(submitter_problems)

@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+
+import { useState } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { MessageComposer } from './MessageComposer';
+import { clearAllDrafts } from './messageDrafts';
+import type { PortalDocumentsApi } from './portalFiles';
+
+afterEach(() => { cleanup(); clearAllDrafts(); vi.restoreAllMocks(); });
+
+// A file request's answer, as the conversation page shows it: the page keeps
+// "sending" while the person looks at another conversation, so the composer
+// they come back to opens disabled while the first one's upload runs.
+function Answer({ api }: { api: PortalDocumentsApi }) {
+  const [open, setOpen] = useState(true);
+  const [sending, setSending] = useState(false);
+  return (
+    <FeedbackProvider>
+      <button type="button" onClick={() => setOpen(current => !current)}>{open ? 'Leave' : 'Come back'}</button>
+      {open && (
+        <MessageComposer draftKey="company:1:request:7" documentsApi={api} label="Note" submitLabel="Send file"
+          uploadOnly requireAttachment disabled={sending} onSendingChange={setSending} onSend={vi.fn()} />
+      )}
+    </FeedbackProvider>
+  );
+}
+
+it('shows a failed upload once the send that was running ends, and the first Remove takes the file off', async () => {
+  let fail!: (error: Error) => void;
+  const api = {
+    activity: vi.fn(), list: vi.fn(), preview: vi.fn(), download: vi.fn(), opened: vi.fn(),
+    upload: vi.fn(() => new Promise<never>((_, reject) => { fail = reject; })),
+  } as unknown as PortalDocumentsApi;
+  const { container } = render(<Answer api={api} />);
+
+  const file = new File(['hours'], 'timesheet.csv', { type: 'text/csv' });
+  fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send file' }));
+  await waitFor(() => expect(api.upload).toHaveBeenCalledOnce());
+  expect(screen.getByText('Uploading…')).toBeTruthy();
+
+  // Leave the conversation while it uploads, then come back.
+  fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Come back' }));
+  expect(screen.getByText('Uploading…')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Remove timesheet.csv' }) as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => { fail(new Error('The connection dropped.')); });
+
+  expect(await screen.findByText('Not uploaded: The connection dropped.')).toBeTruthy();
+  expect(screen.queryByText('Uploading…')).toBeNull();
+  const remove = screen.getByRole('button', { name: 'Remove timesheet.csv' }) as HTMLButtonElement;
+  expect(remove.disabled).toBe(false);
+  fireEvent.click(remove);
+  expect(screen.queryByText('timesheet.csv')).toBeNull();
+});

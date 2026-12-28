@@ -126,7 +126,9 @@ class CheckSignoffSheetGenerator
     if pay_period.start_date && pay_period.end_date
       s = pay_period.start_date
       e = pay_period.end_date
-      if s.month == e.month && s.year == e.year
+      if s == e
+        s.strftime("%B %-d, %Y")
+      elsif s.month == e.month && s.year == e.year
         "#{s.strftime('%B')} #{s.day}-#{e.day}, #{e.year}"
       else
         "#{s.strftime('%B')} #{s.day} - #{e.strftime('%B')} #{e.day}, #{e.year}"

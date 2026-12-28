@@ -171,6 +171,8 @@ class ClientEmployeeUpdateService
         next
       end
 
+      approval_attrs = new_hire_approval_attrs(approval_attrs)
+
       configure_ssn_confirmation_for!(employee, creation: true)
       candidate = build_validated_candidate!(direct_attrs.merge(approval_attrs), creation: true)
       contact = apply_contact_changes!(direct_attrs, target: candidate, creation: true)
@@ -334,6 +336,18 @@ class ClientEmployeeUpdateService
   private
 
   attr_reader :employee, :attrs, :requested_by, :company, :confirm_same_person_email, :row_revision, :baseline_values
+
+  # A new hire's payment method travels with its approval request; nothing
+  # has been paid to them yet, so approving it cannot unapprove a pay run.
+  # Changes to existing staff still leave it out (see APPROVAL_FIELDS).
+  # A salary type only means something for salaried staff.
+  def new_hire_approval_attrs(approval_attrs)
+    result = approval_attrs.dup
+    result.delete(:salary_type) unless result[:employment_type].to_s == "salary"
+    method = attrs[PAYMENT_METHOD_FIELD].presence
+    result[PAYMENT_METHOD_FIELD] = method if method
+    result
+  end
 
   def configure_digital_w4_fields!(creation:)
     enabled = ModuleSwitch.on?(company, W4PaperEntryService::KEY)

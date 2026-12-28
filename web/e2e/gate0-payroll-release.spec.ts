@@ -390,8 +390,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await accountantPage.goto('/app');
     await expect(accountantPage.getByText('Gate 0 Accountant')).toBeVisible();
     await expect(accountantPage.getByRole('link', { name: 'Scan timecards' })).toBeVisible();
-    // Client setup starts folded; it holds this client's activity history and pay schedule.
-    await accountantPage.getByRole('button', { name: /^Client setup/ }).click();
+    // This client's setup starts folded; it holds this client's activity history and pay schedule.
+    await accountantPage.getByRole('button', { name: /^This client's setup/ }).click();
     await expect(accountantPage.getByRole('link', { name: 'Activity history' })).toBeVisible();
     // Accountants have intentional read-only view access to Pay schedule & workweek (only writes are denied);
     // every other client-configuration link stays hidden.
@@ -399,7 +399,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(accountantPage.getByRole('link', { name: 'Change requests' })).toHaveCount(0);
     await expect(accountantPage.getByRole('link', { name: 'Recurring pay changes' })).toHaveCount(0);
     await expect(accountantPage.getByRole('link', { name: 'Payroll reminders' })).toHaveCount(0);
-    await expect(accountantPage.getByRole('link', { name: 'Pay-run checklist' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Payday checklist (this client)' })).toHaveCount(0);
 
     await accountantPage.getByRole('link', { name: 'Pay schedule & workweek' }).click();
     await expect(accountantPage).toHaveURL(/\/pay-schedule-settings$/);
@@ -1923,8 +1923,11 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     });
     const page = await context.newPage();
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
-    const importedRow = page.getByRole('row').filter({ hasText: 'QuickBooks import' });
-    await expect(importedRow).toContainText('Locked');
+    // Clients see no Source column (payroll usability Lane 5); the imported row is the one marked Locked.
+    // The URL check below proves it's the right payroll.
+    await expect(page.getByRole('columnheader', { name: 'Source' })).toHaveCount(0);
+    const importedRow = page.getByRole('row').filter({ hasText: 'Locked' });
+    await expect(importedRow).toHaveCount(1);
     await importedRow.getByRole('button', { name: 'View' }).click();
     await expect(page).toHaveURL(new RegExp(`/companies/${fixture.company_id}/pay-runs/imported/${fixture.historical_pay_period_id}`));
     await expect(page.getByText('This finalized payroll came from QuickBooks')).toBeVisible();

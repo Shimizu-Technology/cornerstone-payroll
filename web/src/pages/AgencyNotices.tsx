@@ -35,6 +35,10 @@ import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { companyModulesPath } from '@/lib/routes';
+import { isTestWorkspaceCompany } from '@/lib/company-write-access';
+import { moduleSwitchesApi } from '@/services/module-switches';
 import {
   AGENCY_NOTICE_ROUTING_WARNING,
   AGENCY_NOTICE_SCOPE_CUE,
@@ -203,6 +207,67 @@ function todayChstIso(): string {
   return `${byType.year}-${byType.month}-${byType.day}`;
 }
 
+const NOTICES_MODULE = 'Corrected filings, notices & commit receipts';
+
+const NOTICES_MODULE_KEY = 'payroll.filing_corrections_and_notices';
+
+type NoticesModuleState = { companyId: number; notInPlan: boolean; organizationPlan: boolean; practiceCopy: boolean } | { companyId: number; failed: true };
+
+/** Who turns logging on and where, for the person reading. */
+function LoggingOffNotice() {
+  const auth = useAuth();
+  const { activeCompany } = useCompany();
+  // Matches who can change Modules on How this client runs.
+  const isAdmin = auth.isAdmin && auth.hasCapability('manage_organization');
+  const practiceCopy = isTestWorkspaceCompany(activeCompany);
+  const companyId = activeCompany && !practiceCopy ? activeCompany.id : null;
+  const [module, setModule] = useState<NoticesModuleState | null>(null);
+  useEffect(() => {
+    if (!isAdmin || !companyId) return;
+    const controller = new AbortController();
+    moduleSwitchesApi.get(companyId, controller.signal)
+      .then(status => {
+        const item = status.modules.find(row => row.key === NOTICES_MODULE_KEY);
+        setModule({ companyId, notInPlan: item?.combined_status === 'not_in_plan', organizationPlan: item?.enforcement_scope === 'organization', practiceCopy: status.practice_copy === true });
+      })
+      .catch(() => { if (!controller.signal.aborted) setModule({ companyId, failed: true }); });
+    return () => controller.abort();
+  }, [companyId, isAdmin]);
+  const checked = module && module.companyId === companyId ? module : null;
+  // An admin's answer depends on the client's plan; wait for it rather than say the wrong thing.
+  if (isAdmin && companyId && !checked) return null;
+  const known = checked && !('failed' in checked) ? checked : null;
+  const inPracticeCopy = practiceCopy || !!known?.practiceCopy;
+  const notInPlan = !!known?.notInPlan;
+  const canTurnOn = isAdmin && !!known && !notInPlan && !inPracticeCopy;
+  const name = activeCompany?.name;
+  const planOwner = known?.organizationPlan ? 'your organization’s plan' : `${name}’s plan`;
+  return (
+    <Alert tone="warning" role="status">
+      <div className="space-y-2 text-sm">
+        <p className="font-semibold text-neutral-950">Logging letters is turned off for your clients</p>
+        <p className="text-neutral-800">
+          {inPracticeCopy
+            ? <>Practice copies can’t log letters. To log one, switch to the live client; an admin turns logging on there, under <strong>Modules</strong> on its <strong>How this client runs</strong> page.</>
+            : canTurnOn
+              ? <>You can turn it on for each client: open the client’s <strong>How this client runs</strong> page, go to <strong>Modules</strong> and turn on “{NOTICES_MODULE}”.</>
+              : isAdmin && notInPlan
+                ? <>“{NOTICES_MODULE}” isn’t in {planOwner}, so it can’t be turned on for {name} yet. Its Modules page says which plan includes it.</>
+                : isAdmin && companyId
+                  ? <>We couldn’t check whether it can be turned on for {name}. Its <strong>Modules</strong> page, on <strong>How this client runs</strong>, shows “{NOTICES_MODULE}”.</>
+                  : <>An admin turns it on for each client, under <strong>Modules</strong> on the client’s <strong>How this client runs</strong> page (“{NOTICES_MODULE}”). Ask an admin to turn it on for the client the letter is for.</>}
+          {' '}Letters already logged stay here to read.
+        </p>
+        {activeCompany && !inPracticeCopy && (
+          <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={companyModulesPath(activeCompany.id)}>
+            {canTurnOn ? `Turn it on for ${activeCompany.name}` : `See Modules for ${activeCompany.name}`}
+          </Link>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
 export function AgencyNotices() {
   const { activeOrganizationId } = useCompany();
   return <AgencyNoticesView key={activeOrganizationId ?? 'default'} />;
@@ -338,6 +403,9 @@ function AgencyNoticesView() {
   }, []);
 
   const eligibleCompanies = queue?.meta.eligible_companies ?? [];
+  // Logging needs the module on for a client. When it's on for none, say who
+  // turns it on and where, instead of a Log button that can't work (round 1, P2).
+  const loggingOff = queue !== null && eligibleCompanies.length === 0;
   const filterCompanies = queue?.meta.filter_companies ?? [];
   const filterAssignees = queue?.meta.filter_assignees ?? [];
   const summary = queue?.summary ?? { overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0 };
@@ -351,7 +419,7 @@ function AgencyNoticesView() {
       <Header
         contextLabel="Staff Operations"
         contextValue="Employer Payroll Notices"
-        title="Agency notices"
+        title="Tax agency letters"
         description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
         actions={
           <>
@@ -363,24 +431,20 @@ function AgencyNoticesView() {
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Refresh
             </Button>
-            <Button
-              onClick={() => setCreateOpen(true)}
-              disabled={eligibleCompanies.length === 0}
-              title={
-                eligibleCompanies.length === 0
-                  ? 'Turn on Corrected filings, notices & commit receipts for a client to log notices'
-                  : undefined
-              }
-            >
-              <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              Log Agency Notice
-            </Button>
+            {/* Only once the queue says some client can log one, so it never shows while loading. */}
+            {eligibleCompanies.length > 0 && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                Log Agency Notice
+              </Button>
+            )}
           </>
         }
       />
 
       <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
         <InboxReturnLink />
+        {loggingOff && <LoggingOffNotice />}
         {/* Payroll-vs.-Tax Scope Cue */}
         <Alert tone="info" className="border-primary-200 bg-primary-50/70">
           <div className="flex items-start gap-3">

@@ -93,6 +93,7 @@ describe('copy helpers', () => {
   it('names the employer only when branding loaded', () => {
     expect(askManager(brandFrom({ name: "MoSa's", logo_url: null, primary_color: null, accent_color: null }))).toBe("Ask your manager at MoSa's.");
     expect(askManager(brandFrom(null))).toBe('Ask your manager.');
+    expect(askManager(brandFrom({ name: 'Save $$ Services', logo_url: null, primary_color: null, accent_color: null }), undefined, true)).toBe('Ask Save $$ Services.');
   });
 
   it('titles pages without a doubled possessive', () => {

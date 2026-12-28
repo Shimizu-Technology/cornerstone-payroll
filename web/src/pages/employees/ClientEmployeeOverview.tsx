@@ -4,6 +4,7 @@ import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHi
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
 import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
 import { clientEmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
@@ -19,10 +20,10 @@ import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
-import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
+import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
-import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
+import { employeeStatusBadge, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
 import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
@@ -32,7 +33,9 @@ import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
+import { ClientPeopleRequests } from './ClientPeopleRequests';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
+import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 export function ClientEmployeeOverview() {
@@ -94,14 +97,24 @@ export function ClientEmployeeOverview() {
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;
   if (employee.id !== employeeId || employee.company_id !== companyId) return <WorkspaceLoader label="Loading employee" />;
 
-  const canEditContact = !viewOnly && !(clientManaged && activeCompany?.client_view_only) && canWriteClientEmployeeProfile(activeCompany);
+  const canEditContact = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
   const currentPath = currentAppPath(location.pathname, location.search);
   const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
-  const canWriteDocuments = !viewOnly && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany);
+  const canWriteDocuments = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
+  // Only where Edit employee opens as a form (EmployeeForm's own check), so the link never lands on its read-only screen.
+  const canEnterPaperW4 = !viewOnly && activeCompany?.w4_digital_enabled === true
+    && canOpenEmployeeForm(activeCompany, { isClient: true, isClientViewer: viewOnly });
   const missingPayment = clientManaged && paymentMethodMissing(employee.readiness);
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
     : employeePaymentDelivery(employee);
+  const status = employeeStatusBadge(employee);
+  const firmName = activeCompany?.organization_name || 'your payroll team';
+  const FirmName = firmName.charAt(0).toUpperCase() + firmName.slice(1);
+  // Approval-first managers ask the firm from this page (piece 2b); without
+  // that, point them to Messages.
+  const peopleRequests = !clientManaged && !viewOnly ? employee.people_requests : null;
+  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active' && !peopleRequests?.available;
   const dates = employee.compensation_effective_dates;
   const openPayroll = differingOpenPayroll(dates);
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
@@ -127,6 +140,9 @@ export function ClientEmployeeOverview() {
         description={[employmentTypeLabels[employee.employment_type] || employee.employment_type, employee.department?.name || 'No department'].join(' · ')}
         actions={<div className="flex flex-wrap gap-2">
           <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700" to={returnTo}><ArrowLeft className="h-4 w-4" />Back</Link>
+          {employee.employment_type !== 'contractor' && <PaperW4Entry companyId={companyId} employeeId={employeeId}
+            canEnter={canEnterPaperW4}
+            uploadHref={canWriteDocuments ? documentsHref : undefined} returnTo={currentPath} />}
           {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}</Link>}
         </div>}
       />
@@ -141,9 +157,31 @@ export function ClientEmployeeOverview() {
         ) : (
           <>
             <div className="flex flex-wrap gap-2">
-              <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>{employeeStatusConfig[employee.status]?.label || employee.status}</Badge>
+              <Badge variant={status.variant}>{status.label}</Badge>
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
             </div>
+            <EmploymentEndedDates employee={employee} />
+            {employee.new_hire_approval_state === 'waiting' && <p className="text-sm text-neutral-700">
+              {FirmName} has this new hire and will approve it. There's nothing else you need to do.
+            </p>}
+            {employee.new_hire_approval_state === 'not_approved' && <p className="text-sm text-neutral-700">
+              {FirmName} didn't approve this new hire. <Link to="/change-requests" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">See why in Change requests</Link>{viewOnly ? '.' : ', then fix it with Edit employee and save to send it again.'}
+            </p>}
+            {showSomeoneLeft && <p className="text-sm text-neutral-700">
+              Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
+            </p>}
+            {peopleRequests && <ClientPeopleRequests
+              key={`${companyId}:${employeeId}:people-requests`}
+              employee={employee}
+              context={peopleRequests}
+              firmName={firmName}
+              onSent={() => {
+                void clientEmployeesApi.get(employeeId).then(
+                  ({ data }) => setEmployee((previous) => previous?.id === data.id ? { ...previous, ...data } : previous),
+                  () => {},
+                );
+              }}
+            />}
             <EmployeeDocumentReadinessNotice readiness={employee.document_readiness} documentsHref={documentsHref} />
             {clientManaged && canEditContact && <ClientEmployeeStatusActions
               key={`${companyId}:${employeeId}:status`}

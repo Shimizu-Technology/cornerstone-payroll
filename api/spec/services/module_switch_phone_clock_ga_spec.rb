@@ -38,7 +38,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
   describe "registration" do
     it "leaves the demo-only list, joins the second-factor list and names two readiness checks" do
-      expect(described_class::DEMO_ONLY_KEYS).to eq([ described_class::CERTIFIED_PAYROLL_KEY ])
+      expect(described_class::DEMO_ONLY_KEYS).to eq([ described_class::CERTIFIED_PAYROLL_KEY, described_class::CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY ])
       expect(described_class::SECOND_FACTOR_KEYS).to include(key)
       expect(described_class::CHECKS.fetch(key).keys).to eq(%w[workweek_and_breaks walkthrough])
       expect(described_class::LABELS.fetch(key)).to eq("Phone clock")

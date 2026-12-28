@@ -98,6 +98,30 @@ RSpec.describe "Clerk Authentication", type: :request do
       get "/api/v1/auth/me", headers: headers
     end
 
+    it "binds nothing under Sign in as or View As, with the same answer for both, and still binds a real first sign-in" do
+      issue_pending_invite!
+      keys = %w[clerk_id invitation_status invite_nonce_digest invite_nonce_expires_at active]
+      before = user.reload.attributes.slice(*keys)
+      audits = AuditLog.count
+
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token)
+        .and_return("sub" => subject_id, "act" => { "sub" => "user_support" })
+      authenticate
+      sign_in_as = [ response.status, response.body ]
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return("sub" => subject_id)
+      get "/api/v1/auth/me", headers: headers.merge(ViewAsGrant::HEADER => "1")
+      expect(sign_in_as).to eq([ response.status, response.body ])
+      expect(sign_in_as.first).to eq(401)
+
+      expect(provider).not_to have_received(:fetch_user)
+      expect(user.reload.attributes.slice(*keys)).to eq(before)
+      expect(AuditLog.count).to eq(audits)
+
+      authenticate
+      expect(response).to have_http_status(:ok)
+      expect(user.reload).to have_attributes(clerk_id: subject_id, invitation_status: "accepted")
+    end
+
     it "binds by provider metadata, ignores provider role, and consumes the nonce with a security audit" do
       issue_pending_invite!
 

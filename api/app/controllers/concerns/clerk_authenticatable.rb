@@ -59,7 +59,13 @@ module ClerkAuthenticatable
       return render_write_maintenance("New Payroll sign-ins are paused during maintenance. Try again shortly using this same sign-in.")
     end
 
-    return head :unauthorized if !@current_user && view_as_requested?
+    # A support session (View As, or Clerk's Sign in as) never binds an
+    # unbound login to an invitation: that would accept it and activate the
+    # link as the person being helped. Every Payroll binding goes through
+    # here (PayrollInvitation#bind_from_metadata): Tax Practice, the website
+    # editor and cable tickets use this concern; the employee and Tax portals
+    # only look a login up.
+    return head :unauthorized if !@current_user && (view_as_requested? || Current.clerk_impersonated)
 
     unless @current_user || portal_origin_token
       denied_user = nil

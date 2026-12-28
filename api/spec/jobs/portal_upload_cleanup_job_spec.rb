@@ -53,4 +53,35 @@ RSpec.describe PortalUploadCleanupJob, type: :job do
 
     expect(cleanup.reload.completed_at).to be_present
   end
+
+  describe "the retention hold (CP-1.8a)" do
+    it "never deletes a held certified payroll file, and deletes one that isn't held" do
+      company = create(:company)
+      held = PortalUploadCleanup.create!(company_id: company.id, file_key: "certified_payroll/company_#{company.id}/signed_reports/2026/12/held.pdf")
+      loose = PortalUploadCleanup.create!(company_id: company.id, file_key: "certified_payroll/company_#{company.id}/signed_reports/2026/12/loose.pdf")
+      allow(CertifiedPayroll::RetentionHold).to receive(:held?).and_call_original
+      allow(CertifiedPayroll::RetentionHold).to receive(:held?).with(held.file_key).and_return(true)
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      expect(storage).not_to receive(:delete).with(held.file_key)
+      expect(storage).to receive(:delete).with(loose.file_key)
+
+      described_class.perform_now
+
+      expect([ held.reload.completed_at, loose.reload.completed_at ]).to all(be_present)
+      expect(CertifiedPayroll::RetentionHold).to have_received(:held?).with(loose.file_key)
+    end
+
+    it "asks the database for a certified key no signature or wage determination names, and deletes it" do
+      company = create(:company)
+      cleanup = PortalUploadCleanup.create!(company_id: company.id, file_key: "certified_payroll/company_#{company.id}/signed_reports/2026/12/orphan.pdf")
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      expect(storage).to receive(:delete).with(cleanup.file_key)
+
+      described_class.perform_now(cleanup.id)
+
+      expect(cleanup.reload.completed_at).to be_present
+    end
+  end
 end

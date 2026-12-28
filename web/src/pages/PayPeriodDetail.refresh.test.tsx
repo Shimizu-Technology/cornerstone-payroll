@@ -40,6 +40,8 @@ async function findPayRunButton(name: string): Promise<HTMLElement> {
 }
 
 const apiMocks = vi.hoisted(() => ({
+  submissionGet: vi.fn(),
+  appliedPeriod: vi.fn(),
   get: vi.fn(),
   nonEmployeeChecksList: vi.fn(),
   delete: vi.fn(),
@@ -122,6 +124,12 @@ vi.mock('@/services/api', () => ({
 
 // The close-out checklist loads its own items and has its own tests.
 vi.mock('@/components/payroll/PayRunCloseoutChecklist', () => ({ PayRunCloseoutChecklist: () => null }));
+// The client's files load only when staff open them; this page's refresh doesn't need them.
+vi.mock('@/services/payrollSubmissions', () => ({ adminPayrollSubmissionsApi: { get: apiMocks.submissionGet } }));
+// Stands in for the client's files review: "Apply" returns the imported run.
+vi.mock('@/components/payroll-submissions/PortalImportAction', () => ({
+  PortalImportAction: ({ onApplied }: { onApplied: (period?: unknown) => void }) => <button type="button" onClick={() => onApplied(apiMocks.appliedPeriod())}>Apply client files</button>,
+}));
 vi.mock('@/components/payroll/ChecksPanel', () => ({
   ChecksPanel: ({ refreshToken, payPeriod, onChecksChanged }: { refreshToken?: number; payPeriod: PayPeriod; onChecksChanged?: () => Promise<void> }) => (
     <><div data-testid="processing-check-list-refresh-token">{refreshToken}</div>
@@ -2262,6 +2270,26 @@ it('previews holiday hours and a saved per-period salary override using the same
   expect(within(salaryRow).getByText('$725.00')).toBeTruthy();
 });
 
+// Usability 4a-ii: a bonus run is about amounts, so the amount leads and the page says what comes next.
+it('leads a bonus run with the bonus amount, names the worksheet for it and says what comes next', async () => {
+  vi.clearAllMocks();
+  const worker = { id: 30, company_id: 7, first_name: 'Bonus', last_name: 'Worker', employment_type: 'hourly', pay_rate: 15, pay_frequency: 'biweekly', status: 'active' } as Employee;
+  const period = { ...initialPayPeriod, status: 'draft', run_purpose: 'bonus', includes_base_salary: false, includes_recurring_items: false,
+    payroll_items: [{ id: 1, employee_id: 30, employment_type: 'hourly', pay_rate: 15, hours_worked: 0, overtime_hours: 0, gross_pay: 0 }] } as PayPeriod;
+  apiMocks.employeesList.mockResolvedValue({ data: [worker], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} />} /></Routes></MemoryRouter>);
+
+  await screen.findByText('Enter bonus amounts');
+  expect(screen.queryByText('Enter Hours')).toBeNull();
+  expect(screen.getByText('What comes next')).toBeTruthy();
+  expect(screen.getByText(/Choose who gets it/)).toBeTruthy();
+  const bonusHead = screen.getByRole('columnheader', { name: 'Bonus this payroll' });
+  expect(within(bonusHead.closest('tr')!).getAllByRole('columnheader').map(cell => cell.textContent).slice(0, 2)).toEqual(['Employee', 'Bonus this payroll']);
+  expect(screen.queryByRole('button', { name: /Tips & Deductions ✓/ })).toBeNull();
+});
+
 it('includes automatic hidden taxable fields in the estimate without adding worksheet controls', async (): Promise<void> => {
   vi.clearAllMocks();
   const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 15, pay_frequency: 'biweekly', status: 'active' } as Employee;
@@ -2864,4 +2892,37 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     expect(body).not.toHaveProperty('expected_worksheet_revision');
     expect(body.bonuses).toEqual({ '30': 40 });
   });
+});
+
+it('uses the imported hours after the client files are applied, not the ones on screen before', async () => {
+  vi.clearAllMocks();
+  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 15, status: 'active', pay_frequency: 'biweekly' } as Employee;
+  const row = (hours: number) => ({ id: 90, employee_id: 30, employment_type: 'hourly', hours_worked: hours, overtime_hours: 0, pay_rate: 15, gross_pay: hours * 15, net_pay: hours * 14 });
+  const period = { ...initialPayPeriod, status: 'draft', cycle: 'regular', payroll_items: [row(10)],
+    client_files: { period_id: 3, submission_id: 4, revision: 1, status: 'waiting', submitted_at: '2026-09-21T00:00:00Z' } } as unknown as PayPeriod;
+  const imported = { ...period, status: 'calculated', payroll_items: [row(20)], client_files: { ...period.client_files!, status: 'imported' } } as unknown as PayPeriod;
+  apiMocks.submissionGet.mockResolvedValue({ data: { id: 3, ref: '3', pay_period_id: 12, submissions: [] } });
+  apiMocks.appliedPeriod.mockReturnValue(imported);
+  apiMocks.get.mockResolvedValue({ pay_period: imported });
+  apiMocks.runPayroll.mockResolvedValue({ pay_period: imported, results: { success: [], skipped: [], errors: [] } });
+  apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  let controller!: Extract<ReturnType<typeof usePayRunController>, { status: 'ready' }>['sections'];
+  function Page() {
+    const result = usePayRunController({ initialPayPeriod: period });
+    if (result.status !== 'ready') return null;
+    controller = result.sections;
+    return <><output aria-label="Staged hours">{controller.hours.hoursMap['30']?.regular}</output><PayRunSteps sections={controller} /></>;
+  }
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<Page />} /></Routes></MemoryRouter>);
+  await waitFor(() => expect(screen.getByLabelText('Staged hours').textContent).toBe('10'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Use the client’s files' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Apply client files' }));
+  await waitFor(() => expect(screen.getByLabelText('Staged hours').textContent).toBe('20'));
+  await waitFor(() => expect(apiMocks.get).toHaveBeenCalled());
+  expect(screen.getByLabelText('Staged hours').textContent).toBe('20');
+  await act(async () => { await controller.processing.handleRunPayroll(); });
+  await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+  expect(apiMocks.runPayroll.mock.calls[0][1].hours['30']).toEqual(expect.objectContaining({ regular: 20 }));
 });

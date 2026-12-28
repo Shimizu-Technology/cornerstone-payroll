@@ -906,6 +906,11 @@ export const employeesApi = {
     api.get<{ data: import('@/types').EmployeeWorkProfile[] }>(`/admin/employees/${id}/work_profiles`),
   createWorkProfile: (id: number, work_profile: import('@/types').EmployeeWorkProfileInput) =>
     api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles`, { work_profile }),
+  // Confirms an existing profile where it stands, keeping its start date.
+  confirmWorkProfile: (id: number, profileId: number, work_profile: Partial<import('@/types').EmployeeWorkProfileInput>, expectedCurrentProfileId: number | null): Promise<{ data: import('@/types').EmployeeWorkProfile }> =>
+    api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles/${profileId}/confirm`, {
+      work_profile, expected_current_profile_id: expectedCurrentProfileId,
+    }),
   retirementElections: (id: number) =>
     api.get<{ data: import('@/types').EmployeeRetirementElection[] }>(`/admin/employees/${id}/retirement_elections`),
   createRetirementElection: (id: number, retirement_election: import('@/types').EmployeeRetirementElectionInput) =>
@@ -1122,6 +1127,8 @@ export const clientEmployeesApi = {
      * client viewers or companies without payroll submissions enabled receive 403.
      */
     rates_on?: string;
+    /** With status "active": also list new hires waiting for (or not given) approval. Employees page only. */
+    include_new_hires?: boolean;
   }) => api.get<{ data: Employee[]; meta: PaginationMeta }>('/client/employees', params),
   get: (id: number) =>
     api.get<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }>(`/client/employees/${id}`),
@@ -1213,6 +1220,13 @@ function sendUserWriteWithToken(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 }
+
+/** "Invite someone" on a client's overview: the server makes it a client login for this one client. */
+export type ClientInviteAccess = 'manager' | 'viewer';
+export const clientInvitesApi = {
+  create: (companyId: number, invite: { name: string; email: string; access: ClientInviteAccess }) =>
+    api.post<UserCreateResponse>('/admin/client_invites', { company_id: companyId, invite }),
+};
 
 export const usersApi = {
   list: (params?: { search?: string }) =>
@@ -1427,8 +1441,9 @@ export const auditLogsApi = {
     per_page?: number;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
-  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta }> =>
-    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta }>('/admin/audit_logs', params, { companyId: params?.company_id }),
+    employee_id?: number;
+  }): Promise<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }> =>
+    api.get<{ data: AuditLogEntry[]; meta: PaginationMeta & { worker?: AuditWorkerFilter } }>('/admin/audit_logs', params, { companyId: params?.company_id }),
   exportCsv: (params?: {
     user_id?: number;
     event_action?: string;
@@ -1441,8 +1456,28 @@ export const auditLogsApi = {
     to?: string;
     sort_direction?: 'asc' | 'desc';
     company_id?: number;
+    employee_id?: number;
   }): Promise<BlobDownload> => api.getBlobWithParams('/admin/audit_logs/export', params, { companyId: params?.company_id }),
+  /** Everyone on one client, people who left included; linked W-2/1099 records are one choice. */
+  workers: (companyId: number) =>
+    api.get<{ company_id: number; data: AuditWorkerChoice[] }>('/admin/audit_logs/workers', { company_id: companyId }, { companyId }),
 };
+
+export interface AuditWorkerChoice {
+  id: number;
+  name: string;
+  status: string;
+  left_on: string | null;
+  record_ids: number[];
+  note: string | null;
+}
+
+export interface AuditWorkerFilter {
+  id: number;
+  name: string;
+  company_id: number;
+  record_ids: number[];
+}
 
 export interface RecordCreatorInfo { name: string; role: string | null; created_at: string }
 
@@ -2267,6 +2302,8 @@ export const payPeriodsApi = {
     api.delete<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, { data }),
   runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/run_payroll`, data),
+  addUsualPay: (id: number, employeeIds: number[]) =>
+    api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/add_usual_pay`, { employee_ids: employeeIds }),
   refreshSetup: (id: number, data: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; includes_recurring_items?: boolean; includes_base_salary?: boolean }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/refresh_setup`, data),
   correctedHours: (id: number): Promise<{ corrected_hours: CorrectedHoursPreview }> =>
@@ -2501,10 +2538,22 @@ export interface ClientNextPayday {
   expected: boolean;
 }
 
+/** A file the firm asked for that the client hasn't sent yet; answered in its conversation in Messages. */
+export interface ClientOpenFileRequest {
+  id: number;
+  title: string;
+  due_on: string | null;
+  thread_id: number;
+  employee_name?: string | null;
+  payroll_submission_period_label?: string | null;
+  requested_at: string;
+}
+
 export type ClientDashboardSummary =
-  | { enabled: false; next_payday?: ClientNextPayday | null }
+  | { enabled: false; next_payday?: ClientNextPayday | null; open_file_requests?: ClientOpenFileRequest[] }
   | {
     enabled: true;
+    open_file_requests?: ClientOpenFileRequest[];
     can_act: boolean;
     pending_changes: number;
     attention_items: ClientAttentionItem[];
@@ -2521,7 +2570,7 @@ export const clientDashboardApi = {
 };
 
 export const clientPayPeriodsApi = {
-  list: (params?: { status?: string; year?: number; page?: number; per_page?: number }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
+  list: (params?: { status?: string; year?: number; page?: number; per_page?: number; sort?: string; direction?: 'asc' | 'desc'; source?: 'cornerstone'; register_eligible?: boolean }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
     api.get<ClientPayrollHistoryResponse>('/client/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/client/pay_periods/${id}`, undefined, { companyId }),
@@ -3186,6 +3235,8 @@ export interface ImportPreviewResponse {
     tips_paid_out_from_tips: boolean;
     // True once a tip choice is saved for an older MoSa workbook (at upload or in the review).
     tip_treatment_confirmed?: boolean;
+    /** client_setting: answered by the client's saved tips setting; review or upload: chosen by staff. */
+    tip_treatment_confirmed_source?: string | null;
     source_warnings?: { code: string; message: string; severity: string }[];
     source_rows: MosaSourceRow[];
   };
@@ -3286,6 +3337,8 @@ export interface DashboardResponse {
       payroll_count: number;
       imported_payroll_count: number;
       imported_opening_summary_count: number;
+      /** This year's payroll cost: the annual summary's row for this year (older servers leave it out). */
+      total_payroll_cost?: number;
     };
     recent_payrolls: {
       key?: string;
@@ -3820,6 +3873,8 @@ export interface AnnualPayrollSummaryRow {
   excluded_unlinked_paycheck_count: number;
   excluded_unlinked_gross_pay: number;
   excluded_unlinked_net_pay: number;
+  /** Paychecks whose employer contributions history can't settle; each possible copy counted once. */
+  unconfirmed_employer_paycheck_count?: number;
   hours: number;
   gross_pay: number;
   non_taxable_pay: number;
@@ -3846,6 +3901,8 @@ export interface AnnualPayrollSummaryReport {
     years: AnnualPayrollSummaryRow[];
     totals: Omit<AnnualPayrollSummaryRow, 'year'> & { year_count: number };
   };
+  /** "This year" by the payroll business clock, as the home page uses it. */
+  current_year?: number;
 }
 
 export interface OfficialFormTemplateStatus {
@@ -4730,8 +4787,8 @@ export const clientReportsApi = {
     api.get<PayrollRegisterReport>('/client/reports/payroll_register', { pay_period_id: payPeriodId }),
   payrollRegisterCsv: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_csv', { pay_period_id: payPeriodId }),
-  payrollRegisterPdf: (payPeriodId: number) =>
-    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }),
+  payrollRegisterPdf: (payPeriodId: number, companyId?: number) =>
+    api.getBlobWithParams('/client/reports/payroll_register_pdf', { pay_period_id: payPeriodId }, { companyId }),
   payrollRegisterXlsx: (payPeriodId: number) =>
     api.getBlobWithParams('/client/reports/payroll_register_xlsx', { pay_period_id: payPeriodId }),
   taxSummary: (params: { year: number; quarter: string }) =>
@@ -5790,7 +5847,26 @@ export const payScheduleSettingsApi = {
     ),
   paydayCalendar: (year: number) =>
     api.get<{ payday_calendar: PaydayYearCalendar | null; reason?: string }>('/admin/pay_schedule_settings/payday_calendar', { year }),
+  /** The next paydays from the saved schedule; the day counts preview unsaved Files due / Approve by. */
+  upcomingPaydays: (params: UpcomingPaydaysParams = {}, options?: { signal?: AbortSignal }) =>
+    api.get<UpcomingPaydaysResponse>('/admin/pay_schedule_settings/upcoming_paydays', params, options),
 };
+
+export type UpcomingPaydaysParams = {
+  count?: number;
+  effective_on?: string;
+  /** '' (blank) uses the default; omit both to show the saved values. */
+  files_due_days?: number | '';
+  approval_due_days?: number | '';
+};
+
+export type UpcomingPayday = { start_date: string; end_date: string; pay_date: string } & Partial<Omit<FirmScheduleDates, 'pay_date'>>;
+
+export interface UpcomingPaydaysResponse {
+  upcoming_paydays: UpcomingPayday[];
+  firm_ops_enabled: boolean;
+  reason: string | null;
+}
 
 // Initialize from localStorage on module load
 companiesApi.initFromStorage();
@@ -5990,7 +6066,20 @@ export interface EmployeeChangeRequest {
   proposed_compensation_effective_on?: string | null;
   id: number;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'superseded';
-  request_kind: 'create' | 'update' | 'w4';
+  request_kind: 'create' | 'update' | 'w4' | 'termination' | 'rehire';
+  /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
+  people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
+  requested_effective_on?: string | null;
+  /** A client's approved raise: the date staff put it on payroll from. */
+  applied_effective_on?: string | null;
+  /** A leaving or return asked for a later date: staff can finish it on this day. */
+  finish_on?: string | null;
+  /** key names the warning (kind, payroll, date); an approval sends back the keys staff saw. */
+  approval_warnings?: { code: string; key: string; message: string }[];
+  /** The date approval_warnings are for: the Raise starts date asked about, or the leaving or return date. */
+  approval_warnings_for?: string | null;
+  /** Set on a staff approval of a raise, leaving or return. */
+  message?: string;
   apply_by_pay_date?: string | null;
   can_attach_w4_scan?: boolean;
   company_id?: number;
@@ -6388,7 +6477,19 @@ export const clientEmployeeChangeRequestsApi = {
     api.patch<{ data: EmployeeChangeRequest }>(`/client/employee_change_requests/${id}/${decision}`, { review_notes: reviewNotes }),
   contactChanges: (page: number) =>
     api.get<EmployeeContactActivityResponse>('/client/employee_change_requests/contact_changes', { page, per_page: 25 }),
+  ask: (body: PeopleRequestInput) =>
+    api.post<{ data: EmployeeChangeRequest; message: string }>('/client/employee_change_requests', body),
 };
+
+export interface PeopleRequestInput {
+  employee_id: number;
+  kind: 'raise' | 'termination' | 'rehire';
+  requested_effective_on: string;
+  pay_rate?: string;
+  reason_category?: string;
+  note?: string;
+  expected_lifecycle_mode?: string;
+}
 
 export const staffEmployeeContactChangesApi = {
   list: (companyId: number, filters: ContactActivityFilters, page: number) =>
@@ -6404,10 +6505,12 @@ export const staffEmployeeContactChangesApi = {
 export const adminEmployeeChangeRequestsApi = {
   list: (params?: { status?: string }) =>
     api.get<{ data: EmployeeChangeRequest[] }>('/admin/employee_change_requests', params),
-  get: (id: number) =>
-    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`),
-  approve: (id: number, reviewNotes?: string, effectiveOn?: string) =>
-    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn }),
+  /** effectiveOn: a Raise starts date to get the approval warnings for. */
+  get: (id: number, effectiveOn?: string) =>
+    api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`, effectiveOn ? { effective_on: effectiveOn } : undefined),
+  /** seenWarnings: for a raise, leaving or return, the keys of the warnings on screen when staff approved. */
+  approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[]) =>
+    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings }),
   reject: (id: number, reviewNotes?: string) =>
     api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/reject`, { review_notes: reviewNotes }),
 };
@@ -6708,6 +6811,7 @@ export interface InvoiceRecipientPayload {
 }
 
 export interface InvoicePayload {
+  company_id?: number | null;
   due_date_manual?: boolean;
   service_period_manual?: boolean;
   invoice_recipient_id: number;
@@ -6843,6 +6947,10 @@ export interface InvoiceSendSchedule {
   provider_reference?: string | null;
   last_error?: string | null;
   claimed_at?: string | null;
+  /** When the provider first got this send; a failed one can be tried again for a day after. */
+  first_claimed_at?: string | null;
+  /** Failed after the email service had it, or stopped mid-send: it may have gone out. */
+  delivery_unknown?: boolean;
   sent_at?: string | null;
   /** Text reviewed before sending; null sends the invoice's email as it stands when claimed. */
   subject?: string | null;
@@ -6981,7 +7089,102 @@ export const financeBooksApi = {
     api.patch<{ finance_book: FinanceBook }>(`/admin/finance_books/${id}`, { finance_book: data }),
 };
 
+/** A payroll client the signed-in person can open, with what is on file for billing (nothing saved). */
+export interface InvoicePayrollClient {
+  company_id: number;
+  name: string;
+  email: string | null;
+  address: string | null;
+  /** The customer already made from this client, reused as saved instead of a second one. */
+  customer: InvoiceRecipient | null;
+  /** That customer was archived; choosing the client brings it back unchanged. */
+  customer_removed?: boolean;
+  /** Why this one, when the client has several: the one last billed, else the newest. */
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
+}
+
+/** The answer when a payroll client's customer is added or brought back. */
+export interface InvoicePayrollClientCustomerResult {
+  invoice_recipient: InvoiceRecipient;
+  /** An existing customer, returned exactly as saved. */
+  reused: boolean;
+  /** It had been archived and is back, unchanged. */
+  restored?: boolean;
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
+}
+
+/** What the firm already saved about itself, to fill in its first sender. */
+export interface InvoiceFirmDetails {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+}
+
+/**
+ * What has happened to a saved invoice's email, decided on the server from all
+ * of its sends (InvoiceEmailState). The page draws only this, never a copy.
+ */
+export interface InvoiceEmailState {
+  /** The plain sentence: what happened to its email and what to do now. */
+  sentence: string;
+  tone: 'success' | 'info' | 'warning' | 'error';
+  /** send: a new email, confirmed first. send_again: the stopped one again. none: nothing to do. */
+  next_action: 'send' | 'send_again' | 'none';
+  /** Send again repeats the stopped send itself, so it can go without asking again. */
+  repeat: boolean;
+  /** Said in the confirmation of a new email while an earlier one may have gone. */
+  confirm_note: string | null;
+  /** Where the next email goes unless the person corrects it. */
+  send_to: string[];
+  /** The newest send, as the person sees it now. */
+  seen_send_id: number | null;
+  deleted: boolean;
+  /** An email is waiting or being sent: the page checks again until it settles. */
+  sending: boolean;
+}
+
+/** The answer to Save and send: the saved invoice, its newest email and its email state. */
+export interface InvoiceSaveAndSendResult {
+  /** False when nothing was saved, or the invoice was deleted. */
+  saved: boolean;
+  invoice: Invoice;
+  send_schedule: InvoiceSendSchedule | null;
+  email_state: InvoiceEmailState;
+  /**
+   * Which step stopped, when one did: confirm (something changed after it was
+   * confirmed), issue (no PDF), email, or deleted (deleted in Invoices).
+   */
+  step?: 'confirm' | 'issue' | 'email' | 'deleted';
+  error?: string;
+  /** The email already went (or is going) somewhere other than the address asked for. */
+  notice?: string;
+}
+
+export interface InvoiceSaveAndSendRequest {
+  request_key: string;
+  invoice: InvoicePayload;
+  draft_only?: boolean;
+  /** What the person confirmed: the email it goes to, the customer, the total and the amount due. */
+  recipients?: string[];
+  confirmed_recipient_id?: number;
+  confirmed_total?: string;
+  confirmed_amount_due?: string;
+  /** The newest send the person saw when confirming; a newer failed or cancelled one isn't repeated. */
+  seen_send_id?: number | null;
+  /** The confirmation said an earlier email may have gone, and the person sent anyway. */
+  unknown_acknowledged?: boolean;
+}
+
 export const invoiceRecipientsApi = {
+  /** Payroll clients this person can open, checked on the server. */
+  payrollClients: (): Promise<{ payroll_clients: InvoicePayrollClient[] }> =>
+    api.get<{ payroll_clients: InvoicePayrollClient[] }>('/admin/invoice_recipients/payroll_clients'),
+  /** The customer for a payroll client: made once, then returned exactly as saved. */
+  forPayrollClient: (companyId: number, data: { name?: string; email?: string | null; address?: string | null }): Promise<InvoicePayrollClientCustomerResult> =>
+    api.post<InvoicePayrollClientCustomerResult>('/admin/invoice_recipients/for_payroll_client', { company_id: companyId, invoice_recipient: data }),
   list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
     api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
@@ -6995,6 +7198,8 @@ export const invoiceRecipientsApi = {
 };
 
 export const invoiceBillingProfilesApi = {
+  firmDetails: (): Promise<{ firm_details: InvoiceFirmDetails }> =>
+    api.get<{ firm_details: InvoiceFirmDetails }>('/admin/invoice_billing_profiles/firm_details'),
   list: (params?: { active?: boolean }) =>
     api.get<{ invoice_billing_profiles: InvoiceBillingProfile[] }>('/admin/invoice_billing_profiles', params),
   get: (id: number) =>
@@ -7047,6 +7252,12 @@ export const invoicesApi = {
     api.postBlob(`/admin/invoices/${id}/generate_pdf`, {}),
   issue: (id: number) =>
     api.post<{ invoice: Invoice; artifact_id: number }>(`/admin/invoices/${id}/issue`, {}),
+  /** Save, issue and email in one step. The same requestKey never makes or sends a second invoice. */
+  saveAndSend: (data: InvoiceSaveAndSendRequest): Promise<InvoiceSaveAndSendResult> =>
+    api.post<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send', data),
+  /** The invoice saved from this page's key, as it is now (404 when nothing was saved yet). */
+  saveAndSendState: (requestKey: string): Promise<InvoiceSaveAndSendResult> =>
+    api.get<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send_state', { request_key: requestKey }),
   import: (data: {
     file: File;
     invoice_recipient_id: number;
@@ -7098,7 +7309,7 @@ export const invoiceRecurrencesApi = {
 };
 
 export const invoiceSendSchedulesApi = {
-  list: () => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules'),
+  list: (params?: { invoice_id?: number }): Promise<{ invoice_send_schedules: InvoiceSendSchedule[] }> => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules', params),
   create: (data: { invoice_id: number; recipients: string[]; send_at?: string; send_now?: boolean; subject?: string; body?: string }) =>
     api.post<{ invoice_send_schedule: InvoiceSendSchedule }>('/admin/invoice_send_schedules', data),
   update: (id: number, data: { recipients?: string[]; send_at?: string; cancel?: boolean; retry?: boolean; subject?: string; body?: string }) =>
@@ -7880,6 +8091,7 @@ export interface ClientOpenPayrollPeriod {
   client_state?: string;
   pay_date_expected?: boolean;
   opens_on?: string;
+  last_submitted_at?: string | null;
 }
 
 export interface ClientPayrollHistoryResponse {
@@ -8388,6 +8600,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'company-checklist-draft:',
   // Unsaved Website editor drafts (pages, brand and search details).
   'website-draft:',
+  // The one-page new invoice (signed-in person, organization and book in the key).
+  'invoice-new:',
 ] as const;
 
 // Auth

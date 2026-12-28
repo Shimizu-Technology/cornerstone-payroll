@@ -116,7 +116,7 @@ describe('Limited entitlement summary tagging across client switches and failed 
 
     await waitFor(() => expect(screen.getByTestId('active-company').textContent).toBe('1'));
     expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
 
     let resolveSwitch: (value: unknown) => void = () => undefined;
     mocks.me.mockReturnValueOnce(new Promise((resolve) => { resolveSwitch = resolve; }));
@@ -126,13 +126,13 @@ describe('Limited entitlement summary tagging across client switches and failed 
     // While /auth/me for company 2 is pending, company 1's summary does not apply — links show as unknown.
     await waitFor(() => expect(screen.getByTestId('active-company').textContent).toBe('2'));
     expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/2/employee-app/rollout');
-    expect(screen.getByRole('link', { name: 'Employee app status' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
+    expect(screen.getByRole('link', { name: 'App sign-ups' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
 
     await act(async () => {
       resolveSwitch({ user: clientUser(2), entitlements: enforcedPortals });
     });
     expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/2/employee-app/rollout');
-    expect(screen.getByRole('link', { name: 'Employee app status' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
+    expect(screen.getByRole('link', { name: 'App sign-ups' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
   });
 
   it('switches with Portals & HR → without Portals & HR and hides Employee app links in Sidebar and ⌘K once the matching summary lands', async () => {
@@ -157,7 +157,7 @@ describe('Limited entitlement summary tagging across client switches and failed 
     });
 
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull());
-    expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
 
     const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     const input = within(dialog).getByRole('textbox', { name: 'Find a page or client' });
@@ -183,7 +183,7 @@ describe('Limited entitlement summary tagging across client switches and failed 
     });
     // Mismatched company 1 summary is NOT applied to company 2, so links are not wrongly stuck hidden.
     expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/2/employee-app/rollout');
-    expect(screen.getByRole('link', { name: 'Employee app status' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
+    expect(screen.getByRole('link', { name: 'App sign-ups' }).getAttribute('href')).toBe('/companies/2/employee-app/status');
 
     // Coming back online retries the failed refresh for company 2.
     mocks.me.mockResolvedValueOnce({ user: clientUser(2), entitlements: enforcedPortals });
@@ -222,6 +222,6 @@ describe('Limited entitlement summary tagging across client switches and failed 
     await waitFor(() => expect(mocks.me).toHaveBeenCalledTimes(3));
     expect(mocks.me).toHaveBeenLastCalledWith(undefined, 1);
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull());
-    expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
   });
 });

@@ -138,7 +138,7 @@ for (const vp of VIEWPORTS) {
       // Take a break: direct Rest and Meal buttons right on the worker screen with Guam pay rules.
       await nextWorker(page, state, 'working');
       await expect(page.locator(act('startRestBreak'))).toContainText('15 min · Paid');
-      await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if 30+ min off duty · Shorter counts as paid');
+      await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if off duty the whole time');
       await step(page, act('startMealBreak'), 'success');
       expect(punches(state).at(-1)?.body?.break_type).toBe('unpaid_meal');
       await done(page);
@@ -158,8 +158,8 @@ for (const vp of VIEWPORTS) {
       await step(page, answer('some-work'), 'success');
       const home = punches(state).at(-1);
       expect([home?.path, home?.body?.fully_relieved, home?.body?.clock_out]).toEqual(['/breaks/end', false, true]);
-      // Success with Undo clears itself after 10 s.
-      await advance(page, 11_000);
+      // Success with Undo clears itself once Undo's 12 s are up (round 1, N2).
+      await advance(page, 12_500);
       await screenIs(page, 'idle');
       expect(punches(state)).toHaveLength(4);
       await expectNoSecretsInStorage(page);
@@ -545,12 +545,11 @@ for (const [width, height] of [[390, 844], [320, 568], [667, 375], [667, 325]] a
         state.worker = {
           ...state.worker,
           rest_break_minutes: 20,
-          minimum_unpaid_meal_minutes: 45,
           break_types: onDuty ? ['paid_rest', 'unpaid_meal', 'on_duty_meal'] : ['paid_rest', 'unpaid_meal'],
         };
         await signIn(page);
         await screenIs(page, 'worker');
-        await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if 45+ min off duty · Shorter counts as paid');
+        await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if off duty the whole time');
         await expect(page.locator(act('startRestBreak'))).toContainText('20 min · Paid');
         await expect(page.locator(act('startOnDutyMeal'))).toHaveCount(onDuty ? 1 : 0);
         await page.evaluate(() => document.fonts.ready);

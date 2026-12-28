@@ -10,11 +10,13 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatDate } from '@/lib/display-date';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { FIRM_CHECKLISTS_TAB, companyOperatingProfilePath } from '@/lib/routes';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
+import { useSupportSession } from '@/lib/support-session';
 import { useGuamToday } from '@/lib/useGuamToday';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -117,6 +119,7 @@ function roleExplanation(role: OrganizationPanelProps['access']['role']): string
 export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
   const { organizationId } = access;
   const { activeCompany } = useCompany();
+  const supportSession = useSupportSession();
   const [data, setData] = useState<FirmConfigDefaults>();
   const [loadError, setLoadError] = useState<{ message: string; retry: boolean }>();
   const [attempt, setAttempt] = useState(0);
@@ -199,7 +202,7 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
       <CurrentDefaults data={data} />
 
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
-      {access.canManageFirmDefaults
+      {access.canManageFirmDefaults && supportSession ? <SupportSessionNote /> : access.canManageFirmDefaults
         ? <FirmDefaultsForm key={`${data.current_version ?? 0}`} data={data} userId={access.userId} organizationId={organizationId}
           onSaved={(next, message) => { setData(next); setSaved(message); }} onReload={reload} />
         : access.lock?.kind === 'contained' && (

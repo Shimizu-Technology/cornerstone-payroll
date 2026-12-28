@@ -52,6 +52,10 @@ export function formsTrackerPath(companyId: number): string {
   return `${employeesPath(companyId)}/forms`;
 }
 
+export function workProfilesPath(companyId: number): string {
+  return `${employeesPath(companyId)}/work-profiles`;
+}
+
 export function newEmployeePath(companyId: number, context: ReturnContext = {}): string {
   return withReturnContext(`${employeesPath(companyId)}/new`, context);
 }
@@ -67,6 +71,15 @@ export function employeePath(
 
 export function employeeEditPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
   return withReturnContext(`${employeesPath(companyId)}/${employeeId}/edit`, context);
+}
+
+/** Opens Edit employee with the paper W-4 entry already started, scrolled to the W-4 card. */
+export function paperW4EntryPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  const base = `${employeesPath(companyId)}/${employeeId}/edit`;
+  const params = new URLSearchParams({ paper_w4: '1' });
+  if (context.returnTo) params.set('return_to', context.returnTo);
+  const path = `${base}?${params.toString()}#employee-tax`;
+  return path.length <= MAX_APP_URL_LENGTH ? path : `${base}?paper_w4=1#employee-tax`;
 }
 
 /** Opens the employee's document manager, where new-hire documents are uploaded and verified. */
@@ -142,6 +155,7 @@ export function organizationPackagePath(tab?: string): string {
 /** The Organization Package tabs other screens link straight to. */
 export const FIRM_DEFAULTS_TAB = 'firm-defaults';
 export const FIRM_CHECKLISTS_TAB = 'checklists';
+export const FIRM_CLIENT_CONTACT_TAB = 'client-contact';
 
 /** How this client runs (Company Operating Profile). */
 export function companyOperatingProfilePath(companyId: number): string {

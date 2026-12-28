@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { Link } from 'react-router';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
+import { LiveDuration } from '@/components/timekeeping/LiveDuration';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,9 +11,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
+import { monotonicNowMs } from '@/lib/live-elapsed';
 import { notifyTimekeepingLiveChange, subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
+import { breakSecondsAsOf, formatBreakLabel } from '@/services/timekeeping-today';
 import {
   formatBoardDay,
   formatGuamTime,
@@ -198,15 +203,13 @@ function offeredBreakOptions(
     kind,
     paid: kind !== 'unpaid_meal',
     expected_minutes: 0,
-    minimum_unpaid_minutes: null,
   }));
 }
 
 function breakOptionLabel(option: StaffAssistedBreakOption): string {
   const length = option.expected_minutes > 0 ? `${option.expected_minutes} min, ` : '';
   if (option.kind === 'unpaid_meal') {
-    const minimum = option.minimum_unpaid_minutes ? `unpaid after ${option.minimum_unpaid_minutes} min` : 'unpaid';
-    return `${option.name} (${length}${minimum})`;
+    return `${option.name} (${length}unpaid)`;
   }
   return `${option.name} (${length}paid)`;
 }
@@ -238,9 +241,19 @@ function punchErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Could not save the punch.';
 }
 
+/** "Mon, Dec 21" for a Guam work date. */
+function shortLunchDay(isoDay: string): string {
+  const [year, month, day] = isoDay.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(year, month - 1, day)));
+}
+
 export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }): ReactElement {
   const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [working, setWorking] = useState<WhosWorking | null>(null);
+  // When the Who's working answer arrived (not the slower weekly activity beside it): its times are
+  // as of then, and the live durations count on from there.
+  const [workingReceivedAtMs, setWorkingReceivedAtMs] = useState(0);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
   // The after-lunch "I did no work" question is opt-in per company (W-B).
   // Off: no relief checkbox, and the server's company policy decides.
@@ -298,11 +311,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     if (!quiet) setLoading(true);
     try {
       const [who, week] = await Promise.all([
-        workspaceApi.getWhosWorking(),
+        workspaceApi.getWhosWorking().then((answer) => ({ answer, receivedAtMs: monotonicNowMs() })),
         workspaceApi.getActivity(targetWeek),
       ]);
       if (seq !== seqRef.current) return;
-      setWorking(who);
+      setWorking(who.answer);
+      setWorkingReceivedAtMs(who.receivedAtMs);
       setActivity(week);
       setSwitchedOff(false);
       setError('');
@@ -786,7 +800,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
   const offeredBreakTypes: readonly StaffAssistedBreakType[] =
     working.break_types ?? activity.break_types ?? ['unpaid_meal'];
-  const minUnpaidMealMinutes = working.minimum_unpaid_meal_minutes ?? activity.minimum_unpaid_meal_minutes ?? 30;
   const startBreakOptions = offeredBreakOptions(
     working.break_options ?? activity.break_options,
     working.break_types ?? activity.break_types,
@@ -833,8 +846,38 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   <span className="min-w-0">
                     <span className="font-medium">{row.full_name}</span>{' '}
                     <span className="text-neutral-600">
-                      since {formatGuamTime(row.clocked_in_at)} · {formatHours(row.worked_seconds_so_far)}
-                      {row.on_break_since && ` · on break since ${formatGuamTime(row.on_break_since)}`}
+                      since {formatGuamTime(row.clocked_in_at)} ·{' '}
+                      <LiveDuration
+                        // During an unpaid lunch the server sends the worked time as of the lunch's
+                        // start, and it holds there; a paid break is worked time and keeps counting.
+                        seconds={row.worked_seconds_before_break ?? row.worked_seconds_so_far}
+                        baseAtMs={workingReceivedAtMs}
+                        identity={`${row.shift_id}:worked:${row.clocked_in_at}`}
+                        running={!(row.status === 'on_break' && row.break_type === 'unpaid_meal')}
+                        className="tabular-nums"
+                        testId="team-live-worked"
+                      />{' '}worked
+                      {row.status === 'on_break' && (
+                        <>
+                          {' · '}
+                          <span className="whitespace-nowrap font-medium text-neutral-800">
+                            On {formatBreakLabel(row.break_type, row.break_type_label).toLowerCase()}
+                            {breakSecondsAsOf(row, working.as_of) !== null && (
+                              <>
+                                {' · '}
+                                <LiveDuration
+                                  seconds={breakSecondsAsOf(row, working.as_of)}
+                                  baseAtMs={workingReceivedAtMs}
+                                  identity={`${row.shift_id}:break:${row.on_break_since ?? ''}`}
+                                  className="tabular-nums"
+                                  testId="team-live-break"
+                                />
+                              </>
+                            )}
+                          </span>
+                          {row.on_break_since && <span className="whitespace-nowrap">{` (since ${formatGuamTime(row.on_break_since)})`}</span>}
+                        </>
+                      )}
                       {row.work_category_name && ` · ${row.work_category_name}`}
                     </span>
                   </span>
@@ -985,7 +1028,25 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 <tbody>
                   {activity.workers.map((row) => (
                     <tr key={row.employee_id} className="border-b">
-                      <th scope="row" className="py-2 pr-3 text-left font-medium">{row.full_name}</th>
+                      <th scope="row" className="py-2 pr-3 text-left font-medium">
+                        {row.full_name}
+                        {(row.short_lunches ?? []).length > 0 && (
+                          <div className="mt-1.5 max-w-md space-y-1.5 font-normal">
+                            {(row.short_lunches ?? []).map((lunch) => (
+                              <ShortLunchNote key={lunch.break_id} lunch={lunch} prefix={shortLunchDay(lunch.work_date)}>
+                                <Link
+                                  to="../timekeeping-review"
+                                  relative="path"
+                                  aria-label={`Open shift review for ${row.full_name}, ${shortLunchDay(lunch.work_date)}`}
+                                  className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                                >
+                                  Open shift review
+                                </Link>
+                              </ShortLunchNote>
+                            ))}
+                          </div>
+                        )}
+                      </th>
                       <td className="py-2 pr-3">{formatHours(row.scheduled_seconds)}</td>
                       <td className="py-2 pr-3">{formatHours(row.worked_seconds)}</td>
                       <td className="py-2 pr-3">
@@ -1319,8 +1380,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   </div>
                   {item.breakType === 'unpaid_meal' && !askMealRelief && (
                     <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
-                      Under the company’s policy, a lunch that meets its unpaid minimum (company default {minUnpaidMealMinutes} min) is
-                      recorded unpaid; a shorter lunch stays paid. A long lunch stays paid until a manager reviews it.
+                      Under the company’s policy, a lunch of any length is recorded unpaid. A long lunch stays paid until a
+                      manager reviews it.
                     </p>
                   )}
                   {item.breakType === 'unpaid_meal' && askMealRelief && (
@@ -1340,7 +1401,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
+                        Unpaid only if off duty for the whole lunch; an interrupted lunch stays paid.
                       </p>
                     </div>
                   )}
@@ -1545,8 +1606,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </label>
             {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && !askMealRelief && (
               <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
-                Under the company’s policy, a lunch that meets this break’s configured unpaid minimum (company default
-                {' '}{minUnpaidMealMinutes} min) is recorded unpaid; a shorter lunch stays paid. A long lunch stays paid until a manager
+                Under the company’s policy, a lunch of any length is recorded unpaid. A long lunch stays paid until a manager
                 reviews it.
                 If the worker worked during lunch, mark it paid in shift review.
               </p>
@@ -1568,7 +1628,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   <span>Fully relieved of all duty for the entire lunch (uninterrupted)</span>
                 </label>
                 <p className="text-xs text-neutral-600">
-                  Unpaid only if relieved of all duty for the full unpaid lunch minimum; shorter, interrupted, or unconfirmed lunches stay paid.
+                  Unpaid only if relieved of all duty for the whole lunch; interrupted or unconfirmed lunches stay paid.
                 </p>
               </div>
             )}

@@ -5,10 +5,10 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
 import { mergeInboxRows, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), payPeriodReadiness: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+const mocks = vi.hoisted(() => ({ user: { id: 1, organization_id: 1 } as { id: number; organization_id: number; organization_name?: string }, activeOrganizationName: undefined as string | undefined, list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), payPeriodReadiness: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
 vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard, payPeriodReadiness: mocks.payPeriodReadiness } }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany, activeOrganizationName: mocks.activeOrganizationName }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 const row = (kind: InboxRow['kind'], id = 1): InboxRow => ({ id, key: `${kind}:${id}`, kind, company_id: 2, company_name: 'Second client', title: `${kind} item ${id}`, activity_at: '2026-11-12T00:00:00Z', unread: true, waiting: true });
 function Destination() {
@@ -17,6 +17,8 @@ function Destination() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.user = { id: 1, organization_id: 1 };
+  mocks.activeOrganizationName = undefined;
   mocks.companies = [{ id: 2, organization_id: 1, name: 'Second client', active: true, payroll_environment: 'live' } as CompanyListItem];
   HTMLElement.prototype.scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number, y?: number) { this.scrollTop = typeof options === 'number' ? y || 0 : options?.top || 0; });
   mocks.list.mockResolvedValue({ data: [row('message')], meta: { next_cursor: null } });
@@ -120,7 +122,7 @@ it('refreshes live work without duplicate rows and drops newly inaccessible comp
   expect(screen.getAllByText('message item 1')).toHaveLength(1);
   mocks.list.mockResolvedValueOnce({ data: [], meta: { next_cursor: null } });
   await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
-  await screen.findByText('All caught up. Nothing is waiting on staff.');
+  await screen.findByText('No messages, files or requests are waiting on staff.');
   expect(screen.queryByText('message item 1')).toBeNull();
 });
 
@@ -368,6 +370,29 @@ it('shows the grouped HR task queue with separate counts, filters, pagination me
   expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?kind=hr_task&owner=client');
 });
 
+it('names the signed-in person’s own firm as the HR task owner, in the filter and on each row, while another firm’s client is selected', async () => {
+  mocks.user = { id: 1, organization_id: 1, organization_name: 'Tasa Bookkeeping' };
+  mocks.activeOrganizationName = 'Other Firm';
+  mocks.companies = [{ id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem];
+  const task = {
+    id: 102, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 56, employee_name: 'David Borja',
+    task_key: 'client_portal_access', label: 'Review client portal access', lifecycle_kind: 'offboarding' as const,
+    owner_party: 'cornerstone' as const, owner_label: 'Cornerstone', due_on: '2026-12-06',
+    due_basis: null, due_date_label: 'Due', due_bucket: 'due_this_week' as const, due_label: 'Due in the next 7 days',
+    updated_at: '2026-12-01T12:00:00Z',
+  };
+  mocks.hrTasks.mockResolvedValue({
+    data: [task], groups: [{ company_id: 2, company_name: 'Alpha Pacific Foods', overdue_count: 0, due_this_week_count: 1, waiting_on_client_count: 0, tasks: [task] }],
+    counts: { overdue: 0, due_this_week: 1, waiting_on_client: 0 }, meta: { next_cursor: null, per_page: 25, as_of: '2026-12-04' },
+  });
+  render(<MemoryRouter initialEntries={['/app/client-inbox?kind=hr_task']}><ClientInbox /></MemoryRouter>);
+  const row = (await screen.findByText('Review client portal access')).closest('button') as HTMLElement;
+  expect(within(row).getByText('Tasa Bookkeeping')).toBeTruthy();
+  const owner = screen.getByLabelText('Owner') as HTMLSelectElement;
+  expect([...owner.options].find(option => option.value === 'cornerstone')?.text).toBe('Tasa Bookkeeping');
+  expect(screen.queryByText(/Cornerstone|Other Firm/)).toBeNull();
+});
+
 it('shows HR counts and opens hr_task rows from the mixed All inbox view', async () => {
   mocks.companies = [{ id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem];
   mocks.list.mockResolvedValue({
@@ -547,6 +572,197 @@ describe('Payroll runs tab (C-03)', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'All inbox' }));
     await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox'));
     await screen.findByText('message item 1');
+  });
+
+  it('counts payroll work on the first tab and never says it is caught up while files are missing', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+      w4_forms_waiting: 1 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 1 }] });
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [
+        { ...boardRow, key: 'pay_period:11', stage: 'awaiting_files', next_owner: 'client', files_open: true, overdue: true,
+          blockers: [{ kind: 'files_overdue', label: 'Payroll files are overdue', severity: 'danger', overdue: true, due_on: '2026-11-30' }] },
+        { ...boardRow, key: 'cycle:2:later', pay_period_id: null, stage: 'awaiting_files', next_owner: 'client', files_open: false,
+          pay_date: '2099-01-15', files_due_on: '2099-01-11', approval_due_on: '2099-01-13' },
+      ],
+      summary: { total_active_runs: 2, overdue_count: 1, awaiting_files_count: 2, awaiting_files_now_count: 1, awaiting_files_later_count: 1,
+        changes_requested_count: 0, draft_count: 0, awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 2, blocked_count: 1, unassigned_count: 2 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: '1 payroll run is late' })).toBeTruthy();
+    expect(screen.getByText('1 client still to send files for later paydays.')).toBeTruthy();
+    expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
+    expect(screen.queryByText(/All caught up/)).toBeNull();
+    expect(screen.getByText('1 W-4 form waits for staff review')).toBeTruthy();
+    expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '1 client hasn’t sent files for this payday' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=awaiting_files_now'));
+    const table = await screen.findByRole('table');
+    expect(within(table).getAllByTestId('run-board-row')).toHaveLength(1);
+    expect(within(table).getByText('Late')).toBeTruthy();
+  });
+
+  it('opens a client’s W-4 reviews from the first tab', async () => {
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+      w4_forms_waiting: 2 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 2 }] });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Second client: 2' }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    expect(screen.getByTestId('destination').textContent).toBe('/companies/2/employees/w4-reviews');
+  });
+
+  it('says plainly what the Inbox covers for clients without the firm payroll tools', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    const note = await screen.findByTestId('inbox-coverage-note');
+    expect(note.textContent).toContain('For Switch Off Client, this page shows messages, uploads, change requests, pay period files, file requests and payroll reviews.');
+    expect(note.textContent).toContain('It can’t see their paydays or missing files');
+    expect(note.textContent).not.toContain('Second client');
+  });
+
+  it('says what it covers when no client has the firm payroll tools, without loading the run board', async () => {
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    const note = await screen.findByTestId('inbox-coverage-note');
+    expect(note.textContent).toMatch(/^This page shows messages/);
+    expect(mocks.runBoard).not.toHaveBeenCalled();
+  });
+
+  it('never says no payroll is due when only a demo client has the tools, and counts the demo, marked, once it is picked', async () => {
+    mocks.companies.push({ id: 5, organization_id: 1, name: 'Demo Bistro', active: true, payroll_environment: 'live', demo: true, firm_ops_enabled: true } as CompanyListItem);
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [{ ...boardRow, key: 'pay_period:51', company_id: 5, company_name: 'Demo Bistro', is_demo: true, overdue: true,
+        blockers: [{ kind: 'pay_date_passed', label: 'Pay date passed', severity: 'danger', overdue: true, due_on: '2026-12-04' }] },
+      { ...boardRow, key: 'cycle:5:later', company_id: 5, company_name: 'Demo Bistro', is_demo: true, pay_period_id: null, stage: 'awaiting_files',
+        next_owner: 'client', files_open: false, pay_date: '2099-01-15' }],
+      summary: { total_active_runs: 2, overdue_count: 1, awaiting_files_count: 1, changes_requested_count: 0, draft_count: 1,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 1, unassigned_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 0, demo_run_count: 1 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    const note = await screen.findByTestId('inbox-coverage-note');
+    expect(note.textContent).toMatch(/^This page shows messages/);
+    expect(note.textContent).toContain('It can’t see your clients’ paydays or missing files');
+    expect(screen.queryByText(/No regular payroll is late or due/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /payroll run is late/ })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Client'), { target: { value: '5' } });
+    expect(await screen.findByRole('button', { name: 'Demo: 1 payroll run is late' })).toBeTruthy();
+    expect(screen.getByText('Demo: 1 client still to send files for later paydays.')).toBeTruthy();
+    expect(screen.getByTestId('inbox-demo-note').textContent).toContain('Demo Bistro is a demo client, so these counts are sample data');
+    expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
+  });
+
+  it('never says no payroll is due when the server reports no client with the tools', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    const none = { total_active_runs: 0, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 0,
+      awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 0 };
+    mocks.runBoard.mockResolvedValue({ enabled: false, data: [], summary: none,
+      meta: { as_of: '2026-12-07', enabled_company_count: 0, live_company_count: 0, demo_run_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText('Payroll runs aren’t on for your clients right now, so paydays and missing files don’t show here.')).toBeTruthy();
+    expect(screen.queryByText(/No regular payroll is late or due/)).toBeNull();
+  });
+
+  it('says only regular payrolls are counted when nothing is late or due, and where extra payrolls are', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    const none = { total_active_runs: 0, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 0,
+      awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 0 };
+    mocks.runBoard.mockResolvedValue({ enabled: true, data: [], summary: none,
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText('No regular payroll is late or due in the next 7 days. Bonus and other extra payrolls are in each client’s Pay periods.')).toBeTruthy();
+    expect(screen.queryByText(/No payroll is late or due/)).toBeNull();
+  });
+
+  it('opens exactly the payrolls it counts as due, and Open Payroll runs stays unfiltered', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [
+        { ...boardRow, key: 'pay_period:11', pay_date: '2026-12-10' },
+        { ...boardRow, key: 'pay_period:12', pay_period_id: 12, start_date: '2026-12-13', end_date: '2026-12-26', period_label: 'Dec 13 – Dec 26, 2026', pay_date: '2027-01-01' },
+        { ...boardRow, key: 'pay_period:13', pay_period_id: 13, start_date: '2026-11-01', end_date: '2026-11-14', period_label: 'Nov 1 – Nov 14, 2026', pay_date: '2026-12-09',
+          stage: 'payroll_checks_pending', fulfillment: { progress: { done: 1, applicable: 3, label: '1 of 3', complete: false, open_step_count: 2, open_item_count: 0 }, active_step: null, earliest_due_on: null } },
+      ],
+      summary: { total_active_runs: 3, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 2,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 2, fulfillment_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '1 payroll is due by Dec 14, 2026' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=due_soon'));
+    const table = await screen.findByRole('table');
+    expect(within(table).getAllByTestId('run-board-row')).toHaveLength(1);
+    expect(within(table).getByText(/Nov 15 – Nov 28, 2026/)).toBeTruthy();
+    expect((screen.getByLabelText('Stage') as HTMLSelectElement).value).toBe('due_soon');
+  });
+
+  it('opens Payroll runs with no filter from its own button', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
+  });
+
+  it('counts clients, not payrolls, still to send files, and leaves out clients who send files another way', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.companies.push({ id: 3, organization_id: 1, name: 'Paper Files Client', active: true, payroll_environment: 'live', firm_ops_enabled: true } as CompanyListItem);
+    const waiting = { ...boardRow, stage: 'awaiting_files' as const, next_owner: 'client' as const, files_open: true, pay_date: '2099-01-15' };
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [
+        { ...waiting, key: 'pay_period:11' },
+        { ...waiting, key: 'pay_period:12', pay_period_id: 12, start_date: '2026-11-29', end_date: '2026-12-05' },
+        { ...waiting, key: 'pay_period:31', pay_period_id: 31, company_id: 3, company_name: 'Paper Files Client', portal_files_enabled: false, next_owner: 'cornerstone' as const },
+      ],
+      summary: { total_active_runs: 3, overdue_count: 0, awaiting_files_count: 3, changes_requested_count: 0, draft_count: 0,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 2, blocked_count: 0, unassigned_count: 3 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 2, live_company_count: 2, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: '1 client hasn’t sent files for this payday' })).toBeTruthy();
+  });
+
+  it('says when the W-4 count is still loading or didn’t load, and clears the last client’s count when the filter changes', async () => {
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    const w4Counts = (companyId: number, name: string) => ({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+      w4_forms_waiting: 1 }, w4_forms_waiting_by_company: [{ company_id: companyId, company_name: name, count: 1 }] });
+    mocks.counts.mockResolvedValueOnce(w4Counts(2, 'Second client'));
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'Second client: 1' })).toBeTruthy();
+
+    let resolveCounts!: (value: unknown) => void;
+    mocks.counts.mockImplementationOnce(() => new Promise(resolve => { resolveCounts = resolve; }));
+    fireEvent.change(screen.getByLabelText('Client'), { target: { value: '9' } });
+    expect(await screen.findByText('Checking for W-4 forms waiting for review…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Second client: 1' })).toBeNull();
+    await act(async () => { resolveCounts(w4Counts(9, 'Switch Off Client')); });
+    expect(await screen.findByRole('button', { name: 'Switch Off Client: 1' })).toBeTruthy();
+
+    mocks.counts.mockRejectedValueOnce(new Error('Could not load counts'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('W-4 forms waiting for review didn’t load. Use Refresh to try again.')).toBeTruthy();
+    expect(screen.getByText('Counts didn’t load')).toBeTruthy();
+    expect(screen.queryByText('Loading counts')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Switch Off Client: 1' })).toBeNull();
+  });
+
+  it('loads the payroll runs again when Refresh is pressed', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    await waitFor(() => expect(mocks.runBoard).toHaveBeenCalledTimes(1));
+    await screen.findByText('message item 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(mocks.runBoard).toHaveBeenCalledTimes(2));
   });
 
   it('merges the inbox return link cleanly when opening an overdue agency notice blocker with existing query params', async () => {

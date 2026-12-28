@@ -16,7 +16,7 @@ module Timekeeping
           results[reason] = Policy.week(days).values.sum == 2 && held * 20 * "1.5".to_d == 60
         end
         results["mixed_rate_leave"] = mixed_rate_leave?
-        { "short_meal" => [ "unpaid_meal", 1799, 8.to_d ], "meal" => [ "unpaid_meal", 1800, "7.5".to_d ],
+        { "short_meal" => [ "unpaid_meal", 1799, "7.5".to_d ], "meal" => [ "unpaid_meal", 1800, "7.5".to_d ],
           "on_duty" => [ "on_duty_meal", 1800, 8.to_d ], "rest" => [ "paid_rest", 900, 8.to_d ] }.each do |code, (kind, seconds, expected)|
           start = Time.iso8601("2026-11-16T08:00:00+10:00")
           interval = { "type" => kind, "in" => (start + 3600).iso8601, "out" => (start + 3600 + seconds).iso8601,

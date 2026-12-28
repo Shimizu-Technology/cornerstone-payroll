@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, authApi } from '@/services/api';
 import { firmConfigDefaultsApi, type FirmConfigDefaults, type FirmDefaultOption } from '@/services/firm-config-defaults';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from './access';
 import { FirmDefaultsPanel } from './FirmDefaultsPanel';
 
@@ -56,7 +57,7 @@ beforeEach(() => {
   clock.today = '2026-12-07';
   vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults());
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); setClerkImpersonating(false); });
 
 // Typing-heavy journeys; leave room on a busy CI runner.
 describe('Firm configuration defaults', { timeout: 15_000 }, () => {
@@ -70,6 +71,15 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(screen.getByText(/Version 3, in effect since Dec 1, 2026 · Guam \(ChST\)/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'See how Example Client inherits them' }).getAttribute('href')).toBe('/companies/7/operating-profile');
     expect(screen.getByRole('link', { name: 'Close-out checklist defaults' }).getAttribute('href')).toContain('tab=checklists');
+  });
+
+  it('shows the firm defaults but no form to change them during Sign in as, and says why once', async () => {
+    setClerkImpersonating(true);
+    open();
+    expect(await screen.findByRole('table')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('form', { name: 'Change firm defaults' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save firm defaults' })).toBeNull();
   });
 
   it('saves all four allowlisted options with a Guam effective date and the current version', async () => {

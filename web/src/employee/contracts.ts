@@ -104,8 +104,16 @@ export interface EmployeeContextInfo {
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** A W-4 request the employer emailed from the forms tracker, while it is open. */
   w4Request?: { state: 'open' | 'submitted'; wording: W4RequestWording };
+  /**
+   * A contractor's W-9 (piece 3b): "open" while the company waits for one from
+   * them, with whether signing online works here; "signed" while the one they
+   * signed waits for review. Absent for employees and in a support view.
+   */
+  w9Request?: W9RequestInfo;
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
+  /** The next W-2GU or 1099-NEC: its tax year and the day it's due to the worker (Jan 31, or the next weekday). */
+  taxFormsDue?: { taxYear: number; dueOn: string };
   /** True only for a demo company (D-3). */
   demo?: boolean;
   /** The company's employee_portal.features switches. A missing switch counts as off. */
@@ -133,6 +141,17 @@ export interface EmployeeContextInfo {
   terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
+export type W9RequestInfo =
+  | { state: 'open'; requestedOn: string | null; canSignOnline: boolean }
+  | { state: 'signed'; signedOn: string | null };
+
+function parseW9Request(value: unknown): W9RequestInfo | null {
+  const body = record(value);
+  if (body?.state === 'open') return { state: 'open', requestedOn: isoDate(body.requested_on), canSignOnline: body.can_sign_online === true };
+  if (body?.state === 'signed') return { state: 'signed', signedOn: isoDate(body.signed_on) };
+  return null;
+}
+
 export type W4RequestWording = 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal';
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -145,6 +164,11 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
     ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
+  // Only a contractor has a W-9 (ContextController#open_w9_request).
+  const w9Request = body.worker_type === '1099' ? parseW9Request(body.w9_request) : null;
+  const due = record(body.tax_forms_due);
+  const dueOn = isoDate(due?.due_on);
+  const taxFormsDue = dueOn && typeof due?.tax_year === 'number' && Number.isInteger(due.tax_year) ? { taxYear: due.tax_year, dueOn } : null;
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
@@ -154,7 +178,9 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     ...(w4RequestState ? { w4Request: { state: w4RequestState, wording: w4RequestWording } } : {}),
+    ...(w9Request ? { w9Request } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
+    ...(taxFormsDue ? { taxFormsDue } : {}),
     demo: bool(body.demo),
     features: {
       stubs: bool(features.stubs),
@@ -370,6 +396,8 @@ export interface EarningLine {
   ytd: Money | null;
   /** "regular", "overtime", "tips"… from PayStubGenerator#statement_earning_kind. */
   kind: string | null;
+  /** Set where the rate is the paycheck's own salary (a year) or contract fee: PayStubGenerator#statement_earnings. */
+  payBasis?: 'salary' | 'contractor' | null;
 }
 
 export interface AmountLine {
@@ -489,7 +517,8 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
   const earnings = (Array.isArray(body.earnings) ? body.earnings : []).flatMap((item) => {
     const line = record(item);
     const label = text(line?.label);
-    return line && label ? [{ label, hours: money(line.hours), rate: money(line.rate), amount: money(line.amount), ytd: money(line.ytd), kind: text(line.kind) }] : [];
+    const payBasis: EarningLine['payBasis'] = line?.pay_basis === 'salary' ? 'salary' : line?.pay_basis === 'contractor' ? 'contractor' : null;
+    return line && label ? [{ label, hours: money(line.hours), rate: money(line.rate), amount: money(line.amount), ytd: money(line.ytd), kind: text(line.kind), payBasis }] : [];
   });
   return {
     ...summary,
@@ -690,7 +719,7 @@ export function parseHelpContacts(data: unknown): HelpContact[] {
 //   address: { address_line1, address_line2, city, state, zip },
 //   payment_method, emergency_contacts: [{ id, name, relationship, phone }],
 //   address_request: { id, status, requested: {...}, submitted_at, decided_at, decision_note } | null,
-//   other_request_pending }
+//   other_request_pending, other_request: { from, address, sent_at } | null }
 
 export interface Address {
   line1: string;
@@ -731,6 +760,8 @@ export interface EmployeeProfile {
   addressRequest: AddressRequest | null;
   /** A client user's change request for this employee is open, so a new one can't start yet (M4-7). */
   otherRequestPending: boolean;
+  /** Who asked for that change (a role, never a name) and the day; none of the change itself. */
+  otherRequest: { from: 'you' | 'manager' | 'payroll'; address: boolean; sentOn: string | null } | null;
 }
 
 function parseAddress(value: unknown): Address | null {
@@ -776,7 +807,14 @@ export function parseProfile(data: unknown): EmployeeProfile {
       decisionNote: text(request.decision_note),
     } : null,
     otherRequestPending: bool(body.other_request_pending),
+    otherRequest: parseOtherRequest(body.other_request),
   };
+}
+
+function parseOtherRequest(value: unknown): EmployeeProfile['otherRequest'] {
+  const other = record(value);
+  const from = oneOf(other?.from, ['you', 'manager', 'payroll'] as const);
+  return other && from ? { from, address: bool(other.address), sentOn: accessDay(other.sent_at) } : null;
 }
 
 /** The address fields the API takes, named as on the employees table. */
@@ -1369,7 +1407,6 @@ export interface ClockBreakOption {
   kind: ClockBreakType;
   paid: boolean;
   expectedMinutes: number | null;
-  minimumUnpaidMinutes: number | null;
 }
 
 /** A finished unpaid lunch the worker can still say they worked through (W-B). */
@@ -1401,7 +1438,7 @@ const BREAK_KINDS = ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const;
 /** The built-in options for a list of kinds, in the server's order, when no break_options came. */
 export function builtInBreakOptions(
   kinds: readonly ClockBreakType[],
-  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+  lengths: { restBreakMinutes?: number } = {},
 ): ClockBreakOption[] {
   return BREAK_KINDS.filter((kind) => kinds.includes(kind)).map((kind) => ({
     id: `built_in:${kind}`,
@@ -1410,8 +1447,7 @@ export function builtInBreakOptions(
     name: BUILT_IN_BREAK_NAMES[kind],
     kind,
     paid: kind !== 'unpaid_meal',
-    expectedMinutes: kind === 'paid_rest' ? (lengths.restBreakMinutes ?? 15) : (lengths.minimumUnpaidMealMinutes ?? 30),
-    minimumUnpaidMinutes: kind === 'unpaid_meal' ? (lengths.minimumUnpaidMealMinutes ?? 30) : null,
+    expectedMinutes: kind === 'paid_rest' ? (lengths.restBreakMinutes ?? 15) : 30,
   }));
 }
 
@@ -1423,7 +1459,7 @@ export function builtInBreakOptions(
 export function parseClockBreakOptions(
   value: unknown,
   fallbackKinds: readonly ClockBreakType[],
-  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+  lengths: { restBreakMinutes?: number } = {},
 ): ClockBreakOption[] {
   if (!Array.isArray(value)) return builtInBreakOptions(fallbackKinds, lengths);
   return value.flatMap((item): ClockBreakOption[] => {
@@ -1442,7 +1478,6 @@ export function parseClockBreakOptions(
       kind,
       paid: kind === 'unpaid_meal' ? row.paid === true : row.paid !== false,
       expectedMinutes: nonNegativeInt(row.expected_minutes),
-      minimumUnpaidMinutes: nonNegativeInt(row.minimum_unpaid_minutes),
     }];
   });
 }
@@ -1471,7 +1506,6 @@ export function parseLunchReport(data: unknown): ClockLunchReport | null {
 
 export interface PhoneClockState {
   restBreakMinutes?: number;
-  minimumUnpaidMealMinutes?: number;
   breakTypes?: ClockBreakType[];
   /** The breaks the worker can start, built-in or company-defined (W-B). */
   breakOptions?: ClockBreakOption[];
@@ -1521,6 +1555,8 @@ export interface PhoneClockActionResult {
   shift: ClockShift;
   reviewExceptions: ClockReviewExceptionRef[];
   replayed: boolean;
+  /** Undo right after a break start voided that break: it is not a break at all. */
+  undone?: boolean;
 }
 
 function isoInstant(value: unknown): string | null {
@@ -1606,7 +1642,8 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
-    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
+    // 0 from Dec 26, 2026 (a lunch of any length is unpaid); 1800 on a lunch recorded earlier.
+    minimumUnpaidMealSeconds: nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 0,
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -2039,7 +2076,6 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   const localDate = isoDate(body.local_date);
   if (!status || !serverNow || !localDate) return null;
   const restBreakMinutes = nonNegativeInt(body.rest_break_minutes) || 15;
-  const minimumUnpaidMealMinutes = Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30);
   const breakTypes: ClockBreakType[] = Array.isArray(body.break_types)
     ? BREAK_KINDS.filter((type) => list(body.break_types, 'break_types').includes(type))
     : ['unpaid_meal'];
@@ -2048,9 +2084,8 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     canClock: bool(body.can_clock),
     cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
     restBreakMinutes,
-    minimumUnpaidMealMinutes,
     breakTypes,
-    breakOptions: parseClockBreakOptions(body.break_options, breakTypes, { restBreakMinutes, minimumUnpaidMealMinutes }),
+    breakOptions: parseClockBreakOptions(body.break_options, breakTypes, { restBreakMinutes }),
     mealReliefQuestion: body.meal_relief_question === true,
     reportableLunches: parseReportableLunches(body.reportable_lunches),
     timezone: text(body.timezone) ?? 'Pacific/Guam',
@@ -2096,6 +2131,7 @@ export function parseClockActionResult(data: unknown, replayed: boolean): PhoneC
     shift,
     reviewExceptions: parseReviewExceptionRefs(body.review_exceptions),
     replayed,
+    ...(body.undone === true ? { undone: true } : {}),
   };
 }
 

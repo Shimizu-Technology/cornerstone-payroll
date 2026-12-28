@@ -315,9 +315,8 @@ module ExternalWorkforceHistory
           started = Parsing.instant(row["start_time"])
           ended = Parsing.instant(row["end_time"])
           dates = [ PayrollBusinessClock.date_for(started), PayrollBusinessClock.date_for(ended) ]
-          # AIRE deducted this time, so it is recorded as a fully relieved meal; the native rule
-          # decides whether it qualifies as unpaid (minimum meal duration, default 30 minutes).
-          minimum_unpaid_meal_seconds = Timekeeping::PolicySettings.for(ctx.company).minimum_unpaid_meal_seconds
+          # AIRE deducted this time, so it is recorded as a fully relieved meal, unpaid at any length.
+          minimum_unpaid_meal_seconds = TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS
           compensation = TimekeepingBreak.evaluate_compensation(
             break_type: "unpaid_meal", started_at: started, ended_at: ended, fully_relieved: true,
             minimum_unpaid_meal_seconds: minimum_unpaid_meal_seconds
@@ -333,7 +332,7 @@ module ExternalWorkforceHistory
             start_action_key: native_key("brk", child, "start"), end_action_key: native_key("brk", child, "end"),
             metadata: { "external_origin" => origin(child) }
           )
-          # A break under 30 minutes is paid time under the native meal rule although AIRE deducted it.
+          # A break converted before Dec 26, 2026 under 30 minutes stayed paid; meal_rule_paid_seconds reports it.
           child_ok(child, native, { "duration_minutes" => row["duration_minutes"], "time_entry_id" => row["time_entry_id"],
                                     "paid" => native.paid, "qualifying_unpaid_meal" => native.qualifying_unpaid_meal,
                                     "duration_seconds" => native.duration_seconds, "meal_rule_paid_seconds" => native.paid ? native.duration_seconds : 0 })
