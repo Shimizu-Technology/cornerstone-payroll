@@ -75,9 +75,7 @@
         ]
       },
       "unsettled_break_ids": [],
-      "kept_paid_break_ids": [
-        "101"
-      ]
+      "kept_paid_break_ids": []
     },
     {
       "name": "the latest correction marks this lunch paid",
@@ -678,9 +676,7 @@
         ]
       },
       "unsettled_break_ids": [],
-      "kept_paid_break_ids": [
-        "101"
-      ]
+      "kept_paid_break_ids": []
     },
     {
       "name": "keep paid: the only flagged break kept paid after its flag",
@@ -1825,6 +1821,84 @@
         "101",
         "102"
       ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: kept paid, then its lunch marked worked by a later old correction, is no longer a keep-paid answer",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [
+              "101"
+            ],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: a real lunch replaced the kept-paid answer",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
       "kept_paid_break_ids": []
     }
   ]

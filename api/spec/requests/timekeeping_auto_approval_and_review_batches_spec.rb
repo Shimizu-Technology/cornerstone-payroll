@@ -2288,6 +2288,22 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         expect_refused(s1, "p1c-r3-lunch-cleared-approve")
       end
 
+      it "asks again when a real lunch saved before answers were recorded is cleared, with or without an empty answer list" do
+        setup_team!
+        [ [ ana, {} ], [ cara, { kept_paid_break_ids: [] } ] ].each_with_index do |(worker, extra), index|
+          s1 = create_shift!(worker, 3, 9, 15)
+          brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+          save_correction_before_answers_were_recorded!(s1, 3, 9, 15, key: "p1c-r4-old-lunch-#{index}", unpaid_meal_intervals: [
+            { started_at: guam.local(2026, 12, 3, 11, 0).iso8601(6), ended_at: guam.local(2026, 12, 3, 11, 30).iso8601(6),
+              source_break_id: brk.id, relief_basis: "confirmed_with_worker" }
+          ])
+          expect(shift_detail(s1)["corrections"].sole["kept_paid_breaks"]).to be_nil
+          correct!(s1, 3, 9, 15, key: "p1c-r4-old-lunch-cleared-#{index}", unpaid_meal_intervals: [], **extra)
+          expect(kept_paid_metadata(s1)).to include("kept_paid_break_ids" => [], "kept_paid_break_answered_at" => {})
+          expect_refused(s1, "p1c-r4-old-lunch-approve-#{index}")
+        end
+      end
+
       it "doesn't settle the only flagged break with a stale answer carried past its flag" do
         setup_team!
         s1 = create_shift!(ana, 3, 9, 15)

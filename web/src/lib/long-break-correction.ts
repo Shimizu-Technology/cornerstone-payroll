@@ -128,7 +128,7 @@ export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts
   });
 }
 
-type ReviewShift = Pick<TimekeepingShiftReviewItem, 'long_break_corrections' | 'corrections' | 'exceptions'>;
+type ReviewShift = Pick<TimekeepingShiftReviewItem, 'long_break_corrections' | 'corrections' | 'exceptions' | 'effective'>;
 
 /**
  * The "Keep this break paid" answers that stand, as break id to when each was given (ms). The same
@@ -139,7 +139,8 @@ type ReviewShift = Pick<TimekeepingShiftReviewItem, 'long_break_corrections' | '
  * Only the latest correction's answers count. When that correction was saved before answers were
  * recorded (its kept_paid_breaks is missing or null), the old rule stands in for the shift's only
  * flagged break: an old correction saved since the flag that marks no new lunch paid keeps it paid,
- * dated when that correction was saved.
+ * dated when that correction was saved. It never does for a break that has a real lunch time or is
+ * marked worked: that was the answer instead, and clearing it must ask again.
  */
 export function standingKeptPaidAnswers(shift: ReviewShift): Map<string, number> {
   const standing = new Map<string, number>();
@@ -166,6 +167,12 @@ export function standingKeptPaidAnswers(shift: ReviewShift): Map<string, number>
   }
 
   if (sources.length !== 1) return standing;
+  const soleId = String(sources[0].source_break_id);
+  const otherAnswers = [
+    ...(shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)),
+    ...(latest.worked_meal_break_ids ?? []).map(String),
+  ];
+  if (otherAnswers.includes(soleId)) return standing;
   const flaggedAt = latestFlag(sources[0]);
   if (flaggedAt === undefined) return standing;
   const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
@@ -173,7 +180,7 @@ export function standingKeptPaidAnswers(shift: ReviewShift): Map<string, number>
     .filter((row, index) => row.kept_paid_breaks == null && markedPaid(index).length <= markedPaid(index - 1).length)
     .map((row) => Date.parse(row.recorded_at))
     .filter((at) => Number.isFinite(at) && at >= flaggedAt);
-  if (oldAnswers.length > 0) standing.set(String(sources[0].source_break_id), Math.max(...oldAnswers));
+  if (oldAnswers.length > 0) standing.set(soleId, Math.max(...oldAnswers));
   return standing;
 }
 

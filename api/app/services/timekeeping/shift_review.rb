@@ -405,7 +405,8 @@ module Timekeeping
       # When that correction was saved before answers were recorded (its
       # kept_paid_breaks is nil), the old rule stands in for the shift's only
       # flagged break: an old correction saved since the flag that marks no
-      # new lunch paid keeps it paid, dated when that correction was saved.
+      # new lunch paid keeps it paid, dated when that correction was saved. It
+      # never does for a break that has a real lunch time or is marked worked.
       def standing_kept_paid_answers(review)
         sources = Array(review["long_break_corrections"])
         corrections = Array(review["corrections"]).sort_by { |row| row["revision_number"].to_i }
@@ -430,6 +431,13 @@ module Timekeeping
 
         return {} unless sources.length == 1
 
+        # A break with a real lunch time saved, or marked paid as worked, got
+        # that answer instead; clearing it must ask again.
+        sole_id = sources.first["source_break_id"].to_s
+        other_answers = Array(review.dig("effective", "unpaid_meal_intervals")).map { |row| row["source_break_id"].to_s } +
+          Array(latest["worked_meal_break_ids"]).map(&:to_s)
+        return {} if other_answers.include?(sole_id)
+
         flagged_at = latest_flag.call(sources.first)
         return {} if flagged_at.nil?
 
@@ -439,7 +447,7 @@ module Timekeeping
           .map(&:first)
           .select { |row| (at = review_millis(row["recorded_at"])) && at >= flagged_at }
           .max_by { |row| review_millis(row["recorded_at"]) }
-        old_answer ? { sources.first["source_break_id"].to_s => old_answer["recorded_at"] } : {}
+        old_answer ? { sole_id => old_answer["recorded_at"] } : {}
       end
 
       # The flagged long breaks nobody has settled, as break ids, read from a

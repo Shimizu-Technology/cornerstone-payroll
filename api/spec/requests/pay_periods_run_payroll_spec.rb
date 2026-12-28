@@ -346,7 +346,7 @@ RSpec.describe "PayPeriods run_payroll", type: :request do
       expect(pay_period.payroll_items.find_by(employee_id: employee.id)).to be_nil
     end
 
-    it "refuses one employee's impossible hours, saves the other's, keeps the period a draft and the refused row's hours" do
+    it "refuses one employee's impossible hours, saves the other's, and leaves the refused employee's saved paycheck and the draft period alone" do
       pay_period.update!(status: "draft")
       other = create(:employee, company: company, employment_type: "hourly", pay_rate: 12.00)
       kept = create(:payroll_item, employee: employee, company: company, pay_period: pay_period, hours_worked: 40)
@@ -355,6 +355,7 @@ RSpec.describe "PayPeriods run_payroll", type: :request do
                      hours: { employee.id.to_s => { regular: 9080 }, other.id.to_s => { regular: 38 } } },
            headers: { "X-Company-Id" => company.id.to_s }
 
+      expect(response).to have_http_status(:ok), response.body
       results = response.parsed_body["results"]
       expect(results["errors"].sole).to include("employee_id" => employee.id,
         "error" => "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
