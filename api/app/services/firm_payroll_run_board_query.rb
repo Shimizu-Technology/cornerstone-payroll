@@ -287,7 +287,7 @@ class FirmPayrollRunBoardQuery
 
       published = package if package&.published_at
       return [ "awaiting_approval", "cornerstone" ] unless published
-      return [ "changes_requested", "cornerstone" ] if published.changes_requested_at
+      return [ "changes_requested", "cornerstone" ] if published.change_request_open?
       return [ "ready_to_commit", "cornerstone" ] if published.approved?
 
       return [ "awaiting_approval", "approver" ]

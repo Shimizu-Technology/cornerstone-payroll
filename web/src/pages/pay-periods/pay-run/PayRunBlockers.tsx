@@ -9,6 +9,7 @@ import { Alert } from '@/components/ui/alert';
 
 import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
@@ -190,7 +191,18 @@ export function PayRunBlockers({
                   <p className="mt-1 text-sm leading-6 text-neutral-700">
                     Review ID <span className="font-mono font-semibold">{payPeriod.payroll_review.checksum_short}</span>. This ID changes whenever payroll inputs, source evidence, or calculation results change.
                   </p>
-                  {payPeriod.payroll_review.change_request_note && <div role="status" className="mt-3 space-y-1 text-warning-950">
+                  {(() => {
+                    // The same payroll shared again after the client took back their request.
+                    const current = payPeriod.payroll_review;
+                    const takenBack = payPeriod.payroll_review_history?.find(entry => entry.change_request_withdrawn_at && entry.revision === current.revision - 1);
+                    // Only while the firm's approval stands and the client's approval is needed.
+                    const waiting = payPeriod.status === 'approved' && payPeriod.client_payroll_approval_required === true;
+                    return takenBack && waiting && !hasOpenChangeRequest(current) && current.status === 'pending' && <div role="status" className="mt-3 space-y-1 text-neutral-900">
+                      <p className="font-semibold">{takenBack.change_request_withdrawn_by_name} took back their change request</p>
+                      <p>{takenBack.change_request_withdrawn_at && formatGuam(takenBack.change_request_withdrawn_at)}. The same payroll is waiting for the client’s approval again. You don’t need to change anything.</p>
+                    </div>;
+                  })()}
+                  {hasOpenChangeRequest(payPeriod.payroll_review) && <div role="status" className="mt-3 space-y-1 text-warning-950">
                     <p className="font-semibold">{payPeriod.payroll_review.changes_requested_by_name} requested changes</p>
                     <p className="whitespace-pre-wrap break-words">{payPeriod.payroll_review.change_request_note}</p>
                     <p>{payPeriod.payroll_review.changes_requested_at && formatGuam(payPeriod.payroll_review.changes_requested_at)}</p>
@@ -228,6 +240,7 @@ export function PayRunBlockers({
     <p className="font-semibold">Revision {entry.revision} · {entry.changes_requested_by_name}</p>
     <p className="whitespace-pre-wrap break-words">{entry.change_request_note}</p>
     {entry.changes_requested_at && <p>{formatGuam(entry.changes_requested_at)}</p>}
+    {entry.change_request_withdrawn_at && <p>Taken back by {entry.change_request_withdrawn_by_name} · {formatGuam(entry.change_request_withdrawn_at)}</p>}
   </div>)}
 </details>}
 {showHours && payPeriod.intake_stale_at && (

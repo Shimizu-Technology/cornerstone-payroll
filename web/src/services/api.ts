@@ -2318,8 +2318,10 @@ export const payPeriodsApi = {
     api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/approve`),
   restoreEmployee: (id: number, employeeId: number): Promise<{ expected_entries: PayPeriod['expected_entries']; add_back: AddBackResult }> =>
     api.delete<{ expected_entries: PayPeriod['expected_entries']; add_back: AddBackResult }>(`/admin/pay_periods/${id}/excluded_employees/${employeeId}`),
-  unapprove: (id: number, reason: string) =>
-    api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/unapprove`, { reason }),
+  // changeRequestRevisionId: the change request "Unapprove to make changes" acts on.
+  unapprove: (id: number, reason: string, changeRequestRevisionId?: number) =>
+    api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/unapprove`,
+      changeRequestRevisionId ? { reason, change_request_revision_id: changeRequestRevisionId } : { reason }),
   commit: (id: number, snapshot?: PayrollCommitSnapshot) =>
     api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/commit`, snapshot),
   promotedPaymentPreview: (id: number) =>
@@ -2578,6 +2580,8 @@ export const clientPayPeriodsApi = {
     api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/approve_review`, data, { companyId }),
   requestChanges: (id: number, companyId: number, data: { revision_id: number; note: string }) =>
     api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/request_changes`, data, { companyId }),
+  takeBackChangeRequest: (id: number, companyId: number, data: { revision_id: number }) =>
+    api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/take_back_change_request`, data, { companyId }),
   previewPdf: (id: number, companyId: number, revisionId: number, part?: 'all_stubs') =>
     api.getBlobWithParams(`/client/pay_periods/${id}/preview_pdf`, { revision_id: revisionId, part }, { companyId }),
   receipt: (id: number, companyId?: number): Promise<{ receipt: PayrollRunReceipt }> =>

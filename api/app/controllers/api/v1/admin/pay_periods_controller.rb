@@ -906,8 +906,12 @@ module Api
         # POST /api/v1/admin/pay_periods/:id/unapprove
         # Roll back an approved pay period to calculated status.
         def unapprove
-          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]))
+          # "Unapprove to make changes" sends the change request it acts on.
+          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]),
+            change_request_revision_id: params[:change_request_revision_id].presence)
           render json: { pay_period: pay_period_json(@pay_period) }
+        rescue PayrollReview::RevisionService::ChangeRequestNotOpenError => e
+          render json: { error: e.message, code: e.code }, status: :conflict
         rescue ArgumentError, PayPeriodLifecycleService::Error, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -1884,7 +1888,9 @@ module Api
             json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
             json[:can_record_client_approval] = !impersonated_session? && StaffRolePolicy.allowed?(current_user, :override_client_approval)
             json[:can_override_client_approval] = json[:can_record_client_approval]
-            reviews = pay_period.payroll_review_packages.summary.includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+            reviews = pay_period.payroll_review_packages.summary
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
             # Fetch only current/shared rows in one query, preserving the detail
             # query budget even when there is no current review.
             reviews = reviews.current.or(reviews.shared_history).to_a
