@@ -4455,7 +4455,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       corrected_employee = create(:employee, company: company, first_name: "Test", last_name: "Fixture Correction")
       original = create(:payroll_item, company: company, pay_period: source, employee: corrected_employee, gross_pay: 500)
       create(:payroll_item, company: company, pay_period: period, employee: corrected_employee,
-        correction_for_payroll_item: original, gross_pay: -100, net_pay: -102, total_deductions: -8,
+        correction_for_payroll_item: original, gross_pay: -100, net_pay: -102, total_deductions: -8, non_taxable_pay: -10,
         employer_social_security_tax: -6.20, employer_medicare_tax: -1.45)
 
       expected = { employee.id => 1_195.50, contractor.id => 320.00, corrected_employee.id => -117.65 }
@@ -4500,6 +4500,16 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         end
         expect(workbook.sheet("Totals").to_a).to include([ "Total Payroll Cost", 1_077.85 ])
         expect(workbook.sheet("Contractor Totals").to_a).to include([ "Total Payroll Cost", 320.00 ])
+
+        get "/api/v1/admin/reports/paycheck_history_xlsx", params: { pay_period_id: period.id }
+        expect(response).to have_http_status(:ok)
+        workbook = Roo::Excelx.new(StringIO.new(response.body))
+        { "Payroll Detail" => "Employer Cost", "Payroll Register Rows" => "Employer Payroll Cost" }.each do |sheet_name, heading|
+          rows = workbook.sheet(sheet_name).to_a
+          header = rows.index { |row| row.include?(heading) }
+          cost_column = rows[header].index(heading)
+          expect(rows.drop(header + 1).filter_map { |row| row[cost_column] }).to include(320.00, -117.65, 1_195.50)
+        end
       end
     end
 

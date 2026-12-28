@@ -217,9 +217,10 @@ class QuickbooksPayrollReportData
   rescue PayrollComponentMirrors::AmbiguousHistoryError
     raise unless @for_reporting
 
-    # Keep the saved reporting amount for legacy contributions the payday
-    # page cannot confirm. The report resolver still rejects structurally
-    # ambiguous rows, and the existing review warnings remain visible.
+    # The payday page leaves the total blank when it can't confirm an old
+    # contribution's history. Reports keep adding up the parts they list. A
+    # payroll field in doubt also gets a review warning; an old built-in match
+    # row doesn't.
     PayrollCost.for_item(item, employer_contributions: employer_contribution_total(item)).total
   end
 
@@ -316,7 +317,7 @@ class QuickbooksPayrollReportData
         status: @client_view && !item.payroll_included? ? "voided" : (item.check_status || "—"),
         taxes: employee_tax_total(item),
         deductions: item.total_deductions.to_f,
-        employer_cost: item.gross_pay.to_d + employer_tax_total(item) + employer_contribution_total(item)
+        employer_cost: total_payroll_cost(item)
       }
     end
   end
@@ -358,6 +359,7 @@ class QuickbooksPayrollReportData
 
   def build_deduction_contribution_entries(item)
     mirrors = PayrollComponentMirrors.resolution(item, for_reporting: @for_reporting)
+    independent = PayrollComponentMirrors.independent_type_ids(item)
     entries = []
     field_entries_by_treatment = {
       "pre_tax" => payroll_field_entries_for(item, "pre_tax_deduction"),
@@ -366,7 +368,10 @@ class QuickbooksPayrollReportData
     }
 
     item.payroll_item_deductions.each do |deduction|
-      next if PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
+      # A match saved as its own assignment is paid on top of the built-in one,
+      # and the total counts it (PayrollEmployerContributions), so list it too.
+      next if !independent.include?(deduction.deduction_type_id) &&
+        PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
       next if mirrors.key?(deduction.deduction_type_id)
 
       group = reporting_group_for_deduction(deduction)

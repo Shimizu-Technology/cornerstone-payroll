@@ -3590,7 +3590,7 @@ module Api
           "Stored calculated FIT", "Stored additional withholding", "Stored calculated Social Security", "Stored calculated Medicare",
           "Employee pre-tax and Roth retirement, including saved deduction rows", "One-time loan deduction", "Recurring installment loan deduction",
           "Employer-paid retirement and payroll-field contributions", "Stored total deductions", "Stored net pay",
-          "Gross pay + employer taxes + employer contributions", "", "Non-taxable pay and reimbursements, including saved fields and adjustments"
+          "Gross pay + untaxed reimbursements + employer taxes + employer contributions", "", "Non-taxable pay and reimbursements, including saved fields and adjustments"
         ].freeze
         CEO_PAYROLL_REGISTER_HEADERS = [
           "#", "Employee", "Type", "Rate", "Regular Hours", "OT Hours", "Hourly Pay", "Salary",
