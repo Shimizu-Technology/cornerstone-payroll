@@ -173,6 +173,21 @@ export function ReplaceCheckModal({
     setSubmitError(null);
   }, [open, payrollItem.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The Lost check note comes first; keep first focus on the first value, as before.
+  const inputsRef = useRef<HTMLDivElement>(null);
+  const noteRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      // Move only the focus the window placed itself, never a field someone already chose.
+      const active = document.activeElement;
+      const unplaced = !active || active === document.body || active.getAttribute('role') === 'dialog'
+        || Boolean(noteRef.current?.contains(active));
+      if (unplaced) inputsRef.current?.querySelector<HTMLInputElement>('input')?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
+
   const correctedInputs = useMemo(() => {
     // For multi-rate items the calculator overwrites the aggregate scalar
     // hour fields from the wage_rate_hours sums — so sending those scalars
@@ -348,7 +363,7 @@ export function ReplaceCheckModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div role="note" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
+        <div ref={noteRef} role="note" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
           <p><strong>This is for changing the amount.</strong> Check lost, stolen or damaged, and the amount is right? This is the wrong tool: use {lostCheckLink}{lostCheckHref ? '' : ' on the pay run\'s Paychecks tab'}. It makes a new check for the same amount.</p>
         </div>
 
@@ -356,7 +371,7 @@ export function ReplaceCheckModal({
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Inputs */}
-          <div className="space-y-3">
+          <div ref={inputsRef} className="space-y-3">
             <h3 className="text-sm font-semibold text-gray-900">Corrected values</h3>
             {isMultiRate ? (
               <p className="text-xs text-gray-500">

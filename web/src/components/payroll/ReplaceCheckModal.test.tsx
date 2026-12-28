@@ -135,3 +135,10 @@ it('names the Paychecks tab when it has no company to link to', () => {
   render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
   expect(screen.getByRole('note').textContent).toContain("Lost check on the pay run's Paychecks tab");
 });
+
+it('opens with focus on the first value, not on the Lost check link above it', async () => {
+  const item = { id: 11, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 40, overtime_hours: 0, gross_pay: 600, net_pay: 500, check_number: '1003' } as PayrollItem;
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, company_id: 7, status: 'committed' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByDisplayValue('40')));
+});
