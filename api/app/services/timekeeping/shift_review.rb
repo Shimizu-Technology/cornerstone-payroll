@@ -352,6 +352,20 @@ module Timekeeping
         end.uniq.sort
       end
 
+      # Flagged long breaks a correction keeps paid: the reviewer's explicit
+      # "Keep this break paid" answer, each with when it was given. Stored next
+      # to worked_meal_break_ids; changes no hours (a long break is already paid).
+      def kept_paid_breaks_from(correction)
+        return [] unless correction
+
+        metadata = correction.metadata.to_h
+        answered = metadata["kept_paid_break_answered_at"].is_a?(Hash) ? metadata["kept_paid_break_answered_at"] : {}
+        Array(metadata["kept_paid_break_ids"]).filter_map do |raw|
+          id = Integer(raw.to_s, 10, exception: false)
+          { "break_id" => id.to_s, "answered_at" => answered[id.to_s] } if id&.positive?
+        end.uniq { |row| row["break_id"] }.sort_by { |row| row["break_id"].to_i }
+      end
+
       def meal_intervals_from(correction)
         return [] unless correction
 
@@ -374,9 +388,11 @@ module Timekeeping
       # docs/contracts/fixtures/unsettled_long_break.v1.json.
       #
       # A flagged break is settled by a real lunch time saved inside it, by
-      # the latest correction marking it paid, or, when it is the shift's only
-      # flagged break, by a correction saved since the flag that marks no new
-      # lunch paid (it keeps the break paid). Times compare to the
+      # the latest correction marking it paid, by the latest correction's
+      # "Keep this break paid" answer for it given at or after its latest
+      # flag, or, when it is the shift's only flagged break, by a correction
+      # saved since the flag that marks no new lunch paid (corrections saved
+      # before the explicit answer existed). Times compare to the
       # millisecond, as the page's Date.parse does.
       def unsettled_long_break_ids(review)
         sources = Array(review["long_break_corrections"])
@@ -389,6 +405,8 @@ module Timekeeping
         kept_paid_at = corrections.each_with_index
           .select { |_row, index| marked_paid.call(index).length <= marked_paid.call(index - 1).length }
           .filter_map { |row, _index| review_millis(row["recorded_at"]) }
+        kept_paid = Array(corrections.last&.dig("kept_paid_breaks"))
+          .to_h { |row| [ row["break_id"].to_s, review_millis(row["answered_at"]) ] }
         exceptions = Array(review["exceptions"])
 
         sources.filter_map do |source|
@@ -398,7 +416,9 @@ module Timekeeping
           flag_ids = Array(source["exception_ids"]).map(&:to_s)
           flagged_at = exceptions.select { |exc| flag_ids.include?(exc["id"].to_s) }.filter_map { |exc| review_millis(exc["recorded_at"]) }
           # No flag time to compare with: leave it for a person.
-          next id if sources.length > 1 || flagged_at.empty?
+          next id if flagged_at.empty?
+          next if kept_paid[id] && kept_paid[id] >= flagged_at.max
+          next id if sources.length > 1
 
           id unless kept_paid_at.any? { |at| at >= flagged_at.max }
         end
@@ -1336,8 +1356,8 @@ module Timekeeping
       reason:, expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
       corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil,
-      unpaid_meal_intervals: nil, worked_meal_break_ids: nil, export_acknowledged: false, locked_period_override: false,
-      correction_kind: nil, lunch_paid_break_id: nil
+      unpaid_meal_intervals: nil, worked_meal_break_ids: nil, kept_paid_break_ids: nil, export_acknowledged: false,
+      locked_period_override: false, correction_kind: nil, lunch_paid_break_id: nil
     )
       key = normalize_action_key!(action_key)
       acknowledged = parse_override_acknowledgement!(locked_period_override)
@@ -1359,6 +1379,8 @@ module Timekeeping
       requested_meal_intervals = normalize_unpaid_meal_intervals!(unpaid_meal_intervals)
       # nil means omitted: the latest correction's worked lunches carry forward. [] clears them.
       requested_worked_ids = normalize_worked_meal_break_ids!(worked_meal_break_ids)
+      # nil means omitted: the latest correction's kept-paid answers carry forward. [] clears them.
+      requested_kept_paid_ids = normalize_kept_paid_break_ids!(kept_paid_break_ids)
 
       elapsed_seconds = validate_correction_interval!(in_at, out_at) unless lunch_mode
 
@@ -1399,6 +1421,7 @@ module Timekeeping
         # Only when sent, so corrections recorded before M9 keep replaying.
         fingerprint_params[:unpaid_meal_intervals] = requested_meal_intervals.map(&:fingerprint_value) unless requested_meal_intervals.nil?
         fingerprint_params[:worked_meal_break_ids] = requested_worked_ids unless requested_worked_ids.nil?
+        fingerprint_params[:kept_paid_break_ids] = requested_kept_paid_ids unless requested_kept_paid_ids.nil?
         fingerprint_params[:correction_kind] = correction_kind if correction_kind
         fingerprint = build_fingerprint(
           action: "correct_shift",
@@ -1512,6 +1535,11 @@ module Timekeeping
         worked_ids_carried_forward = requested_worked_ids.nil?
         worked_ids = worked_ids_carried_forward ? self.class.worked_meal_break_ids_from(latest_correction) : requested_worked_ids
         validate_worked_meal_break_ids!(worked_ids, breaks: breaks, meal_intervals: meal_intervals, in_at: in_at, out_at: out_at)
+        kept_paid_carried_forward = requested_kept_paid_ids.nil?
+        kept_paid = resolve_kept_paid_breaks!(
+          requested_kept_paid_ids, latest_correction: latest_correction, breaks: breaks, exceptions: exceptions,
+          meal_intervals: meal_intervals, now: now
+        )
         # A lunch marked worked leaves the unpaid total; its time is worked.
         recorded_unpaid_meals = breaks.select do |brk|
           brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? &&
@@ -1692,6 +1720,8 @@ module Timekeeping
             paid_break_base: paid_break_base
           )).merge(worked_meal_correction_metadata(worked_ids, carried_forward: worked_ids_carried_forward,
             latest_correction: latest_correction))
+            .merge(kept_paid_correction_metadata(kept_paid, carried_forward: kept_paid_carried_forward,
+              latest_correction: latest_correction))
             .merge(correction_kind ? { "correction_kind" => correction_kind } : {})
             .merge(override_lock ? { "locked_period_override" => override_metadata(override_lock, fresh_actor) } : {})
         )
@@ -1711,7 +1741,8 @@ module Timekeeping
             "export_acknowledged" => export_acknowledged == true && covered_exports.any?,
             "covered_export_references" => covered_exports.map(&:reference),
             "unpaid_meal_interval_count" => meal_intervals.length,
-            "worked_meal_break_ids" => worked_ids
+            "worked_meal_break_ids" => worked_ids,
+            "kept_paid_break_ids" => kept_paid.map { |row| row["break_id"].to_i }
           }.merge(correction_kind ? { "correction_kind" => correction_kind } : {})
         )
         record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, basis: override_basis, shift: shift,
@@ -4833,6 +4864,7 @@ module Timekeeping
         "corrected_worked_seconds" => correction.corrected_worked_seconds,
         "unpaid_meal_intervals" => serialize_meal_intervals(self.class.meal_intervals_from(correction)),
         "worked_meal_break_ids" => self.class.worked_meal_break_ids_from(correction).map(&:to_s),
+        "kept_paid_breaks" => self.class.kept_paid_breaks_from(correction),
         "reason" => correction.reason,
         "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone),
         "metadata" => client_manager_company_scope? ? correction.metadata.slice("locked_period_override", "self_review") : correction.metadata
@@ -5340,6 +5372,57 @@ module Timekeeping
       end
     end
 
+    def normalize_kept_paid_break_ids!(raw)
+      return nil if raw.nil?
+      unless raw.is_a?(Array) && raw.size <= 20
+        raise ValidationError.new("invalid_kept_paid_break_ids", "Send the breaks kept paid as a list of break IDs.")
+      end
+
+      raw.map do |value|
+        id = Integer(value.to_s, 10, exception: false)
+        raise ValidationError.new("invalid_kept_paid_break_ids", "Each break kept paid must be a break ID.") unless id&.positive? && id <= 2**63 - 1
+
+        id
+      end.uniq.sort
+    end
+
+    # "Keep this break paid": only a flagged long break of this shift, never
+    # one that also gets a real lunch time in the same correction. A sent
+    # answer is given now; a carried-forward one keeps when it was given, and
+    # drops a break that no longer needs it or now has a real lunch time.
+    def resolve_kept_paid_breaks!(requested_ids, latest_correction:, breaks:, exceptions:, meal_intervals:, now:)
+      flagged = long_break_correction_sources(breaks: breaks, exceptions: exceptions).map { |row| row["source_break_id"].to_i }
+      with_lunch = meal_intervals.map(&:source_break_id)
+      if requested_ids.nil?
+        return self.class.kept_paid_breaks_from(latest_correction)
+          .select { |row| flagged.include?(row["break_id"].to_i) && !with_lunch.include?(row["break_id"].to_i) }
+      end
+
+      requested_ids.map do |id|
+        details = { "break_id" => id.to_s }
+        unless flagged.include?(id)
+          raise ValidationError.new("kept_paid_break_invalid",
+            "Only a flagged long break of this shift can be kept paid.", details: details)
+        end
+        if with_lunch.include?(id)
+          raise ValidationError.new("kept_paid_break_invalid",
+            "A break can't both get a real lunch time and be kept paid. Choose one.", details: details)
+        end
+
+        { "break_id" => id.to_s, "answered_at" => self.class.format_precise_iso8601(now, PayrollBusinessClock::TIME_ZONE) }
+      end
+    end
+
+    def kept_paid_correction_metadata(kept_paid, carried_forward:, latest_correction:)
+      return {} if kept_paid.empty? && (carried_forward || self.class.kept_paid_breaks_from(latest_correction).empty?)
+
+      {
+        "kept_paid_break_ids" => kept_paid.map { |row| row["break_id"] },
+        "kept_paid_break_answered_at" => kept_paid.to_h { |row| [ row["break_id"], row["answered_at"] ] },
+        "kept_paid_break_ids_source" => carried_forward ? "carried_forward" : "request"
+      }
+    end
+
     def worked_meal_correction_metadata(ids, carried_forward:, latest_correction:)
       return {} if ids.empty? && (carried_forward || self.class.worked_meal_break_ids_from(latest_correction).empty?)
 
@@ -5439,6 +5522,7 @@ module Timekeeping
           {
             "revision_number" => correction.revision_number,
             "worked_meal_break_ids" => self.class.worked_meal_break_ids_from(correction).map(&:to_s),
+            "kept_paid_breaks" => self.class.kept_paid_breaks_from(correction),
             "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone)
           }
         end,
@@ -5447,12 +5531,12 @@ module Timekeeping
       )
       return if unsettled.empty?
 
-      message = if sources.length == 1
-        "This shift has a long break nobody has settled. Open the shift and enter the real lunch time, " \
-          "or save its times with a note to keep the break paid, then approve it."
+      message = if unsettled.length == 1
+        "This shift has a long break nobody has settled. Open the shift and either enter the real lunch time " \
+          "or choose Keep this break paid, then approve it."
       else
-        "This shift has #{sources.length} long breaks nobody has settled. Open the shift and enter the real lunch time " \
-          "in each break that had one, then approve it."
+        "This shift has #{unsettled.length} long breaks nobody has settled. Open the shift and, for each one, " \
+          "enter the real lunch time or keep it paid, then approve it."
       end
       raise ConflictError.new("unsettled_long_break", message, details: { "unsettled_break_ids" => unsettled })
     end

@@ -25,6 +25,8 @@ export interface RealBreakDraft {
   startEdited: boolean;
   endEdited: boolean;
   reliefBasis: MealReliefBasis;
+  /** "Keep this break paid": the worker worked through it, or it was a paid break. Never with `enabled`. */
+  keepPaid: boolean;
   /** True once the reviewer changes anything for this break. */
   touched: boolean;
 }
@@ -94,9 +96,21 @@ export function initialRealBreakDrafts(shift: TimekeepingShiftReviewItem): RealB
       startEdited: false,
       endEdited: false,
       reliefBasis: saved?.relief_basis ?? 'confirmed_with_worker',
+      keepPaid: !saved && longBreakKeptPaid(shift, source.source_break_id),
       touched: false,
     }];
   }));
+}
+
+/** Whether any "Keep this break paid" answer now differs from the one that still stands. */
+export function keptPaidDraftsChanged(shift: TimekeepingShiftReviewItem, drafts: RealBreakDrafts): boolean {
+  const initial = initialRealBreakDrafts(shift);
+  return Object.entries(drafts).some(([id, draft]) => initial[id] !== undefined && draft.keepPaid !== initial[id].keepPaid);
+}
+
+/** The breaks to send as kept paid (kept_paid_break_ids). */
+export function keptPaidBreakIds(drafts: RealBreakDrafts): number[] {
+  return Object.entries(drafts).filter(([, draft]) => draft.keepPaid).map(([id]) => Number(id)).sort((a, b) => a - b);
 }
 
 /** Whether any real-break row now differs from what is saved; switching one on and off again does not count. */
@@ -112,6 +126,31 @@ export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts
       || draft.reliefBasis !== start.reliefBasis
     );
   });
+}
+
+/** A correction's "Keep this break paid" answers, as break id to when each was given (ms). */
+export function keptPaidAnswerTimes(correction: TimekeepingShiftReviewItem['corrections'][number] | undefined): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const row of correction?.kept_paid_breaks ?? []) {
+    const at = row.answered_at ? Date.parse(row.answered_at) : Number.NaN;
+    if (Number.isFinite(at)) times.set(String(row.break_id), at);
+  }
+  return times;
+}
+
+/**
+ * Whether the reviewer's "Keep this break paid" answer for this flagged break still stands: the
+ * latest correction gave it at or after the break's latest flag. A newer flag asks again.
+ */
+export function longBreakKeptPaid(shift: TimekeepingShiftReviewItem, sourceBreakId: string): boolean {
+  const source = (shift.long_break_corrections ?? []).find((row) => String(row.source_break_id) === sourceBreakId);
+  if (!source) return false;
+  const latest = [...(shift.corrections ?? [])].sort((a, b) => a.revision_number - b.revision_number).at(-1);
+  const answered = keptPaidAnswerTimes(latest).get(sourceBreakId);
+  if (answered === undefined) return false;
+  const flaggedAt = (shift.exceptions ?? []).filter((exc) => source.exception_ids.includes(exc.id))
+    .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
+  return flaggedAt.length > 0 && answered >= Math.max(...flaggedAt);
 }
 
 interface CandidateRow {

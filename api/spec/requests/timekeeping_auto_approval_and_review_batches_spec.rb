@@ -1845,7 +1845,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
     end
 
     # A lunch that ran past its limit, saved paid with its long-break flag, as LongBreakRule saves it.
-    def add_long_break!(shift_id, day, from, to)
+    def add_long_break!(shift_id, day, from, to, flagged_at: nil)
       TenantScope.with_company(company.id) do
         shift = TimekeepingShift.find(shift_id)
         started_at = guam.local(2026, 12, day, *from)
@@ -1865,7 +1865,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
           authority_kind: "worker_report", capture_channel: "manual_recovery",
           work_date: brk.start_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
           reason: "Break was longer than its limit", evidence_summary: "Long-break rule",
-          recorded_at: ended_at, client_action_key: "p1c-lbr-#{brk.id}",
+          recorded_at: flagged_at || ended_at, client_action_key: "p1c-lbr-#{brk.id}",
           metadata: { "break_id" => brk.id, "open_seconds" => brk.duration_seconds, "threshold_seconds" => 5400,
                       "worker_answer" => "none", "worker_said_relieved" => false }
         ).save!(validate: false)
@@ -1888,14 +1888,14 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         headers: staff_headers(org_admin)
     end
 
-    def correct!(shift_id, day, from_h, to_h, key:, **extra)
-      post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
-        params: bulk_item(shift_id).except(:shift_id).merge(
+    def correct!(shift_id, day, from_h, to_h, key:, status: :created, user: org_admin, base: "admin", **extra)
+      post "/api/v1/#{base}/timekeeping_reviews/shifts/#{shift_id}/corrections",
+        params: bulk_item(shift_id, user: user, base: base).except(:shift_id).merge(
           action_key: key, corrected_clocked_in_at: iso(day, from_h), corrected_clocked_out_at: iso(day, to_h),
           reason: "Checked with the worker"
         ).merge(extra).to_json,
-        headers: staff_headers(org_admin)
-      expect(response).to have_http_status(:created), response.body
+        headers: staff_headers(user)
+      expect(response).to have_http_status(status), response.body
     end
 
     def bulk!(key, shift_ids)
@@ -1912,8 +1912,8 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
     end
 
     let(:long_break_words) do
-      "This shift has a long break nobody has settled. Open the shift and enter the real lunch time, " \
-        "or save its times with a note to keep the break paid, then approve it."
+      "This shift has a long break nobody has settled. Open the shift and either enter the real lunch time " \
+        "or choose Keep this break paid, then approve it."
     end
 
     it "refuses a single approval with a long break nobody settled, saves nothing, and still lets it be sent back or denied" do
@@ -1967,7 +1967,10 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       decide!(s2, status: "approved", key: "p1c-two-breaks")
       expect(response).to have_http_status(:conflict), response.body
       expect(response.parsed_body).to include("code" => "unsettled_long_break")
-      expect(response.parsed_body["error"]).to start_with("This shift has 2 long breaks nobody has settled.")
+      expect(response.parsed_body["error"]).to eq(
+        "This shift has 2 long breaks nobody has settled. Open the shift and, for each one, " \
+        "enter the real lunch time or keep it paid, then approve it."
+      )
       expect(saved_for(s2)[:decisions]).to eq(0)
     end
 
@@ -2059,6 +2062,172 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         )
       end
       expect(shift_detail(s1)).to include("current_review_status" => "approved")
+    end
+
+    describe "Keep this break paid" do
+      def totals(shift_id)
+        detail = shift_detail(shift_id)
+        detail["effective"].slice("clocked_in_at", "clocked_out_at", "worked_seconds", "paid_break_seconds", "unpaid_break_seconds")
+          .merge("known_compensable_worked_seconds" => detail.dig("compensable_time", "known_compensable_worked_seconds"))
+      end
+
+      def corrections_for(shift_id)
+        TenantScope.with_company(company.id) { TimekeepingShiftCorrection.where(company_id: company.id, shift_id: shift_id).order(:revision_number).to_a }
+      end
+
+      it "keeps the only flagged break paid with no time changed, changes no hours, then approves" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        before = totals(s1)
+
+        correct!(s1, 3, 9, 15, key: "p1c-kp-one", kept_paid_break_ids: [ brk.id ])
+        saved = response.parsed_body.dig("correction", "kept_paid_breaks")
+        expect(saved).to match([ { "break_id" => brk.id.to_s, "answered_at" => be_present } ])
+        expect(totals(s1)).to eq(before)
+        correction = corrections_for(s1).last
+        expect(correction.metadata).to include("kept_paid_break_ids" => [ brk.id.to_s ], "kept_paid_break_ids_source" => "request")
+        TenantScope.with_company(company.id) do
+          expect(correction.corrected_worked_seconds).to eq(TimekeepingShift.find(s1).worked_seconds)
+          expect(brk.reload).to have_attributes(paid: true, status: "completed")
+        end
+
+        decide!(s1, status: "approved", key: "p1c-kp-one-approve")
+        expect(response).to have_http_status(:created), response.body
+        expect(shift_detail(s1)["current_review_status"]).to eq("approved")
+        expect(totals(s1)).to eq(before)
+      end
+
+      it "approves two flagged breaks when one has a real lunch and the other is kept paid" do
+        setup_team!
+        s1 = create_shift!(cara, 3, 8, 18)
+        lunch = add_long_break!(s1, 3, [ 10, 0 ], [ 11, 45 ])
+        kept = add_long_break!(s1, 3, [ 14, 0 ], [ 15, 45 ])
+        correct!(s1, 3, 8, 18, key: "p1c-kp-mixed", kept_paid_break_ids: [ kept.id ], unpaid_meal_intervals: [
+          { started_at: guam.local(2026, 12, 3, 10, 0).iso8601(6), ended_at: guam.local(2026, 12, 3, 10, 30).iso8601(6),
+            source_break_id: lunch.id, relief_basis: "confirmed_with_worker" }
+        ])
+        decide!(s1, status: "approved", key: "p1c-kp-mixed-approve")
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      it "approves two flagged breaks both kept paid, with hours unchanged" do
+        setup_team!
+        s1 = create_shift!(cara, 3, 8, 18)
+        first = add_long_break!(s1, 3, [ 10, 0 ], [ 11, 45 ])
+        second = add_long_break!(s1, 3, [ 14, 0 ], [ 15, 45 ])
+        before = totals(s1)
+        correct!(s1, 3, 8, 18, key: "p1c-kp-both", kept_paid_break_ids: [ second.id, first.id ])
+        expect(totals(s1)).to eq(before)
+        decide!(s1, status: "approved", key: "p1c-kp-both-approve")
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      it "refuses when one of two flagged breaks is kept paid and the other has no answer" do
+        setup_team!
+        s1 = create_shift!(cara, 3, 8, 18)
+        first = add_long_break!(s1, 3, [ 10, 0 ], [ 11, 45 ])
+        second = add_long_break!(s1, 3, [ 14, 0 ], [ 15, 45 ])
+        correct!(s1, 3, 8, 18, key: "p1c-kp-half", kept_paid_break_ids: [ first.id ])
+        decide!(s1, status: "approved", key: "p1c-kp-half-approve")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "unsettled_long_break", "error" => long_break_words,
+          "unsettled_break_ids" => [ second.id.to_s ])
+        expect(saved_for(s1)[:decisions]).to eq(0)
+      end
+
+      # A break holds one append-only flag, so an answer can only be older than its flag when the
+      # flag's recorded time is later than the answer: here the flag is recorded an hour from now.
+      it "doesn't count an answer given before the break's flag, even carried forward, and a fresh answer settles it" do
+        setup_team!
+        s1 = create_shift!(cara, 3, 8, 18)
+        first = add_long_break!(s1, 3, [ 10, 0 ], [ 11, 45 ], flagged_at: 1.hour.from_now)
+        second = add_long_break!(s1, 3, [ 14, 0 ], [ 15, 45 ])
+        correct!(s1, 3, 8, 18, key: "p1c-kp-early", kept_paid_break_ids: [ first.id, second.id ])
+
+        decide!(s1, status: "approved", key: "p1c-kp-early-approve")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["unsettled_break_ids"]).to eq([ first.id.to_s ])
+
+        travel 2.hours
+        # A later correction that leaves the answers out carries them forward with their own time.
+        correct!(s1, 3, 8, 18, key: "p1c-kp-carry")
+        expect(corrections_for(s1).last.metadata).to include("kept_paid_break_ids_source" => "carried_forward",
+          "kept_paid_break_ids" => [ first.id.to_s, second.id.to_s ])
+        decide!(s1, status: "approved", key: "p1c-kp-carried-approve")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["unsettled_break_ids"]).to eq([ first.id.to_s ])
+
+        correct!(s1, 3, 8, 18, key: "p1c-kp-again", kept_paid_break_ids: [ first.id, second.id ])
+        decide!(s1, status: "approved", key: "p1c-kp-fresh-approve")
+        expect(response).to have_http_status(:created), response.body
+      ensure
+        travel_back
+      end
+
+      it "doesn't count an answer given before the only flagged break's flag" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ], flagged_at: 1.hour.from_now)
+        correct!(s1, 3, 9, 15, key: "p1c-kp-one-early", kept_paid_break_ids: [ brk.id ])
+        decide!(s1, status: "approved", key: "p1c-kp-one-stale")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("unsettled_long_break")
+      end
+
+      it "refuses an answer for a break that isn't one of this shift's flagged long breaks, or one given both answers" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        s2 = create_shift!(cara, 3, 9, 15)
+        other = add_long_break!(s2, 3, [ 11, 0 ], [ 12, 45 ])
+
+        [ [ 999_999_999, "p1c-kp-missing" ], [ other.id, "p1c-kp-other-shift" ] ].each do |id, key|
+          correct!(s1, 3, 9, 15, key: key, status: :unprocessable_content, kept_paid_break_ids: [ id ])
+          expect(response.parsed_body).to include("code" => "kept_paid_break_invalid",
+            "error" => "Only a flagged long break of this shift can be kept paid.")
+        end
+        correct!(s1, 3, 9, 15, key: "p1c-kp-not-a-list", status: :unprocessable_content, kept_paid_break_ids: brk.id)
+        expect(response.parsed_body["code"]).to eq("invalid_kept_paid_break_ids")
+
+        correct!(s1, 3, 9, 15, key: "p1c-kp-both-answers", status: :unprocessable_content, kept_paid_break_ids: [ brk.id ],
+          unpaid_meal_intervals: [
+            { started_at: guam.local(2026, 12, 3, 11, 0).iso8601(6), ended_at: guam.local(2026, 12, 3, 11, 30).iso8601(6),
+              source_break_id: brk.id, relief_basis: "confirmed_with_worker" }
+          ])
+        expect(response.parsed_body).to include("code" => "kept_paid_break_invalid",
+          "error" => "A break can't both get a real lunch time and be kept paid. Choose one.")
+        expect(corrections_for(s1)).to be_empty
+      end
+
+      it "saves a replayed answer once" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        params = bulk_item(s1).except(:shift_id).merge(
+          action_key: "p1c-kp-replay", corrected_clocked_in_at: iso(3, 9), corrected_clocked_out_at: iso(3, 15),
+          reason: "Worked through the break", kept_paid_break_ids: [ brk.id ]
+        ).to_json
+        2.times do |attempt|
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/corrections", params: params, headers: staff_headers(org_admin)
+          expect(response).to have_http_status(attempt.zero? ? :created : :ok), response.body
+        end
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(corrections_for(s1).size).to eq(1)
+      end
+
+      it "lets a supervisor keep a break paid and approve it" do
+        setup_team!
+        s1 = create_shift!(ana, 3, 9, 15)
+        brk = add_long_break!(s1, 3, [ 11, 0 ], [ 12, 45 ])
+        correct!(s1, 3, 9, 15, key: "p1c-kp-sup", user: supervisor_front, base: "supervisor", kept_paid_break_ids: [ brk.id ])
+        expect(response.parsed_body.dig("shift", "corrections", 0, "kept_paid_breaks", 0, "break_id")).to eq(brk.id.to_s)
+        post "/api/v1/supervisor/timekeeping_reviews/shifts/#{s1}/decisions",
+          params: bulk_item(s1, user: supervisor_front, base: "supervisor").except(:shift_id)
+            .merge(action_key: "p1c-kp-sup-approve", review_status: "approved", reason: "Checked").to_json,
+          headers: staff_headers(supervisor_front)
+        expect(response).to have_http_status(:created), response.body
+      end
     end
 
     it "never approves a shift with a flagged long break automatically" do

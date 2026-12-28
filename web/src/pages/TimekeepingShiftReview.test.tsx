@@ -1527,7 +1527,7 @@ describe('TimekeepingShiftReview', () => {
   });
 
   it('shows the server\'s words when it refuses an approval because a long break is still unsettled, after the times saved', async () => {
-    const LONG = 'This shift has a long break nobody has settled. Open the shift and enter the real lunch time, or save its times with a note to keep the break paid, then approve it.';
+    const LONG = 'This shift has a long break nobody has settled. Open the shift and either enter the real lunch time or choose Keep this break paid, then approve it.';
     const initial = buildCleanWaitingShift();
     const corrected = buildCleanWaitingShift({
       effective: { ...initial.effective, corrected: true, clocked_out_at: '2026-12-05T17:00:00+10:00', worked_seconds: 30600 },
@@ -3106,6 +3106,84 @@ describe('TimekeepingShiftReview', () => {
         ),
       );
       expect(statusLine.textContent).toBe('');
+    });
+
+    describe('Keep this break paid', () => {
+      function keptCorrection(shift: TimekeepingShiftReviewItem, answeredAt: string) {
+        return {
+          id: '802', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3, actor_user_id: 7,
+          actor_name: 'Marco Manager', corrected_clocked_in_at: shift.effective.clocked_in_at,
+          corrected_clocked_out_at: shift.effective.clocked_out_at as string, corrected_clock_in_work_date: '2026-12-07',
+          corrected_clock_out_work_date: '2026-12-08', corrected_workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+          corrected_paid_break_seconds: 17400, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 30600,
+          unpaid_meal_intervals: [], worked_meal_break_ids: [], kept_paid_breaks: [{ break_id: '2', answered_at: answeredAt }],
+          reason: 'Worked through the break', recorded_at: answeredAt, metadata: {},
+        };
+      }
+
+      it('saves the answer with no time changed, then approves, in one Save & approve', async () => {
+        const shift = longBreakShift();
+        const correction = keptCorrection(shift, '2026-12-19T18:00:00+10:00');
+        const answered = { ...shift, corrections: [correction] };
+        vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+        vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+        vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({ action: 'correct_shift', correction, shift: answered });
+        vi.mocked(timekeepingReviewsApi.createDecision).mockResolvedValueOnce({
+          action: 'decide_shift', decision: { review_status: 'approved' } as never, shift: { ...answered, current_review_status: 'approved' },
+        });
+
+        render(<TimekeepingShiftReview />);
+        const dialog = await openDrawerFor('Ana Cruz');
+        const keep = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Keep this break paid' });
+        const lunch = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /Take the real lunch off this lunch/ });
+        expect(keep.checked).toBe(false);
+
+        // One answer per break: each choice clears the other.
+        fireEvent.click(lunch);
+        fireEvent.click(keep);
+        expect(lunch.checked).toBe(false);
+        expect(keep.checked).toBe(true);
+        expect(preview(dialog)).toEqual({ 'Paid breaks': '4 h 50 min', 'Unpaid lunches': '0 min', Worked: '8 h 30 min' });
+
+        fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'Worked through the break' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
+
+        await waitFor(() => expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledTimes(1));
+        const payload = vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1];
+        expect(payload).toMatchObject({
+          kept_paid_break_ids: [2],
+          corrected_clocked_in_at: shift.effective.clocked_in_at,
+          corrected_clocked_out_at: shift.effective.clocked_out_at,
+          corrected_paid_break_seconds: 17400,
+          corrected_unpaid_break_seconds: 0,
+          reason: 'Worked through the break',
+        });
+        expect(payload).not.toHaveProperty('unpaid_meal_intervals');
+        expect(vi.mocked(timekeepingReviewsApi.createDecision).mock.calls[0][1]).toMatchObject({
+          review_status: 'approved', expected_correction_revision: answered.source_revision.correction_revision,
+        });
+      });
+
+      it('shows a standing answer ticked, and asks again when the flag is newer than the answer', async () => {
+        const base = longBreakShift();
+        const flag = { ...base.exceptions[0], id: '9', exception_type: 'long_break_review' as const, recorded_at: '2026-12-08T04:05:00+10:00' };
+        const standing = { ...base, exceptions: [flag], corrections: [keptCorrection(base, '2026-12-19T18:00:00+10:00')] };
+        vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([standing]));
+        vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: standing });
+        render(<TimekeepingShiftReview />);
+        let dialog = await openDrawerFor('Ana Cruz');
+        expect(within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Keep this break paid' }).checked).toBe(true);
+        // Nothing changed, so there is nothing to save as a correction.
+        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' }).disabled).toBe(true);
+
+        cleanup();
+        const stale = { ...standing, exceptions: [{ ...flag, recorded_at: '2026-12-20T09:00:00+10:00' }] };
+        vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([stale]));
+        vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: stale });
+        render(<TimekeepingShiftReview />);
+        dialog = await openDrawerFor('Ana Cruz');
+        expect(within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Keep this break paid' }).checked).toBe(false);
+      });
     });
   });
 

@@ -7,7 +7,7 @@ import type {
   TimekeepingShiftExceptionItem,
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
-import { sameLocalSecond } from '@/lib/long-break-correction';
+import { keptPaidAnswerTimes, sameLocalSecond } from '@/lib/long-break-correction';
 import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
 // A break recorded from Dec 26, 2026 has minimum 0 (a lunch of any length is unpaid); one recorded earlier has 1800.
@@ -311,12 +311,16 @@ export function hasUnsettledLongBreak(shift: TimekeepingShiftReviewItem): boolea
   const keptPaidAt = corrections
     .filter((_, index) => markedPaid(index).length <= markedPaid(index - 1).length)
     .map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite);
+  const answeredAt = keptPaidAnswerTimes(corrections.at(-1));
   return sources.some((source) => {
     if (settledBreakIds.has(String(source.source_break_id))) return false;
     const flaggedAt = shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id))
       .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
     // No flag time to compare with: leave it for a person.
-    if (sources.length > 1 || flaggedAt.length === 0) return true;
+    if (flaggedAt.length === 0) return true;
+    const answered = answeredAt.get(String(source.source_break_id));
+    if (answered !== undefined && answered >= Math.max(...flaggedAt)) return false;
+    if (sources.length > 1) return true;
     return !keptPaidAt.some((at) => at >= Math.max(...flaggedAt));
   });
 }
