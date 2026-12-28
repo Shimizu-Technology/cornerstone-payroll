@@ -53,17 +53,50 @@ export function tooManyHoursMessage(hours: PaidHours, already: PaidHours | null,
 }
 
 /**
- * Hours a person could work but rarely does: more than 12 a day across every
- * day of the period (84 in a week, 168 in two weeks, 12 on a one-day run).
- * Returns what is unusual about them, or null. Hours no higher than the
+ * High but possible hours the person must confirm, or null: more than 24
+ * hours for each day of the period (only the 336-hour floor lets them
+ * through, for missed hours from before), or more than 12 a day (84 in a
+ * week, 168 in two weeks, 12 on a one-day run). Hours no higher than the
  * paycheck already has never ask again, and hours too many to pay get the
- * refusal from tooManyHoursMessage instead.
+ * refusal from tooManyHoursMessage instead. The same rule as
+ * PayrollHoursLimit.question on the server.
  */
 export function highHoursMessage(hours: PaidHours, already: PaidHours | null, startDate?: string | null, endDate?: string | null): string | null {
   const days = periodDays(startDate, endDate);
   if (!days || tooManyHoursMessage(hours, already, startDate, endDate)) return null;
   const worked = total(hours.hours_worked, hours.overtime_hours, hours.holiday_hours);
   const workedBefore = total(already?.hours_worked, already?.overtime_hours, already?.holiday_hours);
-  if (worked <= days * HIGH_HOURS_PER_DAY || worked <= workedBefore) return null;
-  return `${shown(worked)} hours in ${days === 1 ? 'one day' : `${days} days`} is more than ${HIGH_HOURS_PER_DAY} hours a day.`;
+  if (worked <= workedBefore) return null;
+  if (worked > days * 24) {
+    return `${shown(worked)} hours is more than the ${shown(days * 24)} hours in ${days === 1 ? 'this one day' : `these ${days} days`}. Only continue if this pays missed hours from before.`;
+  }
+  if (worked > days * HIGH_HOURS_PER_DAY) return `${shown(worked)} hours in ${days === 1 ? 'one day' : `${days} days`} is more than ${HIGH_HOURS_PER_DAY} hours a day.`;
+  return null;
+}
+
+// A number as the server reads one (PayrollHoursLimit::NUMBER).
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/** Blank, a number, or text that reads as one: what an hours box may hold. */
+export function isHoursNumber(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  return text === '' || NUMBER.test(text);
+}
+
+/** Hours typed as words ("400 hours") are refused, never read as 0 or as 400. */
+export function hoursTextMessage(value: unknown): string {
+  const text = String(value).trim();
+  return `\u201C${text.length > 40 ? `${text.slice(0, 37)}...` : text}\u201D isn't a number of hours. Type only the number, like 40.`;
+}
+
+/** Hours rounded to hundredths, half up, as the server saves and pays them. */
+export function roundHours(value: number): number {
+  if (!Number.isFinite(value)) return value;
+  // Shifting the decimal point in text keeps 1.005 from becoming 1.00 (1.005 * 100 is 100.4999…).
+  const shifted = Number(`${Math.abs(value)}e2`);
+  const rounded = Number.isFinite(shifted) ? Number(`${Math.round(shifted)}e-2`) : Math.round(Math.abs(value) * 100) / 100;
+  return value < 0 && rounded !== 0 ? -rounded : rounded;
 }

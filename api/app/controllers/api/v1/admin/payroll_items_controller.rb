@@ -618,6 +618,13 @@ module Api
         # More hours than the pay period could hold (PayrollHoursLimit, the same
         # rule the Edit paycheck window uses): refused before anything is saved.
         def refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours:, saved_allocations:)
+          # "400 hours" would be 0 to the limit and 400 to the calculator: refuse it.
+          typed = { "regular" => attrs[:hours_worked], "overtime" => attrs[:overtime_hours], "holiday" => attrs[:holiday_hours],
+                    "pto" => attrs[:pto_hours], "wage_rates" => wage_rate_hours }
+          if (text_problem = PayrollHoursLimit.not_a_number_message(typed))
+            raise ArgumentError, text_problem
+          end
+
           entered = if wage_rate_hours.present?
             PayrollHoursLimit.across_entries(wage_rate_hours)
           else

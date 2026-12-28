@@ -97,6 +97,7 @@ function worksheetProps(loadPayPeriod: () => Promise<LoadResult>) {
     updateTip: vi.fn(),
     updateTipsPaidOut: vi.fn(),
     updateWageRateHours: vi.fn(),
+    restoreSavedHours: vi.fn(),
     worksheetDraftBar: null,
     hasUnsavedWorksheetChanges: false,
     worksheetPayrollFields: [],

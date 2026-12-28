@@ -17,8 +17,9 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { employeesApi, payrollIntakeImportsApi } from '@/services/api';
+import { ApiError, employeesApi, payrollIntakeImportsApi } from '@/services/api';
 import type {
+  PayrollIntakeApplyResponse,
   PayrollIntakeApplyRowPayload,
   PayrollIntakeDescriptor,
   PayrollIntakeDispositionTarget,
@@ -157,6 +158,8 @@ export function PayrollIntakeImportModal({
   const [rows, setRows] = useState<EditableRow[]>([]);
   const [acknowledgeWarnings, setAcknowledgeWarnings] = useState(false);
   const [forceOverwrite, setForceOverwrite] = useState(false);
+  // Rows whose hours were typed over and are high but possible: staff confirm exactly those hours.
+  const [highHoursQuestion, setHighHoursQuestion] = useState<{ rowId: number; name: string; question: string; hours: { regular: number; overtime: number; holiday?: number } }[] | null>(null);
   const [doneSummary, setDoneSummary] = useState<{
     applied: number;
     skipped: number;
@@ -556,16 +559,18 @@ export function PayrollIntakeImportModal({
     acknowledge_warnings: acknowledgeWarnings,
   }));
 
-  const handleApply = async () => {
+  const handleApply = async (highHoursConfirmations?: Record<string, { regular: number; overtime: number; holiday?: number }>) => {
     if (!importData || !canApply) return;
 
+    const applyRows = buildApplyRows();
     try {
       setStep('applying');
       setError(null);
       const response = await payrollIntakeImportsApi.apply(payPeriodId, importData.id, {
-        rows: buildApplyRows(),
+        rows: applyRows,
         acknowledge_warnings: acknowledgeWarnings,
         force_overwrite: forceOverwrite,
+        ...(highHoursConfirmations ? { high_hours_confirmations: highHoursConfirmations } : {}),
       });
       setDoneSummary({
         applied: response.results.applied.length,
@@ -585,9 +590,23 @@ export function PayrollIntakeImportModal({
       setStep('done');
       onImportComplete(response.pay_period);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply payroll intake');
+      // Only high hours typed over a row are left: ask about exactly those hours.
+      const rowErrors = err instanceof ApiError ? (err.data as PayrollIntakeApplyResponse | undefined)?.results?.errors : undefined;
+      const questions = rowErrors?.length && rowErrors.every(entry => entry.code === 'high_hours') ? rowErrors.flatMap(entry => {
+        const row = applyRows.find(candidate => candidate.id === entry.row_id);
+        return row && entry.question ? [{ rowId: row.id, name: entry.name || entry.source_employee_name || 'This employee', question: entry.question,
+          hours: { regular: row.regular_hours, overtime: row.overtime_hours, ...(row.holiday_hours !== undefined ? { holiday: row.holiday_hours } : {}) } }] : [];
+      }) : [];
+      if (questions.length && questions.length === rowErrors?.length) setHighHoursQuestion(questions);
+      else setError(err instanceof Error ? err.message : 'Failed to apply payroll intake');
       setStep('preview');
     }
+  };
+
+  const confirmHighHours = () => {
+    const confirmed = Object.fromEntries((highHoursQuestion || []).map(row => [String(row.rowId), row.hours]));
+    setHighHoursQuestion(null);
+    void handleApply(confirmed);
   };
 
   return (
@@ -1096,12 +1115,31 @@ export function PayrollIntakeImportModal({
                       : 'Resolve all blocked row errors before applying.'}
                 </span>
               )}
-              <Button onClick={handleApply} disabled={!canApply}>Apply Reviewed Rows</Button>
+              <Button onClick={() => void handleApply()} disabled={!canApply}>Apply Reviewed Rows</Button>
             </>
           )}
           {step === 'done' && <Button onClick={handleClose}>Close</Button>}
         </DialogFooter>
       </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(highHoursQuestion)} onOpenChange={(nextOpen) => { if (!nextOpen) setHighHoursQuestion(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Check these hours</DialogTitle>
+            <DialogDescription>These hours were typed over the file. They are possible but much higher than usual. Apply them only if they are right.</DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-2 text-sm text-neutral-800">
+            {highHoursQuestion?.map(row => <li key={row.rowId} className="rounded-lg border border-warning-200 bg-warning-50 p-3">
+              <span className="font-semibold">{row.name}</span>
+              <span className="mt-1 block text-warning-950">{row.question}</span>
+            </li>)}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setHighHoursQuestion(null)}>Go back and fix</Button>
+            <Button type="button" onClick={confirmHighHours}>These hours are right</Button>
+          </DialogFooter>
+        </DialogContent>
       </Dialog>
 
       <Dialog

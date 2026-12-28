@@ -2957,10 +2957,10 @@ describe('worksheet hours a two-week period cannot hold', () => {
   const savedRow = { id: 1, employee_id: 30, employee_name: 'Theo Sample', employment_type: 'hourly', pay_rate: 15, hours_worked: 80, overtime_hours: 6, holiday_hours: 0, pto_hours: 0, gross_pay: 1335, net_pay: 1200 };
   const tooMany = 'hours is too many for one paycheck. Check the regular, overtime and holiday hours.';
 
-  async function renderTheo(employee: Employee = theo, item: Record<string, unknown> = savedRow) {
+  async function renderTheo(employee: Employee = theo, item: Record<string, unknown> = savedRow, { others = [], start = '2026-12-14', end = '2026-12-27' }: { others?: [Employee, Record<string, unknown>][]; start?: string; end?: string } = {}) {
     vi.clearAllMocks();
-    const period = { ...initialPayPeriod, status: 'draft', cycle: 'regular', run_purpose: 'regular', start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2026-12-31', payroll_items: [item] } as unknown as PayPeriod;
-    apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+    const period = { ...initialPayPeriod, status: 'draft', cycle: 'regular', run_purpose: 'regular', start_date: start, end_date: end, pay_date: '2026-12-31', payroll_items: [item, ...others.map(([, other]) => other)] } as unknown as PayPeriod;
+    apiMocks.employeesList.mockResolvedValue({ data: [employee, ...others.map(([other]) => other)], meta: { total_pages: 1 } });
     apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
     apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
     apiMocks.runPayroll.mockResolvedValue({ pay_period: { ...period, status: 'calculated' }, results: { success: [{ employee_id: 30 }], skipped: [], errors: [] } });
@@ -2968,9 +2968,10 @@ describe('worksheet hours a two-week period cannot hold', () => {
     await screen.findByRole('region', { name: 'Payroll entry for Theo Sample' });
   }
 
-  const theoRow = () => screen.getAllByRole('row').find(row => within(row).queryByRole('link', { name: 'Theo Sample' }))!;
-  function type(name: string, value: string): HTMLInputElement {
-    const input = within(theoRow()).getByRole('textbox', { name }) as HTMLInputElement;
+  const rowFor = (name: string) => screen.getAllByRole('row').find(row => within(row).queryByRole('link', { name }))!;
+  const theoRow = () => rowFor('Theo Sample');
+  function type(name: string, value: string, row: () => HTMLElement = theoRow): HTMLInputElement {
+    const input = within(row()).getByRole('textbox', { name }) as HTMLInputElement;
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value } });
     fireEvent.blur(input);
@@ -3033,8 +3034,79 @@ describe('worksheet hours a two-week period cannot hold', () => {
       fireEvent.click(payRunButton('Calculate without imported hours'));
     }
     await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
-    expect(apiMocks.runPayroll.mock.calls[0][1].hours['30']).toEqual(expect.objectContaining({ regular: 200, overtime: 6 }));
+    const request = apiMocks.runPayroll.mock.calls[0][1];
+    expect(request.hours['30']).toEqual(expect.objectContaining({ regular: 200, overtime: 6 }));
+    // The server pays high hours only with a confirmation of exactly the hours sent.
+    expect(request.high_hours_confirmations).toEqual({ '30': request.hours['30'] });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull());
+  });
+
+  it('asks again when the confirmed hours change, even to the same total (200 + 6 does not cover 199 + 7)', async () => {
+    await renderTheo();
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Check these hours' })).getByRole('button', { name: 'These hours are right' }));
+    await waitFor(() => expect(apiMocks.runPayroll.mock.calls.length > 0 || screen.queryByLabelText('Reason for calculating without imported hours')).toBeTruthy());
+    const reason = screen.queryByLabelText('Reason for calculating without imported hours');
+    if (reason) {
+      fireEvent.change(reason, { target: { value: 'Manually verified hours for this synthetic payroll.' } });
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('checkbox'));
+      fireEvent.click(payRunButton('Calculate without imported hours'));
+    }
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    apiMocks.runPayroll.mockClear();
+
+    type('Regular hours for Theo Sample', '199');
+    type('Overtime hours for Theo Sample', '7');
+    fireEvent.click(payRunButton('Recalculate'));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Check these hours' }));
+    expect(dialog.getByText('206 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+    expect(apiMocks.runPayroll).not.toHaveBeenCalled();
+  });
+
+  it('says plainly when the hours are more than the dates of a one-week run hold', async () => {
+    await renderTheo(theo, savedRow, { start: '2026-12-21', end: '2026-12-27' });
+    type('Regular hours for Theo Sample', '194');
+    expect(within(theoRow()).getByText(/200 hours is more than the 168 hours in these 7 days\. Only continue if this pays missed hours from before\./)).toBeTruthy();
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Check these hours' }));
+    expect(dialog.getByText('200 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before.')).toBeTruthy();
+  });
+
+  it('keeps -5 as typed, marks it and stops Calculate, naming the person', async () => {
+    await renderTheo();
+    const regular = type('Regular hours for Theo Sample', '-5');
+    expect(regular.value).toBe('-5');
+    expect(regular.getAttribute('aria-invalid')).toBe('true');
+    await expectRefused('Hours can\'t be below zero. Enter 0 or more.');
+  });
+
+  it('rounds hours to hundredths when you leave the box, so the preview is what the server pays', async () => {
+    await renderTheo();
+    const regular = type('Regular hours for Theo Sample', '80.125');
+    expect(regular.value).toBe('80.13');
+    // 80.13 x $15 + 6 x $22.50, as the server saves 80.125 (to hundredths) and pays it.
+    expect(within(screen.getByRole('region', { name: 'Payroll entry for Theo Sample' })).getByText('Estimated gross: $1,336.95')).toBeTruthy();
+    await calculateWithCoverage();
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
+    expect(apiMocks.runPayroll.mock.calls[0][1].hours['30']).toEqual(expect.objectContaining({ regular: 80.13, overtime: 6 }));
+  });
+
+  it('puts back one person\'s saved hours and keeps everyone else\'s edits', async () => {
+    const mia = { ...theo, id: 31, first_name: 'Mia', last_name: 'Example' } as Employee;
+    await renderTheo(theo, savedRow, { others: [[mia, { ...savedRow, id: 2, employee_id: 31, employee_name: 'Mia Example' }]] });
+    const miaRow = () => rowFor('Mia Example');
+    type('Regular hours for Mia Example', '81', miaRow);
+    type('Regular hours for Theo Sample', '400');
+    fireEvent.click(within(theoRow()).getByRole('button', { name: 'Put back the saved hours for Theo Sample' }));
+
+    expect((within(theoRow()).getByRole('textbox', { name: 'Regular hours for Theo Sample' }) as HTMLInputElement).value).toBe('80');
+    expect(within(theoRow()).queryByRole('alert')).toBeNull();
+    expect((within(miaRow()).getByRole('textbox', { name: 'Regular hours for Mia Example' }) as HTMLInputElement).value).toBe('81');
+
+    type('Regular hours for Theo Sample', '200');
+    expect(within(theoRow()).getByRole('button', { name: 'Put back the saved hours for Theo Sample' })).toBeTruthy();
   });
 
   it('sends usual hours unchanged, with no warning or question', async () => {
@@ -3045,6 +3117,7 @@ describe('worksheet hours a two-week period cannot hold', () => {
     await calculateWithCoverage();
     await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
     expect(apiMocks.runPayroll.mock.calls[0][1].hours['30']).toEqual(expect.objectContaining({ regular: 81.25, overtime: 6 }));
+    expect(apiMocks.runPayroll.mock.calls[0][1]).not.toHaveProperty('high_hours_confirmations');
     expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull();
   });
 });

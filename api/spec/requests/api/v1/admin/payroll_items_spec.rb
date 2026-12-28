@@ -1118,6 +1118,22 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(payroll_item.reload.wage_rate_hours).to be_empty
     end
 
+    it "refuses hours typed as text instead of paying them as a number" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 16.50)
+      payroll_item.update!(hours_worked: 80)
+      patch path, params: { payroll_item: { wage_rate_hours: [
+        { employee_wage_rate_id: kitchen.id, label: kitchen.label, rate: kitchen.rate, regular_hours: "400 hours" }
+      ] } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "\u201C400 hours\u201D isn't a number of hours. Type only the number, like 40." ])
+      expect(payroll_item.reload).to have_attributes(hours_worked: 80, wage_rate_hours: [])
+
+      patch path, params: { payroll_item: { hours_worked: "forty" } }, as: :json
+      expect(response.parsed_body["errors"]).to eq([ "\u201Cforty\u201D isn't a number of hours. Type only the number, like 40." ])
+      expect(payroll_item.reload.hours_worked).to eq(80)
+    end
+
     it "grows the limit with the days in the period" do
       pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31), pay_date: Date.new(2024, 2, 5))
       patch path, params: { payroll_item: { hours_worked: 744 } }, as: :json

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Hours no paycheck could hold. Read by api/spec/services/payroll_hours_limit_spec.rb (PayrollHoursLimit, which refuses the save on the server) and web/src/lib/periodHours.test.ts (tooManyHoursMessage, which stops the window). hours is what is being saved, already what the paycheck has (null for a new one), and message the words shown, or null when the hours are allowed.",
+  "about": "Hours no paycheck could hold. Read by api/spec/services/payroll_hours_limit_spec.rb (PayrollHoursLimit, which refuses the save on the server) and web/src/lib/periodHours.test.ts (tooManyHoursMessage, which stops the window). hours is what is being saved, already what the paycheck has (null for a new one), and message the words shown, or null when the hours are allowed. questions: high but possible hours the person must confirm (PayrollHoursLimit.question and highHoursMessage), question null when none is asked. hours_text: what is typed into an hours box, and message the refusal for text that isn't a number (null when it is one).",
   "cases": [
     {
       "name": "refuses 9,080 typed into hours_worked",
@@ -337,6 +337,191 @@
       "already": null,
       "start_date": "2026-12-14",
       "end_date": "2026-12-27",
+      "message": null
+    }
+  ],
+  "questions": [
+    {
+      "name": "200 hours in a 7-day run: more than the dates hold, under the 336 floor",
+      "hours": {
+        "hours_worked": 200
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "question": "200 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before."
+    },
+    {
+      "name": "adds regular, overtime and holiday hours",
+      "hours": {
+        "hours_worked": 160,
+        "overtime_hours": 8,
+        "holiday_hours": 1
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "question": "169 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before."
+    },
+    {
+      "name": "exactly 24 a day is the 12-a-day question",
+      "hours": {
+        "hours_worked": 168
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "question": "168 hours in 7 days is more than 12 hours a day."
+    },
+    {
+      "name": "a one-day bonus run",
+      "hours": {
+        "hours_worked": 30
+      },
+      "already": null,
+      "start_date": "2026-12-24",
+      "end_date": "2026-12-24",
+      "question": "30 hours is more than the 24 hours in this one day. Only continue if this pays missed hours from before."
+    },
+    {
+      "name": "the practice payroll's 200 + 6 in two weeks",
+      "hours": {
+        "hours_worked": 200,
+        "overtime_hours": 6
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "question": "206 hours in 14 days is more than 12 hours a day."
+    },
+    {
+      "name": "84 in a week asks nothing",
+      "hours": {
+        "hours_worked": 84
+      },
+      "already": null,
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "question": null
+    },
+    {
+      "name": "usual hours ask nothing",
+      "hours": {
+        "hours_worked": 81,
+        "overtime_hours": 6
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "question": null
+    },
+    {
+      "name": "hours the paycheck already has never ask again",
+      "hours": {
+        "hours_worked": 200
+      },
+      "already": {
+        "hours_worked": 200
+      },
+      "start_date": "2026-12-21",
+      "end_date": "2026-12-27",
+      "question": null
+    },
+    {
+      "name": "too many to pay is refused, not asked",
+      "hours": {
+        "hours_worked": 400,
+        "overtime_hours": 6
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "question": null
+    },
+    {
+      "name": "no dates, no question",
+      "hours": {
+        "hours_worked": 200
+      },
+      "already": null,
+      "start_date": null,
+      "end_date": null,
+      "question": null
+    },
+    {
+      "name": "PTO is not worked hours",
+      "hours": {
+        "pto_hours": 400
+      },
+      "already": null,
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "question": null
+    }
+  ],
+  "hours_text": [
+    {
+      "name": "words after a number",
+      "hours_text": "400 hours",
+      "message": "“400 hours” isn't a number of hours. Type only the number, like 40."
+    },
+    {
+      "name": "a number in words",
+      "hours_text": "forty",
+      "message": "“forty” isn't a number of hours. Type only the number, like 40."
+    },
+    {
+      "name": "a thousands comma",
+      "hours_text": "1,040",
+      "message": "“1,040” isn't a number of hours. Type only the number, like 40."
+    },
+    {
+      "name": "hex",
+      "hours_text": "0x10",
+      "message": "“0x10” isn't a number of hours. Type only the number, like 40."
+    },
+    {
+      "name": "long text is cut short",
+      "hours_text": "Four hundred hours worked across both weeks of the period",
+      "message": "“Four hundred hours worked across both...” isn't a number of hours. Type only the number, like 40."
+    },
+    {
+      "name": "digits",
+      "hours_text": "400",
+      "message": null
+    },
+    {
+      "name": "spaces around a decimal",
+      "hours_text": " 81.25 ",
+      "message": null
+    },
+    {
+      "name": "a minus sign reads as a number (refused as below zero elsewhere)",
+      "hours_text": "-5",
+      "message": null
+    },
+    {
+      "name": "a blank box is 0",
+      "hours_text": "",
+      "message": null
+    },
+    {
+      "name": "a JSON number",
+      "hours_text": 400,
+      "message": null
+    },
+    {
+      "name": "missing",
+      "hours_text": null,
       "message": null
     }
   ]

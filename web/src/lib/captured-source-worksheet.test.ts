@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PayrollItem, PayrollItemWageRateHours } from '@/types';
-import { capturedSourceContext, capturedSourceHoursLocked, worksheetHoursCheck, worksheetHoursInvalid, worksheetPayBasisHold } from './captured-source-worksheet';
+import { capturedSourceContext, capturedSourceHoursLocked, worksheetHoursCheck, worksheetHoursInvalid, worksheetHoursKey, worksheetPayBasisHold } from './captured-source-worksheet';
 
 const bucket = (hours: number, kind: string): PayrollItemWageRateHours => ({
   source_bucket_key: kind, employee_wage_rate_id: 1, label: 'Regular', rate: 25,
@@ -79,6 +79,27 @@ describe('worksheet hours check (the rule the server refuses with)', () => {
   it('asks about high but possible hours and lets usual hours through untouched', () => {
     expect(worksheetHoursCheck({ regular: 200, overtime: 6 }, saved, start, end)).toEqual({ problem: null, warning: '206 hours in 14 days is more than 12 hours a day.' });
     expect(worksheetHoursCheck({ regular: 81, overtime: 6 }, saved, start, end)).toEqual({ problem: null, warning: null });
+  });
+
+  it('refuses hours typed as text, never reading them as 0 or as 400', () => {
+    const text = { regular: 0, overtime: 0, wage_rates: [{ ...job('Kitchen', 0), regular_hours: '400 hours' as unknown as number }] };
+    expect(worksheetHoursCheck(text, saved, start, end)).toEqual({ problem: '\u201C400 hours\u201D isn\'t a number of hours. Type only the number, like 40.', warning: null });
+  });
+
+  it('refuses hours below zero', () => {
+    expect(worksheetHoursCheck({ regular: -5, overtime: 0 }, saved, start, end).problem).toBe('Hours can\'t be below zero. Enter 0 or more.');
+  });
+
+  it('says plainly when the hours are more than the dates hold', () => {
+    expect(worksheetHoursCheck({ regular: 200, overtime: 0 }, saved, '2026-12-21', '2026-12-27').warning)
+      .toBe('200 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before.');
+  });
+
+  it('keys a confirmation to the exact hours and split, job by job', () => {
+    expect(worksheetHoursKey({ regular: 200, overtime: 6 })).toBe(worksheetHoursKey({ regular: 200.00001, overtime: 6 }));
+    expect(worksheetHoursKey({ regular: 200, overtime: 6 })).not.toBe(worksheetHoursKey({ regular: 199, overtime: 7 }));
+    const split = (kitchen: number, bar: number) => ({ regular: 200, overtime: 0, wage_rates: [job('Kitchen', kitchen), job('Bar', bar)] });
+    expect(worksheetHoursKey(split(150, 50))).not.toBe(worksheetHoursKey(split(50, 150)));
   });
 
   it('leaves correction paychecks and unchanged captured corrections alone', () => {

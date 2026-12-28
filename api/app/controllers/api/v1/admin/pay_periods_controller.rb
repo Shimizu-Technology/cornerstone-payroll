@@ -616,6 +616,10 @@ module Api
               if params[:hours] && params[:hours][employee_id.to_s]
                 hours_data = params[:hours][employee_id.to_s]
                 wage_rate_hours = hours_data[:wage_rates] || hours_data["wage_rates"]
+                # "400 hours" would be 0 to the limit and 400 to the calculator: refuse it.
+                if (text_problem = PayrollHoursLimit.not_a_number_message(hours_data))
+                  raise ArgumentError, text_problem
+                end
                 # Leave on a Payroll time paycheck priced by rate bucket must
                 # agree with the buckets, checked as the worksheet row does.
                 requested_leave = { "holiday_hours" => :holiday, "pto_hours" => :pto }
@@ -630,6 +634,11 @@ module Api
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
                 # Hours no paycheck could hold are refused before anyone is asked which hours to use.
                 refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) unless payroll_item.correction_entry?
+                # New high hours need the person's confirmation of exactly these hours.
+                if manual_change && !payroll_item.correction_entry?
+                  refuse_unconfirmed_high_hours!(payroll_item, hours_data, wage_rate_hours,
+                    params.dig(:high_hours_confirmations, employee_id.to_s))
+                end
                 use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual",
                   incoming: HoursSources::Write.incoming_hours(payroll_item, regular: hours_data[:regular],
                     overtime: hours_data[:overtime], allocations: wage_rate_hours))
@@ -2291,6 +2300,25 @@ module Api
         # row is refused before anything is saved; hours no higher than the
         # paycheck already has are never refused.
         def refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours)
+          entered, already = worksheet_hours_for_limit(payroll_item, hours_data, wage_rate_hours)
+          message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
+          raise ArgumentError, message if message
+        end
+
+        # High but possible hours (PayrollHoursLimit.question) are paid only
+        # when the request confirms exactly these hours for this person. A page
+        # opened before this check sends no confirmation, so it is told to
+        # reload: it may have cut what was typed down (400 became 200).
+        def refuse_unconfirmed_high_hours!(payroll_item, hours_data, wage_rate_hours, confirmation)
+          entered, already = worksheet_hours_for_limit(payroll_item, hours_data, wage_rate_hours)
+          question = PayrollHoursLimit.question(entered, already, @pay_period.start_date, @pay_period.end_date)
+          return if question.nil? || PayrollHoursLimit.confirmed?(confirmation, hours_data)
+
+          raise ArgumentError, "#{question} Reload this page, then check the hours. Nothing was calculated for this person."
+        end
+
+        # The hours a worksheet row would pay, and the hours its paycheck has.
+        def worksheet_hours_for_limit(payroll_item, hours_data, wage_rate_hours)
           saved = PayrollHoursLimit.hours_of(payroll_item)
           entered = if wage_rate_hours.present?
             PayrollHoursLimit.across_entries(wage_rate_hours)
@@ -2300,8 +2328,7 @@ module Api
             saved.merge(typed)
           end
           already = wage_rate_hours.present? && payroll_item.wage_rate_hours.any? ? PayrollHoursLimit.across_entries(payroll_item.wage_rate_hours) : saved
-          message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
-          raise ArgumentError, message if message
+          [ entered, already ]
         end
 
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)

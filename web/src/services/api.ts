@@ -2300,7 +2300,7 @@ export const payPeriodsApi = {
     api.patch<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, data),
   discardWorksheetDraft: (id: number, data: { expected_lock_version: number | null; expected_worksheet_revision: number }) =>
     api.delete<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, { data }),
-  runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
+  runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; high_hours_confirmations?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/run_payroll`, data),
   addUsualPay: (id: number, employeeIds: number[]) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/add_usual_pay`, { employee_ids: employeeIds }),
@@ -2886,7 +2886,8 @@ export interface PayrollIntakeApplyResponse {
   results: {
     applied: Array<{ row_id: number; employee_id: number; employee_name: string; regular_hours: number; overtime_hours: number; reported_tips: number; tips_paid_out: number }>;
     skipped: Array<{ row_id?: number; employee_id?: number; name?: string; source_employee_name?: string; reason: string; code?: string }>;
-    errors: Array<{ row_id?: number; employee_id?: number; source_employee_name?: string; error: string }>;
+    // code: too_many_hours (refused) or high_hours (typed over the file; question is what to confirm).
+    errors: Array<{ row_id?: number; employee_id?: number; name?: string; source_employee_name?: string; error: string; code?: string; question?: string }>;
   };
   import: PayrollIntakeImportData;
   pay_period: PayPeriod & { payroll_items?: PayrollItem[] };
@@ -2902,7 +2903,8 @@ export const payrollIntakeImportsApi = {
     (data.files || []).forEach((file) => formData.append('files[]', file));
     return api.postForm<PayrollIntakePreviewResponse>(`/admin/pay_periods/${payPeriodId}/payroll_intake_imports/preview`, formData);
   },
-  apply: (payPeriodId: number, importId: number, data: { rows: PayrollIntakeApplyRowPayload[]; force_overwrite?: boolean; acknowledge_warnings?: boolean }) =>
+  // high_hours_confirmations: row id => the exact regular, overtime and holiday hours staff confirmed.
+  apply: (payPeriodId: number, importId: number, data: { rows: PayrollIntakeApplyRowPayload[]; force_overwrite?: boolean; acknowledge_warnings?: boolean; high_hours_confirmations?: Record<string, { regular: number; overtime: number; holiday?: number }> }) =>
     api.post<PayrollIntakeApplyResponse>(`/admin/pay_periods/${payPeriodId}/payroll_intake_imports/${importId}/apply`, data),
   list: (payPeriodId: number) =>
     api.get<{ imports: PayrollIntakeImportData[]; disposition_targets: PayrollIntakeDispositionTarget[] }>(`/admin/pay_periods/${payPeriodId}/payroll_intake_imports`),

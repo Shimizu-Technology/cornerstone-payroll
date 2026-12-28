@@ -26,9 +26,14 @@ RSpec.describe "Worksheet hours limit on Recalculate", type: :request do
       hours_worked: 80, overtime_hours: 6, import_source: "mosa_revel", **attributes)
   end
 
-  def recalculate(hours)
-    post path, params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => hours } }, as: :json
+  # recalculate(regular: 80, overtime: 6), or recalculate({ ... }, confirmed: { ... }).
+  def recalculate(hours = {}, confirmed: nil, **typed)
+    hours = typed if typed.any?
+    post path, params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => hours },
+                         **(confirmed ? { high_hours_confirmations: { employee.id.to_s => confirmed } } : {}) }, as: :json
   end
+
+  let(:reload_words) { "Reload this page, then check the hours. Nothing was calculated for this person." }
 
   def refusal
     expect(response).to have_http_status(:ok), response.body
@@ -99,6 +104,74 @@ RSpec.describe "Worksheet hours limit on Recalculate", type: :request do
     expect(item.reload.hours_worked).to eq(400)
   end
 
+  describe "high but possible hours need the person's confirmation, which the server checks" do
+    it "refuses the exact request a page opened before this change sends: 400 cut to 200, beside 6 overtime" do
+      item = imported_item
+      post path, params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 200, overtime: 6 } } }, as: :json
+
+      expect(refusal).to include("employee_id" => employee.id, "name" => "Theo Sample",
+        "error" => "206 hours in 14 days is more than 12 hours a day. #{reload_words}")
+      expect(item.reload).to have_attributes(hours_worked: 80, overtime_hours: 6, import_source: "mosa_revel")
+      expect(period.reload.status).to eq("draft")
+    end
+
+    it "says plainly when the hours are more than the dates hold" do
+      period.update!(start_date: Date.new(2026, 12, 21), end_date: Date.new(2026, 12, 27))
+      recalculate(regular: 200, overtime: 0)
+
+      expect(refusal).to include("error" => "200 hours is more than the 168 hours in these 7 days. " \
+        "Only continue if this pays missed hours from before. #{reload_words}")
+    end
+
+    it "covers only the hours and split that were confirmed" do
+      recalculate({ regular: 199, overtime: 7 }, confirmed: { regular: 200, overtime: 6 })
+      expect(refusal).to include("error" => "206 hours in 14 days is more than 12 hours a day. #{reload_words}")
+    end
+
+    it "covers only the confirmed hours of each job" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 15, is_primary: true)
+      bar = create(:employee_wage_rate, employee: employee, label: "Bar", rate: 17)
+      job = ->(rate, regular) { { employee_wage_rate_id: rate.id, label: rate.label, rate: rate.rate, regular_hours: regular, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: rate.is_primary, active: true } }
+      sent = { regular: 200, overtime: 0, wage_rates: [ job.call(kitchen, 150), job.call(bar, 50) ] }
+
+      recalculate(sent, confirmed: sent.merge(wage_rates: [ job.call(kitchen, 50), job.call(bar, 150) ]))
+      expect(refusal).to include("error" => "200 hours in 14 days is more than 12 hours a day. #{reload_words}")
+
+      recalculate(sent, confirmed: sent)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors").to_json).not_to include("12 hours a day")
+    end
+
+    it "does not ask about hours a paycheck already has, or about imported hours sent back unchanged" do
+      imported_item(hours_worked: 200, overtime_hours: 6)
+      recalculate(regular: 200, overtime: 6)
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors").to_json).not_to include("12 hours a day")
+    end
+  end
+
+  describe "hours typed as text" do
+    let(:words) { "\u201C400 hours\u201D isn't a number of hours. Type only the number, like 40." }
+
+    it "refuses text in a job's hours, which the calculator would have paid as 400" do
+      item = imported_item
+      rate = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 15, is_primary: true)
+      recalculate(regular: 0, overtime: 0, wage_rates: [
+        { employee_wage_rate_id: rate.id, label: "Kitchen", rate: 15, regular_hours: "400 hours", overtime_hours: 0,
+          holiday_hours: 0, pto_hours: 0, is_primary: true, active: true }
+      ])
+
+      expect(refusal).to include("name" => "Theo Sample", "error" => words)
+      expect(item.reload).to have_attributes(hours_worked: 80, overtime_hours: 6, wage_rate_hours: [])
+    end
+
+    it "refuses text in regular hours" do
+      recalculate(regular: "400 hours", overtime: 6)
+      expect(refusal).to include("error" => words)
+    end
+  end
+
   context "with real pay calculation" do
     before { create(:tax_table, tax_year: 2026) }
 
@@ -112,8 +185,8 @@ RSpec.describe "Worksheet hours limit on Recalculate", type: :request do
       expect(item).to have_attributes(hours_worked: 80, overtime_hours: 6, gross_pay: BigDecimal("1335.00"))
     end
 
-    it "pays high but possible hours: 200 regular and 6 overtime in two weeks" do
-      recalculate(regular: 200, overtime: 6)
+    it "pays high but possible hours once they are confirmed: 200 regular and 6 overtime in two weeks" do
+      recalculate({ regular: 200, overtime: 6 }, confirmed: { regular: 200, overtime: 6 })
 
       expect(response.parsed_body.dig("results", "errors")).to be_empty
       expect(period.payroll_items.find_by!(employee_id: employee.id))

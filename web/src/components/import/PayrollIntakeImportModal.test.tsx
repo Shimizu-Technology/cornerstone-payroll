@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PayrollIntakeImportModal } from './PayrollIntakeImportModal';
-import type { PayrollIntakeDescriptor } from '@/services/api';
+import { readApiError, type PayrollIntakeDescriptor } from '@/services/api';
 import type { Employee } from '@/types';
 
 const apiMocks = vi.hoisted(() => ({
@@ -428,4 +428,65 @@ it('keeps non-readiness skip summaries unchanged without Row #undefined and show
   expect(screen.queryByText(/Sloane Owner/)).toBeNull();
   expect(screen.getByText(/Morgan Example:/)).toBeTruthy();
   expect(screen.getByText(/W-4 missing\. Hours were not imported\./)).toBeTruthy();
+});
+
+// Import Apply follows the worksheet's hours rules (PayrollHoursLimit on the server).
+describe('hours typed over a row', () => {
+  const highRow = {
+    id: 901, source_employee_name: 'Employee 01', employee_id: 101, disposition: 'included', disposition_reason: null, target_pay_period_id: null,
+    week1_hours: 42, week2_hours: 40, regular_hours: 80, overtime_hours: 2, pto_hours: 0, holiday_hours: 100,
+    week1_tips: 0, week2_tips: 0, reported_tips: 0, tips_paid_out: 0, loan_deduction: 0, payroll_components: [], errors: [], warnings: [],
+  };
+  const previewWith = () => apiMocks.preview.mockResolvedValue({
+    import: { id: 55, company_id: 7, pay_period_id: 12, package_id: 'pkg-12345678', package_revision: 1, package_schema_version: 'v1',
+      source_type: 'cornerstone_workbook', status: 'previewed', current: true, documents: [{ id: 1, verification_status: 'verified', filename: 'filled.csv' }],
+      warnings: [], rows: [highRow] },
+    disposition_targets: [],
+  });
+  // The error the page builds from the server's 422, as readApiError does for every request.
+  const refusal = (errors: Record<string, unknown>[]) => readApiError(new Response(JSON.stringify({
+    details: { row_errors: errors }, results: { applied: [], skipped: [], errors },
+  }), { status: 422, headers: { 'Content-Type': 'application/json' } }));
+
+  async function applyRows(onImportComplete = vi.fn()) {
+    render(<PayrollIntakeImportModal open onOpenChange={vi.fn()} payPeriodId={12} descriptor={universalDescriptor} employees={employees} onImportComplete={onImportComplete} />);
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['csv'], 'filled.csv', { type: 'text/csv' })] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Intake' }));
+    await screen.findByText('Apply Reviewed Rows');
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Reviewed Rows' }));
+  }
+
+  it('asks about high hours, then applies with a confirmation of exactly those hours', async () => {
+    previewWith();
+    const question = '182 hours in 14 days is more than 12 hours a day.';
+    apiMocks.apply.mockRejectedValueOnce(await refusal([{ row_id: 901, employee_id: 101, name: 'Employee 01', code: 'high_hours', question,
+      error: `Employee 01: ${question} Confirm these hours to apply them.` }]));
+    apiMocks.apply.mockResolvedValueOnce({
+      import: { id: 55, status: 'applied', rows: [], documents: [], warnings: [], package_id: 'pkg-12345678', package_revision: 1, package_schema_version: 'v1', company_id: 7, pay_period_id: 12, source_type: 'cornerstone_workbook', current: true },
+      pay_period: { id: 12, payroll_items: [] }, results: { applied: [{ row_id: 901 }], skipped: [], errors: [] },
+    });
+    const onImportComplete = vi.fn();
+    await applyRows(onImportComplete);
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Check these hours' }));
+    expect(dialog.getByText('Employee 01')).toBeTruthy();
+    expect(dialog.getByText(question)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'These hours are right' }));
+
+    await waitFor(() => expect(apiMocks.apply).toHaveBeenCalledTimes(2));
+    expect(apiMocks.apply.mock.calls[0][2]).not.toHaveProperty('high_hours_confirmations');
+    expect(apiMocks.apply.mock.calls[1][2].high_hours_confirmations).toEqual({ 901: { regular: 80, overtime: 2, holiday: 100 } });
+    await waitFor(() => expect(onImportComplete).toHaveBeenCalledOnce());
+  });
+
+  it('shows a refusal with the person named and asks nothing', async () => {
+    previewWith();
+    apiMocks.apply.mockRejectedValueOnce(await refusal([{ row_id: 901, employee_id: 101, name: 'Employee 01', code: 'too_many_hours',
+      error: 'Employee 01: 406 hours is too many for one paycheck. Check the regular, overtime and holiday hours.' }]));
+    await applyRows();
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Employee 01: 406 hours is too many for one paycheck. Check the regular, overtime and holiday hours.');
+    expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull();
+    expect(apiMocks.apply).toHaveBeenCalledOnce();
+  });
 });

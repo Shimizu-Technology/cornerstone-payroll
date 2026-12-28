@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button';
 import { formatCurrency, formatDate, payPeriodStatusConfig } from '@/lib/utils';
 import { intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
-import { capturedSourceHoursLocked, worksheetHoursCheck, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
+import { capturedSourceHoursLocked, worksheetHoursCheck, worksheetHoursKey, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
 import { parsePayRunId } from '@/lib/pay-run-filters';
 import { payrollTimeHold } from '@/lib/payrollTimeHold';
 import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
@@ -121,9 +121,9 @@ export function usePayRunController({
     refreshScope?: { includes_recurring_items: boolean; includes_base_salary: boolean };
   } | null>(null);
   // People whose hours are high but possible, waiting for "These hours are right".
-  const [highHoursPrompt, setHighHoursPrompt] = useState<{ employeeId: number; name: string; message: string }[] | null>(null);
+  const [highHoursPrompt, setHighHoursPrompt] = useState<{ employeeId: number; name: string; message: string; key: string }[] | null>(null);
   const pendingHighHoursRef = useRef<{ coverage?: CoverageAcknowledgement; entry?: { field: ExpectedEntries['fields'][number]; value: number }; companyId: number; payRunId: number } | null>(null);
-  // The high hours each person confirmed, by the words shown; new hours ask again.
+  // The exact high hours each person confirmed (worksheetHoursKey); any other hours ask again.
   const confirmedHighHoursRef = useRef<Record<string, string>>({});
   const [savedImportReloadRequired, setSavedImportReloadRequired] = useState(false);
   const savedImportReloadRequiredRef = useRef(false);
@@ -683,6 +683,18 @@ export function usePayRunController({
     });
   };
 
+  // One person's hours go back to what their paycheck has saved; everyone else's edits stay.
+  const restoreSavedHours = (employeeId: number) => {
+    const saved = buildHoursMap(payrollItems.filter(item => item.employee_id === employeeId), employees.filter(employee => employee.id === employeeId))[String(employeeId)];
+    delete confirmedHighHoursRef.current[String(employeeId)];
+    setHoursMap((prev) => {
+      const next = { ...prev };
+      if (saved) next[String(employeeId)] = saved;
+      else delete next[String(employeeId)];
+      return next;
+    });
+  };
+
   const updateSalaryOverride = (employeeId: number, value: number) => {
     setSalaryOverrideMap((prev) => ({ ...prev, [String(employeeId)]: Math.max(0, value) }));
   };
@@ -770,7 +782,7 @@ export function usePayRunController({
     pendingHighHoursRef.current = null;
     setHighHoursPrompt(null);
     if (!pending || !prompt || pending.companyId !== companyId || pending.payRunId !== payRunId) return;
-    prompt.forEach(({ employeeId, message }) => { confirmedHighHoursRef.current[String(employeeId)] = message; });
+    prompt.forEach(({ employeeId, key }) => { confirmedHighHoursRef.current[String(employeeId)] = key; });
     void handleRunPayroll(pending.coverage, pending.entry);
   };
 
@@ -814,19 +826,21 @@ export function usePayRunController({
       const item = payrollItems.find(candidate => candidate.employee_id === Number(employeeId));
       const employee = employees.find(candidate => candidate.id === Number(employeeId));
       const name = employee ? `${employee.first_name} ${employee.last_name}` : item?.employee_name || 'This employee';
-      return { employeeId: Number(employeeId), name, ...worksheetHoursCheck(hoursEntry, item, payPeriod.start_date, payPeriod.end_date) };
+      return { employeeId: Number(employeeId), name, key: worksheetHoursKey(hoursEntry), ...worksheetHoursCheck(hoursEntry, item, payPeriod.start_date, payPeriod.end_date) };
     });
     const refusedHours = hoursChecks.filter(check => check.problem);
     if (refusedHours.length) {
       setError(refusedHours.map(check => `${check.name}: ${check.problem}`).join(' '));
       return;
     }
-    const unconfirmedHighHours = hoursChecks.filter(check => check.warning && confirmedHighHoursRef.current[String(check.employeeId)] !== check.warning);
+    const unconfirmedHighHours = hoursChecks.filter(check => check.warning && confirmedHighHoursRef.current[String(check.employeeId)] !== check.key);
     if (unconfirmedHighHours.length) {
       pendingHighHoursRef.current = { coverage, entry, companyId, payRunId };
-      setHighHoursPrompt(unconfirmedHighHours.map(({ employeeId, name, warning }) => ({ employeeId, name, message: warning! })));
+      setHighHoursPrompt(unconfirmedHighHours.map(({ employeeId, name, warning, key }) => ({ employeeId, name, message: warning!, key })));
       return;
     }
+    // The server pays high hours only with a confirmation of exactly the hours it is sent.
+    const confirmedHighHours = new Set(hoursChecks.filter(check => check.warning).map(check => String(check.employeeId)));
     if (needsSourceCoverageAcknowledgement(payPeriod) && !coverage) {
       requestSourceCoverage('calculate');
       return;
@@ -915,6 +929,7 @@ export function usePayRunController({
             }
           : { regular: entry.regular, overtime: entry.overtime };
       });
+      const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)));
 
       // Build salary overrides payload for variable salary employees.
       // Send zeroes too so clearing a variable salary amount removes stale overrides.
@@ -1001,6 +1016,7 @@ export function usePayRunController({
         ...worksheetDraft.expectedVersions(),
         ...coverage,
         hours,
+        ...(Object.keys(high_hours_confirmations).length > 0 ? { high_hours_confirmations } : {}),
         ...(Object.keys(bonusEdits).length > 0 ? { bonuses: selectedRecords(bonusEdits) } : {}),
         ...(Object.keys(salary_overrides).length > 0 ? { salary_overrides: selectedRecords(salary_overrides) } : {}),
         ...(Object.keys(tips).length > 0 ? { tips: selectedRecords(tips) } : {}),
@@ -1989,7 +2005,7 @@ export function usePayRunController({
     hours: { worksheetDraftBar: worksheetDraft.enabled ? { draft: worksheetDraft, busy: processing, onDiscard: handleDiscardWorksheetDraft, onReload: reloadWorksheetDraft } : null,
       // With autosave on, only edits not saved yet are lost by leaving.
       hasUnsavedWorksheetChanges: worksheetDraft.enabled ? worksheetDraft.unsaved : hasStagedWorksheetChanges,
-      hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loadPayPeriod, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, worksheetPayrollFields },
+      hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loadPayPeriod, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, restoreSavedHours, worksheetPayrollFields },
     results: { companyId, currentPath, departmentFilter, departmentOptions, employeeLookup, employeeTypeFilter, employmentGroupKey, employmentGroupLabel, employmentGroupTone, isCalculated, isCommitted, isDraft, payPeriod, payrollItemDisplayedHours, payrollItemNameParts, payrollItems, registerPayrollFieldTotals, registerTotals, resultsSortBy, resultsSortDirection, searchTerm, setCorrectingItem, setDepartmentFilter, setEditingItem, setEmployeeTypeFilter, setReplacingItem, setResultsSortBy, setResultsSortDirection, setReviewingItem, setSearchTerm, sortPayrollItems, visiblePayrollFields },
     employerTaxes: { fitDivergence, isDraft, payrollItems, totalDRTDeposit, totalEmployerMedicare, totalEmployerSS, totalMedicare, totalSS, totalWithholding },
     liabilities: { isCommitted, liabilityError, liabilityLoading, liabilityReconciliation },

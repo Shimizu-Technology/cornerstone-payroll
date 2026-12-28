@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { highHoursMessage, tooManyHoursMessage, type PaidHours } from './periodHours';
+import { highHoursMessage, hoursTextMessage, isHoursNumber, roundHours, tooManyHoursMessage, type PaidHours } from './periodHours';
 
 const dates = ['2026-12-14', '2026-12-27'] as const;
 
@@ -40,10 +40,26 @@ it('is not thrown off by decimals that do not add up exactly', () => {
 describe('the hours limit matches the server (docs/contracts/fixtures/period_hours_limit.v1.json)', () => {
   const contract = JSON.parse(readFileSync(path.resolve(__dirname, '../../../docs/contracts/fixtures/period_hours_limit.v1.json'), 'utf8')) as {
     cases: { name: string; hours: PaidHours; already: PaidHours | null; start_date: string | null; end_date: string | null; message: string | null }[];
+    questions: { name: string; hours: PaidHours; already: PaidHours | null; start_date: string | null; end_date: string | null; question: string | null }[];
+    hours_text: { name: string; hours_text: unknown; message: string | null }[];
   };
 
   it.each(contract.cases.map(row => [row.name, row] as const))('%s', (_name, row) => {
     expect(tooManyHoursMessage(row.hours, row.already, row.start_date, row.end_date)).toBe(row.message);
+  });
+
+  it.each(contract.questions.map(row => [row.name, row] as const))('asks: %s', (_name, row) => {
+    expect(highHoursMessage(row.hours, row.already, row.start_date, row.end_date)).toBe(row.question);
+  });
+
+  it.each(contract.hours_text.map(row => [row.name, row] as const))('reads text: %s', (_name, row) => {
+    expect(isHoursNumber(row.hours_text) ? null : hoursTextMessage(row.hours_text)).toBe(row.message);
+  });
+});
+
+describe('hours round to hundredths, half up, as the server saves them', () => {
+  it.each([[80.125, 80.13], [80.124, 80.12], [1.005, 1.01], [0.125, 0.13], [80, 80], [-5.125, -5.13], [-0.001, 0]])('%s becomes %s', (typed, saved) => {
+    expect(roundHours(typed)).toBe(saved);
   });
 });
 
@@ -57,6 +73,11 @@ describe('high but possible hours ask for a second look, scaled to the period', 
     expect(highHoursMessage({ hours_worked: most }, null, start, end)).toBeNull();
     expect(highHoursMessage({ hours_worked: most - 0.5, overtime_hours: 1 }, null, start, end)).toBe(message);
     expect(tooManyHoursMessage({ hours_worked: most + 0.5 }, null, start, end)).toBeNull();
+  });
+
+  it('says plainly when the hours are more than the dates hold, under the 336 floor', () => {
+    expect(highHoursMessage({ hours_worked: 200 }, null, '2026-12-21', '2026-12-27')).toBe('200 hours is more than the 168 hours in these 7 days. Only continue if this pays missed hours from before.');
+    expect(tooManyHoursMessage({ hours_worked: 200 }, null, '2026-12-21', '2026-12-27')).toBeNull();
   });
 
   it('asks about the practice payroll\'s 200 + 6, refuses its 400 instead of asking', () => {

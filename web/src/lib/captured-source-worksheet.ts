@@ -1,6 +1,6 @@
 import type { Employee, PayrollItem, PayrollItemWageRateHours } from '@/types';
 import { formatDate } from '@/lib/utils';
-import { highHoursMessage, hoursAcrossEntries, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
+import { highHoursMessage, hoursAcrossEntries, hoursTextMessage, isHoursNumber, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
 
 interface WorksheetHours {
   regular: number;
@@ -81,6 +81,10 @@ function savedPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): P
  * person to confirm. Correction paychecks keep their own signed hours.
  */
 export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | undefined, startDate?: string | null, endDate?: string | null): { problem: string | null; warning: string | null } {
+  // Text that isn't a number ("400 hours") is refused, never read as 0 or as 400.
+  const values: unknown[] = [entry.regular, entry.overtime, ...(entry.wage_rates || []).flatMap(rate => [rate.regular_hours, rate.overtime_hours, rate.holiday_hours, rate.pto_hours])];
+  const text = values.find(value => !isHoursNumber(value));
+  if (text !== undefined) return { problem: hoursTextMessage(text), warning: null };
   if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
   if (item?.correction_for_payroll_item_id) return { problem: null, warning: null };
   const hours = worksheetPaidHours(entry, item);
@@ -99,4 +103,15 @@ export function priorPeriodHours(item: PayrollItem): number {
   const lines = item.wage_rate_hours?.flatMap(rate => rate.source_lines || []);
   return lines?.length ? lines.filter(line => line.source_kind === 'carryover').reduce((sum, line) => sum + Number(line.total_hours), 0)
     : Number(item.time_tracking_provenance?.carryover_hours || 0);
+}
+
+/**
+ * The exact hours a confirmation covers: regular, overtime and each job's
+ * regular, overtime and holiday hours, so 200 + 6 confirmed never covers 199 + 7.
+ */
+export function worksheetHoursKey(entry: WorksheetHours): string {
+  const hours = (value: unknown) => Math.round((Number(value) || 0) * 10_000) / 10_000;
+  return JSON.stringify([hours(entry.regular), hours(entry.overtime), (entry.wage_rates || []).map(rate => [
+    String(rate.employee_wage_rate_id ?? rate.label ?? ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
+  ])]);
 }
