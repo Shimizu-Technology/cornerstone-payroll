@@ -456,6 +456,9 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       in_company { expect { PayrollSourceFreshness.new(period.reload).verify_for_release! }.not_to raise_error }
       expect(last_legacy_seal_blockers(period, commit)).to be_empty
 
+      # Simulate history converted before the conversion entry point had
+      # this guard. Even then, release and Last Legacy Close fail closed.
+      allow(PayrollSourceSeal).to receive(:pre_v4_commit).and_return(PayrollSourceSeal.none)
       convert!
       in_company do
         expect { PayrollSourceFreshness.new(period.reload).verify_for_release! }

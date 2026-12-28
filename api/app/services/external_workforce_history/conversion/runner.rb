@@ -51,6 +51,7 @@ module ExternalWorkforceHistory
         limit = limit.present? ? limit.to_i.clamp(1, MAX_LIMIT) : nil
         @shared = {}
         @plan = {}
+        @snapshot_work_windows = nil
         attempted = Set.new
         first = true
         processed = 0
@@ -77,6 +78,7 @@ module ExternalWorkforceHistory
       def run_batch(company, actor, snapshot, attempted:, first:, budget:)
         locked = ExternalWorkforceSnapshot.where(company_id: company.id, source_system: snapshot.source_system).order(:id).lock("FOR UPDATE").to_a
         snapshot = locked.find { |row| row.id == snapshot.id }
+        refuse_sealed_dates!(company, snapshot)
         newer = locked.select { |row| (order_key(row) <=> order_key(snapshot)) > 0 }
         if newer.any? && ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: newer.map(&:id)).exists?
           supersede!(company, snapshot)
@@ -110,6 +112,53 @@ module ExternalWorkforceHistory
         end
         finish_run!(ctx, remaining: remaining)
         { stale: false, processed: batch.size, finished: finished }
+      end
+
+      def refuse_sealed_dates!(company, snapshot)
+        # Include the full spanning workweek, not just the pay period dates.
+        seals = PayrollSourceSeal.pre_v4_commit.where(company_id: company.id).order(:spanning_started_on, :id)
+          .pluck(:pay_period_id, :spanning_started_on, :spanning_ended_on)
+        return if seals.empty?
+
+        # The snapshot records are immutable. Read the seal windows again
+        # under the existing company lock at the start of every batch.
+        windows = @snapshot_work_windows ||= snapshot_work_windows(snapshot)
+        conflict = seals.find do |_, first, last|
+          windows.any? { |start_on, end_on| start_on <= last && first <= end_on }
+        end
+        return unless conflict
+
+        period_id, first, last = conflict
+        raise Error.new("conversion_overlaps_older_payroll_seal",
+          "AIRE time in this snapshot overlaps an older time record for payroll ##{period_id} " \
+          "(#{first.strftime('%b %-d, %Y')} through #{last.strftime('%b %-d, %Y')}). " \
+          "Keep this snapshot for your records and import a new snapshot without time on these dates. " \
+          "Contact support if you need to convert time on these dates.", status: :conflict)
+      end
+
+      def snapshot_work_windows(snapshot)
+        records = snapshot.records.where(company_id: snapshot.company_id, record_type: %w[time_entry time_entry_revision])
+          .group_by(&:record_type)
+        revisions = records.fetch("time_entry_revision", []).map(&:payload).group_by { |row| row["source_time_entry_id"].to_s }
+        records.fetch("time_entry", []).flat_map do |record|
+          row = record.payload
+          next [] if Converters::TimeEntries::APPROVAL_FOR[row["approval_status"].to_s.downcase] == "denied"
+
+          current = work_window(row, record)
+          next [] unless current
+
+          prior = revisions.fetch(record.source_id, []).filter_map do |revision|
+            payload = Converters::TimeEntries.revision_snapshot(revision, work_date: row["work_date"])
+            work_window(payload, record) if payload
+          end
+          [ current, *prior ]
+        end.uniq
+      end
+
+      def work_window(row, record)
+        Converters::TimeEntries.interval_for(row, record).map { |instant| PayrollBusinessClock.date_for(instant) }
+      rescue Unmatched
+        nil
       end
 
       # Units still to attempt in this pass, in dependency order. When more are

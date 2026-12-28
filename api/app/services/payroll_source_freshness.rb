@@ -653,16 +653,17 @@ class PayrollSourceFreshness
     fence.present? && fence.enforcing? && pay_period.start_date >= fence.native_effective_on
   end
 
-  # A client approval or commit seal takes the value of the approval seal it
-  # follows, so their digests compare. Seals before version 4 always counted
-  # converted history (false), and a value that isn't true or false is never
-  # passed on. A new value is chosen only for a staff approval, or when there
-  # is no earlier seal.
-  def exclusion_for_seal(stage)
-    previous = case stage
+  def seal_predecessor(stage)
+    case stage
     when "client_approval" then staff_seal
     when "commit" then approval_seal || staff_seal
     end
+  end
+
+  # A client approval or commit seal takes the value of the approval seal it
+  # follows, so their digests compare. Seals before version 4 count converted
+  # history. A new value is chosen only when there is no earlier seal.
+  def exclusion_for_seal(stage, previous: seal_predecessor(stage))
     return decided_exclusion unless previous
 
     value = self.class.stored_exclusion(previous)
@@ -673,8 +674,20 @@ class PayrollSourceFreshness
   def seal!(stage:, actor:, at: Time.current, review_package: nil)
     return unless applies?
 
-    flag = exclusion_for_seal(stage)
-    current = evidence(lock: true).as_of(EVIDENCE_VERSION, exclude_converted_history: flag)
+    previous = seal_predecessor(stage)
+    # Finish an approval already in progress using its evidence version.
+    # Promoting it would write a v4 legacy seal that counts converted time
+    # and fails Last Legacy Close. A new staff approval starts a v4 lineage.
+    version = previous && seal_version(previous).in?(1..3) ? seal_version(previous) : EVIDENCE_VERSION
+    flag = exclusion_for_seal(stage, previous: previous)
+    readings = evidence(lock: true)
+    current = readings.as_of(version, exclude_converted_history: flag)
+    payload = { "version" => version, "entries" => current.entries, "version_1_source_digest" => current.version_1_source_digest }
+    payload["version_2_source_digest"] = readings.as_of(2).source_digest if version >= 3
+    if version >= 4
+      payload[EXCLUSION_KEY] = flag
+      payload["version_3_source_digest"] = readings.as_of(3).source_digest
+    end
     PayrollSourceSeal.create!(
       company_id: pay_period.company_id,
       pay_period_id: pay_period.id,
@@ -687,10 +700,7 @@ class PayrollSourceFreshness
       spanning_started_on: current.spanning_started_on,
       spanning_ended_on: current.spanning_ended_on,
       material_ended_on: current.material_ended_on,
-      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries, EXCLUSION_KEY => flag,
-        "version_3_source_digest" => current.legacy.source_digest,
-        "version_2_source_digest" => current.legacy.legacy.source_digest,
-        "version_1_source_digest" => current.version_1_source_digest },
+      evidence: payload,
       sealed_by: actor&.persisted? ? actor : nil,
       sealed_at: at
     )

@@ -115,6 +115,51 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
     expect(result).to be_present
   end
 
+  context "with a pre-v4 commit seal" do
+    let(:period) do
+      create(:pay_period, :committed, company: company, start_date: Date.new(2026, 11, 4),
+        end_date: Date.new(2026, 11, 17), pay_date: Date.new(2026, 11, 20))
+    end
+
+    before do
+      in_company.call do
+        PayrollSourceSeal.create!(company: company, pay_period: period, stage: "commit", sealed_by: admin,
+          sealed_at: period.committed_at, spanning_started_on: Date.new(2026, 11, 1),
+          spanning_ended_on: Date.new(2026, 11, 21), material_ended_on: period.end_date,
+          payable_revision_digest: "a" * 64, source_digest: "b" * 64, evidence: { "version" => 3 })
+      end
+    end
+
+    it "refuses the entire conversion before any write when a snapshot shift overlaps the sealed dates" do
+      # In Guam the shift starts before the seal's leading workweek and ends inside it.
+      overnight = aire_entry(503, user_id: 11, work_date: "2026-10-31", clock_in_at: "2026-10-31T13:30:00Z",
+        clock_out_at: "2026-10-31T15:30:00Z", hours: "2", break_minutes: 0)
+      snapshot = import_history!(company, admin, base_history + [ rec.call("time_entry", overnight) ])
+      match_worker!(company, admin, 11, ana)
+      before_counts = counts
+
+      expect { convert_snapshot!(company, admin, snapshot, limit: 1) }.to raise_error(ExternalWorkforceHistory::Error) { |error|
+        expect(error.code).to eq("conversion_overlaps_older_payroll_seal")
+        expect(error.status).to eq(:conflict)
+        expect(error.message).to include("Nov 1, 2026", "Nov 21, 2026", "new snapshot")
+      }
+      expect(counts).to eq(before_counts)
+      in_company.call do
+        expect(ExternalWorkforceConversionRun.where(snapshot_id: snapshot.id)).to be_empty
+        expect(TimekeepingClockSubject.where(company_id: company.id)).to be_empty
+      end
+    end
+
+    it "can convert a snapshot with time outside the sealed dates" do
+      earlier = aire_entry(503, user_id: 11, work_date: "2026-10-30", clock_in_at: "2026-10-29T22:00:00Z",
+        clock_out_at: "2026-10-30T06:30:00Z")
+      _snapshot, result = convert_ready!(base_history + [ rec.call("time_entry", earlier) ])
+
+      expect(result).to include(status: "completed")
+      expect(in_company.call { TimekeepingShift.sole.clock_in_work_date }).to eq(Date.new(2026, 10, 30))
+    end
+  end
+
   it "keeps AIRE roles as facts and reviewer candidates and never grants access or touches a sign-in" do
     _snapshot, _result = convert_ready!
     in_company.call do

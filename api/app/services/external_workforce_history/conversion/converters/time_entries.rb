@@ -37,7 +37,7 @@ module ExternalWorkforceHistory
           approval = status_for(APPROVAL_FOR, row["approval_status"], "approval_status_unsupported", "approval status")
           assert_not_denied!(record, row) if approval == "denied"
           worker = ctx.worker!(row["user_id"])
-          interval = interval_for(row, record)
+          interval = self.class.interval_for(row, record)
           category = category_for(row)
           assert_unlocked!(interval)
           overtime = status_for(OVERTIME_FOR, row["overtime_status"], "overtime_status_unsupported", "overtime status")
@@ -125,7 +125,9 @@ module ExternalWorkforceHistory
 
         private
 
-        def interval_for(row, record)
+        # The runner uses these same Guam intervals for the read-only
+        # sealed-payroll check before any batch can write.
+        def self.interval_for(row, record)
           clock_in = Parsing.instant(row["clock_in_at"])
           clock_out = Parsing.instant(row["clock_out_at"])
           # AIRE stores time_entries.start_time/end_time as UTC clock times (08:00 Guam is "22:00:00").
@@ -150,6 +152,13 @@ module ExternalWorkforceHistory
           end
 
           [ clock_in, clock_out ]
+        end
+
+        def self.revision_snapshot(data, work_date:)
+          snapshot = data["snapshot"]
+          return if Parsing.bool(data["deleted"]) || !snapshot.is_a?(Hash)
+
+          snapshot.merge("work_date" => snapshot["work_date"] || work_date)
         end
 
         # AIRE never pays a denied entry (its batch builder excludes it as denied_approval), and a
@@ -190,11 +199,11 @@ module ExternalWorkforceHistory
         def build_timeline(row, record, interval, breaks, revisions)
           states = {}
           revisions.each do |revision|
-            snapshot = data(revision)["snapshot"]
-            next if Parsing.bool(data(revision)["deleted"]) || !snapshot.is_a?(Hash)
+            snapshot = self.class.revision_snapshot(data(revision), work_date: row["work_date"])
+            next unless snapshot
 
             window = begin
-              interval_for(snapshot.merge("work_date" => snapshot["work_date"] || row["work_date"]), record)
+              self.class.interval_for(snapshot, record)
             rescue Unmatched
               next
             end
