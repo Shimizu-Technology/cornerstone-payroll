@@ -334,5 +334,52 @@ RSpec.describe "PayPeriods run_payroll", type: :request do
       expect(response).to have_http_status(:ok)
       expect(pay_period.payroll_items.find_by(employee_id: employee.id)).to be_nil
     end
+
+    it "refuses worksheet hours no paycheck in the period could hold and saves none of that employee's row" do
+      pay_period.update!(status: "draft")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll",
+           params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 9080 } } },
+           headers: { "X-Company-Id" => company.id.to_s }
+
+      errors = response.parsed_body.dig("results", "errors")
+      expect(errors.sole).to include("employee_id" => employee.id, "error" => "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
+      expect(pay_period.payroll_items.find_by(employee_id: employee.id)).to be_nil
+    end
+
+    it "refuses one employee's impossible hours, saves the other's, and leaves the refused employee's saved paycheck and the draft period alone" do
+      pay_period.update!(status: "draft")
+      other = create(:employee, company: company, employment_type: "hourly", pay_rate: 12.00)
+      kept = create(:payroll_item, employee: employee, company: company, pay_period: pay_period, hours_worked: 40)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll",
+           params: { employee_ids: [ employee.id, other.id ],
+                     hours: { employee.id.to_s => { regular: 9080 }, other.id.to_s => { regular: 38 } } },
+           headers: { "X-Company-Id" => company.id.to_s }
+
+      expect(response).to have_http_status(:ok), response.body
+      results = response.parsed_body["results"]
+      expect(results["errors"].sole).to include("employee_id" => employee.id,
+        "error" => "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
+      expect(results["success"].map { |row| row["employee_id"] }).to eq([ other.id ])
+      expect(pay_period.payroll_items.find_by(employee_id: other.id).hours_worked).to eq(38)
+      expect(kept.reload.hours_worked).to eq(40)
+      expect(pay_period.reload.status).to eq("draft")
+    end
+
+    it "never refuses worksheet hours a paycheck already has, and skips correction entries" do
+      pay_period.update!(status: "draft")
+      item = create(:payroll_item, employee: employee, company: company, pay_period: pay_period, hours_worked: 500)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll",
+           params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 500 } } },
+           headers: { "X-Company-Id" => company.id.to_s }
+      expect(response.parsed_body.dig("results", "errors").to_json).not_to include("too many for one paycheck")
+
+      original = create(:payroll_item, employee: employee, company: company, pay_period: create(:pay_period, :committed, company: company,
+        start_date: Date.new(2023, 12, 18), end_date: Date.new(2023, 12, 31), pay_date: Date.new(2024, 1, 5)))
+      item.update_columns(correction_for_payroll_item_id: original.id, hours_worked: 80)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll",
+           params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 9080 } } },
+           headers: { "X-Company-Id" => company.id.to_s }
+      expect(response.parsed_body.dig("results", "errors").to_json).not_to include("too many for one paycheck")
+    end
   end
 end

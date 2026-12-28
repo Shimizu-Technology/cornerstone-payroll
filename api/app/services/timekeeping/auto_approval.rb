@@ -62,6 +62,10 @@ module Timekeeping
       return nil unless elapsed_seconds.positive? && elapsed_seconds <= rules.auto_approve_max_minutes * 60
 
       return nil if TimekeepingShiftAutoClosure.exists?(company_id: company.id, shift_id: shift.id)
+      # A flagged long break waits for a person, as ShiftReview refuses to
+      # approve it by hand. With no correction yet, every flag is unsettled.
+      return nil if TimekeepingShiftException.exists?(company_id: company.id, shift_id: shift.id,
+        exception_type: Timekeeping::ShiftReview::LONG_BREAK_REVIEW_TYPE)
       return nil if TimekeepingRecoveryEvent.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingPunch.where(company_id: company.id, shift_id: shift.id, capture_channel: "manual_recovery").exists?
       return nil if location_flagged?(company: company, shift: shift)

@@ -270,6 +270,23 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
         expect(draft.lock_version).to eq(2)
         expect(pay_period.reload.worksheet_revision).to eq(1)
       end
+
+      it "keeps the hours typed for an employee refused for impossible hours, and saves the other employee" do
+        save_draft(employees_payload(employee.id => { hours: { regular: 9080 } }, second.id => { hours: { regular: 38 } }),
+          lock: nil, revision: 0)
+        expect(response).to have_http_status(:ok), response.body
+
+        post path(pay_period, "run_payroll"), params: { employee_ids: [ employee.id, second.id ],
+          hours: { employee.id.to_s => { regular: 9080 }, second.id.to_s => { regular: 38 } },
+          expected_draft_lock_version: 1, expected_worksheet_revision: 0 }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(body.dig("results", "errors").sole).to include("employee_id" => employee.id,
+          "error" => "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
+        expect(body.dig("results", "success").map { |row| row["employee_id"] }).to eq([ second.id ])
+
+        expect(pay_period.payroll_items.sole).to have_attributes(employee_id: second.id, hours_worked: 38)
+        expect(draft_for.payload["employees"]).to eq(employee.id.to_s => { "hours" => { "regular" => 9080 } })
+      end
     end
 
     describe "pending-draft guards" do

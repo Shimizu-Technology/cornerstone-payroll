@@ -31,6 +31,8 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { ApiError, getActiveCompanyId } from '@/services/api';
 import {
   initialRealBreakDrafts,
+  keptPaidBreakIds,
+  keptPaidDraftsChanged,
   previewLongBreakCorrection,
   realBreakDraftsChanged,
   type RealBreakDrafts,
@@ -133,6 +135,8 @@ function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): 
 }
 
 const SHIFT_REVIEW_POLL_MS = 30_000;
+// Approval refusals the server words with what to do next (Timekeeping::ShiftReview#refuse_unsettled_approval!).
+const UNSETTLED_REFUSAL_CODES = new Set(['unsettled_long_break', 'uncorrected_auto_closure']);
 
 type ReviewStatusFilter = 'all' | 'needs_review' | ShiftReviewStatus;
 
@@ -967,6 +971,8 @@ function TimekeepingShiftReviewContent({
   // A field counts as edited only while its value differs from the shift's current one, so typing
   // a note, or putting a time back, is never sent as a time edit.
   const realBreaksChanged = Boolean(selectedShift && realBreakDraftsChanged(selectedShift, realBreakDrafts));
+  // A "Keep this break paid" answer saves as a correction even though no time changes.
+  const keptPaidChanged = Boolean(selectedShift && keptPaidDraftsChanged(selectedShift, realBreakDrafts));
   const corrClockInEdited = Boolean(
     selectedShift && corrClockInTouched && isClockInputChanged(corrClockIn, selectedShift.effective.clocked_in_at),
   );
@@ -1001,7 +1007,8 @@ function TimekeepingShiftReviewContent({
     });
 
   const hasTimeEdits =
-    corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || realBreaksChanged;
+    corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || realBreaksChanged
+    || keptPaidChanged;
   const hasDecisionEdits = decisionStatusEdited || otStatusEdited || decisionReason.trim().length > 0;
   const hasAttestEdits = attestReason.trim().length > 0 || attestEvidence.trim().length > 0;
   const isDrawerDirty = drawerOpen && (hasTimeEdits || hasDecisionEdits || hasAttestEdits);
@@ -1096,6 +1103,7 @@ function TimekeepingShiftReviewContent({
         corrected_clocked_in_at: submittedClockIn,
         corrected_clocked_out_at: submittedClockOut,
         ...breakTotals,
+        ...(keptPaidChanged ? { kept_paid_break_ids: keptPaidBreakIds(realBreakDrafts) } : {}),
         reason: reasonText,
         expected_correction_revision: targetShift.source_revision.correction_revision,
         expected_decision_number: targetShift.source_revision.decision_number,
@@ -1281,10 +1289,15 @@ function TimekeepingShiftReviewContent({
         setDecisionStatus(submittedStatus);
         setOtStatus(resolvedOtStatus);
         setDecisionReason(trimmedReason);
+        // A refusal that says what to do (a long break still unsettled, say) is shown as the server
+        // wrote it: trying Approve again would only be refused again.
+        const refusal = err instanceof ApiError && err.status === 409 && UNSETTLED_REFUSAL_CODES.has(reviewErrorCode(err) ?? '');
         setError(
-          submittedStatus === 'approved'
-            ? "Times saved; approval didn't go through — try Approve again"
-            : "Times saved; review decision didn't go through — try saving again",
+          refusal
+            ? `Times saved. ${err.message}`
+            : submittedStatus === 'approved'
+              ? "Times saved; approval didn't go through — try Approve again"
+              : "Times saved; review decision didn't go through — try saving again",
         );
       } else if (isExportAcknowledgementRequired(err)) {
         // Nothing was saved: keep the form as it is and ask for the confirmation.
@@ -1412,6 +1425,9 @@ function TimekeepingShiftReviewContent({
       [sourceBreakId]: {
         ...current[sourceBreakId],
         ...change,
+        // One answer per break: a real lunch time, or keep it paid.
+        ...(change.enabled === true ? { keepPaid: false } : {}),
+        ...(change.keepPaid === true ? { enabled: false } : {}),
         ...('start' in change ? { startEdited: true } : {}),
         ...('end' in change ? { endEdited: true } : {}),
         touched: true,

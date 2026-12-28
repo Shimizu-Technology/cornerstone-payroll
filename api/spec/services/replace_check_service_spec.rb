@@ -602,4 +602,25 @@ RSpec.describe ReplaceCheckService, :check_write_guard do
       }.to raise_error(ReplaceCheckService::InvalidStateError, /correct/)
     end
   end
+
+  # The server's half of the Replace check window's hours limit (PayrollHoursLimit).
+  describe "hours no check could hold" do
+    it "refuses 9,080 hours in a preview and in a replacement, and changes nothing" do
+      expect do
+        described_class.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 9080 })
+      end.to raise_error(described_class::InvalidInputError, "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
+
+      expect do
+        described_class.replace!(payroll_item: original_item, corrected_inputs: { hours_worked: 9080 },
+          reason: "Typed the hours wrong first", actor: actor)
+      end.to raise_error(described_class::InvalidInputError, "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours.")
+      expect(original_item.reload.hours_worked).to eq(60)
+    end
+
+    it "allows real hours and never refuses hours the check already has" do
+      expect(described_class.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 80 }).dig(:corrected, :hours_worked)).to eq(80)
+      original_item.update_columns(hours_worked: 400)
+      expect { described_class.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 400, bonus: 10 }) }.not_to raise_error
+    end
+  end
 end

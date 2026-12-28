@@ -1,0 +1,1905 @@
+{
+  "version": 1,
+  "about": "Which flagged long breaks nobody has settled. Read by api/spec/services/timekeeping/unsettled_approval_spec.rb (Timekeeping::ShiftReview.unsettled_long_break_ids, which refuses the approval on the server) and web/src/pages/timekeeping-review/review-formatters.test.ts (hasUnsettledLongBreak, which keeps the shift out of bulk Approve). Each case is the part of a shift's review payload the rule reads; unsettled_break_ids is the answer, and the page's answer is whether that list is empty. A correction's kept_paid_breaks are the reviewer's explicit \"Keep this break paid\" answers, each with answered_at. A correction whose kept_paid_breaks is missing or null was saved before answers were recorded; only then does the old one-break rule (a correction since the flag that marks no new lunch paid) stand in. kept_paid_break_ids lists the answers that stand (standing_kept_paid_answers / standingKeptPaidAnswers), which is what the drawer shows ticked.",
+  "cases": [
+    {
+      "name": "no flagged break",
+      "shift": {
+        "long_break_corrections": [],
+        "corrections": [],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": []
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "one flagged break, nobody has looked",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "a real lunch time saved inside the break",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "the latest correction marks this lunch paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [
+              "101"
+            ],
+            "recorded_at": "2026-12-08T03:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "a correction saved after the flag keeps the only flagged break paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "a correction saved before the flag says nothing about it",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T03:59:59.999+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "times compare to the millisecond: a correction a few microseconds before the flag, in the same millisecond, counts",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T04:05:00.123100+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00.123900+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "a correction one millisecond before the flag does not count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T04:05:00.122999+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00.123000+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "times in other offsets compare as instants",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-07T18:05:00Z"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "marking another lunch paid after the flag says nothing about this break",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [
+              "202"
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "a later correction that keeps the same lunches paid counts as keeping the break paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [
+              "202"
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [
+              "202"
+            ],
+            "recorded_at": "2026-12-08T08:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "every correction since the flag marked one more lunch paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [
+              "202"
+            ],
+            "recorded_at": "2026-12-08T08:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [
+              "202",
+              "203"
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "the flag is not in the shift's list: leave it for a person",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "999",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "flagged twice: a correction between the two flags does not count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T05:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "flagged twice: a correction after the later flag counts",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T06:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "two flagged breaks: a correction does not say which one it looked at",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T05:15:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101",
+        "102"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "two flagged breaks: a real lunch in one leaves the other",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T05:15:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "102"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "two flagged breaks: a real lunch in each settles both",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            },
+            {
+              "source_break_id": "102"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T05:15:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "ids compare as text whether they arrive as numbers or strings",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": 101
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "keep paid: the only flagged break kept paid after its flag",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "keep paid: the answer settles the only break even when the same correction marks another lunch paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [
+              "301"
+            ],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "keep paid: two flagged breaks, both kept paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101",
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: two flagged breaks, one real lunch and one kept paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: two flagged breaks, one kept paid and one not answered",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "102"
+      ],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "keep paid: a newer flag on the same break after the answer asks again",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "503"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          },
+          {
+            "id": "503",
+            "recorded_at": "2026-12-08T10:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: a newer flag after the answer asks again on the only flagged break too",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "503"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "503",
+            "recorded_at": "2026-12-08T10:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "keep paid: an answer carried forward keeps its own time, so a later correction after a new flag doesn't count it",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "503"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T11:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          },
+          {
+            "id": "503",
+            "recorded_at": "2026-12-08T10:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: only the latest correction's answers count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: corrections are read in revision order, not list order",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:30:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:30:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          },
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101",
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: an answer given before the flag does not count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T04:04:59.999+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: an answer in the same millisecond as the flag counts",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-07T18:05:00.000400Z"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00.000900+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101",
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: an answer with no time doesn't count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": null
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "keep paid: an answer for another break settles nothing here",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "kept_paid_breaks": [
+              {
+                "break_id": "999",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              },
+              {
+                "break_id": "102",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": [
+        "102"
+      ]
+    },
+    {
+      "name": "only the drawer: one break, an answer carried past a newer flag doesn't count",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "503"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00",
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ]
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T11:00:00+10:00",
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ]
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "503",
+            "recorded_at": "2026-12-08T10:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "only the drawer: one break, unticked and saved leaves it unsettled",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00",
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ]
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:30:00+10:00",
+            "kept_paid_breaks": []
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "only the drawer: one break, a correction that only edits the clock-out doesn't settle it",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00",
+            "kept_paid_breaks": []
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "only the drawer: one break, clearing the real lunch without another answer leaves it unsettled",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00",
+            "kept_paid_breaks": []
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:30:00+10:00",
+            "kept_paid_breaks": []
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "only the drawer: one break, a recorded correction ends the old rule even after an old one",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:30:00+10:00",
+            "kept_paid_breaks": []
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: saved before answers were recorded, it keeps the only break paid",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "old correction: the next correction carries it forward as an answer dated when the old one was saved",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T11:00:00+10:00",
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ]
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": [
+        "101"
+      ]
+    },
+    {
+      "name": "old correction: carried forward, then flagged again, asks again",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501",
+              "503"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T11:00:00+10:00",
+            "kept_paid_breaks": [
+              {
+                "break_id": "101",
+                "answered_at": "2026-12-08T09:00:00+10:00"
+              }
+            ]
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "503",
+            "recorded_at": "2026-12-08T12:00:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: with two flagged breaks it settles neither",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          },
+          {
+            "source_break_id": "102",
+            "exception_ids": [
+              "502"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          },
+          {
+            "id": "502",
+            "recorded_at": "2026-12-08T06:10:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [
+        "101",
+        "102"
+      ],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: kept paid, then its lunch marked worked by a later old correction, is no longer a keep-paid answer",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [
+              "101"
+            ],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": []
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    },
+    {
+      "name": "old correction: a real lunch replaced the kept-paid answer",
+      "shift": {
+        "long_break_corrections": [
+          {
+            "source_break_id": "101",
+            "exception_ids": [
+              "501"
+            ]
+          }
+        ],
+        "corrections": [
+          {
+            "revision_number": 1,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:00:00+10:00"
+          },
+          {
+            "revision_number": 2,
+            "worked_meal_break_ids": [],
+            "recorded_at": "2026-12-08T09:30:00+10:00"
+          }
+        ],
+        "effective": {
+          "unpaid_meal_intervals": [
+            {
+              "source_break_id": "101"
+            }
+          ]
+        },
+        "exceptions": [
+          {
+            "id": "501",
+            "recorded_at": "2026-12-08T04:05:00+10:00"
+          }
+        ]
+      },
+      "unsettled_break_ids": [],
+      "kept_paid_break_ids": []
+    }
+  ]
+}

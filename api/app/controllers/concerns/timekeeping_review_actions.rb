@@ -112,6 +112,7 @@ module TimekeepingReviewActions
       corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
       unpaid_meal_intervals: input["unpaid_meal_intervals"],
       worked_meal_break_ids: input["worked_meal_break_ids"],
+      kept_paid_break_ids: input["kept_paid_break_ids"],
       export_acknowledged: input["export_acknowledged"],
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],

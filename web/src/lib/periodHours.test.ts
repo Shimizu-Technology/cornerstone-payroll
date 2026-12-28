@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
-import { tooManyHoursMessage } from './periodHours';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { tooManyHoursMessage, type PaidHours } from './periodHours';
 
 const dates = ['2026-12-14', '2026-12-27'] as const;
 
@@ -32,4 +34,15 @@ it('still catches a typo when the dates are missing or wrong', () => {
 it('is not thrown off by decimals that do not add up exactly', () => {
   expect(tooManyHoursMessage({ hours_worked: 335.8, overtime_hours: 0.1, holiday_hours: 0.1 }, null, ...dates)).toBeNull();
   expect(tooManyHoursMessage({ hours_worked: 340.3 }, { hours_worked: 170.1, overtime_hours: 170.2 }, ...dates)).toBeNull();
+});
+
+// The server refuses the same hours (api/app/services/payroll_hours_limit.rb).
+describe('the hours limit matches the server (docs/contracts/fixtures/period_hours_limit.v1.json)', () => {
+  const contract = JSON.parse(readFileSync(path.resolve(__dirname, '../../../docs/contracts/fixtures/period_hours_limit.v1.json'), 'utf8')) as {
+    cases: { name: string; hours: PaidHours; already: PaidHours | null; start_date: string | null; end_date: string | null; message: string | null }[];
+  };
+
+  it.each(contract.cases.map(row => [row.name, row] as const))('%s', (_name, row) => {
+    expect(tooManyHoursMessage(row.hours, row.already, row.start_date, row.end_date)).toBe(row.message);
+  });
 });
