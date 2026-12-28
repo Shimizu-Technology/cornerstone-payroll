@@ -273,7 +273,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                   </div>
                   <p className="mt-2 truncate font-medium text-neutral-900">
                     {openPath
-                      ? <Link to={openPath} className="hover:underline" aria-label={`Open check ${row.check_number ? `#${row.check_number} ` : ''}for ${row.payee}`}>{row.payee}</Link>
+                      ? <Link to={openPath} className="hover:underline">{row.payee}</Link>
                       : row.payee}
                   </p>
                   <p className="mt-2 text-sm text-neutral-500">

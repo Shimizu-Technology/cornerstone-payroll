@@ -113,3 +113,25 @@ it('never shows or submits a preview made for earlier inputs, even one that answ
   await vi.waitFor(() => expect(answers.length).toBeGreaterThan(asked));
   expect(mocks.replaceCheck).not.toHaveBeenCalled();
 });
+
+it('says it is the wrong tool for a lost check with the right amount, and links to Lost check', async () => {
+  const onOpenChange = vi.fn();
+  const item = { id: 11, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 40, overtime_hours: 0, gross_pay: 600, net_pay: 500, check_number: '1003' } as PayrollItem;
+  render(<ReplaceCheckModal open onOpenChange={onOpenChange} payPeriod={{ id: 12, company_id: 7, status: 'committed' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('This is for changing the amount.');
+  expect(note.textContent).toContain('This is the wrong tool');
+  const link = screen.getByRole('link', { name: 'Lost check' });
+  expect(link.getAttribute('href')).toBe('/companies/7/pay-runs/12/checks?check=11&lost=1');
+  await userEvent.setup().click(link);
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+it('names the Paychecks tab when it has no company to link to', () => {
+  const item = { id: 11, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 40, overtime_hours: 0, gross_pay: 600, net_pay: 500, check_number: '1003' } as PayrollItem;
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  expect(screen.getByRole('note').textContent).toContain("Lost check on the pay run's Paychecks tab");
+});

@@ -243,7 +243,7 @@ test('the sidebar marks only Saved payees as the current page', async ({ page })
   await expect(page.getByRole('heading', { name: 'Saved payees & templates' })).toBeVisible();
   const sidebar = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Saved payees & templates' }) }).first();
   await expect(sidebar.getByRole('link', { name: 'Saved payees & templates' })).toHaveAttribute('aria-current', 'page');
-  await expect(sidebar.getByRole('link', { name: 'Checks & payments', exact: true })).not.toHaveAttribute('aria-current', 'page');
+  await expect(sidebar.getByRole('link', { name: 'Payments & check register', exact: true })).not.toHaveAttribute('aria-current', 'page');
 });
 
 test('a keyboard user gets focus back on the button that opened a form', async ({ page }) => {

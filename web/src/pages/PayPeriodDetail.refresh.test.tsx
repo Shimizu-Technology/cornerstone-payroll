@@ -27,7 +27,7 @@ function payRunButton(name: string | RegExp): HTMLElement {
   const buttons = screen.getAllByRole('button', { name, hidden: true });
   const button = buttons.find(element => element.closest('details[id^="payroll-"]')) || buttons[0];
   const panel = button.closest('section[hidden][aria-label]');
-  const tab = ({ 'Checks and payments workspace': 'checks', 'Reports workspace': 'reports', 'Activity workspace': 'activity', 'Payroll workspace': 'work' } as Record<string, string>)[panel?.getAttribute('aria-label') || ''];
+  const tab = ({ 'Paychecks workspace': 'checks', 'Reports workspace': 'reports', 'Activity workspace': 'activity', 'Payroll workspace': 'work' } as Record<string, string>)[panel?.getAttribute('aria-label') || ''];
   if (tab) fireEvent.click(screen.getByRole('button', { name: `Tab ${tab}` }));
   const disclosure = button.closest('details');
   if (disclosure && !disclosure.open) fireEvent.click(disclosure.querySelector('summary')!);
