@@ -137,14 +137,14 @@ const SINGLE_CHECK_REASONS: ReadonlySet<string> = new Set([
 const UNSEALED_HOLD = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
 const STALE_HOLD = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
 const HOLD_RESUMES = 'Printing can resume once the hold is cleared.';
-function periodHoldWords(reason: string, canClear: boolean): string | undefined {
+function periodHoldWords(reason: string, canClear: boolean, checks: 'paychecks' | 'checks'): string | undefined {
   if (reason === UNSEALED_HOLD) {
-    return 'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. '
+    return `This payroll was committed without a saved time record for its hours. To keep pay correct, these ${checks} can't be printed yet. `
       + 'No one can clear this hold in the app, administrators included: contact support and give them this pay run\'s pay date. '
       + HOLD_RESUMES;
   }
   if (reason === STALE_HOLD) {
-    return 'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. '
+    return `Someone changed time after this payroll was committed. To keep pay correct, these ${checks} can't be printed yet. `
       + (canClear
         ? 'You can clear it: open the pay run and record an approved late-correction plan there, which pays the change on one later payroll. '
         : 'An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there, which pays the change on one later payroll. ')
@@ -616,13 +616,17 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       .filter((reason): reason is string => reason !== null && !ROW_NOTES.has(reason)))];
     return {
       paychecks: held.filter((item) => item.source_type === 'payroll_item').length,
-      waiting: held.filter((item) => !!item.disabled_reason && ROW_NOTES.has(item.disabled_reason)).length,
+      waiting: held.filter((item) => item.disabled_reason && (
+        ROW_NOTES.has(item.disabled_reason) || (item.source_type === 'non_employee_check'
+          && (itemHoldCode(item) || PERIOD_HOLD_REASONS.has(item.disabled_reason)))
+      )).length,
       reasons,
       sourceHold,
     };
   }, [queue]);
   const { sourceHold } = releaseHolds;
-  const releaseHoldWords = releaseHolds.reasons.map((reason) => periodHoldWords(reason, canClearStaleHold) ?? reason).join(' ');
+  const releaseHoldWords = releaseHolds.reasons.map((reason) =>
+    periodHoldWords(reason, canClearStaleHold, releaseHolds.paychecks ? 'paychecks' : 'checks') ?? reason).join(' ');
   // Hover text on the disabled buttons: the same words as the hold note.
   const holdTitleWords = sourceHold ? SOURCE_HOLD_BODY[sourceHold] : releaseHoldWords;
   // The stale hold is cleared on the pay run's page, so the banner links there.
@@ -1229,7 +1233,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{SOURCE_HOLD_BODY[sourceHold]}</p>
                             {releaseHoldWords && <p className="mt-2 text-sm leading-6">{releaseHoldWords}</p>}
                             {sourceHold === 'payroll_source_unconfirmed' && <p className="mt-2 text-sm leading-6">{canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>}
-                            {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
+                            {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
                             {sourceHold === 'payroll_source_unconfirmed' && (
                               <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
                                 variant={canConfirmTime ? 'primary' : 'outline'}>
@@ -1237,9 +1241,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                               </ButtonLink>
                             )}
                           </> : <>
-                          <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}</p>
+                          <p id="check-print-hold-title" className="text-base font-semibold">{releaseHolds.paychecks === 0 ? SOURCE_HOLD_TITLE
+                            : `Printing is paused: payment is on hold for ${releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}`}</p>
                           <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{releaseHoldWords}</p>
-                          {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
+                          {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
                           {staleHoldOnQueue && (
                             <p className="mt-2 text-sm">
                               <Link to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">

@@ -45,7 +45,7 @@ function queueWith(reason: string | null, holdCode: string | null) {
   const items = [
     paycheck(1, 'Quill Moonfield', reason, holdCode),
     paycheck(2, 'Zephyr Ashgrove', reason, holdCode),
-    { ...paycheck(3, 'Juniper Tidewell Lantern Supply', null), key: 'non_employee_check:3', source_type: 'non_employee_check', kind: 'non_employee', kind_label: 'Non-employee check' },
+    { ...paycheck(3, 'Juniper Tidewell Lantern Supply', reason, holdCode), key: 'non_employee_check:3', source_type: 'non_employee_check', kind: 'non_employee', kind_label: 'Non-employee check' },
   ];
   return {
     items,
@@ -190,6 +190,21 @@ for (const width of [390, 1280]) {
       await expect(dialog.getByRole('alert', { name: 'Printing is paused: payment is on hold for 2 paychecks' })).toBeVisible();
       await expect(dialog.getByText('Printing is paused for this payroll')).toHaveCount(0);
       await expect(dialog.getByRole('link', { name: 'Review time for this payroll' })).toHaveCount(0);
+    });
+
+    test('print dialog: a vendor-only queue explains the legacy hold', async ({ page }) => {
+      const queue = queueWith(UNSEALED, 'payroll_source_unsealed');
+      queue.items = queue.items.filter(item => item.source_type === 'non_employee_check');
+      queue.meta.total = 1;
+      await mockApi(page, 'org_admin', { queue, freshness: offUnsealed });
+
+      await mount(page, 'print');
+
+      const dialog = page.getByRole('dialog', { name: 'Print checks' });
+      const banner = dialog.getByRole('alert', { name: 'Printing is paused for this payroll' });
+      await expect(banner).toContainText("these checks can't be printed yet");
+      await expect(dialog.getByText('Juniper Tidewell Lantern Supply')).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeDisabled();
     });
 
     test('saved package: a hold added after preview refuses printing and closes the preview', async ({ page }) => {
