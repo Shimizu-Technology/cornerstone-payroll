@@ -70,6 +70,21 @@ const confirmed: PayrollSourceFreshness = {
   ...base, state: 'confirmed', code: null, stage: 'release_confirmation', stage_label: 'time confirmation', release_allowed: true,
   message: "Time for this payroll was confirmed and hasn't changed since.", confirmation,
 };
+
+it('reports when another admin clears the hold while Checks and payments stays open', async () => {
+  const onReleaseChanged = vi.fn();
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+  render(<PayRunSourceFreshness payPeriod={committed} placement="release" canApprovePlan={false}
+    watchRelease onReleaseChanged={onReleaseChanged} />);
+  await screen.findByText('Printing is paused for this payroll');
+  expect(onReleaseChanged).not.toHaveBeenCalled();
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: confirmed });
+
+  fireEvent(window, new Event('focus'));
+
+  await screen.findByText(/Time confirmed by Orla Admin/);
+  expect(onReleaseChanged).toHaveBeenCalledOnce();
+});
 const owedAfterConfirm: PayrollSourceFreshness = {
   ...base, state: 'stale', code: 'payroll_source_changed', stage: 'release_confirmation', stage_label: 'time confirmation',
   disposition_allowed: true, message: 'Time changed after this payroll was committed.', confirmation,

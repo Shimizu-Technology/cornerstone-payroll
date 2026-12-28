@@ -96,7 +96,7 @@ const STATUS_WORDS: Record<CheckPrintQueueItem['status'], string> = {
 
 type SourceFilter = 'all' | 'employee' | 'non_employee';
 type StatusFilter = 'all' | 'unprepared' | 'prepared';
-type BusyAction = 'preview' | null;
+type BusyAction = 'preview' | 'print' | null;
 
 function statusBadge(item: CheckPrintQueueItem): ReactElement {
   if (item.status === 'delivered') return <Badge variant="success">Delivered</Badge>;
@@ -284,6 +284,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   // Set when Cancel answers the question, so focus goes back to Save check numbers.
   const restoreSaveFocusRef = useRef(false);
   const previewRequestRef = useRef(0);
+  const pendingPrintWindow = useRef<Window | null>(null);
   const workspaceRequestRef = useRef(0);
   const queueRef = useRef<CheckPrintQueueResponse | null>(null);
   // Bumped by every list load and by applying a save's own list, so an older
@@ -509,6 +510,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setSelectionNotice(null);
     setNumbersSaved(false);
     setArtifactVerified(false);
+    setBusyAction(null);
     setPreviewExpanded(false);
     revokePreview();
 
@@ -552,6 +554,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       workspaceRequestRef.current += 1;
       previewRequestRef.current += 1;
       printerSwitchRef.current += 1;
+      pendingPrintWindow.current?.close();
+      pendingPrintWindow.current = null;
     };
   }, [applyQueue, open, openSavedRun, payPeriodId, revokePreview, setError]);
 
@@ -908,7 +912,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   // Not while a package is opening or its preview is loading: their own list
   // loads would race this one.
-  const packageBusy = packageRefreshing || busyAction === 'preview' || queueLoading;
+  const packageBusy = packageRefreshing || busyAction !== null || queueLoading;
   const prepareNewPackage = useCallback(async (replacement: boolean) => {
     previewRequestRef.current += 1;
     setSelected(new Set());
@@ -1134,10 +1138,37 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printableState = run?.confirmation_state === 'prepared' || run?.confirmation_state === 'confirmed';
   const canPrint = Boolean(printableState && previewUrl && artifactVerified);
 
-  const print = (): void => {
-    if (!canPrint || !previewUrl) return;
-    // Open the original verified file; the canvas is for inspection, not stock printing.
-    window.open(previewUrl, '_blank', 'noopener,noreferrer');
+  const print = async (): Promise<void> => {
+    if (!run || !canPrint || pendingPrintWindow.current) return;
+    // Reserve a blank window on the click so browsers allow it. Only a fresh
+    // release from the server can put a PDF in that window.
+    const popup = window.open('about:blank', '_blank');
+    if (!popup) {
+      setError('Allow pop-ups for this site to open the saved PDF, or choose Download.');
+      return;
+    }
+    popup.opener = null;
+    pendingPrintWindow.current = popup;
+    const request = previewRequestRef.current;
+    setBusyAction('print');
+    setError(null);
+    try {
+      const { blob } = await checksApi.printRunPdf(run.id);
+      if (request !== previewRequestRef.current) { popup.close(); return; }
+      if (popup.closed) return;
+      const url = URL.createObjectURL(blob);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      popup.location.replace(url);
+    } catch (err) {
+      popup.close();
+      if (request !== previewRequestRef.current) return;
+      revokePreview();
+      setArtifactVerified(false);
+      setError(err instanceof Error ? err.message : 'Could not open the saved check package.');
+    } finally {
+      if (pendingPrintWindow.current === popup) pendingPrintWindow.current = null;
+      if (request === previewRequestRef.current) setBusyAction(null);
+    }
   };
 
   // The printer switch's progress, and its recovery when it fails: shown
@@ -1458,7 +1489,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
             {run && run.confirmation_state !== 'outdated' && <Button variant={run.confirmation_state === 'legacy' ? 'primary' : 'outline'} onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
             {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}
-            {run && <Button variant={printableState ? 'primary' : 'outline'} onClick={print} disabled={!canPrint}>Open saved PDF to print</Button>}
+            {run && <Button variant={printableState ? 'primary' : 'outline'} onClick={() => void print()} disabled={!canPrint || busyAction === 'print'}>Open saved PDF to print</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1470,7 +1501,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">
           <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-6 py-4 text-white"><div className="flex items-center justify-between gap-6 pr-8"><div className="min-w-0"><DialogTitle className="text-lg text-white">Inspect package #{run?.id}</DialogTitle><DialogDescription className="mt-1 flex items-center gap-1.5 text-neutral-300"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />Saved package verified · Print this PDF when ready.</DialogDescription></div><div className="hidden shrink-0 items-center gap-2 text-xs text-neutral-400 sm:flex"><CheckCircle2 className="h-4 w-4 text-emerald-400" />{run?.selected_count} CHECK{run?.selected_count === 1 ? '' : 'S'}</div></div></DialogHeader>
           {open && previewBlob && <PdfDocumentView blob={previewBlob} />}
-          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!canPrint} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
+          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={() => void print()} disabled={!canPrint || busyAction === 'print'} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </>

@@ -648,17 +648,50 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.printRunPdf).toHaveBeenCalledExactlyOnceWith(generatedRun.id);
   });
 
-  it('prints the original verified file rather than the scaled preview canvas', async () => {
+  it('opens the original PDF only after a fresh server check', async () => {
     const user = userEvent.setup();
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const popup = { opener: window, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
     renderDialog();
     await screen.findByText('Page 1 of 2');
+    const response = deferred<{ blob: Blob; filename: string }>();
+    apiMocks.printRunPdf.mockReturnValueOnce(response.promise);
+
     await user.click(screen.getByRole('button', { name: 'Open saved PDF to print' }));
-    expect(open).toHaveBeenCalledExactlyOnceWith('blob:checks', '_blank', 'noopener,noreferrer');
+    expect(apiMocks.printRunPdf.mock.calls).toEqual([[generatedRun.id], [generatedRun.id]]);
+    expect(popup.location.replace).not.toHaveBeenCalled();
+    response.resolve({ blob: new Blob(['%PDF']), filename: 'checks.pdf' });
+    await waitFor(() => expect(popup.location.replace).toHaveBeenCalledExactlyOnceWith('blob:checks'));
+    expect(popup.opener).toBeNull();
     expect(apiMocks.createPrintGeneration).not.toHaveBeenCalled();
     expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
     open.mockRestore();
+  });
+
+  it('closes the expanded preview when the server refuses to release the saved package', async () => {
+    const user = userEvent.setup();
+    const popup = { opener: window, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    try {
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+      renderDialog();
+      await screen.findByText('Page 1 of 2');
+      await user.click(screen.getByRole('button', { name: 'Enlarge' }));
+      const expanded = await screen.findByRole('dialog', { name: 'Inspect package #42' });
+      apiMocks.printRunPdf.mockRejectedValueOnce(new Error('Printing is paused for this payroll.'));
+
+      await user.click(within(expanded).getByRole('button', { name: 'Open saved PDF to print' }));
+
+      expect(await screen.findByText('Printing is paused for this payroll.')).toBeTruthy();
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(popup.location.replace).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Inspect package #42' })).toBeNull());
+      expect(screen.queryByLabelText('Page 1 preview')).toBeNull();
+      expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it('destroys the renderer and ignores late page responses after closing the workspace', async () => {

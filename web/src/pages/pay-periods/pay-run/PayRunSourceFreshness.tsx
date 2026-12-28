@@ -42,6 +42,8 @@ type Props = {
   placement: 'work' | 'release';
   // Bumped by the pay run page so the Payroll and Checks tabs reload together.
   refreshKey?: number;
+  watchRelease?: boolean;
+  onReleaseChanged?: () => void;
   onChanged?: () => void;
   onFreshness?: (freshness: PayrollSourceFreshness) => void;
 };
@@ -85,7 +87,8 @@ function eligibleTargets(freshness: PayrollSourceFreshness, path: PayingPath, de
     target.paying_path === path && (allowLate || !target.pay_date || !deliverBy || target.pay_date <= deliverBy));
 }
 
-export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTime = false, placement, refreshKey = 0, onChanged, onFreshness }: Props) {
+export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTime = false, placement, refreshKey = 0,
+  watchRelease = false, onReleaseChanged, onChanged, onFreshness }: Props) {
   const [freshness, setFreshness] = useState<PayrollSourceFreshness | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -95,27 +98,36 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
   const [justConfirmed, setJustConfirmed] = useState<'paid' | 'owed' | null>(null);
   const statusRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
+  const lastRelease = useRef<{ scope: string; held: boolean } | null>(null);
   const headingId = useId();
   const committed = payPeriod.status === 'committed';
   // Payment release only exists once payroll is committed.
   const hidden = placement === 'release' && !committed;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (background = false) => {
     const request = ++requestRef.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const response = await payPeriodsApi.sourceFreshness(payPeriod.id, payPeriod.company_id ?? undefined);
       if (request !== requestRef.current) return;
-      setFreshness(response.source_freshness);
-      onFreshness?.(response.source_freshness);
+      const next = response.source_freshness;
+      if (onReleaseChanged) {
+        const scope = `${payPeriod.company_id}:${payPeriod.id}`;
+        const held = next.applies && next.release_allowed === false;
+        const previous = lastRelease.current;
+        lastRelease.current = { scope, held };
+        if (previous?.scope === scope && previous.held !== held) onReleaseChanged();
+      }
+      setFreshness(next);
+      onFreshness?.(next);
       setLoadError('');
     } catch (err) {
       if (request !== requestRef.current) return;
-      setLoadError(err instanceof Error ? err.message : 'Could not check time changes for this payroll.');
+      if (!background) setLoadError(err instanceof Error ? err.message : 'Could not check time changes for this payroll.');
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [payPeriod.id, payPeriod.company_id, onFreshness]);
+  }, [payPeriod.id, payPeriod.company_id, onFreshness, onReleaseChanged]);
 
   useEffect(() => {
     if (!hidden) void load();
@@ -130,6 +142,28 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
     window.addEventListener(PAYROLL_SOURCE_FRESHNESS_EVENT, reload);
     return () => window.removeEventListener(PAYROLL_SOURCE_FRESHNESS_EVENT, reload);
   }, [load, hidden]);
+
+  // While this list is visible and held, another session can clear payment.
+  // Poll the time check only. Reload the payment rows when its decision changes.
+  const held = freshness?.applies && freshness.release_allowed === false;
+  useEffect(() => {
+    if (!watchRelease || hidden || !held || loading || confirmOpen) return;
+    let inFlight = false;
+    const check = async () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      try { await load(true); }
+      finally { inFlight = false; }
+    };
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    const timer = window.setInterval(check, 15_000);
+    return () => {
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+      window.clearInterval(timer);
+    };
+  }, [watchRelease, hidden, held, loading, confirmOpen, load]);
 
   useEffect(() => {
     if (!focusStatus) return;
@@ -155,6 +189,11 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
   }
 
   const changed = (next: PayrollSourceFreshness) => {
+    if (onReleaseChanged) {
+      lastRelease.current = {
+        scope: `${payPeriod.company_id}:${payPeriod.id}`, held: next.applies && next.release_allowed === false,
+      };
+    }
     setFreshness(next);
     onFreshness?.(next);
     setFocusStatus(true);

@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { twoPagePdf } from './fixtures/synthetic-pdf';
 
 // W-F payment hold rule (design TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21,
 // section 4): the print dialog, the pay run's time check and the confirm
@@ -40,7 +41,7 @@ function paycheck(id: number, payee: string, reason: string | null, holdCode: st
 }
 
 // The print queue sends hold_code next to each held paycheck's sentence.
-function queueWith(reason: string, holdCode: string) {
+function queueWith(reason: string | null, holdCode: string | null) {
   const items = [
     paycheck(1, 'Quill Moonfield', reason, holdCode),
     paycheck(2, 'Zephyr Ashgrove', reason, holdCode),
@@ -49,7 +50,7 @@ function queueWith(reason: string, holdCode: string) {
   return {
     items,
     meta: {
-      total: 3, eligible: 1, unprinted: 3, prepared: 0, printed: 0, voided: 0, check_stock_type: 'bottom_check', next_check_number: 5200, slot_count: 1,
+      total: 3, eligible: items.filter(item => item.eligible).length, unprinted: 3, prepared: 0, printed: 0, voided: 0, check_stock_type: 'bottom_check', next_check_number: 5200, slot_count: 1,
       printer_profile: { id: 8, name: 'Payroll Room Printer', check_stock_type: 'bottom_check', lock_version: 1, updated_at: '2026-11-01T00:00:00Z' },
     },
   };
@@ -189,6 +190,39 @@ for (const width of [390, 1280]) {
       await expect(dialog.getByRole('alert', { name: 'Printing is paused: payment is on hold for 2 paychecks' })).toBeVisible();
       await expect(dialog.getByText('Printing is paused for this payroll')).toHaveCount(0);
       await expect(dialog.getByRole('link', { name: 'Review time for this payroll' })).toHaveCount(0);
+    });
+
+    test('saved package: a hold added after preview refuses printing and closes the preview', async ({ page }) => {
+      await mockApi(page, 'org_admin', { freshness: confirmed, queue: queueWith(null, null) });
+      const pdf = twoPagePdf();
+      await page.route('**/pay_periods/703/check_print_runs', route => json(route, { check_print_runs: [{
+        id: 42, pay_period_id: 703, status: 'confirmed', confirmation_state: 'confirmed', check_stock_type: 'bottom_check',
+        printer_profile_id: printerProfile.id, printer_profile_name: printerProfile.name, printer_profile_lock_version: 1,
+        calibration_digest: 'a'.repeat(64), starting_slot: 1, selected_count: 1, filename: 'checks.pdf',
+        generated_at: '2026-11-20T00:00:00Z', confirmed_at: '2026-11-20T01:00:00Z', confirmation_issue: null,
+        created_by_id: 1, created_by_name: 'Orla Fernwood', confirmed_by_id: 1, confirmed_by_name: 'Orla Fernwood',
+        sha256: 'b'.repeat(64), byte_size: pdf.length,
+        manifest: [{ key: 'payroll_item:1', source_type: 'payroll_item', source_id: 1, check_number: '5101', payee: 'Quill Moonfield', amount: '613.40' }],
+      }] }));
+      let pdfReads = 0;
+      await page.route('**/check_print_runs/42/pdf**', route => {
+        pdfReads += 1;
+        return pdfReads === 1 ? route.fulfill({ contentType: 'application/pdf', body: pdf }) : json(route, { error: UNCONFIRMED }, 409);
+      });
+
+      await mount(page, 'print');
+      const dialog = page.getByRole('dialog', { name: 'Print checks' });
+      await dialog.getByRole('button', { name: 'Enlarge' }).click();
+      const preview = page.getByRole('dialog', { name: 'Inspect package #42' });
+      await preview.getByRole('button', { name: 'Open saved PDF to print' }).click();
+
+      await expect(preview).toBeHidden();
+      await expect(dialog.getByText(UNCONFIRMED, { exact: false })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Open saved PDF to print' })).toBeDisabled();
+      expect(pdfReads).toBe(2);
+      await expect.poll(() => page.context().pages().length).toBe(1);
+      await expectNoSidewaysScroll(page);
+      await snap(page, 'saved-package-release-refused', width);
     });
 
     test('pay run: an Organization Admin confirms the time, then printing can resume', async ({ page }) => {
