@@ -49,12 +49,18 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [note, setNote] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  // Approve tapped before the box: say what to do and move to the box.
+  const [boxNeeded, setBoxNeeded] = useState(false);
+  const confirmBox = useRef<HTMLInputElement>(null);
   const [confirmTakeBack, setConfirmTakeBack] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<PdfArtifact | null>(null);
   const review = payPeriod.payroll_review;
   const canReview = payPeriod.status === 'approved' && !!review?.published_at;
+  // Approved by the client, not final yet: the firm is finishing it.
+  const youApproved = canReview && review?.status === 'approved';
+  const finalCopyWhen = `The final copy shows on this page when ${firm} finishes it${payPeriod.pay_date ? `, before the ${formatDate(payPeriod.pay_date)} payday` : ''}.`;
   // The server's flag is already false for a Client viewer; this keeps the
   // controls hidden even if a stale payload says otherwise.
   const decisionOpen = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
@@ -81,7 +87,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       try { await onDone(); } catch { /* Keep the recovery message if reload fails. */ }
     } else setError(cause instanceof Error ? cause.message : fallback);
   };
-  useEffect(() => { setConfirmed(false); setConfirmTakeBack(false); setArtifact(null); }, [review?.id]);
+  useEffect(() => { setConfirmed(false); setBoxNeeded(false); setConfirmTakeBack(false); setArtifact(null); }, [review?.id]);
 
   const preview = async (view: boolean, allStubs = false) => {
     if (!review) return;
@@ -200,12 +206,24 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       {canDecide && <div className="max-w-3xl space-y-4">
         <label className="block text-sm font-medium" htmlFor="review-note">Note for {firm} (needed to request changes)</label>
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />
-        <label className="flex items-start gap-3 text-sm leading-6">
-          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />
-          <span>I looked over this draft. {review.acknowledgement}</span>
+        {/* The server keeps its own fixed approval wording as the record; this is the plain sentence people agree to. */}
+        <label className={`flex items-start gap-3 rounded-lg text-sm leading-6${boxNeeded ? ' bg-warning-50 p-2 ring-2 ring-warning-400' : ''}`}>
+          <input ref={confirmBox} type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed}
+            aria-describedby={boxNeeded ? 'approve-box-needed' : undefined}
+            onChange={event => { setConfirmed(event.target.checked); if (event.target.checked) setBoxNeeded(false); }} disabled={busy} />
+          <span>I looked over this payroll and approve it.</span>
         </label>
+        {boxNeeded && <p id="approve-box-needed" role="alert" className="text-sm font-semibold text-warning-900">Check the box above first, then tap Approve this payroll.</p>}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <Button disabled={busy || !confirmed} onClick={() => void decide(true)}>Approve this payroll</Button>
+          <Button disabled={busy} onClick={() => {
+            if (!confirmed) {
+              setBoxNeeded(true);
+              confirmBox.current?.scrollIntoView?.({ block: 'center' });
+              confirmBox.current?.focus();
+              return;
+            }
+            void decide(true);
+          }}>Approve this payroll</Button>
           <Button variant="outline" disabled={busy || !note.trim()} onClick={() => void decide(false)}>Request changes</Button>
           <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
         </div>

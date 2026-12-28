@@ -56,8 +56,16 @@ it('says the firm is on it, with no Approve, when the firm must act before the c
 it('requires acknowledgement for approval and binds it to the displayed revision', async () => {
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   const approve = screen.getByRole('button', { name: 'Approve this payroll' }) as HTMLButtonElement;
-  expect(approve.disabled).toBe(true);
-  fireEvent.click(screen.getByRole('checkbox'));
+  // Tapping before the box says what to do and moves to the box.
+  expect(approve.disabled).toBe(false);
+  fireEvent.click(approve);
+  expect(clientPayPeriodsApi.approveReview).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toBe('Check the box above first, then tap Approve this payroll.');
+  const box = screen.getByRole('checkbox', { name: 'I looked over this payroll and approve it.' });
+  expect(document.activeElement).toBe(box);
+  expect(box.getAttribute('aria-describedby')).toBe('approve-box-needed');
+  fireEvent.click(box);
+  expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.click(approve);
   await waitFor(() => expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledWith(5, 3, { revision_id: 11, acknowledgement: period.payroll_review!.acknowledgement, notes: undefined }));
   expect(onDone).toHaveBeenCalled();
@@ -301,8 +309,8 @@ it('offers a question next to Request changes and keeps approval open', () => {
 
 it('never says revision to the client', () => {
   const { container } = render(<ClientPayrollReview payPeriod={{ ...period, payroll_review_history: [{ ...period.payroll_review!, id: 10, revision: 1, status: 'superseded' }] }} companyId={3} onDone={onDone} />);
-  // The acknowledgement is the server's own wording; everything else is ours.
-  expect((container.textContent ?? '').replace(period.payroll_review!.acknowledgement!, '')).not.toMatch(/revision/i);
+  // The server's fixed approval wording is kept as the record but never shown.
+  expect(container.textContent ?? '').not.toMatch(/revision/i);
 });
 
 it('does not promise a newer draft when staff took one back', () => {
