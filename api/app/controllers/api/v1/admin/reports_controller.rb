@@ -2411,7 +2411,13 @@ module Api
           case PayrollReview::ClientDecisionStage.call(period, package)
           in [ "changes_requested", _ ] then "Unapprove to make changes"
           in [ "awaiting_approval", "approver" ] then "Waiting on client approval"
-          in [ "awaiting_approval", _ ] then "Get client approval before commit"
+          in [ "awaiting_approval", _ ]
+            case PayrollReview::ClientDecisionStage.staff_step(period, package)
+            when :time_changed then "Recheck the changed time before the client approves"
+            when :payroll_changed then "Unapprove and recalculate before the client approves"
+            when :portal_off then "Record the client's approval"
+            else "Get client approval before commit"
+            end
           else "Commit approved payroll"
           end
         end

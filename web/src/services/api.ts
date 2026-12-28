@@ -7532,6 +7532,8 @@ export interface PayrollReminderConfig {
   send_overdue_alerts: boolean;
   /** payroll.firm_ops: Files due / Approve by replace Create Payroll / Upcoming. */
   firm_ops_enabled?: boolean;
+  /** Why a saved address gets less than the full reminder, or nothing (gets_nothing). */
+  recipient_notes?: { email: string; note: string; gets_nothing: boolean }[];
   created_at: string | null;
   updated_at: string | null;
 }

@@ -29,6 +29,7 @@ const REMINDER_TYPES: Record<string, { label: string; variant: 'danger' | 'info'
   upcoming: { label: 'Upcoming', variant: 'warning' },
   files_due: { label: 'Files due', variant: 'info' },
   approval_due: { label: 'Approve by', variant: 'warning' },
+  client_approval_due: { label: 'Approve by', variant: 'warning' },
   pay_period_not_ready: { label: 'Next pay period not ready', variant: 'warning' },
 };
 
@@ -187,6 +188,9 @@ export default function PayrollReminders() {
     );
   }
 
+  // Notes describe the saved list; an address added since has none until saved.
+  const notesByEmail = new Map((config?.recipient_notes ?? []).map((row) => [row.email, row]));
+
   const hasChanges =
     config != null && (
       enabled !== config.enabled ||
@@ -256,26 +260,40 @@ export default function PayrollReminders() {
               Add email addresses that should receive payroll reminders for this company.
             </p>
 
-            {/* Recipient chips */}
+            {/* Recipients, each with why it gets less than the full reminder (or nothing) */}
             {recipients.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {recipients.map((email) => (
-                  <span
-                    key={email}
-                    className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700"
-                  >
-                    <span className="min-w-0 break-all">{email}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeRecipient(email)}
-                      aria-label={`Remove ${email}`}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-blue-200/60"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </span>
-                ))}
-              </div>
+              <ul className="space-y-2" aria-label="Reminder recipients">
+                {recipients.map((email) => {
+                  const note = notesByEmail.get(email);
+                  const noteId = note ? `recipient-note-${recipients.indexOf(email)}` : undefined;
+                  return (
+                    <li key={email} className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
+                      <span
+                        className={`inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium sm:shrink-0 ${
+                          note?.gets_nothing ? 'bg-amber-50 text-amber-900' : 'bg-blue-50 text-blue-700'
+                        }`}
+                      >
+                        <span className="min-w-0 break-all">{email}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeRecipient(email)}
+                          aria-label={`Remove ${email}`}
+                          aria-describedby={noteId}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-blue-200/60"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
+                      {note && (
+                        <p id={noteId} className={`flex min-w-0 flex-1 items-start gap-1.5 px-1 text-xs leading-5 ${note.gets_nothing ? 'text-amber-800' : 'text-neutral-600'}`}>
+                          {note.gets_nothing && <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                          <span>{note.note}</span>
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
 
             {/* Add email input */}
@@ -330,7 +348,7 @@ export default function PayrollReminders() {
               </div>
               <p className="text-xs text-neutral-400">
                 {config?.firm_ops_enabled
-                  ? 'One Files due and one Approve by reminder is sent per pay period when its deadline is within this window.'
+                  ? 'One Files due reminder per pay period while its files are still needed, and one Approve by reminder per pay run and Approve by date while it waits on the client, when the deadline is within this window.'
                   : "A single reminder is sent when the pay date is within this window and payroll hasn't been committed."}
               </p>
             </div>
@@ -368,7 +386,8 @@ export default function PayrollReminders() {
                     <li><strong>Upcoming</strong> — sent when a pay period exists but hasn't been committed, and the pay date is approaching.</li>
                     <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
                     <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
-                    <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming. Each is sent once per pay period, the set number of days before that deadline.</li>
+                    <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming, the set number of days before that deadline. Files due goes once per pay period while files are still needed, including a file you asked for again. Approve by goes once per pay run and date while the payroll waits on the client. Each person gets one try, and view-only client logins get neither.</li>
+                    <li>Reminders go only to people who can open this company. A login that is off, whose access ended, or that belongs elsewhere gets nothing. An address with no login gets a short version without company names or details.</li>
                     <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, its cutoff isn't published to AIRE or AIRE hasn't confirmed it. It doesn't use the number of days above. Each recipient gets one try: an email that fails shows here as not delivered (or delivery unknown) and isn't sent again. The warning in Payroll stays up either way.</li>
                   </ul>
                 </div>

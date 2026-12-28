@@ -11,6 +11,8 @@ RSpec.describe PayrollReminderService do
 
   let(:company) { create(:company, name: "Test Corp", pay_frequency: "biweekly") }
   let(:actor) { create(:user, company: company, role: "org_admin") }
+  # A firm staff login, so the address gets the full email.
+  let!(:boss) { create(:user, company: company, organization: company.organization, role: "admin", email: "boss@test.com") }
   let!(:config) do
     create(:payroll_reminder_config, company: company, enabled: true, recipients: [ "boss@test.com" ],
       days_before_due: 3, send_overdue_alerts: true)
@@ -41,8 +43,10 @@ RSpec.describe PayrollReminderService do
     CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: actor)
   end
 
+  # "approval_due" reads the per-run approval reminder (client_approval_due).
   def logs(type)
-    PayrollReminderLog.where(company: company, reminder_type: type).order(:id)
+    types = Array(type).map { |name| name == "approval_due" ? described_class::APPROVAL_TYPE : name }
+    PayrollReminderLog.where(company: company, reminder_type: types).order(:id)
   end
 
   # Staff approved the run and shared it: the payroll waits on the client.
@@ -50,7 +54,7 @@ RSpec.describe PayrollReminderService do
     company.update!(client_payroll_approval_required: true)
     period.update!(status: "approved")
     PayrollReviewPackage.create!(company: company, pay_period: period, revision: 1, schema_version: "v1",
-      calculation_checksum: SecureRandom.hex(32), generated_at: Time.current, status: "pending",
+      calculation_checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum), generated_at: Time.current, status: "pending",
       published_at: Time.current, sent_for_client_approval_at: Time.current)
   end
 
@@ -78,7 +82,7 @@ RSpec.describe PayrollReminderService do
       run_on(Date.new(2026, 12, 11))
       files_due = logs("files_due").sole
       expect(files_due).to have_attributes(pay_period_id: nil, expected_pay_date: nil, cycle_start_date: Date.new(2026, 11, 29),
-        cycle_end_date: Date.new(2026, 12, 12), scheduled_pay_date: Date.new(2026, 12, 18), recipients_snapshot: [ "boss@test.com" ])
+        cycle_end_date: Date.new(2026, 12, 12), scheduled_pay_date: Date.new(2026, 12, 18), delivered_recipients: [ "boss@test.com" ])
       expect(sent.last[:subject]).to eq("📁 Payroll files due Dec 14 for Test Corp")
       expect(sent.last[:html]).to include("Files due:", "December 14, 2026", "Approve by:", "December 16, 2026",
         "not tax deposit due dates")
@@ -93,9 +97,11 @@ RSpec.describe PayrollReminderService do
       send_to_client!(period)
       run_on(Date.new(2026, 12, 13))
       approval_due = logs("approval_due").sole
-      expect(approval_due).to have_attributes(pay_period_id: period.id, expected_pay_date: nil, scheduled_pay_date: Date.new(2026, 12, 18))
+      expect(approval_due).to have_attributes(reminded_pay_period_id: period.id, expected_pay_date: nil, scheduled_pay_date: Date.new(2026, 12, 18))
 
-      # Editing the payday never re-sends, and the logs keep the send-time payday.
+      # Editing the payday never re-sends, and the logs keep the send-time
+      # payday. The edit also changes the shared payroll, so the client can't
+      # approve it until staff share it again: no Approve by for the new date.
       period.update!(pay_date: Date.new(2026, 12, 17))
       run_on(Date.new(2026, 12, 14))
       run_on(Date.new(2026, 12, 15))
@@ -138,7 +144,7 @@ RSpec.describe PayrollReminderService do
       expect(logs(%w[files_due approval_due]).pluck(:reminder_type)).to contain_exactly("files_due")
       send_to_client!(PayPeriod.find_by!(company: company, start_date: Date.new(2026, 11, 29)))
       run_on(Date.new(2026, 12, 14))
-      expect(logs(%w[files_due approval_due]).pluck(:reminder_type)).to contain_exactly("files_due", "approval_due")
+      expect(logs(%w[files_due approval_due]).pluck(:reminder_type)).to contain_exactly("files_due", described_class::APPROVAL_TYPE)
     end
 
     it "skips a missed deadline and committed cycles" do

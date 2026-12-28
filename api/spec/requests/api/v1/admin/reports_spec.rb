@@ -448,8 +448,9 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         create(:pay_period, company: company, status: "approved", start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-31")
       end
 
-      def review!(status: "pending", published: true, changes_requested: false)
-        attributes = { company: company, pay_period: period, revision: 1, schema_version: "v1", calculation_checksum: SecureRandom.hex(32),
+      def review!(status: "pending", published: true, changes_requested: false,
+        checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum))
+        attributes = { company: company, pay_period: period, revision: 1, schema_version: "v1", calculation_checksum: checksum,
           generated_at: 1.day.ago, status: status, published_at: (published ? 1.day.ago : nil) }
         attributes.merge!(changes_requested_at: 1.hour.ago, changes_requested_by: client, change_request_note: "Add an hour") if changes_requested
         if status == "approved"
@@ -475,6 +476,18 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       it "waits on the client while the payroll is with them" do
         review!
         expect(next_action).to eq("Waiting on client approval")
+      end
+
+      it "asks staff to recalculate when the payroll changed after it was shared" do
+        review!(checksum: "0" * 64)
+        expect(next_action).to eq("Unapprove and recalculate before the client approves")
+      end
+
+      it "asks staff to recheck the time when it changed after staff approved" do
+        review!
+        allow_any_instance_of(PayrollSourceFreshness).to receive(:client_approval_problem)
+          .and_return(PayrollSourceFreshness::StaleError.new("payroll_source_changed", "Time changed"))
+        expect(next_action).to eq("Recheck the changed time before the client approves")
       end
 
       it "asks for the client's approval when it was never shared" do

@@ -46,7 +46,14 @@ module Api
           failures = []
           captured = 0
           sent = 0
+          # A login that is off, whose access ended, or that can't open this
+          # company gets no reminders, so no test either.
+          blocked = PayrollReminderRecipients.for(current_company, config.recipients).reject(&:sendable?).index_by(&:email)
           config.recipients.each do |email|
+            if (recipient = blocked[email.to_s.strip])
+              failures << { email: email, error: PayrollReminderRecipients.note(recipient, firm_ops: false) }
+              next
+            end
             payload = {
               from: from_email,
               to: email,
@@ -101,6 +108,9 @@ module Api
                                 .includes(:pay_period)
                                 .order(sent_at: :desc)
                                 .limit(50)
+          # An approval reminder keeps its pay run in its delivery record.
+          run_ids = logs.filter_map { |log| log.reminded_pay_period_id unless log.pay_period_id }
+          runs = current_company.pay_periods.where(id: run_ids).index_by(&:id)
 
           render json: {
             logs: logs.map { |log|
@@ -120,13 +130,14 @@ module Api
                 cycle_end_date: log.cycle_end_date
               }
 
-              if log.pay_period
+              pay_period = log.pay_period || runs[log.reminded_pay_period_id.to_i]
+              if pay_period
                 entry[:pay_period] = {
-                  id: log.pay_period.id,
-                  start_date: log.pay_period.start_date,
-                  end_date: log.pay_period.end_date,
-                  pay_date: log.pay_period.pay_date,
-                  status: log.pay_period.status
+                  id: pay_period.id,
+                  start_date: pay_period.start_date,
+                  end_date: pay_period.end_date,
+                  pay_date: pay_period.pay_date,
+                  status: pay_period.status
                 }
               end
 
@@ -142,14 +153,22 @@ module Api
         end
 
         def serialize(config)
+          firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
           {
             id: config.id,
             enabled: config.enabled,
             recipients: config.recipients || [],
+            # Why an address gets less than the full reminder, or nothing:
+            # read the way the reminder job reads it (PayrollReminderRecipients).
+            recipient_notes: PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: firm_ops)
+              .filter_map do |recipient|
+                note = PayrollReminderRecipients.note(recipient, firm_ops: firm_ops)
+                note && { email: recipient.email, note: note, gets_nothing: !recipient.sendable? || recipient.kind == "viewer" }
+              end,
             days_before_due: config.days_before_due,
             send_overdue_alerts: config.send_overdue_alerts,
             # Files due / Approve by replace Create payroll / Upcoming while on.
-            firm_ops_enabled: ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY),
+            firm_ops_enabled: firm_ops,
             created_at: config.created_at,
             updated_at: config.updated_at
           }

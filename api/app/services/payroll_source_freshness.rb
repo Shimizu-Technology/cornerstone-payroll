@@ -438,6 +438,18 @@ class PayrollSourceFreshness
     verify_against!(staff_seal, stage: "staff_approval", allow_disposition: true)
   end
 
+  # The StaleError a client approval would hit right now, read without row
+  # locks, or nil when it would pass. For the run board and reminders
+  # (PayrollReview::ClientDecisionStage), never to guard a write.
+  def client_approval_problem
+    return unless applies?
+
+    verify_against!(staff_seal, stage: "staff_approval", allow_disposition: true, lock: false)
+    nil
+  rescue StaleError => e
+    e
+  end
+
   def verify_for_commit!
     return unless applies?
 
@@ -843,8 +855,8 @@ class PayrollSourceFreshness
     PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: "commit").order(id: :desc).first
   end
 
-  def verify_against!(seal, stage:, allow_disposition:)
-    current = evidence(lock: true)
+  def verify_against!(seal, stage:, allow_disposition:, lock: true)
+    current = evidence(lock: lock)
     raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current)) unless seal
 
     current = current.as_of(seal_version(seal))

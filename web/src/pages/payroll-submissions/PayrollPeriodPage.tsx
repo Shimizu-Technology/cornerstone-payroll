@@ -104,7 +104,10 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [staffBusy, setStaffBusy] = useState(false);
   const hasConfigurationAccess = useOptionalSelectedCompanyCapability('manage_client_configuration');
   const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
-  const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
+  // A company in the address (an emailed link) keeps the page on that company.
+  const listPath = audience === 'client'
+    ? (companyId ? `/companies/${companyId}/payroll-files` : '/payroll-files')
+    : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
   const addressMove = useRef<AddressMove | null>(null);
   const accept = useCallback((detail: PeriodDetail) => {

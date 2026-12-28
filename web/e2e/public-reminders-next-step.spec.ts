@@ -9,7 +9,8 @@ import { expect, test, type Page } from '@playwright/test';
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 const before = process.env.E2E_BEFORE === '1';
 const companyId = 3;
-const company = { id: companyId, name: 'Coral Lantern Kitchen', organization_name: 'Tasa Bookkeeping', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' };
+const company = { id: companyId, name: 'Coral Lantern Kitchen', organization_name: 'Tasa Bookkeeping', pay_frequency: 'biweekly', active: true, payroll_environment: 'live',
+  client_capabilities: ['manage_client_configuration'] };
 
 async function mockApi(page: Page, bodies: Record<string, unknown>): Promise<void> {
   await page.route('**/api/v1/**', async (route) => {
@@ -18,7 +19,7 @@ async function mockApi(page: Page, bodies: Record<string, unknown>): Promise<voi
     let body: unknown = { data: [] };
     if (path.endsWith('/auth/me')) {
       body = { user: { id: 2, email: 'staff@example.test', name: 'Sample Staff', organization_id: 1, company_id: companyId, role: 'super_admin',
-        capabilities: ['payroll_operations', 'manage_organization'], assigned_company_ids: [companyId], home_company_id: companyId } };
+        capabilities: ['payroll_operations', 'manage_organization', 'manage_client_configuration'], assigned_company_ids: [companyId], home_company_id: companyId } };
     } else if (path.endsWith('/companies')) body = { companies: [company], current_company_id: companyId, can_switch_company: false };
     else if (key) body = bodies[key];
     await route.fulfill({ json: body });
@@ -36,7 +37,34 @@ const paycheck = (index: number, status: 'prepared' | 'printed') => ({
   voided: false, voided_at: null, void_reason: null, reprint_of_check_number: null, gross_pay: 1200, net_pay: 960, events: [],
 });
 
+const reminderRecipients = ['payroll@tasa-books.example', 'off.manager@coral-lantern.example', 'viewer@coral-lantern.example',
+  'bookkeeper@outside.example', 'kaiowner@gmail.example'];
+const reminderNotes = [
+  { email: 'off.manager@coral-lantern.example', note: 'This login is turned off, so it gets no reminders.', gets_nothing: true },
+  { email: 'viewer@coral-lantern.example', note: "View-only login, so it gets no Files due or Approve by emails: it can't send files or approve payroll.", gets_nothing: true },
+  { email: 'bookkeeper@outside.example', note: 'No login uses this address, so its reminders leave out company names and details.', gets_nothing: false },
+];
+
 for (const width of [390, 1280]) {
+  test(`the reminder settings say next to each address what it gets at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 });
+    await mockApi(page, {
+      '/admin/payroll_reminder_config': { payroll_reminder_config: {
+        id: 1, enabled: true, recipients: reminderRecipients, days_before_due: 2, send_overdue_alerts: true, firm_ops_enabled: true,
+        created_at: null, updated_at: null, ...(before ? {} : { recipient_notes: reminderNotes }),
+      } },
+    });
+    await page.goto('/payroll-reminders');
+    const list = before ? page.getByText('payroll@tasa-books.example') : page.getByRole('list', { name: 'Reminder recipients' });
+    await expect(list).toBeVisible();
+    if (!before) {
+      for (const { note } of reminderNotes) await expect(page.getByText(note)).toBeVisible();
+    }
+    await expectNoSidewaysScroll(page);
+    await page.getByText('Recipients', { exact: true }).scrollIntoViewIfNeeded();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-reminder-settings.png` });
+  });
+
   test(`the Client overview's next step follows the client's change request at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await mockApi(page, {

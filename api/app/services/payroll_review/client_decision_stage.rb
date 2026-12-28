@@ -8,7 +8,9 @@ module PayrollReview
   #
   #   ready_to_commit / cornerstone    no client approval needed, or the client approved
   #   awaiting_approval / approver     shared with the client and waiting on their answer
-  #   awaiting_approval / cornerstone  approval needed but not shared with the client yet
+  #   awaiting_approval / cornerstone  approval needed, but staff must act first: not shared
+  #                                    yet, or shared and the client's approval would be
+  #                                    refused (staff_step says why)
   #   changes_requested / cornerstone  the client asked for a change that is still open
   #
   # Only for approved runs: before staff approval there is nothing for the
@@ -16,17 +18,41 @@ module PayrollReview
   # (current_package), or nil.
   module ClientDecisionStage
     WAITING_ON_CLIENT = %w[awaiting_approval approver].freeze
+    STAFF_FIRST = %w[awaiting_approval cornerstone].freeze
 
     def self.call(pay_period, package, company: pay_period.company)
       approval_required = pay_period.client_approval_retained? || company.client_payroll_approval_required?
       return %w[ready_to_commit cornerstone] unless approval_required
 
       published = package if package&.published_at
-      return %w[awaiting_approval cornerstone] unless published
+      return STAFF_FIRST unless published
       return %w[changes_requested cornerstone] if published.change_request_open?
       return %w[ready_to_commit cornerstone] if published.approved?
+      return STAFF_FIRST if staff_step(pay_period, published, company: company)
 
       WAITING_ON_CLIENT
+    end
+
+    # Why the client's approval of the shared payroll would be refused now,
+    # read the way the approval endpoint checks it (RevisionService#approve!),
+    # or nil when the client can approve:
+    #   :payroll_changed  the payroll no longer matches what was shared
+    #   :time_changed     employee time changed after staff approved
+    #   :portal_off       the client portal is off for this company
+    # Who is approving (a manager, not a viewer, not the preparer) is not a
+    # reason here: that depends on the person, not the payroll.
+    def self.staff_step(pay_period, package, company: pay_period.company)
+      return unless package&.published_at && package.pending? && !package.change_request_open?
+
+      begin
+        RevisionService.new(pay_period: pay_period).verify_current_checksum!(package)
+      rescue RevisionService::Error
+        return :payroll_changed
+      end
+      return :time_changed if PayrollSourceFreshness.new(pay_period).client_approval_problem
+      return :portal_off unless PlatformEntitlements.for_company(company).permits?(PlatformEntitlements::CLIENT_PORTAL_MODULE)
+
+      nil
     end
 
     # The newest review revision that is not retired, as the board loads it.

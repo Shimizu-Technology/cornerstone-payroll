@@ -47,20 +47,26 @@ RSpec.describe PayrollReminderService do
   end
 
   def logs(type)
-    PayrollReminderLog.where(company: company, reminder_type: type).order(:id)
+    PayrollReminderLog.where(company: company, reminder_type: type == "approval_due" ? described_class::APPROVAL_TYPE : type).order(:id)
+  end
+
+  def sent_to
+    sent.map { |mail| mail[:to] }
   end
 
   def sent_of(type)
     sent.select { |mail| mail[:subject].include?(type == "files_due" ? "files" : "approv") }
   end
 
-  def run!(status: "approved")
-    create(:pay_period, company: company, start_date: cycle_start, end_date: cycle_end, pay_date: Date.new(2026, 12, 18), status: status)
+  def run!(status: "approved", **attributes)
+    create(:pay_period, company: company, start_date: cycle_start, end_date: cycle_end, pay_date: Date.new(2026, 12, 18), status: status, **attributes)
   end
 
-  def package!(period, revision: 1, status: "pending", published: true, changes_requested: false, superseded: false, withdrawn: false)
+  # The payroll as it stands, unless checksum says it changed since sharing.
+  def package!(period, revision: 1, status: "pending", published: true, changes_requested: false, superseded: false, withdrawn: false,
+    checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum))
     attributes = { company: company, pay_period: period, revision: revision, schema_version: "v1",
-      calculation_checksum: SecureRandom.hex(32), generated_at: 1.day.ago, status: status, published_at: (published ? 1.day.ago : nil) }
+      calculation_checksum: checksum, generated_at: 1.day.ago, status: status, published_at: (published ? 1.day.ago : nil) }
     attributes[:sent_for_client_approval_at] = 1.day.ago if published
     if changes_requested
       attributes.merge!(changes_requested_at: 2.hours.ago, changes_requested_by: client, change_request_note: "Add an hour for Kai")
@@ -76,9 +82,22 @@ RSpec.describe PayrollReminderService do
     PayrollReviewPackage.create!(attributes)
   end
 
-  def submission_period!(status)
+  def submission_period!(status, **attributes)
     PayrollSubmissionPeriod.create!(company: company, start_date: cycle_start, end_date: cycle_end, pay_date: Date.new(2026, 12, 18),
-      source: "pay_period", status: status)
+      source: "pay_period", status: status, **attributes)
+  end
+
+  # Staff take the payroll back and share it again, unchanged.
+  def share_again!(period)
+    period.payroll_review_packages.current.each do |package|
+      package.update!(status: "superseded", superseded_at: Time.current, supersession_reason: "Staff unapproved payroll.")
+    end
+    package!(period, revision: period.payroll_review_packages.maximum(:revision).to_i + 1)
+  end
+
+  def client_login!(email, access_level: "manager", **attributes)
+    create(:user, :with_client_assignment, company: company, organization: org, role: "client", email: email,
+      client_access_level: access_level, **attributes)
   end
 
   def file_request!(period, status:)
@@ -97,16 +116,17 @@ RSpec.describe PayrollReminderService do
       expect(logs("approval_due")).to be_empty
 
       run_at(2026, 12, 15, 0, 1)
-      expect(logs("approval_due").sole).to have_attributes(pay_period_id: period.id, cycle_start_date: cycle_start,
+      expect(logs("approval_due").sole).to have_attributes(reminded_pay_period_id: period.id, cycle_start_date: cycle_start,
         cycle_end_date: cycle_end, scheduled_pay_date: Date.new(2026, 12, 18))
 
       # The job runs again that morning and the next day: still one email each.
       run_at(2026, 12, 15, 7)
       run_at(2026, 12, 16, 7)
       approvals = sent_of("approval_due")
-      expect(approvals.map { |mail| mail[:to] }).to contain_exactly("Owner@Client.test", "staff@firm.test")
+      expect(approvals.map { |mail| mail[:to] }).to contain_exactly("owner@client.test", "staff@firm.test")
+      expect(logs("approval_due").sole.delivered_recipients).to contain_exactly("owner@client.test", "staff@firm.test")
 
-      client_mail = approvals.find { |mail| mail[:to] == "Owner@Client.test" }
+      client_mail = approvals.find { |mail| mail[:to] == "owner@client.test" }
       expect(client_mail[:subject]).to eq("✅ Please approve payroll by Dec 16 for Test Corp")
       expect(client_mail[:html]).to include("Harbor Light Bookkeeping sent the payroll for", "approve it or ask for a change by",
         "December 16, 2026", "https://app.test.com/companies/#{company.id}/pay-runs/#{period.id}", "Review and approve payroll",
@@ -154,7 +174,7 @@ RSpec.describe PayrollReminderService do
       period.update!(status: "approved")
       package!(period, revision: 2)
       run_at(2026, 12, 15, 15)
-      expect(logs("approval_due").sole.pay_period_id).to eq(period.id)
+      expect(logs("approval_due").sole.reminded_pay_period_id).to eq(period.id)
       expect(sent_of("approval_due").size).to eq(2)
     end
 
@@ -174,6 +194,70 @@ RSpec.describe PayrollReminderService do
       PayPeriod.find_by!(company: company, start_date: cycle_start).update!(status: "committed")
       run_on(Date.new(2026, 12, 16))
       expect(logs("approval_due")).to be_empty
+    end
+
+    it "gives each of two runs with the same dates its own reminder and link" do
+      first = run!
+      second = run!(run_purpose: "final")
+      package!(first)
+      package!(second)
+
+      run_on(Date.new(2026, 12, 15))
+      expect(logs("approval_due").map(&:reminded_pay_period_id)).to contain_exactly(first.id, second.id)
+      links = sent_of("approval_due").select { |mail| mail[:to] == "owner@client.test" }.map { |mail| mail[:html][%r{/pay-runs/\d+}] }
+      expect(links).to contain_exactly("/pay-runs/#{first.id}", "/pay-runs/#{second.id}")
+    end
+
+    it "is not sent, and every page says staff must act, when the payroll changed after it was shared" do
+      period = run!
+      package = package!(period, checksum: "0" * 64)
+
+      expect(PayrollReview::ClientDecisionStage.call(period, package)).to eq(%w[awaiting_approval cornerstone])
+      expect(PayrollReview::ClientDecisionStage.staff_step(period, package)).to eq(:payroll_changed)
+      run_on(Date.new(2026, 12, 15))
+      expect(logs("approval_due")).to be_empty
+      expect(ClientDashboardSummary.new(company: company, user: client).send(:pending_approvals)).to be_empty
+    end
+
+    it "is not sent when employee time changed after staff approved" do
+      period = run!
+      package = package!(period)
+      allow_any_instance_of(PayrollSourceFreshness).to receive(:client_approval_problem)
+        .and_return(PayrollSourceFreshness::StaleError.new("payroll_source_changed", "Time changed after Cornerstone approval."))
+
+      expect(PayrollReview::ClientDecisionStage.staff_step(period, package)).to eq(:time_changed)
+      expect(PayrollReview::ClientDecisionStage.call(period, package)).to eq(%w[awaiting_approval cornerstone])
+      run_on(Date.new(2026, 12, 15))
+      expect(logs("approval_due")).to be_empty
+    end
+
+    it "sends a new Approve by date after the payroll is shared again, and never the same date twice" do
+      period = run!
+      package!(period)
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_of("approval_due").size).to eq(2)
+
+      # Shared again with the same date: nothing more.
+      share_again!(period)
+      run_at(2026, 12, 15, 15)
+      expect(sent_of("approval_due").size).to eq(2)
+
+      # Shared again with a later Approve by date: that date gets its own.
+      submission_period!("received", approval_due_on: Date.new(2026, 12, 17))
+      share_again!(period)
+      run_on(Date.new(2026, 12, 16))
+      run_on(Date.new(2026, 12, 17))
+      expect(logs("approval_due").map { |log| log.delivery["due_on"] }).to eq(%w[2026-12-16 2026-12-17])
+      expect(sent_of("approval_due").size).to eq(4)
+    end
+
+    it "counts an Approve by email sent before this change for the same dates" do
+      period = run!
+      package!(period)
+      PayrollReminderLog.create!(company: company, pay_period: period, reminder_type: "approval_due", cycle_start_date: cycle_start,
+        cycle_end_date: cycle_end, scheduled_pay_date: Date.new(2026, 12, 18), recipients_snapshot: [ "owner@client.test" ], sent_at: 2.days.ago)
+      run_on(Date.new(2026, 12, 15))
+      expect(sent).to be_empty
     end
 
     it "is not sent when the client doesn't approve payroll" do
@@ -203,10 +287,10 @@ RSpec.describe PayrollReminderService do
       run_at(2026, 12, 14, 7)
       expect(logs("files_due").count).to eq(1)
 
-      client_mail = sent_of("files_due").find { |mail| mail[:to] == "Owner@Client.test" }
+      client_mail = sent_of("files_due").find { |mail| mail[:to] == "owner@client.test" }
       expect(client_mail[:subject]).to eq("📁 Send payroll files by Dec 14 for Test Corp")
-      expect(client_mail[:html]).to include("Send Harbor Light Bookkeeping the payroll files", "https://app.test.com/payroll-files/#{period.id}",
-        "Send payroll files")
+      expect(client_mail[:html]).to include("Send Harbor Light Bookkeeping the payroll files",
+        "https://app.test.com/companies/#{company.id}/payroll-files/#{period.id}", "Send payroll files")
       staff_mail = sent_of("files_due").find { |mail| mail[:to] == "staff@firm.test" }
       expect(staff_mail[:subject]).to eq("📁 Payroll files due Dec 14 for Test Corp")
       expect(staff_mail[:html]).to include("hasn't sent its payroll files",
@@ -218,9 +302,33 @@ RSpec.describe PayrollReminderService do
       request = file_request!(period, status: "requested")
       run_on(Date.new(2026, 12, 13))
       expect(logs("files_due").count).to eq(1)
-      client_mail = sent_of("files_due").find { |mail| mail[:to] == "Owner@Client.test" }
+      client_mail = sent_of("files_due").find { |mail| mail[:to] == "owner@client.test" }
       expect(client_mail[:html]).to include("still waiting on a file it asked you for: Signed timesheet", "Send the file you were asked for",
-        "https://app.test.com/messages?thread_id=#{request.client_portal_thread_id}")
+        "https://app.test.com/companies/#{company.id}/messages?request=#{request.id}&amp;thread_id=#{request.client_portal_thread_id}")
+    end
+
+    it "is sent for a file asked for even when the payroll is already approved" do
+      period = submission_period!("received")
+      request = file_request!(period, status: "requested")
+      package!(run!)
+      run_on(Date.new(2026, 12, 13))
+      expect(logs("files_due").count).to eq(1)
+      expect(sent_of("files_due").find { |mail| mail[:to] == "owner@client.test" }[:html]).to include("Signed timesheet", "request=#{request.id}")
+    end
+
+    it "is not sent for an approved payroll whose files came some other way" do
+      package!(run!)
+      run_on(Date.new(2026, 12, 13))
+      expect(logs("files_due")).to be_empty
+    end
+
+    it "links to the page where files are sent when the period isn't saved yet" do
+      company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+      run_on(Date.new(2026, 12, 13))
+      client_mail = sent_of("files_due").find { |mail| mail[:to] == "owner@client.test" }
+      staff_mail = sent_of("files_due").find { |mail| mail[:to] == "staff@firm.test" }
+      expect(client_mail[:html]).to include(%(href="https://app.test.com/companies/#{company.id}/payroll-files"))
+      expect(staff_mail[:html]).to include(%(href="https://app.test.com/companies/#{company.id}/payroll-submissions"))
     end
 
     it "counts a file the client sent back in answer as in" do
@@ -236,8 +344,92 @@ RSpec.describe PayrollReminderService do
     end
   end
 
+  describe "who gets what" do
+    it "sends nothing to a login that is off, whose access expired, or that can't open this company" do
+      client_login!("off@client.test", active: false)
+      expired = create(:user, company: company, organization: org, role: "client", email: "expired@client.test")
+      CompanyAssignment.create!(user: expired, company: company).update_column(:expires_at, guam.local(2026, 12, 1))
+      other = create(:company, organization: org, name: "Other Co")
+      create(:user, :with_client_assignment, company: other, organization: org, role: "client", email: "elsewhere@client.test")
+      config.update!(recipients: [ "owner@client.test", "off@client.test", "expired@client.test", "elsewhere@client.test" ])
+      package!(run!)
+
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_to).to eq([ "owner@client.test" ])
+    end
+
+    it "sends an address with no login a plain copy, without names, amounts or request titles" do
+      config.update!(recipients: [ "owner@client.test", "bookkeeper@outside.test" ])
+      period = submission_period!("received")
+      file_request!(period, status: "requested")
+      run_on(Date.new(2026, 12, 13))
+
+      plain = sent.find { |mail| mail[:to] == "bookkeeper@outside.test" }
+      expect(plain[:subject]).to eq("Payroll reminder: files due Dec 14")
+      expect(plain[:html]).to include("Payroll files due", "No login uses this email address", "December 14, 2026", "December 18, 2026")
+      expect(plain[:html]).not_to include("Test Corp", "Harbor Light", "Signed timesheet", "href=\"https://app.test.com")
+      expect(sent.find { |mail| mail[:to] == "owner@client.test" }[:html]).to include("Signed timesheet")
+    end
+
+    it "sends view-only logins nothing, since they can't send files or approve" do
+      client_login!("viewer@client.test", access_level: "viewer")
+      config.update!(recipients: [ "owner@client.test", "viewer@client.test" ])
+      package!(run!)
+      run_on(Date.new(2026, 12, 13))
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_to).not_to include("viewer@client.test")
+      expect(sent_to).to include("owner@client.test")
+    end
+
+    it "sends one email to a mailbox listed twice, matching Gmail aliases to their login" do
+      client_login!("kai.owner@gmail.com")
+      config.update!(recipients: [ "kaiowner@gmail.com", "Kai.Owner+payroll@gmail.com", staff.email ])
+      package!(run!)
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_to).to eq([ "kaiowner@gmail.com", "staff@firm.test" ])
+      expect(sent.first[:subject]).to eq("✅ Please approve payroll by Dec 16 for Test Corp")
+    end
+
+    it "after a restart, reaches only the people not tried yet, and never resends one that may have gone out" do
+      config.update!(recipients: [ "owner@client.test", staff.email, "third@outside.test" ])
+      package!(run!)
+      calls = 0
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        calls += 1
+        raise Interrupt if calls == 2 # the worker stops while the second email is going out
+
+        sent << payload.merge(options)
+      end
+      expect { run_on(Date.new(2026, 12, 15)) }.to raise_error(Interrupt)
+      log = logs("approval_due").sole
+      expect(log.delivery["attempted"]).to eq([ "owner@client.test", "staff@firm.test" ])
+
+      allow(Resend::Emails).to receive(:send) { |payload, **options| sent << payload.merge(options) }
+      run_at(2026, 12, 15, 9)
+      run_at(2026, 12, 16, 7)
+      expect(sent_to).to eq([ "owner@client.test", "third@outside.test" ])
+      expect(log.reload.delivered_recipients).to eq([ "owner@client.test", "third@outside.test" ])
+      expect(log.delivery_unknown_recipients).to eq([ "staff@firm.test" ])
+    end
+  end
+
   describe "clients without firm tools" do
     let(:firm_ops) { false }
+
+    it "send the upcoming reminder only to people who may see it, and a plain copy to an address with no login" do
+      client_login!("off@client.test", active: false)
+      config.update!(recipients: [ "Owner@Client.test", staff.email, "off@client.test", "bookkeeper@outside.test" ])
+      run!(status: "calculated")
+      run_on(Date.new(2026, 12, 17))
+
+      expect(PayrollReminderLog.where(company: company, reminder_type: "upcoming").sole.recipients_snapshot)
+        .to eq([ "Owner@Client.test", "staff@firm.test", "bookkeeper@outside.test" ])
+      expect(sent_to).to contain_exactly("Owner@Client.test", "staff@firm.test", "bookkeeper@outside.test")
+      expect(sent.find { |mail| mail[:to] == "staff@firm.test" }[:subject]).to start_with("📋 Reminder: Payroll due for Test Corp")
+      plain = sent.find { |mail| mail[:to] == "bookkeeper@outside.test" }
+      expect(plain[:subject]).to eq("Payroll reminder: pay date Dec 18")
+      expect(plain[:html]).not_to include("Test Corp")
+    end
 
     it "still get no upcoming reminder for a payroll waiting on the client, as before" do
       package!(run!)

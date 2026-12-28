@@ -243,6 +243,20 @@ module PortalNotifications
         end
       end
 
+      # A firm staff login that may open this client's work (also read by
+      # PayrollReminderRecipients).
+      def staff_can_view_company?(user, company)
+        user.payroll_access_allowed? && user.staff_member? && user.organization_id == company.organization_id &&
+          StaffRolePolicy.allowed?(user, :staff_workspace) && user.can_access_company?(company.id)
+      end
+
+      # A client portal login that may open this company, before any
+      # per-alert rule (managers only, requester only, ...).
+      def client_can_view_company?(user, company)
+        user.client? && user.payroll_access_allowed? && user.organization_id == company.organization_id &&
+          user.can_access_company?(company.id)
+      end
+
       private
 
       def verification_subject_available?(event)
@@ -510,8 +524,7 @@ module PortalNotifications
               StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
           end
         else
-          user.client? && user.payroll_access_allowed? && user.organization_id == company.organization_id &&
-            user.can_access_company?(company.id) &&
+          client_can_view_company?(user, company) &&
             (!event.client_managers_only? || !user.client_viewer?) &&
             (!event.client_viewers_only? || user.client_viewer?) &&
             (event.category != "employee_change_decisions" || event.subject.requested_by_id == user.id) &&
@@ -524,11 +537,6 @@ module PortalNotifications
         !request.same_person_reviewer?(user)
       rescue EmployeeProfileIdentity::LinkCheckUnavailable
         false
-      end
-
-      def staff_can_view_company?(user, company)
-        user.payroll_access_allowed? && user.staff_member? && user.organization_id == company.organization_id &&
-          StaffRolePolicy.allowed?(user, :staff_workspace) && user.can_access_company?(company.id)
       end
 
       def company_open?(company_id)

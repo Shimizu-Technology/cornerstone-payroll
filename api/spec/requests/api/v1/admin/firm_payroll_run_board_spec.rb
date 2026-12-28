@@ -88,7 +88,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
 
   def package!(period, status: "pending", published: true, changes_requested: false, approver: nil)
     attributes = { company: period.company, pay_period: period, revision: 1, schema_version: "v1",
-      calculation_checksum: SecureRandom.hex(32), generated_at: 1.day.ago, status: status,
+      calculation_checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum), generated_at: 1.day.ago, status: status,
       published_at: (published ? 1.day.ago : nil) }
     if changes_requested
       attributes.merge!(changes_requested_at: 2.hours.ago, changes_requested_by: approver, change_request_note: "Fix overtime")
@@ -229,6 +229,10 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       package!(approved, status: "approved", approver: client)
       bounced = create(:pay_period, :approved, company: portal_co, **period_dates(8))
       package!(bounced, changes_requested: true, approver: client)
+      # Shared, then the payroll changed: the client's approval would be
+      # refused, so staff act first, as the reminder and Client overview say.
+      changed = create(:pay_period, :approved, company: portal_co, **period_dates(12))
+      package!(changed).update_column(:calculation_checksum, "0" * 64)
       manual_draft = create(:pay_period, company: manual_co, **period_dates(9))
       manual_ready = create(:pay_period, :approved, company: manual_co, **period_dates(10))
       manual_waiting = PayrollSubmissionPeriod.create!(source: "schedule", company: manual_co, **period_dates(11))
@@ -242,6 +246,9 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(stage_of(body, "pay_period:#{pending.id}")).to eq(%w[awaiting_approval approver])
       expect(stage_of(body, "pay_period:#{approved.id}")).to eq(%w[ready_to_commit cornerstone])
       expect(stage_of(body, "pay_period:#{bounced.id}")).to eq(%w[changes_requested cornerstone])
+      expect(stage_of(body, "pay_period:#{changed.id}")).to eq(%w[awaiting_approval cornerstone])
+      expect(body.fetch("data").find { |row| row["key"] == "pay_period:#{changed.id}" }.fetch("blockers").pluck("kind"))
+        .not_to include("pending_client_review")
       expect(stage_of(body, "pay_period:#{manual_draft.id}")).to eq(%w[draft cornerstone])
       expect(stage_of(body, "pay_period:#{manual_ready.id}")).to eq(%w[ready_to_commit cornerstone])
       # Portal payroll files off: Cornerstone gathers the hours.
@@ -258,9 +265,10 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(pending_row.fetch("blockers").map { |blocker| blocker["kind"] }).to include("pending_client_review")
 
       summary = body.fetch("summary")
-      expect(summary).to include("total_active_runs" => 11, "awaiting_files_count" => 2, "changes_requested_count" => 2,
-        "draft_count" => 3, "awaiting_approval_count" => 2, "ready_to_commit_count" => 2, "waiting_on_client_count" => 2,
-        "overdue_count" => 0, "unassigned_count" => 11)
+      # The changed run counts as awaiting approval, not as waiting on the client.
+      expect(summary).to include("total_active_runs" => 12, "awaiting_files_count" => 2, "changes_requested_count" => 2,
+        "draft_count" => 3, "awaiting_approval_count" => 3, "ready_to_commit_count" => 2, "waiting_on_client_count" => 2,
+        "overdue_count" => 0, "unassigned_count" => 12)
     end
 
     it "follows correction runs that replace voided regular runs and ignores off-cycle runs" do
@@ -596,7 +604,11 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       company
     end
 
+    # Checking that a waiting run's client approval would still be accepted
+    # reads that run's payroll, as approving it does (ClientDecisionStage
+    # .staff_step), so it is left out here; everything else stays flat.
     it "uses the same number of queries for one company as for several" do
+      allow(PayrollReview::ClientDecisionStage).to receive(:staff_step).and_return(nil)
       busy_company!("Query One Foods")
       board # warm schema and type caches
       one = board_queries

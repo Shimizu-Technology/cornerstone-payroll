@@ -13,6 +13,13 @@ RSpec.describe PayrollReminderService do
       days_before_due: 1, send_overdue_alerts: false)
   end
   let(:sent) { [] }
+  # Firm staff logins, so these addresses get the full email (an address
+  # with no login gets a plain copy).
+  let!(:reminder_logins) do
+    %w[payroll-team@example.com backup@example.com other@example.com].map do |email|
+      create(:user, company: company, organization: org, role: "admin", email: email)
+    end
+  end
 
   before do
     ensure_verified_test_tax_years(2026)

@@ -126,6 +126,35 @@ describe('payroll reminder log', () => {
     expect(row.textContent).not.toMatch(/Skipped/);
   });
 
+  it('labels a per-run approval reminder Approve by', async () => {
+    mocks.getLogs.mockResolvedValue({ logs: [{ ...logs[0], id: 7, reminder_type: 'client_approval_due' }] });
+    await openLog();
+    const [, row] = within(screen.getByRole('table')).getAllByRole('row');
+
+    expect(within(row).getByText('Approve by')).toBeTruthy();
+    expect(row.textContent).not.toMatch(/client_approval_due/);
+  });
+
+  it('says next to each saved address why it gets less, or nothing', async () => {
+    mocks.getConfig.mockResolvedValue({ payroll_reminder_config: {
+      ...config,
+      recipients: ['payroll@example.test', 'off@example.test', 'bookkeeper@example.test'],
+      recipient_notes: [
+        { email: 'off@example.test', note: 'This login is turned off, so it gets no reminders.', gets_nothing: true },
+        { email: 'bookkeeper@example.test', note: 'No login uses this address, so its reminders leave out company names and details.', gets_nothing: false },
+      ],
+    } });
+    render(<PayrollReminders />);
+    const list = await screen.findByRole('list', { name: 'Reminder recipients' });
+    const [full, off, bookkeeper] = within(list).getAllByRole('listitem');
+
+    expect(full.textContent).toBe('payroll@example.test');
+    expect(within(off).getByText('This login is turned off, so it gets no reminders.')).toBeTruthy();
+    expect(within(bookkeeper).getByText(/leave out company names and details/)).toBeTruthy();
+    // The remove button names the note, so a screen reader hears why.
+    expect(within(off).getByRole('button', { name: 'Remove off@example.test' }).getAttribute('aria-describedby')).toBe('recipient-note-1');
+  });
+
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();
