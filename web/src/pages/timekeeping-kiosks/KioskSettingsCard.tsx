@@ -2,6 +2,7 @@ import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
 import {
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
@@ -57,6 +58,8 @@ const modes = (
 ];
 
 export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange, audience = 'staff' }: KioskSettingsCardProps) {
+  // Sign in as or View As: no PINs are given (the server refuses it).
+  const supportSession = useSupportSession();
   const canSetMinimum = audience === 'staff';
   const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
@@ -189,7 +192,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
       <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company and how long each setup stays connected.</p>
 
-      <fieldset className="mt-4" disabled={!moduleOpen || saving}>
+      <fieldset className="mt-4" disabled={!moduleOpen || saving || supportSession}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
           {modeOptions.map((option) => (
@@ -233,7 +236,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
               <p className="font-semibold">
                 {bulkAssignableCount} active {bulkAssignableCount === 1 ? 'worker still needs' : 'workers still need'} a PIN before this sign-in setup is ready.
               </p>
-              {moduleOpen && (
+              {moduleOpen && !supportSession && (
                 <Button type="button" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
                   <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
                 </Button>
@@ -254,7 +257,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       )}
 
       {mode === 'pin_only' && (
-        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum} data-testid="pin-minimum">
+        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum || supportSession} data-testid="pin-minimum">
           <legend className="text-sm font-medium text-neutral-800">Shortest PIN allowed</legend>
           <div className="mt-2 flex flex-wrap gap-2">
             {PIN_MINIMUM_OPTIONS.map((option) => (
@@ -287,7 +290,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
         </fieldset>
       )}
 
-      <fieldset className="mt-5" disabled={!moduleOpen || saving}>
+      <fieldset className="mt-5" disabled={!moduleOpen || saving || supportSession}>
         <legend className="text-sm font-medium text-neutral-800">How long a time clock stays connected</legend>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {PAIRING_DURATION_OPTIONS.map((option) => (
@@ -319,16 +322,19 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
         {!moduleOpen && (
           <p className="mb-2 text-sm text-neutral-600">Turn phone clock back on to change these settings.</p>
         )}
-        <Button
-          type="button"
-          className="min-h-11"
-          onClick={() => { void handleSave(); }}
-          disabled={!moduleOpen || !dirty}
-          loading={saving}
-          loadingLabel="Saving…"
-        >
-          Save settings
-        </Button>
+        {/* Sign in as: sign-in settings are read only here (the server refuses a change). */}
+        {!supportSession && (
+          <Button
+            type="button"
+            className="min-h-11"
+            onClick={() => { void handleSave(); }}
+            disabled={!moduleOpen || !dirty}
+            loading={saving}
+            loadingLabel="Saving…"
+          >
+            Save settings
+          </Button>
+        )}
         {/* Reserved under the button so the result never moves it (UI-07). */}
         <p
           role="status"
@@ -350,7 +356,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
             ].filter(Boolean).join(', and ')}
             . Give them PINs, hand out the slips, then save again.
           </p>
-          {moduleOpen && bulkAssignableCount === 0 && (
+          {moduleOpen && !supportSession && bulkAssignableCount === 0 && (
             <Button type="button" className="mt-3" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
               <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
             </Button>

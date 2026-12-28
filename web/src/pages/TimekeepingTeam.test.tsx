@@ -2,6 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { act } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { clientTimekeepingScheduleApi, timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
@@ -73,6 +74,60 @@ const activity: TeamActivity = {
 };
 
 describe("TimekeepingTeam Who's Working and Team Activity", () => {
+  it('counts worked time up live, holds it during an unpaid lunch, and keeps it going through a paid break', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const startedAt = Date.now();
+    let clockInShift = 0;
+    // Like the server: each answer is as of the moment it is asked for. worked_seconds_so_far keeps
+    // rising through an open unpaid lunch (only finished breaks come off it), so the page must use
+    // worked_seconds_before_break there.
+    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockImplementation(async () => {
+      const since = Math.floor((Date.now() - startedAt) / 1000);
+      return {
+        ...whosWorking,
+        working: [
+          {
+            ...whosWorking.working[0], worked_seconds_so_far: 4_140 + since - clockInShift,
+            clocked_in_at: clockInShift ? '2026-12-07T08:57:00+10:00' : whosWorking.working[0].clocked_in_at,
+          },
+          {
+            ...whosWorking.working[1], break_type: 'unpaid_meal', on_break_since: '2026-12-07T09:53:00+10:00',
+            worked_seconds_so_far: 2_520 + since, worked_seconds_before_break: 1_380, break_elapsed_seconds: 720 + since,
+          },
+          {
+            ...whosWorking.working[1], employee_id: 99, full_name: 'Elena Gomez', shift_id: '503', break_type: 'paid_rest',
+            on_break_since: '2026-12-07T10:01:00+10:00', worked_seconds_so_far: 3_000 + since, worked_seconds_before_break: null,
+            break_elapsed_seconds: 240 + since,
+          },
+        ],
+      };
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+
+    render(<TimekeepingTeam />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const rowOf = (name: string) => screen.getAllByText(name, { selector: '.font-medium' })[0].closest('li')!;
+    expect(rowOf('Ana Cruz').textContent).toContain('since 8:56 AM · 1h 9m worked');
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 12m (since 9:53 AM)');
+    expect(rowOf('Elena Gomez').textContent).toContain('50m worked · On short break · 4m (since 10:01 AM)');
+
+    // Two 30 second polls in a minute: the times count on and the polls agree.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_100); });
+    expect(getWhosWorking.mock.calls.length).toBeGreaterThan(2);
+    expect(rowOf('Ana Cruz').textContent).toContain('1h 10m worked');
+    // The unpaid lunch holds worked time at 23m however long it runs; the lunch counts on.
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 13m');
+    // A paid break is worked time: both keep counting.
+    expect(rowOf('Elena Gomez').textContent).toContain('51m worked · On short break · 5m');
+
+    // A manager moves Ana's clock-in a minute later: the next poll shows it (1h 10m back to 1h 9m).
+    clockInShift = 60;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(rowOf('Ana Cruz').textContent).toContain('since 8:57 AM · 1h 9m worked');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 14m');
+  });
+
   it('shows live shifts, breaks, attendance and scheduled workers who have not clocked in', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
     vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
@@ -85,7 +140,8 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(screen.getByText('Early')).toBeTruthy();
     expect(screen.getByText('Unscheduled – needs review')).toBeTruthy();
     expect(screen.getAllByText('On break')).toHaveLength(2);
-    expect(screen.getByText(/on break since 10:00 AM/)).toBeTruthy();
+    const coraRow = screen.getAllByText('Cora Lim', { selector: '.font-medium' })[0].closest('li');
+    expect(coraRow?.textContent).toMatch(/since 9:30 AM · 30m worked · On short break · 5m \(since 10:00 AM\)/);
     expect(screen.getByText('Late, not clocked in')).toBeTruthy();
     const table = screen.getByRole('table', { name: 'Hours and attendance by worker for the week' });
     expect(within(table).getByRole('row', { name: /Cora Lim/ }).textContent).toContain('(1 for review)');
@@ -410,7 +466,6 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const structuredActivity: TeamActivity = {
       ...activity,
       break_types: ['paid_rest', 'unpaid_meal'],
-      minimum_unpaid_meal_minutes: 30,
       meal_relief_question: true,
       recordable_workers: [
         {
@@ -1068,7 +1123,6 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const user = userEvent.setup();
     const withLunch: WhosWorking = {
       ...whosWorking,
-      minimum_unpaid_meal_minutes: 30,
       meal_relief_question: true,
       working: [
         whosWorking.working[0],
@@ -1177,7 +1231,6 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const user = userEvent.setup();
     const withLunch: WhosWorking = {
       ...whosWorking,
-      minimum_unpaid_meal_minutes: 30,
       meal_relief_question: false,
       working: [
         whosWorking.working[0],
@@ -1213,8 +1266,9 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByTestId('lunch-relief-prompt')).toBeNull();
     const note = within(dialog).getByTestId('lunch-policy-note').textContent ?? '';
-    // No pay result promised from the company minimum alone (W-B).
-    expect(note).toContain('configured unpaid minimum');
+    // A lunch of any length is unpaid; no minimum is quoted.
+    expect(note).toContain('a lunch of any length is recorded unpaid');
+    expect(note).not.toContain('minimum');
     expect(note).toContain('A long lunch stays paid until a manager reviews it.');
     const ended = within(dialog).getByLabelText('Break ended (Guam time)') as HTMLInputElement;
     await user.clear(ended);
@@ -1271,7 +1325,6 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const user = userEvent.setup();
     const withLunch: WhosWorking = {
       ...whosWorking,
-      minimum_unpaid_meal_minutes: 45,
       meal_relief_question: true,
       working: [
         whosWorking.working[0],
@@ -1336,7 +1389,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await user.click(await screen.findByRole('button', { name: 'End break' }));
     dialog = await screen.findByRole('dialog');
     const prompt = within(dialog).getByTestId('lunch-relief-prompt');
-    expect(prompt.textContent).toContain('full unpaid lunch minimum');
+    expect(prompt.textContent).toContain('relieved of all duty for the whole lunch');
     expect(prompt.textContent).not.toContain('45 min');
     await user.type(within(dialog).getByLabelText('Reason'), 'Live lunch end');
     await user.click(within(dialog).getByRole('button', { name: 'End break' }));
@@ -1370,9 +1423,9 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
   it('offers each configured break and sends the chosen company break type when a manager starts a break', async () => {
     const user = userEvent.setup();
     const breakOptions: WhosWorking['break_options'] = [
-      { id: '21', company_break_type_id: '21', built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false, expected_minutes: 30, minimum_unpaid_minutes: 30 },
-      { id: '22', company_break_type_id: '22', built_in_key: null, name: 'Dinner', kind: 'unpaid_meal', paid: false, expected_minutes: 60, minimum_unpaid_minutes: 45 },
-      { id: '23', company_break_type_id: '23', built_in_key: null, name: 'Coffee', kind: 'paid_rest', paid: true, expected_minutes: 10, minimum_unpaid_minutes: null },
+      { id: '21', company_break_type_id: '21', built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false, expected_minutes: 30 },
+      { id: '22', company_break_type_id: '22', built_in_key: null, name: 'Dinner', kind: 'unpaid_meal', paid: false, expected_minutes: 60 },
+      { id: '23', company_break_type_id: '23', built_in_key: null, name: 'Coffee', kind: 'paid_rest', paid: true, expected_minutes: 10 },
     ];
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, break_types: ['paid_rest', 'unpaid_meal'], break_options: breakOptions });
     vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
@@ -1383,8 +1436,8 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const dialog = await screen.findByRole('dialog');
     const select = within(dialog).getByLabelText('Break type') as HTMLSelectElement;
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      'Lunch (30 min, unpaid after 30 min)',
-      'Dinner (60 min, unpaid after 45 min)',
+      'Lunch (30 min, unpaid)',
+      'Dinner (60 min, unpaid)',
       'Coffee (10 min, paid)',
     ]);
     expect(select.value).toBe('23');
@@ -1413,5 +1466,29 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(1));
     expect(startBreak.mock.calls[0][0]).toMatchObject({ break_type: 'unpaid_meal' });
     expect(startBreak.mock.calls[0][0]).not.toHaveProperty('company_break_type_id');
+  });
+});
+
+describe('TimekeepingTeam short-lunch note', () => {
+  it("shows the server's short-lunch note on the worker's row with a way to the review that marks it paid", async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      workers: [
+        { ...activity.workers[0], short_lunches: [{ break_id: '91', shift_id: '406', work_date: '2026-12-07', label: 'Lunch',
+          started_at: '2026-12-07T02:00:00Z', ended_at: '2026-12-07T02:12:00Z', duration_seconds: 720 }] },
+        activity.workers[1],
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/companies/7/timekeeping-team']}>
+        <Routes><Route path="/companies/:companyId/timekeeping-team" element={<TimekeepingTeam />} /></Routes>
+      </MemoryRouter>,
+    );
+    const note = await screen.findByTestId('short-lunch-note');
+    expect(note.textContent).toBe("Mon, Dec 7 · Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid.Open shift review");
+    expect(within(note).getByRole('link', { name: /^Open shift review for .+, Mon, Dec 7$/ }).getAttribute('href')).toBe('/companies/7/timekeeping-review');
+    expect(screen.getAllByTestId('short-lunch-note')).toHaveLength(1);
   });
 });

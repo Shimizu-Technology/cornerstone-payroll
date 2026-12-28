@@ -7,6 +7,7 @@ import {
   formatShiftBreakSummary,
   formatShiftLabel,
   isBreakInputChanged,
+  hasUnsettledLongBreak,
   isBulkApproveEligible,
   isBulkReviewEligible,
   policyAttentionReasons,
@@ -29,7 +30,9 @@ describe('recorded meal minimum', () => {
     } as TimekeepingShiftReviewItem;
     expect(formatShiftBreakSummary(shift)).toBe('Lunch · Paid (under 45 min, 44m)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Lunch · Paid');
-    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
+    // A lunch recorded from Dec 26, 2026 has minimum 0: a paid one was paid for another reason, never for its length.
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 0, duration_seconds: 1799 })).toBe('Lunch · Paid');
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 1800, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
   });
 });
 
@@ -80,11 +83,12 @@ describe('break minutes match the phone and the time clock', () => {
   });
 
   it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
-    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Full lunch break (< 1m)');
+    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid (< 1m)');
     expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid lunch');
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;
+    short.breaks[0].minimum_unpaid_meal_seconds = 1800; // a lunch recorded before Dec 26, 2026
     expect(formatShiftBreakSummary(short)).toBe('Lunch · Paid (under 30 min, < 1m)');
     expect(wholeBreakMinutes(59.9)).toBe('< 1');
     expect(wholeBreakMinutes(60)).toBe('1');
@@ -123,6 +127,45 @@ describe('bulk eligibility helpers', () => {
     const working = { ...baseShift, status: 'working' as const };
     expect(isBulkReviewEligible(working)).toBe(false);
     expect(isBulkApproveEligible(working)).toBe(false);
+  });
+
+  it('leaves a shift with a long break nobody has settled out of bulk Approve, and lets it back in once settled', () => {
+    const flagged = {
+      ...baseShift,
+      exceptions: [{ id: 'e1', exception_type: 'long_break_review', recorded_at: '2026-12-18T14:00:00+10:00' }],
+      corrections: [],
+      long_break_corrections: [{ source_break_id: '55', exception_ids: ['e1'], break_type: 'unpaid_meal', started_at: '', ended_at: '', duration_seconds: 7200, worker_said_relieved: false }],
+      effective: { ...baseShift.effective, unpaid_meal_intervals: [] },
+    } as unknown as TimekeepingShiftReviewItem;
+    expect(hasUnsettledLongBreak(flagged)).toBe(true);
+    expect(isBulkApproveEligible(flagged)).toBe(false);
+    // Still eligible for a bulk send-back: only Approve needs the break settled.
+    expect(isBulkReviewEligible(flagged)).toBe(true);
+
+    // The reviewer entered the real lunch inside it.
+    const withLunch = { ...flagged, effective: { ...flagged.effective, unpaid_meal_intervals: [{ source_break_id: 55 }] } } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(withLunch)).toBe(true);
+    // Or saved a correction after it was flagged, keeping the break paid.
+    const kept = { ...flagged, corrections: [{ revision_number: 1, recorded_at: '2026-12-18T15:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(kept)).toBe(true);
+    // A correction from before the flag settles nothing.
+    const earlier = { ...flagged, corrections: [{ revision_number: 1, recorded_at: '2026-12-18T13:00:00+10:00' }] } as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(earlier)).toBe(false);
+
+    const later = (revision_number: number, more: object) => ({ revision_number, recorded_at: `2026-12-18T1${4 + revision_number}:00:00+10:00`, ...more });
+    const withCorrections = (...corrections: object[]) => ({ ...flagged, corrections }) as unknown as TimekeepingShiftReviewItem;
+    // "Mark lunch paid" on another lunch settles nothing here; on this one it does.
+    expect(isBulkApproveEligible(withCorrections(later(1, { worked_meal_break_ids: ['54'] })))).toBe(false);
+    expect(isBulkApproveEligible(withCorrections(later(1, { worked_meal_break_ids: ['55'] })))).toBe(true);
+    // A real correction after it, which carries the other paid lunch along, does.
+    expect(isBulkApproveEligible(withCorrections(later(2, { worked_meal_break_ids: ['54'] }), later(1, { worked_meal_break_ids: ['54'] })))).toBe(true);
+    // A flag that isn't on the shift can't be compared with, so a person looks.
+    expect(isBulkApproveEligible({ ...withCorrections(later(1, {})), exceptions: [] } as unknown as TimekeepingShiftReviewItem)).toBe(false);
+    // Two flagged breaks: a lunch entered for one leaves the other to settle.
+    const two = { ...withCorrections(later(1, {})), long_break_corrections: [...flagged.long_break_corrections!, { ...flagged.long_break_corrections![0], source_break_id: '56' }] };
+    const lunches = (...ids: number[]) => ({ ...two, effective: { ...flagged.effective, unpaid_meal_intervals: ids.map((source_break_id) => ({ source_break_id })) } }) as unknown as TimekeepingShiftReviewItem;
+    expect(isBulkApproveEligible(lunches(55))).toBe(false);
+    expect(isBulkApproveEligible(lunches(55, 56))).toBe(true);
   });
 
   it('formats shift labels with worker name and Guam date', () => {
@@ -196,7 +239,10 @@ describe('break names match the worker\'s Phone and Kiosk (WG-Fix-2)', () => {
     expect(breakName({ break_type: 'on_duty_meal' })).toBe('On-duty meal');
     const rest = { break_type: 'paid_rest', paid: true, duration_seconds: 600, qualifying_unpaid_meal: false };
     expect(formatBreakLabel(rest)).toBe('Short break · Paid');
-    expect(formatBreakLabel({ ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true })).toBe('Lunch · Unpaid · Full lunch break');
+    const lunch = { ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true };
+    expect(formatBreakLabel({ ...lunch, duration_seconds: 1800 })).toBe('Lunch · Unpaid · Full lunch break');
+    // Unpaid at any length, but under 30 minutes isn't the full meal, so it never reads "Full" beside a missed-lunch flag.
+    expect(formatBreakLabel({ ...lunch, duration_seconds: 1799 })).toBe('Lunch · Unpaid');
   });
 
   it("uses the company's own name for the break when it has one", () => {

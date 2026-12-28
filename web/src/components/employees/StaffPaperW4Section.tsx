@@ -5,10 +5,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
-import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
+import { formatW4FilingStatus, formatW4RunSummary, isLegacyW4Form } from '@/lib/w4-display';
+import { w4FieldHelp } from '@/lib/w4-field-help';
 import {
   DEFAULT_W4_EDITIONS,
   defaultW4EditionYear,
@@ -83,6 +85,8 @@ export function StaffPaperW4Section({
 }: StaffPaperW4SectionProps): ReactElement {
   const awaitingReview = entryMode === 'client-review';
   const staffEntry = entryMode === 'staff';
+  const firm = useFirmName();
+  const legacyCurrent = isLegacyW4Form(currentW4?.w4_form_version);
   const guamToday = guamBusinessDate();
   const [timing, setTiming] = useState<W4TimingResponse | null>(null);
   const [timingLoading, setTimingLoading] = useState(false);
@@ -320,15 +324,23 @@ export function StaffPaperW4Section({
             <div>
               <dt className="text-xs text-primary-700">Filing status</dt>
               <dd className="font-medium">
-                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt)}
+                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt, currentW4.w4_form_version)}
               </dd>
             </div>
+            {/* A 2019 or older W-4 has numbered lines: allowances on line 5 and the extra amount on line 6, no Step 3. */}
+            {legacyCurrent ? (
+              <div>
+                <dt className="text-xs text-primary-700">Line 5 allowances</dt>
+                <dd className="font-medium tabular-nums">{currentW4.allowances ?? 0}</dd>
+              </div>
+            ) : (
+              <div>
+                <dt className="text-xs text-primary-700">Step 3 credit</dt>
+                <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.w4_dependent_credit) || 0)}</dd>
+              </div>
+            )}
             <div>
-              <dt className="text-xs text-primary-700">Step 3 credit</dt>
-              <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.w4_dependent_credit) || 0)}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-primary-700">Step 4(c) extra</dt>
+              <dt className="text-xs text-primary-700">{legacyCurrent ? 'Line 6 extra' : 'Step 4(c) extra'}</dt>
               <dd className="font-medium tabular-nums">{formatCurrency(Number(currentW4.additional_withholding) || 0)}</dd>
             </div>
           </dl>
@@ -406,6 +418,7 @@ export function StaffPaperW4Section({
                   value={value.w4_signed_on}
                   onChange={(event) => update({ w4_signed_on: event.target.value })}
                   error={getFieldError('w4_signed_on')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.signed_on}
                   required
                 />
               </div>
@@ -423,7 +436,7 @@ export function StaffPaperW4Section({
                   value={value.received_on}
                   onChange={(event) => update({ received_on: event.target.value })}
                   error={getFieldError('received_on')}
-                  helperText="Guam date the employer received the paper form."
+                  helperText={staffEntry ? 'Guam date the employer received the paper form.' : w4FieldHelp.received_on}
                   required
                 />
               </div>
@@ -445,6 +458,7 @@ export function StaffPaperW4Section({
                     </option>
                   ))}
                 </Select>
+                {!staffEntry && <p className="mt-1 text-xs text-neutral-500">{w4FieldHelp.form_year}</p>}
                 {getFieldError('w4_form_version') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_form_version')}</p>
                 )}
@@ -516,7 +530,7 @@ export function StaffPaperW4Section({
               {value.nonresident_alien && (
                 <p className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
                   <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                  <span>Cornerstone figures withholding by hand (Pub 15-T) and enters the item override before payroll approval.</span>
+                  <span>{sentenceStart(firm)} figures withholding by hand (Pub 15-T) and enters the item override before payroll approval.</span>
                 </p>
               )}
               {getFieldError('nonresident_alien') && (
@@ -551,9 +565,9 @@ export function StaffPaperW4Section({
                   {!value.nonresident_alien && <option value="married">Married filing jointly</option>}
                   {!value.nonresident_alien && <option value="head_of_household">Head of household</option>}
                 </Select>
-                {value.withholding_exempt && (
+                {value.withholding_exempt ? (
                   <p className="mt-1 text-xs text-neutral-500">Stored as Single placeholder per IRS Form W-4 instructions.</p>
-                )}
+                ) : !staffEntry && <p className="mt-1 text-xs text-neutral-500">{w4FieldHelp.filing_status}</p>}
                 {getFieldError('filing_status') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('filing_status')}</p>
                 )}
@@ -569,7 +583,9 @@ export function StaffPaperW4Section({
                     onChange={(event) => update({ w4_step2_multiple_jobs: event.target.checked })}
                     className="h-4 w-4 shrink-0 rounded border-neutral-300 text-primary-600 focus:ring-primary-500 disabled:opacity-50"
                   />
-                  <span>Step 2(c) Multiple jobs or spouse works</span>
+                  <span>Step 2(c) Multiple jobs or spouse works
+                    {!staffEntry && <span className="mt-0.5 block text-xs text-neutral-500">{w4FieldHelp.multiple_jobs}</span>}
+                  </span>
                 </label>
               </div>
             </div>
@@ -588,6 +604,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_dependent_credit}
                   onChange={(event) => update({ w4_dependent_credit: event.target.value })}
                   error={getFieldError('w4_dependent_credit')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.dependent_credit}
                 />
               </div>
               <div>
@@ -603,6 +620,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_step4a_other_income}
                   onChange={(event) => update({ w4_step4a_other_income: event.target.value })}
                   error={getFieldError('w4_step4a_other_income')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.other_income}
                 />
               </div>
               <div>
@@ -618,6 +636,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_step4b_deductions}
                   onChange={(event) => update({ w4_step4b_deductions: event.target.value })}
                   error={getFieldError('w4_step4b_deductions')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.deductions}
                 />
               </div>
               <div>
@@ -633,6 +652,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.additional_withholding}
                   onChange={(event) => update({ additional_withholding: event.target.value })}
                   error={getFieldError('additional_withholding')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.extra_withholding}
                 />
               </div>
             </div>
@@ -640,11 +660,14 @@ export function StaffPaperW4Section({
 
           {/* Original storage location */}
           <div>
-            <h4 className="mb-2 text-sm font-semibold text-neutral-900">Where the signed original is kept</h4>
+            <h4 className="mb-2 text-sm font-semibold text-neutral-900">Where the signed paper is kept</h4>
+            <p className="mb-3 text-xs leading-5 text-neutral-600">
+              The employer keeps the signed paper W-4 in case the IRS asks for it. Say who has it and where.
+            </p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-holder">
-                  Custodian <span className="text-danger-600">*</span>
+                  Who keeps the signed paper <span className="text-danger-600">*</span>
                 </label>
                 <Select
                   id="w4-paper-original-holder"
@@ -654,9 +677,10 @@ export function StaffPaperW4Section({
                   aria-invalid={Boolean(getFieldError('w4_original_holder'))}
                   required
                 >
-                  <option value="">Choose where the original is kept…</option>
-                  <option value="client_office">Client office</option>
-                  <option value="cornerstone_file">Cornerstone file</option>
+                  <option value="">Choose who keeps it…</option>
+                  {/* The stored values stay client_office and cornerstone_file; only the words changed. */}
+                  <option value="client_office">{staffEntry ? 'The business, at its office' : 'We do, at our office'}</option>
+                  <option value="cornerstone_file">{staffEntry ? 'We do, in our files' : `${sentenceStart(firm)}, in their files`}</option>
                 </Select>
                 {getFieldError('w4_original_holder') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_original_holder')}</p>
@@ -665,7 +689,7 @@ export function StaffPaperW4Section({
 
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-location">
-                  Filing location {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
+                  Where it’s kept {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
                 </label>
                 <Input
                   id="w4-paper-original-location"
@@ -682,9 +706,24 @@ export function StaffPaperW4Section({
             </div>
           </div>
 
+          {entryMode === 'client-direct' && (
+            <Alert tone="info">
+              {/* Client-managed saves also open a w4_change verification item (ClientEmployeeUpdateService). */}
+              Payroll uses this W-4 from the payroll you pick below. {sentenceStart(firm)} also gets it as an
+              “Employee update to verify” and checks it before finishing that payroll. You don’t need to do anything else.
+            </Alert>
+          )}
+
           {/* W4Timing Pay-Date Choices (never a raw date picker for effective_on) */}
           {awaitingReview ? (
-            <Alert tone="info">Cornerstone will review the form and choose the starting payroll. The current election applies until review.</Alert>
+            <Alert tone="info">
+              <span className="block">{sentenceStart(firm)} will check this W-4 and choose the first payroll it applies to. Until then, the W-4 on file stays in use.</span>
+              {/* Why another request can appear: only other changes on this page make one (ClientEmployeeUpdateService). */}
+              <span className="mt-1 block">
+                Saving sends it to {firm} as a W-4 to check. If you also change other details on this page, such as pay,
+                those go to them separately as an employee update.
+              </span>
+            </Alert>
           ) : <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
@@ -861,7 +900,9 @@ export function StaffPaperW4Section({
                   <p className="mt-1 text-xs text-neutral-700">
                     {election.withholding_exempt
                       ? `Exempt (${election.exempt_tax_year ?? election.w4_form_version})`
-                      : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
+                      : isLegacyW4Form(election.w4_form_version)
+                        ? `${formatW4FilingStatus(election.filing_status, false, election.w4_form_version)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`
+                        : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
                     {' · '}Form {election.w4_form_version}
                   </p>
                   {election.reason && (

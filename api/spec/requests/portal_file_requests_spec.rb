@@ -265,6 +265,36 @@ RSpec.describe "Portal file requests", type: :request do
     expect(PortalFileRequest.find(request_id).status).to eq("requested")
   end
 
+  it "requires staff to choose the file type, instead of filing a blank one as a payroll file" do
+    [ nil, "", "  " ].each do |category|
+      request_file(category: category, idempotency_key: "blank-#{category.inspect}")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "category")).to eq([ "Choose a file type" ])
+    end
+    expect(PortalFileRequest.count).to eq(0)
+    expect(PortalNotificationEvent.where(event_type: "file_requested")).to be_empty
+
+    request_file(category: "employee_onboarding")
+    expect(response).to have_http_status(:created)
+    expect(PortalFileRequest.last.category).to eq("employee_onboarding")
+  end
+
+  it "lets only the client's staff ask for a file: not another company's, a client, a view-only client or an employee" do
+    other_staff = create(:user, company: other_company, organization: org, role: "accountant")
+    create(:company_assignment, user: other_staff, company: other_company)
+    viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+    create(:company_assignment, user: viewer, company: company)
+    employee_user = create(:user, company: company, organization: org, role: "employee")
+
+    { other_staff => company, client => company, viewer => company, employee_user => company }.each do |user, target|
+      stub_portal_user(Api::V1::Admin::PortalFileRequestsController, user, target)
+      request_file(idempotency_key: "refused-#{user.id}")
+      expect(response).to have_http_status(:forbidden), "#{user.role} #{user.client_access_level}"
+      expect(response.parsed_body).not_to have_key("data")
+    end
+    expect(PortalFileRequest.count).to eq(0)
+  end
+
   it "requires a file the client can see in the response" do
     request_file
     request_id = data.fetch("id")

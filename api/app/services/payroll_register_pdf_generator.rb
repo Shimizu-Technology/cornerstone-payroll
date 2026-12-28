@@ -86,7 +86,7 @@ class PayrollRegisterPdfGenerator
       pdf.font_size(18) { pdf.text(report.dig(:meta, :provisional) ? "TEST ONLY — Payroll Register" : "Payroll Register", style: :bold) }
       pp = report[:pay_period] || {}
       company_name = report.dig(:meta, :company_name)
-      subtitle = [ company_name, "Pay Period: #{pp[:start_date]} – #{pp[:end_date]}", "Pay Date: #{pp[:pay_date]}", "Status: #{pp[:status]&.capitalize}" ].compact.join("  |  ")
+      subtitle = [ company_name, "Pay Period: #{DateRangeLabel.join(pp[:start_date], pp[:end_date], ' – ')}", "Pay Date: #{pp[:pay_date]}", "Status: #{pp[:status]&.capitalize}" ].compact.join("  |  ")
       pdf.font_size(10) { pdf.text subtitle }
     end
 

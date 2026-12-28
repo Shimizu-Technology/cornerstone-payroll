@@ -373,6 +373,168 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(kiosk_detail["auto_approved"]).to be(true)
     end
 
+    # Go home on the tablet: one tap ends lunch and clocks out (Kiosk#end_break!
+    # with clock_out: true). An automatic approval ends the Undo window there
+    # too, and a replay of the same tap says so.
+    it "offers no Undo after Go home on the tablet once automatic approval saved the decision, and keeps Undo when it is off" do
+      setup_team!
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: org_admin)
+      schedule!(ben, "2026-12-07", 540, 780)
+      schedule!(ben, "2026-12-08", 540, 780)
+      put "/api/v1/admin/timekeeping_kiosks/workers/#{ben.id}/credential",
+        params: { worker_code: "W203", pin: "2468" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site.id, name: "Side Kiosk" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:created), response.body
+      kiosk_headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => response.parsed_body.fetch("device_token") }
+      sign_in = lambda do
+        post "/api/v1/kiosk/sessions", params: { worker_code: "W203", pin: "2468" }.to_json, headers: kiosk_headers
+        expect(response).to have_http_status(:created), response.body
+        kiosk_headers.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
+      end
+      kiosk = lambda do |path, at, body = {}|
+        travel_to(at) do
+          post "/api/v1/kiosk/#{path}", params: { action_key: "go-home-#{SecureRandom.hex(4)}" }.merge(body).to_json,
+            headers: sign_in.call
+          expect(response).to have_http_status(:success), response.body
+        end
+        response.parsed_body
+      end
+      # Ends lunch and clocks out, then taps Undo 3 seconds later from the same session.
+      go_home = lambda do |at, key|
+        travel_to(at) do
+          headers = sign_in.call
+          post "/api/v1/kiosk/breaks/end", params: { action_key: key, clock_out: true }.to_json, headers: headers
+          expect(response).to have_http_status(:ok), response.body
+          body = response.parsed_body
+          travel 3.seconds
+          post "/api/v1/kiosk/actions/#{key}/undo", params: {}.to_json, headers: headers
+          [ body, response ]
+        end
+      end
+      punch_counts = -> { TenantScope.with_company(company.id) { TimekeepingPunch.where(company_id: company.id).count } }
+
+      # Automatic approval off: Go home keeps Undo, and Undo works.
+      off_shift = kiosk.call("clock/in", guam.local(2026, 12, 7, 9, 0)).dig("shift", "id")
+      kiosk.call("breaks/start", guam.local(2026, 12, 7, 12, 40), { break_type: "unpaid_meal" })
+      off_body, off_undo = go_home.call(guam.local(2026, 12, 7, 13, 0), "go-home-off")
+      expect(off_body).to include("action" => "break_end_clock_out", "status" => "completed")
+      expect(off_body).not_to have_key("undo_available")
+      expect(off_undo).to have_http_status(:ok), off_undo.body
+      expect(off_undo.parsed_body).to include("undone" => true, "undone_action" => "break_end_clock_out")
+      # Undo put Ben back on lunch; he goes home again, and the shift waits for review.
+      kiosk.call("breaks/end", guam.local(2026, 12, 7, 13, 1), { clock_out: true })
+      expect(shift_detail(off_shift)["current_review_status"]).to eq("pending")
+
+      # Automatic approval on: the same tap says no Undo, and the server refuses one.
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+      on_shift = kiosk.call("clock/in", guam.local(2026, 12, 8, 9, 0)).dig("shift", "id")
+      kiosk.call("breaks/start", guam.local(2026, 12, 8, 12, 40), { break_type: "unpaid_meal" })
+      on_body, on_undo = go_home.call(guam.local(2026, 12, 8, 13, 0), "go-home-on")
+      expect(on_body).to include("action" => "break_end_clock_out", "status" => "completed", "undo_available" => false)
+      expect(on_body.dig("punch", "punch_type")).to eq("clock_out")
+      expect(on_undo).to have_http_status(:conflict), on_undo.body
+      expect(on_undo.parsed_body["code"]).to eq("undo_not_available")
+
+      # The punch, hours and approval are what the tap saved.
+      detail = shift_detail(on_shift)
+      expect(detail).to include("current_review_status" => "approved", "auto_approved" => true)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShift.find(on_shift)).to have_attributes(status: "completed",
+          clocked_out_at: guam.local(2026, 12, 8, 13, 0), worked_seconds: on_body.dig("shift", "worked_seconds"))
+      end
+
+      # A replay of the saved tap carries the same answer, and saves nothing new.
+      counts = punch_counts.call
+      travel_to(guam.local(2026, 12, 8, 13, 1)) do
+        post "/api/v1/kiosk/breaks/end", params: { action_key: "go-home-on", clock_out: true }.to_json, headers: sign_in.call
+      end
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body).to include("undo_available" => false)
+      expect(response.parsed_body).to eq(on_body)
+      expect(punch_counts.call).to eq(counts)
+    end
+
+    it "auto-approves a shift with a short lunch, shows the note only to managers who see the worker, and never sends it to the phone or kiosk" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_short")
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: org_admin)
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+      schedule!(ana, "2026-12-08", 540, 780)
+      schedule!(ben, "2026-12-08", 540, 780)
+
+      phone = lambda do |path, at, body = {}|
+        travel_to(at) do
+          post "/api/v1/employee/clock/#{path}", params: { action_key: "short-#{SecureRandom.hex(4)}" }.merge(body).to_json,
+            headers: worker_headers(ana_user, ana_link)
+        end
+        expect(response).to have_http_status(:success), response.body
+        expect(response.body).not_to include("short_lunch")
+        response.parsed_body
+      end
+      travel_to(guam.local(2026, 12, 8, 9, 0)) { @ana_shift = clock_in!(ana_user, ana_link, "short-ana-in") }
+      phone.call("breaks/start", guam.local(2026, 12, 8, 10, 0), { break_type: "unpaid_meal" })
+      phone.call("breaks/end", guam.local(2026, 12, 8, 10, 12))
+      phone.call("out", guam.local(2026, 12, 8, 13, 0))
+      travel_to(guam.local(2026, 12, 8, 13, 1)) { get "/api/v1/employee/clock", headers: worker_headers(ana_user, ana_link) }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.body).not_to include("short_lunch")
+
+      # Automatic approval of non-overtime hours still happens; the note rides along.
+      ana_detail = shift_detail(@ana_shift)
+      expect(ana_detail).to include("current_review_status" => "approved", "auto_approved" => true)
+      expect(ana_detail["short_lunches"].sole).to include("duration_seconds" => 720)
+
+      # Ben clocks on the kiosk, with a 10-minute lunch.
+      put "/api/v1/admin/timekeeping_kiosks/workers/#{ben.id}/credential",
+        params: { worker_code: "W202", pin: "2468" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site.id, name: "Back Kiosk" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:created), response.body
+      kiosk_headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => response.parsed_body.fetch("device_token") }
+      kiosk = lambda do |path, at, body = {}|
+        travel_to(at) do
+          post "/api/v1/kiosk/sessions", params: { worker_code: "W202", pin: "2468" }.to_json, headers: kiosk_headers
+          expect(response).to have_http_status(:success), response.body
+          expect(response.body).not_to include("short_lunch")
+          post "/api/v1/kiosk/#{path}", params: { action_key: "kiosk-short-#{SecureRandom.hex(4)}" }.merge(body).to_json,
+            headers: kiosk_headers.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
+          expect(response).to have_http_status(:success), response.body
+          expect(response.body).not_to include("short_lunch")
+        end
+        response.parsed_body
+      end
+      ben_shift = kiosk.call("clock/in", guam.local(2026, 12, 8, 9, 0)).dig("shift", "id")
+      kiosk.call("breaks/start", guam.local(2026, 12, 8, 10, 0), { break_type: "unpaid_meal" })
+      kiosk.call("breaks/end", guam.local(2026, 12, 8, 10, 10))
+      kiosk.call("clock/out", guam.local(2026, 12, 8, 13, 0))
+      expect(shift_detail(ben_shift)["short_lunches"].sole).to include("duration_seconds" => 600)
+
+      # A reviewer sees only the notes of workers in their own review groups.
+      team_lunches = lambda do |user|
+        travel_to(guam.local(2026, 12, 9, 9, 0)) do
+          get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(user)
+        end
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body["workers"].flat_map { |row| row["short_lunches"] }.map { |row| row["shift_id"] }
+      end
+      review_lunches = lambda do |user|
+        travel_to(guam.local(2026, 12, 9, 9, 0)) { get "/api/v1/supervisor/timekeeping_reviews", headers: staff_headers(user) }
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body["shifts"].flat_map { |row| row["short_lunches"] }.map { |row| row["shift_id"] }
+      end
+      expect(team_lunches.call(staff_reviewer)).to eq([ @ana_shift.to_s ])
+      expect(team_lunches.call(org_admin)).to contain_exactly(@ana_shift.to_s, ben_shift.to_s)
+      expect(review_lunches.call(supervisor_front)).to eq([ @ana_shift.to_s ])
+      expect(review_lunches.call(supervisor_back)).to eq([ ben_shift.to_s ])
+    end
+
     it "keeps shifts pending for max-length excess, meal/overtime/hours-alert/schedule exceptions, missing work details, and shifts needing a different reviewer" do
       setup_team!(flexible: [ cara ])
       ana_user, ana_link = make_worker(ana, "user_p309_ana_exc")

@@ -47,7 +47,7 @@ class UnifiedTransmittalBootstrapService
       company: period.company,
       pay_period: period,
       source_kind: "pay_period",
-      title: "Payroll transmittal — #{period.start_date.strftime('%b %-d')}–#{period.end_date.strftime('%b %-d, %Y')}",
+      title: "Payroll transmittal — #{"#{period.start_date.strftime('%b %-d')}–" unless period.start_date == period.end_date}#{period.end_date.strftime('%b %-d, %Y')}",
       transmittal_date: legacy&.transmittal_date || period.pay_date || Date.current,
       preparer_name: legacy&.preparer_name.presence || actor&.name,
       recipient_name: period.company.name,

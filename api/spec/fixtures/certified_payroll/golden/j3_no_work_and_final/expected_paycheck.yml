@@ -1,0 +1,23 @@
+# Hand-computed in expected_workings.md.
+A:
+  gross_pay: "599.36"
+  hours_worked: "32.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "PROJ-A Carpenter (Form Work Only)", "32.00", "17.4800", "559.36"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Carpenter (Form Work Only) cash fringe", "32.00", "1.2500", "40.00"]
+  approval: allowed
+B:
+  gross_pay: "600.00"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "Private work", "40.00", "15.0000", "600.00"]
+  approval: allowed
+C:
+  gross_pay: "600.00"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "PROJ-A Laborer: Common or General", "40.00", "15.0000", "600.00"]
+  approval: allowed

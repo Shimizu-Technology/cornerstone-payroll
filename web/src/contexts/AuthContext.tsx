@@ -3,8 +3,11 @@ import { createContext, useContext, useEffect, useRef, useState, useCallback } f
 import { useAuth as useClerkAuth } from '@clerk/react';
 import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken, setAuthTokenProvider } from '@/services/api';
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
+import { clearReviewFilters } from '@/lib/review-filter-memory';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
+import { resetFirmContactCache } from '@/hooks/useFirmContact';
 import { resetAnalytics } from '@/lib/analytics';
+import { setClerkImpersonating } from '@/lib/support-session';
 import { clearPendingSentryReports } from '@/lib/sentry';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
@@ -230,7 +233,11 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       clearPendingSentryReports();
+      // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
+      // this covers the MFA sign-outs and signing out in another tab, too.
+      clearReviewFilters();
     }
     previousUserIdRef.current = nextUserId;
     if (!nextUser) dropEarlyCompanyList();
@@ -287,7 +294,9 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         signOut: async (options) => {
           clearStoredAuthReturnPath();
           clearAllDrafts();
+          clearReviewFilters();
           clearClientBrandLogoCache();
+          resetFirmContactCache();
           authApi.logout();
           options?.onSignedOut?.();
           updateUser(null);
@@ -311,6 +320,9 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 
 function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, actor, getToken, signOut: clerkSignOut } = useClerkAuth();
+  useEffect(() => {
+    setClerkImpersonating(Boolean(actor));
+  }, [actor]);
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
   const [entitlementsCompanyId, setEntitlementsCompanyId] = useState<number | null>(null);
@@ -345,7 +357,11 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       clearPendingSentryReports();
+      // Whoever signs in next (or nobody) never gets the last person's Review shifts filters:
+      // this covers the MFA sign-outs and signing out in another tab, too.
+      clearReviewFilters();
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
@@ -361,6 +377,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       setAuthTokenProvider(null);
       setAuthToken(null);
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       return;
     }
 
@@ -439,7 +456,9 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           backendUnauthorized.current = true;
           setAuthProblem(problem);
           clearAllDrafts();
+          clearReviewFilters();
           clearClientBrandLogoCache();
+          resetFirmContactCache();
           clearPendingSentryReports();
           authApi.logout();
           try {
@@ -495,7 +514,9 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       if (options?.showSigningOut) setSignOutStatus('signing_out');
       clearStoredAuthReturnPath();
       clearAllDrafts();
+      clearReviewFilters();
       clearClientBrandLogoCache();
+      resetFirmContactCache();
       dropEarlyCompanyList();
       resetAnalytics();
       clearPendingSentryReports();

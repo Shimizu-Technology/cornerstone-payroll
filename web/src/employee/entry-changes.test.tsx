@@ -143,6 +143,21 @@ describe('entry change contracts (AP-6)', () => {
 });
 
 describe('withdraw and request change on the clock page (AP-6)', () => {
+  it('says why an approved day cannot be changed and who to ask', async () => {
+    const reason = "This day is approved, so it can't be changed here: approved time goes to payroll as it is. If something is wrong, ask Pat Lee, who approved it, or your manager to fix it.";
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [entryShift({ can_withdraw: false, can_request_change: false, change_blocked_reason: reason })], withdrawn_entries: [],
+      }),
+    }));
+    render(<EmployeeApp />);
+    const row = await screen.findByTestId('entry-changes-801');
+    expect(within(row).getByText(reason)).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Request change' })).toBeNull();
+  });
+
   it('withdraws a logged entry with a reason and lists it as Withdrawn', async () => {
     const posts: Array<Record<string, unknown> | null> = [];
     let withdrawn = false;

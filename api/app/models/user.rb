@@ -297,8 +297,12 @@ class User < ApplicationRecord
   end
 
   def home_company_fallback_revoked?
-    explicit_company_assignments? ||
-      (company_id.present? && company_assignments.where(company_id: company_id).exists?)
+    return true if explicit_company_assignments?
+    return false if company_id.blank?
+    # Preloaded assignments (any state, as the query below) answer without another query.
+    return company_assignments.any? { |assignment| assignment.company_id == company_id } if association(:company_assignments).loaded?
+
+    company_assignments.where(company_id: company_id).exists?
   end
 
   # Returns all companies this user can access:

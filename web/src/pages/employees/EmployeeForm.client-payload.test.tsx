@@ -7,7 +7,7 @@ import { ApiError, apiErrorMessage } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), update: vi.fn(), departments: vi.fn(), refresh: vi.fn(), intake: vi.fn(), viewer: false, company: undefined as Record<string, unknown> | undefined }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { company_id: 1, role: 'client' }, isClient: true, isClientViewer: mocks.viewer, isSuperAdmin: false, isManager: false }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies: mocks.refresh, activeCompanyId: 1, activeCompany: mocks.company }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies: mocks.refresh, activeCompanyId: 1, activeCompany: mocks.company, activeOrganizationName: mocks.company?.organization_name }) }));
 vi.mock('@/hooks/useEmployeeIntakeSettings', () => ({ useEmployeeIntakeSettings: mocks.intake }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/employees/EmployeeDocumentsPanel', () => ({ EmployeeDocumentsPanel: () => null }));
@@ -57,7 +57,8 @@ describe('Client employee form payload', () => {
   it('keeps approval-first entry fields and validation when the mode is locked', async () => {
     mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first' };
     view();
-    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(true);
+    // A new hire's payment method goes to the firm with the rest of the hire.
+    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(false);
     expect(screen.queryByText(/save with just a name/)).toBeNull();
     expect(screen.queryByLabelText('Record a received W-4')).toBeNull();
     expect(screen.getByRole('button', { name: 'Create Employee' })).toBeTruthy();
@@ -66,6 +67,16 @@ describe('Client employee form payload', () => {
     submit();
     expect(await screen.findByText('Social Security Number is required')).toBeTruthy();
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the payment method closed when an approval-first client edits existing staff', async () => {
+    mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+    mocks.get.mockResolvedValue({ data: { ...hourly, payment_delivery_method: 'paper_check' } });
+    view(7);
+    const method = await screen.findByLabelText('How this employee is paid') as HTMLSelectElement;
+    await waitFor(() => expect(method.value).toBe('paper_check'));
+    expect(method.disabled).toBe(true);
+    expect(screen.getByText('To change this, send Tasa Bookkeeping a message.')).toBeTruthy();
   });
 
   it('creates a partial client-managed hire without recording a default payment method or W-4', async () => {
@@ -124,7 +135,7 @@ describe('Client employee form payload', () => {
     view(7);
     expect(await screen.findByText(/payment method, name, birth date, hire date, or email go to Cornerstone for review/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '15.75' } });
-    expect(screen.getByText('Cornerstone will review when the new pay rate should take effect.')).toBeTruthy();
+    expect(screen.getByText('Your payroll firm will review when the new pay rate should take effect.')).toBeTruthy();
     expect(screen.queryByLabelText('Pay change effective date')).toBeNull();
   });
 
@@ -235,6 +246,16 @@ describe('Client employee form payload', () => {
     submit();
     await waitFor(() => expect(mocks.update).toHaveBeenCalled());
     expect(mocks.update.mock.calls[0][1].date_of_birth).toBe('');
+  });
+
+  it('tells a flat-fee contractor setup that the clock shows only once they have a clock assignment', async () => {
+    mocks.company = { id: 1, active: true };
+    mocks.get.mockResolvedValue({ data: business });
+    view(8);
+    const note = await screen.findByTestId('flat-fee-clock-note');
+    expect(note.textContent).toBe('If this company uses clock assignments, the time clock shows in their app only once they have one.');
+    fireEvent.change(screen.getByDisplayValue('Flat Fee per Period'), { target: { value: 'hourly' } });
+    expect(screen.queryByTestId('flat-fee-clock-note')).toBeNull();
   });
 
   it('prevents clearing a saved legal business name', async () => {

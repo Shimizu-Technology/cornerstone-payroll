@@ -19,6 +19,8 @@ import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRuns
 import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
+import { OpenFileRequestsCard } from './OpenFileRequestsCard';
+import { YEAR_COST_ANCHOR } from './ClientYearPayrollCost';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
 /** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -189,7 +191,7 @@ export function ClientDashboard(): ReactElement {
     <div>
       <Header
         title="Dashboard"
-        description="Manage employees, review payroll, and securely share documents."
+        description={viewOnly ? 'See employees, payroll and shared documents.' : 'Manage employees, review payroll, and securely share documents.'}
         mobileSticky={false}
         actions={!supportToken && !viewOnly && (
           <div className="hidden sm:block">
@@ -202,6 +204,10 @@ export function ClientDashboard(): ReactElement {
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
+
+        {/* Files the firm asked for, whether or not the firm's dashboard is on. */}
+        <OpenFileRequestsCard requests={currentSummary?.summary?.open_file_requests ?? []}
+          readOnly={viewOnly || Boolean(supportToken) || (firmOps ? !firmOps.can_act : false)} />
 
         {summaryPending ? (
           <Card aria-busy="true">
@@ -259,7 +265,10 @@ export function ClientDashboard(): ReactElement {
                     );
                   })}
                 </ul>
-              ) : <p>No payroll needs your approval right now.</p>
+              ) : open?.client_state === 'changes_requested'
+                // The Next payroll line below says the firm is working on the change.
+                ? null
+                : <p>No payroll needs your approval right now.</p>
             )}
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">
@@ -297,10 +306,10 @@ export function ClientDashboard(): ReactElement {
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
-            label="YTD net pay"
+            label="This year's payroll cost"
             loading={loading}
-            value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
-            sublabel={loading ? undefined : `${stats?.ytd_totals?.payroll_count ?? 0} pay periods`}
+            value={stats?.ytd_totals?.total_payroll_cost == null ? '—' : formatCurrency(stats.ytd_totals.total_payroll_cost)}
+            sublabel={loading ? undefined : <Link to={`/reports#${YEAR_COST_ANCHOR}`} className="font-medium text-primary-800 underline underline-offset-2">What's in it</Link>}
             icon={<CalendarDays className="h-5 w-5" />}
           />
           <PortalStat
@@ -326,7 +335,7 @@ export function ClientDashboard(): ReactElement {
         <div className="grid gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
           <QuickLink
             title="Employees"
-            description="Add and update employee records"
+            description={viewOnly ? 'See employee records' : 'Add and update employee records'}
             icon={<Users className="h-5 w-5" />}
             onClick={() => navigate(employeeListHref)}
           />
@@ -338,7 +347,7 @@ export function ClientDashboard(): ReactElement {
           />
           <QuickLink
             title="Documents"
-            description="Store company and employee files"
+            description={viewOnly ? 'See company and employee files' : 'Store company and employee files'}
             icon={<FolderOpen className="h-5 w-5" />}
             onClick={() => navigate('/documents')}
           />
@@ -392,7 +401,7 @@ export function ClientDashboard(): ReactElement {
 interface PortalStatProps {
   label: string;
   value: string;
-  sublabel?: string;
+  sublabel?: React.ReactNode;
   icon: React.ReactNode;
   loading?: boolean;
 }

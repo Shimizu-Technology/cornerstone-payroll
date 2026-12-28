@@ -3,6 +3,7 @@ import { Globe, Lock } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
+import { useSupportSession } from '@/lib/support-session';
 import { portalHostFor, portalHostLabelProblem } from '@/lib/tax-portal-host';
 import { ApiError } from '@/services/api';
 import { taxPracticeAdminApi, type PortalHostStatus } from '@/services/tax-practice-admin';
@@ -26,6 +27,8 @@ export function PortalAddressSection({ organizationId, clientPortalActive, onSav
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
+  // The Tax switches above say why; the address is only shown here.
+  const supportSession = useSupportSession();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -103,6 +106,10 @@ export function PortalAddressSection({ organizationId, clientPortalActive, onSav
         </div>
       ) : !base ? (
         <Alert tone="info">The platform’s portal web address isn’t set up yet, so a portal address can’t be chosen. A platform administrator sets it up.</Alert>
+      ) : supportSession ? (
+        <p className="break-words text-base font-semibold text-neutral-950 [overflow-wrap:anywhere]">
+          {status.portal_host ?? 'No portal address chosen yet'}
+        </p>
       ) : (
         <form noValidate onSubmit={(event) => { void save(event); }} className="space-y-3">
           {!status.portal_host_label && (

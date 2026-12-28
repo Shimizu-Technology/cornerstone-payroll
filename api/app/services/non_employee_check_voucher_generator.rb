@@ -168,7 +168,7 @@ class NonEmployeeCheckVoucherGenerator
       check.tax_year&.to_s
     when "pay_period"
       return nil unless check.pay_period
-      "#{format_date(check.pay_period.start_date)} - #{format_date(check.pay_period.end_date)}"
+      DateRangeLabel.join(format_date(check.pay_period.start_date), format_date(check.pay_period.end_date))
     end
   end
 

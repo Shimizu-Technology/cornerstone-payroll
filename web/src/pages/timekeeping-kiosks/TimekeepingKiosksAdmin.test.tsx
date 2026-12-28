@@ -14,6 +14,7 @@ import {
 } from '@/services/timekeeping-kiosks';
 import { clientKioskPinHelpApi, staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from '../TimekeepingKiosks';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const DAY = 24 * 60 * 60 * 1000;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
@@ -176,12 +177,57 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
   afterEach(() => {
     cleanup();
+    setClerkImpersonating(false);
+  });
+
+  it('during Sign in as says once why there is no pairing, renewing or PIN giving', async () => {
+    setClerkImpersonating(true);
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+      devices: [{ ...device, id: '11', name: 'Back Door Tablet', status: 'pending_pairing' }],
+    }));
+    renderPage();
+    expect(await screen.findByText('Back Door Tablet')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByText('Pair a new kiosk')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Renew|New code)$/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
+    expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /PIN/ })).toBeNull();
+  });
+
+  it('during Sign in as lists kiosks but offers no lock, unlock, move or revoke, and shows the settings read only', async () => {
+    setClerkImpersonating(true);
+    const paused: AdminKioskDevice = {
+      ...device, id: '12', name: 'Paused Tablet',
+      lock: { state: 'paused', scope: 'device', paused_until: iso(15 * 60_000), retry_after_seconds: 900, requires_manager: false, trigger: 'hourly_device' },
+    };
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+      devices: [device, paused],
+      sites: [...workspace().sites, { ...workspace().sites[0], id: '6', name: 'Dededo Clinic' }],
+    }));
+    renderPage();
+    expect(await screen.findByText('Paused Tablet')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', {
+      name: /Lock all time clocks|Unlock all time clocks|^Unlock$|Change site|Revoke kiosk|Remove old pairing/,
+    })).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }));
+    expect(await screen.findByText('How long a time clock stays connected')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull();
+    // Every choice sits in a disabled fieldset, so nothing can be picked.
+    const fieldsets = screen.getByRole('region', { name: 'Sign-in settings' }).querySelectorAll('fieldset');
+    expect(fieldsets.length).toBeGreaterThan(0);
+    for (const fieldset of fieldsets) expect(fieldset.disabled).toBe(true);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
   });
 
   it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {
     vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
     const policy = {
-      version: 4, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      version: 4, rest_break_minutes: 10,
       long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest', 'unpaid_meal'],
     };
     const get = vi.spyOn(api, 'get').mockImplementation(async (path) =>
@@ -213,20 +259,20 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
     const policy = {
       version: 4, kiosk_wording: { can_manage: false }, break_types: ['paid_rest', 'unpaid_meal'],
-      settings: { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      settings: { rest_break_minutes: 10,
         long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60 },
     };
     vi.spyOn(api, 'get').mockResolvedValue(policy);
     const put = vi.spyOn(api, 'put').mockResolvedValue({
-      ...policy, version: 5, settings: { ...policy.settings, minimum_unpaid_meal_minutes: 45 },
+      ...policy, version: 5, settings: { ...policy.settings },
     });
     renderPage('/timekeeping-kiosks?tab=settings');
-    fireEvent.change(await screen.findByLabelText('Minimum unpaid lunch (minutes)'), { target: { value: '45' } });
+    fireEvent.change(await screen.findByLabelText('Paid rest length (minutes)'), { target: { value: '12' } });
     expect(screen.queryByText('Timekeeping policy')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
     await screen.findByText('Break settings saved.');
     expect(put).toHaveBeenCalledWith('/admin/timekeeping_policy_settings', {
-      settings: { minimum_unpaid_meal_minutes: 45 }, expected_version: 4,
+      settings: { rest_break_minutes: 12 }, expected_version: 4,
     }, { companyId: 1 });
   });
 
@@ -388,7 +434,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
       vi.spyOn(api, 'get').mockImplementation(async (path) =>
         String(path).includes('break_settings')
-          ? { version: 1, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest'] }
+          ? { version: 1, rest_break_minutes: 10, long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest'] }
           : workspace({ settings: { identification_mode: 'pin_only', pin_length: 6, pin_max: 8, break_types: ['paid_rest'] } }));
       render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/1/timekeeping-kiosks?tab=settings']}>
         <TimekeepingKiosks audience="client" />

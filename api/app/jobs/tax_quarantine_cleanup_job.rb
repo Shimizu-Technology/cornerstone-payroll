@@ -104,6 +104,8 @@ class TaxQuarantineCleanupJob < ApplicationJob
     return false if reason == "abandoned" && !tombstone_abandoned!(row, now)
 
     keys = reason == "leftover" ? [ row[:quarantine_key], row[:storage_key] ].compact : [ row[:quarantine_key] ]
+    # Never a certified payroll file; the retention check refuses loudly if one ever appears.
+    keys.each { |key| CertifiedPayroll::RetentionHold.refuse_delete!(key) }
     keys.each { |key| storage.delete(key) }
     clear_keys!(row, reason, now)
   rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError, ActiveRecord::ActiveRecordError => error

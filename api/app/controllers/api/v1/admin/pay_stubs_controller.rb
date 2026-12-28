@@ -396,7 +396,7 @@ module Api
         def extract_printed_pay_date(pdf_data, item)
           return nil if pdf_data.blank?
 
-          period_label = "#{item.pay_period.start_date.strftime('%m/%d/%Y')} - #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
+          period_label = DateRangeLabel.join(item.pay_period.start_date.strftime("%m/%d/%Y"), item.pay_period.end_date.strftime("%m/%d/%Y"))
           reader = PDF::Reader.new(StringIO.new(pdf_data))
           lines = reader.page(1).text.to_s.lines.map(&:rstrip).reject(&:empty?)
           header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }

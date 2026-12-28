@@ -107,7 +107,7 @@ class QuickbooksPayrollReportData
   end
 
   def pay_period_label
-    "#{format_date(pay_period.start_date)} - #{format_date(pay_period.end_date)}"
+    DateRangeLabel.join(format_date(pay_period.start_date), format_date(pay_period.end_date))
   end
 
   def qb_date_range_label(include_locations: true)

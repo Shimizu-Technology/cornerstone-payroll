@@ -115,6 +115,7 @@ RSpec.describe "Client viewer access", type: :request do
       /api/v1/client/payroll_submission_periods
       /api/v1/client/reports/dashboard
       /api/v1/client/support_access_logs
+      /api/v1/client/firm_contact
       /api/v1/client/employee_intake_settings
       /api/v1/client/employee_app_rollout/#{company.id}
       /api/v1/client/employee_app_status/#{company.id}

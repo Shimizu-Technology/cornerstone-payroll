@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useSearchParams } from 'react-router';
+import { useUrlSearchText } from '@/hooks/useUrlSearchText';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -224,6 +225,8 @@ export function EmployeeContactDetails({
     if (key !== 'page') next.delete('page');
     setSearchParams(next, { replace });
   };
+
+  const [searchText, setSearchText] = useUrlSearchText('search');
 
   const setPage = (nextPage: number): void => {
     const clamped = Math.max(1, Math.min(nextPage, meta?.total_pages || nextPage));
@@ -661,8 +664,8 @@ export function EmployeeContactDetails({
               type="text"
               aria-label="Search employees"
               placeholder="Search by name or email..."
-              value={search}
-              onChange={(event) => updateFilter('search', event.target.value, true)}
+              value={searchText}
+              onChange={(event) => setSearchText(event.target.value)}
               className="pl-10"
             />
           </div>

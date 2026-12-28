@@ -104,8 +104,9 @@ function WorkforceExportsPage({
   embedded = false,
 }: TimekeepingWorkforceExportsProps): ReactElement {
   const today = useGuamToday();
-  const ranges = useMemo(() => quickRanges(today), [today]);
-  const [range, setRange] = useState<DateRange>(() => quickRanges(today)[2].range);
+  const [quickPayPeriods, setQuickPayPeriods] = useState<WorkforceHoursPreview['quick_pay_periods']>(undefined);
+  const ranges = useMemo(() => quickRanges(today, quickPayPeriods), [today, quickPayPeriods]);
+  const [range, setRange] = useState<DateRange>(() => quickRanges(today).find((option) => option.key === 'last_14')!.range);
   const [payPeriodId, setPayPeriodId] = useState('');
   const [groupId, setGroupId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -140,6 +141,7 @@ function WorkforceExportsPage({
         if (seq !== loadSeq.current) return;
         setState({ status: 'ready', preview, scopeKey });
         setReviewGroupOptions(preview.review_group_options);
+        if (preview.quick_pay_periods) setQuickPayPeriods(preview.quick_pay_periods);
         if (!scope.employee_id) {
           setWorkerOptions(preview.workers.flatMap((worker) => (worker.employee_id ? [{ id: worker.employee_id, name: worker.name }] : [])));
         }
@@ -219,6 +221,8 @@ function WorkforceExportsPage({
 
   const preview = state.status === 'ready' ? state.preview : null;
   const totals = preview?.totals;
+  // The exact-seconds totals round once, so a total can differ by a hundredth from the rows added up: say so beside it.
+  const roundingNote = preview?.notes.find((note) => /rounded/i.test(note));
   // The files are built for the scope on screen: hold them while it loads, is invalid or no longer matches the preview.
   const previewIsCurrent = state.status === 'ready' && state.scopeKey === scopeKey;
   const downloadsDisabled = downloading !== null || !previewIsCurrent || !!invalidRange;
@@ -242,7 +246,12 @@ function WorkforceExportsPage({
                   aria-pressed={active}
                   onClick={() => { setPayPeriodId(''); setRange(option.range); }}
                 >
-                  {option.label}
+                  {option.dates ? (
+                    <span className="flex flex-col items-start leading-tight">
+                      <span>{option.label}</span>
+                      <span className={`text-xs font-normal ${active ? 'text-white/85' : 'text-neutral-600'}`}>{option.dates}</span>
+                    </span>
+                  ) : option.label}
                 </Button>
               );
             })}
@@ -405,6 +414,9 @@ function WorkforceExportsPage({
                   </TableFooter>
                 </Table>
               )}
+              {roundingNote && (
+                <p data-testid="team-hours-rounding-note" className="px-6 pt-3 text-sm text-neutral-600">{roundingNote}</p>
+              )}
               {totals.denied_shift_count > 0 && (
                 <p className="px-6 pt-3 text-sm text-neutral-600">
                   {totals.denied_shift_count} denied {totals.denied_shift_count === 1 ? 'shift is' : 'shifts are'} listed in the files but not counted ({totals.denied_hours} hours).
@@ -414,7 +426,7 @@ function WorkforceExportsPage({
           </Card>
 
           <ul className="list-disc space-y-1 pl-5 text-xs text-neutral-600">
-            {preview.notes.map((note) => <li key={note}>{note}</li>)}
+            {preview.notes.filter((note) => note !== roundingNote).map((note) => <li key={note}>{note}</li>)}
           </ul>
         </>
       )}

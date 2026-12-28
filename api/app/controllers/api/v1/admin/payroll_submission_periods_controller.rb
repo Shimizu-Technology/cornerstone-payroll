@@ -99,6 +99,27 @@ module Api
           render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
         end
 
+        # "Start this payroll": finds or creates the one pay run for these
+        # dates and links it to the client's files, so staff can use them
+        # without picking them again.
+        def start_payroll
+          skip_default_audit_log!
+          result = PayrollSubmissions::StartPayroll.new(period: saved_period!, actor: current_user, catalog: payroll_catalog,
+            confirmed_pay_date: confirmed_pay_date_param,
+            expected_organization_id: authorized_company_organization_id,
+            recheck_access: ->(company) { revalidate_current_company_write_access!(company: company, capability: :payroll_operations) }).call
+          entry = payroll_catalog.resolve(@entry.record.id)
+          render json: { data: payroll_serializer.detail(entry), pay_period_id: result.pay_period.id, created: result.created },
+            status: result.created ? :created : :ok
+        rescue PayrollSubmissions::StartPayroll::PayDateConfirmationRequired => error
+          render json: { error: error.message, code: "pay_date_confirmation_required", payday_decision: error.decision&.as_json,
+            pay_date: error.pay_date.iso8601 }, status: :unprocessable_entity
+        rescue PayrollSubmissions::StartPayroll::Refused => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        rescue ActiveRecord::RecordInvalid => error
+          render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        end
+
         # Sent by the page after it was shown in the foreground, with the
         # latest client update it displayed. Later updates stay unread.
         def seen
@@ -118,6 +139,13 @@ module Api
         end
 
         private
+
+        def confirmed_pay_date_param
+          raw = params[:confirmed_pay_date].presence
+          raw && Date.iso8601(raw.to_s)
+        rescue Date::Error
+          raise PayrollSubmissions::StartPayroll::Refused, "Enter the confirmed pay date as YYYY-MM-DD."
+        end
 
         def deadline_param(key)
           raw = params[key]

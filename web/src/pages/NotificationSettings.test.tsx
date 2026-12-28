@@ -92,7 +92,7 @@ describe('NotificationSettings', () => {
       administration: { clients_without_recipients: [] } } });
     render(<NotificationSettings />);
     expect(await screen.findByText('No portal alerts yet.')).toBeTruthy();
-    expect(screen.getByText('Every client with recent portal activity has a Cornerstone account team.')).toBeTruthy();
+    expect(screen.getByText('Every client with recent portal activity has an account team.')).toBeTruthy();
     expect(screen.queryByText(/Email delivery is off for now/)).toBeNull();
   });
 

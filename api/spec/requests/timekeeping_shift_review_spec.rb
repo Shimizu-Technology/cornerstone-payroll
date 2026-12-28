@@ -489,6 +489,14 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("self_reviewer_grant_forbidden")
 
+    # Sign in as only looks: making someone a reviewer is their access.
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{other_group_id}/reviewers",
+      params: { user_id: cross_org_reviewer.id }.to_json,
+      headers: staff_headers(cross_org_admin, target_company: other_demo_company,
+        extra: bearer(cross_org_admin.clerk_id, act: { "sub" => "user_rev_support" }))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to eq("error" => SupportSessionRefusal::ACCESS_MESSAGE, "code" => "impersonated")
+
     post "/api/v1/admin/timekeeping_assignments/review_groups/#{other_group_id}/reviewers",
       params: { user_id: cross_org_reviewer.id }.to_json,
       headers: staff_headers(cross_org_admin, target_company: other_demo_company)
@@ -520,6 +528,15 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       headers: staff_headers(manager_north)
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("self_review_forbidden")
+
+    # Sign in as can't end it either; the reviewer keeps access.
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:north_group_id]}/reviewers/#{manager_north.id}/revoke",
+      params: {}.to_json,
+      headers: staff_headers(org_admin, extra: bearer(org_admin.clerk_id, act: { "sub" => "user_rev_support" }))
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonated")
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
 
     # Revoking reviewer assignment immediately blocks subsequent reads
     post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:north_group_id]}/reviewers/#{manager_north.id}/revoke",

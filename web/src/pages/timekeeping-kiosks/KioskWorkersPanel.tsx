@@ -6,6 +6,8 @@ import { ManagementAudience } from '@/components/timekeeping/ManagementAudience'
 import { employeePath } from '@/lib/routes';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   timekeepingKiosksApi,
@@ -58,6 +60,8 @@ interface KioskWorkersPanelProps {
   /** No longer used by the roster, which gives PINs itself so it can report who was skipped. */
   switchToWorkerCode: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
+  /** False when the page already says why PIN buttons are hidden in a support session. */
+  supportSessionNote?: boolean;
 }
 
 type RowProblem = { employeeId: string; kind: 'size_limit' | 'error'; text: string };
@@ -96,12 +100,15 @@ const APP_STATUS_TEXT: Record<KioskWorkerAppStatus, string> = {
   inactive: 'App: Off',
 };
 
-export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
+export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange, supportSessionNote = true }: KioskWorkersPanelProps) {
   const audienceApi = useKiosksApi();
   const kioskApi: KioskWorkersApi = api ?? audienceApi;
   // Only staff can expire AIRE PINs; a client portal sees the count.
   const staffAudience = useContext(ManagementAudience) !== 'client';
   const moduleOpen = workspace.module_open;
+  // Sign in as or View As: no PIN is given, changed, unlocked or disabled (the server refuses them).
+  const supportSession = useSupportSession();
+  const pinActions = !supportSession;
   const pinOnly = workspace.settings?.identification_mode === 'pin_only';
   const now = new Date();
 
@@ -466,7 +473,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
       <>
         {/* 44px tap targets in the desktop table too, not only on the phone cards. */}
         <div className="flex flex-wrap items-start gap-2 md:flex-nowrap [&_button]:min-h-11">
-          {moduleOpen && pinOnly && (
+          {pinActions && moduleOpen && pinOnly && (
             <Button
               type="button"
               size="sm"
@@ -479,7 +486,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               {hasPin ? 'Reset PIN' : 'Assign PIN'}
             </Button>
           )}
-          {moduleOpen && !pinOnly && (
+          {pinActions && moduleOpen && !pinOnly && (
             <Button
               type="button"
               size="sm"
@@ -491,7 +498,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               {credential ? 'Update PIN' : 'Set PIN'}
             </Button>
           )}
-          {locked && (
+          {pinActions && locked && (
             <Button
               type="button"
               size="sm"
@@ -504,7 +511,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
             </Button>
           )}
-          {activeCredential && (
+          {pinActions && activeCredential && (
             <Button
               type="button"
               size="sm"
@@ -648,6 +655,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
           ? `Workers sign in with their PIN (${pinRangeText(workspace)}). You can generate one, type one, or let them set their own in the employee app. Workers must also be assigned to the time clock’s site.`
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
+      {supportSession && supportSessionNote && <SupportSessionNote className="mt-3" />}
 
       {workspace.workers.some((worker) => worker.status === 'terminated') && (
         <p className="mt-2 text-sm text-neutral-600">Former workers stay here so you can disable old PINs. They appear on the weekly schedule only if they have a shift that week.</p>
@@ -670,7 +678,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               {skippedForLimit} {skippedForLimit === 1 ? 'more worker needs' : 'more workers need'} a PIN, but PIN only is full at {limit} workers. Switch to worker number + PIN to add them.
             </p>
           )}
-          {moduleOpen && (
+          {pinActions && moduleOpen && (
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <Button type="button" wrap className="h-auto min-h-11 justify-center py-2 text-left" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
                 <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
@@ -716,7 +724,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               )}
             </>
           )}
-          {staffAudience && legacyStored && (
+          {pinActions && staffAudience && legacyStored && (
             <Button type="button" variant="outline" className="mt-3" onClick={() => setExpireOpen(true)}>
               Expire AIRE PINs
             </Button>

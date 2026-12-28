@@ -37,7 +37,7 @@ class FilingSubmitter < ApplicationRecord
       errors.add(:contact_phone, "must contain 10 digits")
     end
     if contact_email.present? && !validator.valid_contact_email?(contact_email)
-      errors.add(:contact_email, "must follow SSA email formatting rules (at most 40 ASCII characters)")
+      errors.add(:contact_email, validator.contact_email_issue(contact_email))
     end
   end
 

@@ -15,11 +15,34 @@ class PayrollLegacyEmployerComponents
 
     # A lifecycle capture preserves bookkeeping, not proof of source identity.
     # Read current postings even when a caller previously loaded the association.
-    postings = item.pay_period.payroll_liability_postings.order(:id).to_a
+    postings = preloaded_postings(item.pay_period_id) || item.pay_period.payroll_liability_postings.order(:id).to_a
     postings.any? && postings.none? do |posting|
       INELIGIBLE_POSTING_KEYS.any? { |key| posting.metadata.to_h.key?(key) }
     end
   end
+
+  POSTINGS_KEY = :payroll_legacy_employer_components_postings
+
+  # For read-only reports that check many paychecks: the postings of these
+  # runs are read once, the first time a paycheck needs them, and reused for
+  # every paycheck in the block, instead of one read per paycheck. Outside the
+  # block (posting, corrections) each check still reads current postings.
+  def self.with_postings_for(pay_period_ids)
+    previous = ActiveSupport::IsolatedExecutionState[POSTINGS_KEY]
+    ActiveSupport::IsolatedExecutionState[POSTINGS_KEY] = { ids: pay_period_ids.compact.uniq, postings: nil }
+    yield
+  ensure
+    ActiveSupport::IsolatedExecutionState[POSTINGS_KEY] = previous
+  end
+
+  def self.preloaded_postings(pay_period_id)
+    state = ActiveSupport::IsolatedExecutionState[POSTINGS_KEY]
+    return unless state && state[:ids].include?(pay_period_id)
+
+    state[:postings] ||= PayrollLiabilityPosting.where(pay_period_id: state[:ids]).order(:id).to_a.group_by(&:pay_period_id)
+    state[:postings].fetch(pay_period_id, [])
+  end
+  private_class_method :preloaded_postings
 
   def self.field_mirror?(item, field, row)
     return false unless row.deduction_type&.company_id == item.company_id

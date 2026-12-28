@@ -19,6 +19,7 @@ import { guamToday } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import { w4ReviewsApiFor, type FormReviewAudience, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const modeLabels = { paper: 'Paper', self_service: 'Self-service', assisted_in_person: 'Assisted in person' };
 const modeLabel = (row: Pick<W4ReviewRow, 'signing_mode' | 'emailed_link'>) => (row.emailed_link ? 'Emailed link' : modeLabels[row.signing_mode]);
@@ -46,6 +47,7 @@ export function W4ReviewsPage({ audience = 'staff' }: { audience?: FormReviewAud
 }
 
 function Queue({ audience, companyId }: { audience: FormReviewAudience; companyId: number }) {
+  const firm = useFirmName();
   const [rows, setRows] = useState<W4ReviewRow[]>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -63,7 +65,7 @@ function Queue({ audience, companyId }: { audience: FormReviewAudience; companyI
       <Header
         title="W-4s to review"
         description={audience === 'client'
-          ? 'Review received forms in apply-by order. Cornerstone sees every W-4 you apply before payroll.'
+          ? `Review received forms in apply-by order. ${sentenceStart(firm)} sees every W-4 you apply before payroll.`
           : 'Review received forms in apply-by order.'}
       />
       <PageContainer className="space-y-5">
@@ -107,6 +109,7 @@ function Flags({ row, locked }: { row: W4ReviewRow; locked?: boolean }) {
 }
 
 function Review({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
+  const firm = useFirmName();
   const reviewsApi = w4ReviewsApiFor(audience);
   const stepUpDownload = useStepUpDownload();
   const scans = useScanDownload(audience === 'client' ? 'client' : 'staff', companyId);
@@ -212,14 +215,14 @@ function Review({ audience, companyId, id }: { audience: FormReviewAudience; com
               <div className="mt-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
                 <p className="font-semibold text-neutral-900">Assisted in-person verification</p>
                 <p className="mt-1">
-                  Facilitated by {review.assisted_details.facilitator_name || 'Unknown'} ({review.assisted_details.facilitator_role === 'cornerstone_staff' ? 'Cornerstone staff' : 'Client manager'})
+                  Facilitated by {review.assisted_details.facilitator_name || 'Unknown'} ({review.assisted_details.facilitator_role === 'cornerstone_staff' ? `Staff at ${firm}` : 'Client manager'})
                   {' · '}ID checked: {review.assisted_details.assisted_id_type_label || review.assisted_details.assisted_id_type}
                 </p>
               </div>
             )}
             {review.status === 'pending' && !review.can_review && review.assisted_details && (
               <Alert tone="info" className="mt-3">
-                You facilitated this assisted W-4 signing, so a different Cornerstone reviewer must review and apply it.
+                You facilitated this assisted W-4 signing, so a different reviewer at {firm} must review and apply it.
               </Alert>
             )}
             {review.status === 'pending' && review.can_review && review.can_apply === false && review.apply_blocked_reason && (

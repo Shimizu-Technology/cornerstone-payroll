@@ -54,7 +54,9 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
         if (step) step.open = true;
         document.getElementById('payroll-loan-inputs')?.scrollIntoView({ block: 'start' });
       }} />
-    <PayRunClientFiles payPeriod={payPeriod} />
+    {/* Imported rows replace what was on screen, as after any other import. */}
+    <PayRunClientFiles key={`client-files-${payPeriod.id}`} payPeriod={payPeriod} canEdit={sections.roster.canEditPayPeriod && !sections.roster.financialActionsHeld}
+      onApplied={updated => updated ? sections.dialogs.handleImportComplete(updated) : void sections.roster.loadPayPeriod(payPeriod.id, true, true)} />
     <FicaHistoryReviewNotice key={`fica-review-${payPeriod.id}`} payPeriod={payPeriod} showDisclosure />
 
     <Step id="payroll-hours" title="Hours" number={1} current={state.current === 'hours'} summary={payPeriod.status === 'draft' ? state.hoursReason : `${hours.toFixed(2)} h saved · View source and inputs`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
@@ -67,9 +69,9 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
     <Step id="payroll-results" title="Results" number={2} current={state.current === 'results'} summary={payPeriod.status === 'draft' ? 'Calculate after hours and pay are added' : `${sections.results.payrollItems.length} employee record${sections.results.payrollItems.length === 1 ? '' : 's'} · Review saved pay`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'results' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
       {sections.results.payrollItems.length === 0 && <PayRunStepAction {...sections.processing} step="results" />}
+      {payPeriod.status !== 'draft' && <details className="rounded-lg border border-neutral-200 p-3"><summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-neutral-700">Compare with last payday</summary><div className="pt-3"><PayRunComparison {...sections.comparison} /></div></details>}
       <PayRunEmployeeResults {...sections.results} action={<PayRunStepAction {...sections.processing} step="results" />} />
-      {payPeriod.status !== 'draft' && <><details className="rounded-lg border border-neutral-200 p-3"><summary className="cursor-pointer text-sm font-semibold text-neutral-700">Prior-period comparison</summary><div className="pt-3"><PayRunComparison {...sections.comparison} /></div></details>
-      <details className="rounded-lg border border-neutral-200 p-3"><summary className="cursor-pointer text-sm font-semibold text-neutral-700">Employer taxes and DRT deposit</summary><div className="pt-3"><PayRunEmployerTaxes {...sections.employerTaxes} /></div></details></>}
+      {payPeriod.status !== 'draft' && <details className="rounded-lg border border-neutral-200 p-3"><summary className="cursor-pointer text-sm font-semibold text-neutral-700">Employer taxes and DRT deposit</summary><div className="pt-3"><PayRunEmployerTaxes {...sections.employerTaxes} /></div></details>}
     </Step>
     <Step id="payroll-commit" title="Approve & commit" number={3} current={state.current === 'commit'} summary={committedSummary} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'commit' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}

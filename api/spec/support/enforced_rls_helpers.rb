@@ -39,6 +39,7 @@ module EnforcedRlsHelpers
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{DemoEmailApproval::FUNCTION} TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{DemoOrganizationEmailApproval::FUNCTION} TO #{quoted_role}")
+      connection.execute("GRANT EXECUTE ON FUNCTION #{CertifiedPayrollRetentionGuards::HELD_KEY_SIGNATURE} TO #{quoted_role}")
       RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.each_key do |signature|
         connection.execute("GRANT EXECUTE ON FUNCTION #{signature} TO #{quoted_role}")
       end

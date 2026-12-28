@@ -9,6 +9,8 @@ import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { ConfirmDialog, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { roleLabel } from '@/lib/role-labels';
 import { formatGuamDate } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -37,6 +39,8 @@ type Dialog =
 export function TaxGrantsSection({ organizationId }: { organizationId: number }): ReactElement {
   const { user, refreshUser } = useAuth();
   const [grants, setGrants] = useState<TaxStaffAccessGrantRecord[]>();
+  // Sign in as or View As: no Tax access is given, changed or removed (the server refuses it).
+  const supportSession = useSupportSession();
   const [people, setPeople] = useState<User[]>([]);
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -118,8 +122,9 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
           <h2 id="tax-grants-title" className="text-lg font-bold text-neutral-950">Who has Tax access</h2>
           <p className="max-w-2xl text-sm text-neutral-600">Everyone needs their own Tax access, organization and platform admins included. Each change asks you to confirm it’s you.</p>
         </div>
-        <Button type="button" variant="outline" disabled={!grants} onClick={() => open({ kind: 'add' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Give Tax access</Button>
+        {!supportSession && <Button type="button" variant="outline" disabled={!grants} onClick={() => open({ kind: 'add' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Give Tax access</Button>}
       </div>
+      {supportSession && <SupportSessionNote />}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -142,10 +147,10 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
                     .filter(Boolean).join(' · ')}
                 </p>
               </div>
-              <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+              {!supportSession && <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
                 <Button type="button" variant="secondary" onClick={() => open({ kind: 'role', grant })}>Change role</Button>
                 <Button type="button" variant="ghost" onClick={() => open({ kind: 'revoke', grant })}><UserMinus aria-hidden="true" className="mr-2 h-4 w-4" />Remove access</Button>
-              </div>
+              </div>}
             </li>
           ))}
         </ul>

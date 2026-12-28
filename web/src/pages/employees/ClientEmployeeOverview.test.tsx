@@ -149,11 +149,11 @@ describe('ClientEmployeeOverview', () => {
     expect(await screen.findByText(/Pay setup as of Nov 30, 2026/)).toBeTruthy();
     expect(screen.getByText(/can't be paid yet|can’t be paid yet/i)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Complete setup' }).getAttribute('href')).toMatch(/#employee-tax$/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Reply to Cornerstone' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Cornerstone' }), { target: { value: 'Date confirmed. 900-11-2233' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply to your payroll firm' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to your payroll firm' }), { target: { value: 'Date confirmed. 900-11-2233' } });
     apiMocks.appPost.mockResolvedValue({ data: { ...returned, status: 'pending_verification' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
-    expect(await screen.findByText('Response sent to Cornerstone for review.')).toBeTruthy();
+    expect(await screen.findByText('Response sent to your payroll firm for review.')).toBeTruthy();
     expect(apiMocks.appPost).toHaveBeenCalledWith('/client/verification_items/30/respond', { note: 'Date confirmed. •••-••-2233' });
     expect(screen.queryByText(returned.return_note)).toBeNull();
   });
@@ -162,7 +162,7 @@ describe('ClientEmployeeOverview', () => {
     clientManaged(dina, true);
     expect(await screen.findByText(returned.return_note)).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Pay setup' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Reply to Cornerstone' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reply to your payroll firm' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
   });
@@ -298,8 +298,8 @@ describe('ClientEmployeeOverview', () => {
     expect(apiMocks.refresh).toHaveBeenCalledTimes(1);
     fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Reply to Cornerstone' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Cornerstone' }), { target: { value: 'Confirmed.' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply to your payroll firm' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to your payroll firm' }), { target: { value: 'Confirmed.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
     await waitFor(() => expect(apiMocks.refresh).toHaveBeenCalledTimes(2));
   });
@@ -317,10 +317,10 @@ describe('ClientEmployeeOverview', () => {
     expect((screen.getByRole('button', { name: 'Checking…' }) as HTMLButtonElement).disabled).toBe(true);
     resolveRetry({ data: [returned, { ...returned, id: 31, event_kind: 'profile_change' }], meta: { total_pages: 1 } });
 
-    const toast = 'Response sent to Cornerstone for review.';
+    const toast = 'Response sent to your payroll firm for review.';
     for (const id of [30, 31]) {
-      fireEvent.click((await screen.findAllByRole('button', { name: 'Reply to Cornerstone' }))[0]);
-      fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Cornerstone' }), { target: { value: 'Confirmed.' } });
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Reply to your payroll firm' }))[0]);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Reply to your payroll firm' }), { target: { value: 'Confirmed.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
       const dismiss = await screen.findByRole('button', { name: 'Dismiss notification', description: toast });
       expect(apiMocks.appPost).toHaveBeenCalledWith(`/client/verification_items/${id}/respond`, { note: 'Confirmed.' });
@@ -365,6 +365,27 @@ describe('ClientEmployeeOverview', () => {
     })));
     expect(await screen.findByText('dina.new@example.net')).toBeTruthy();
     await waitFor(() => expect(apiMocks.appGet.mock.calls.length).toBeGreaterThan(panelReads));
+  });
+
+  describe('"They gave me a paper W-4"', () => {
+    const entry = { name: 'They gave me a paper W-4' };
+    it.each([
+      ['an approval-first company that can be written to', { employee_lifecycle_mode: 'approval_first' }, true],
+      ['a client-managed company that can be written to', { employee_lifecycle_mode: 'client_managed' }, true],
+      ['an approval-first company that can’t be written to', { employee_lifecycle_mode: 'approval_first', workspace_can_write: false }, false],
+      ['an approval-first practice copy that is closed', { employee_lifecycle_mode: 'approval_first', test_workspace: true, practice_portal: true, test_workspace_read_only: true }, false],
+      ['a client-managed company that can’t be written to', { employee_lifecycle_mode: 'client_managed', workspace_can_write: false }, false],
+      ['a client-managed company in view-only mode', { employee_lifecycle_mode: 'client_managed', client_view_only: true }, false],
+    ])('in %s: shown only where Edit employee opens as a form', async (_label, company, shown) => {
+      companyState.activeCompany = { id: 1, w4_digital_enabled: true, ...company };
+      apiMocks.get.mockResolvedValue({ data: { ...dina, readiness, lifecycle_edit_context: lifecycle } });
+      apiMocks.appGet.mockImplementation(async (url: string) => url === '/client/verification_items'
+        ? { data: [], meta: { total_pages: 1 } }
+        : { data: { enabled: false, status: 'not_invited' } });
+      renderOverview();
+      await screen.findByText('dina.old@example.net');
+      expect(Boolean(screen.queryByRole('link', entry))).toBe(shown);
+    });
   });
 
   it('hides contact editing on a closed practice copy', async () => {

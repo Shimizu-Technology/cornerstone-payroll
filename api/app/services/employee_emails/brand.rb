@@ -27,8 +27,6 @@ module EmployeeEmails
     ASSET_ORIGIN_ENV = "PUBLIC_API_URL"
     ASSET_ORIGIN_ENVS = %w[PUBLIC_API_URL EMPLOYEE_API_URL RENDER_EXTERNAL_URL].freeze
     HOSTED_API_HOSTS = %w[
-      cornerstone-payroll.onrender.com
-      cornerstone-payroll-employee-api.onrender.com
       cornerstone-payroll-usw.onrender.com
       cornerstone-payroll-usw-employee-api.onrender.com
     ].freeze

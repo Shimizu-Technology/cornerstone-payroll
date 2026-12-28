@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/display-date';
 import { safeInternalReturnPath } from '@/lib/routes';
+import { useSupportSession } from '@/lib/support-session';
 import type { OperatingProfileResponse } from '@/services/operating-profile';
 import { LIFECYCLE_MODE_KEY, staffEmployeeLifecycleApi, type LifecyclePreflight } from '@/services/staff-employee-lifecycle';
 
@@ -55,11 +56,12 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
   const reasonId = useId();
   const revertTrigger = useRef<HTMLButtonElement>(null);
   const { notify } = useFeedback();
+  const supportSession = useSupportSession();
   if (checks?.lifecycle_mode_activation_status !== 'blocked') return null;
 
   const scheduledDate = checks.scheduled_effective_on;
   const blockers = checks.lifecycle_mode_activation_blockers;
-  const canChange = profile.editable_keys.includes(LIFECYCLE_MODE_KEY) && !profile.locked_keys.includes(LIFECYCLE_MODE_KEY);
+  const canChange = !supportSession && profile.editable_keys.includes(LIFECYCLE_MODE_KEY) && !profile.locked_keys.includes(LIFECYCLE_MODE_KEY);
 
   async function act(action: 'retry' | 'revert') {
     if (!canChange || busy || disabled || (action === 'revert' && (!scheduledDate || !reason.trim()))) return;

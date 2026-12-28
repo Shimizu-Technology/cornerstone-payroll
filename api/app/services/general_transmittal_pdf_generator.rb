@@ -92,7 +92,7 @@ class GeneralTransmittalPdfGenerator
   end
 
   def pay_period_label
-    "#{format_date(transmittal.pay_period.start_date)} – #{format_date(transmittal.pay_period.end_date)}"
+    DateRangeLabel.join(format_date(transmittal.pay_period.start_date), format_date(transmittal.pay_period.end_date), " – ")
   end
 
   def fmt(value)

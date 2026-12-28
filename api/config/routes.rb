@@ -375,6 +375,7 @@ Rails.application.routes.draw do
           get :download, on: :member
         end
         resource :w9, only: [ :show ], controller: :w9, format: false do
+          post :check_tin
           post :preview
           post :sign
         end
@@ -426,6 +427,7 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/lunch_paid", to: "timekeeping_reviews#mark_lunch_paid"
+        post "timekeeping_reviews/shifts/:shift_id/clock_out", to: "clock_outs#create", constraints: { shift_id: /\d+/ }
         get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
         post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
         post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
@@ -539,6 +541,7 @@ Rails.application.routes.draw do
         concerns :company_timekeeping
         get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
+        resource :firm_contact, only: :show
         resource :team_access, only: [ :show ], controller: :team_access do
           post :change_requests, action: :create_change_request
         end
@@ -665,7 +668,7 @@ Rails.application.routes.draw do
         resources :portal_file_requests, only: [] do
           post :respond, on: :member
         end
-        resources :employee_change_requests, only: [ :index, :show ] do
+        resources :employee_change_requests, only: [ :index, :show, :create ] do
           get :contact_changes, on: :collection
           patch :approve, on: :member
           patch :reject, on: :member
@@ -681,6 +684,7 @@ Rails.application.routes.draw do
           member do
             get :template
             post :submissions
+            post :check_hours_report
             post :decision
             post :messages
             get :activity
@@ -834,6 +838,7 @@ Rails.application.routes.draw do
         resource :pay_schedule_settings, only: [ :show, :update ] do
           get :payday_calendar
           get :payday_proposal
+          get :upcoming_paydays
         end
         resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
@@ -879,6 +884,10 @@ Rails.application.routes.draw do
         delete "printer_profile_selections/:check_stock_type", to: "printer_profile_selections#destroy"
 
         resources :companies, only: [ :index, :show, :create, :update ] do
+          collection do
+            get :new_client
+            post :payday_preview
+          end
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
@@ -942,6 +951,7 @@ Rails.application.routes.draw do
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
+          resource :support_contact, only: [ :show, :update ], controller: "organizations/support_contact"
           resource :website, only: %i[show], controller: "organizations/website", format: false do
             match "/", action: :upsert, via: %i[put patch]
             get :media, action: :media_index
@@ -1000,6 +1010,8 @@ Rails.application.routes.draw do
             post :sign_out_everywhere
           end
         end
+        # "Invite someone" on a client's overview page: a client login for the selected client.
+        post "client_invites", to: "users#create_client_invite"
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
           collection do
             post :invite
@@ -1012,6 +1024,7 @@ Rails.application.routes.draw do
         resources :audit_logs, only: [ :index ] do
           collection do
             get :export
+            get :workers
           end
         end
         get "activity", to: "activity#show"
@@ -1157,6 +1170,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            post :start_payroll
             patch :firm_deadlines
             get :activity
           end
@@ -1261,7 +1275,9 @@ Rails.application.routes.draw do
             post :invites, action: :create_invite
             post :paper_upload
           end
-          resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
+          resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles do
+            post :confirm, on: :member
+          end
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections
           resources :retirement_year_inputs, only: [ :index, :create ], controller: :employee_retirement_year_inputs
@@ -1299,6 +1315,8 @@ Rails.application.routes.draw do
         namespace :certified_payroll do
           resources :projects, only: [ :index, :show, :create, :update ] do
             resources :regimes, only: [ :create, :update, :destroy ]
+            # Portal export settings: codes, code maps, rows per file, personal-details opt-in (CP-2.2).
+            resources :portal_mappings, only: [ :index, :create, :update ]
             # Wage determination revisions with their trade rates and PDF (CP-0.4).
             resources :wage_determinations, only: [ :index, :create, :update ] do
               member do
@@ -1322,11 +1340,36 @@ Rails.application.routes.draw do
               get :recovery
             end
           end
+          # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise;
+          # the WH-347 PDF download (CP-1.6); signing (CP-1.7); the portal export (CP-2.2).
+          resources :reports, only: [ :index, :show, :create, :update ] do
+            member do
+              get :pdf
+              get :export
+              post :rebuild
+              post :ready
+              post :reopen
+              post :revise
+              # Statement of Compliance signature (CP-1.7): the ceremony text, sign electronically, or print and record an ink signature.
+              get :ceremony
+              post :sign
+              get :wet_signature_pdf
+              post :wet_signature
+              # The stored signed original, also after a revision supersedes the report.
+              get :signed_pdf
+            end
+          end
+          # Certifying officials (CP-1.7): who may sign the company's certified payrolls.
+          resources :certifying_officials, only: [ :index, :create, :destroy ]
         end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"
         post   "employee_bulk_imports/apply_json", to: "employee_bulk_imports#apply_json"
+
+        # Review and confirm many workers' work profiles at once
+        get  "employee_work_profile_reviews", to: "employee_work_profile_reviews#index"
+        post "employee_work_profile_reviews/confirm", to: "employee_work_profile_reviews#confirm"
 
         # Employee Contact Hygiene (shared & placeholder email cleanup)
         get    "employee_contact_hygiene/shared_emails", to: "employee_contact_hygiene#shared_emails"
@@ -1421,6 +1464,9 @@ Rails.application.routes.draw do
         get  "timekeeping_lock_grants", to: "timekeeping_lock_grants#index", format: false
         post "timekeeping_lock_grants", to: "timekeeping_lock_grants#create", format: false
         post "timekeeping_lock_grants/:id/revoke", to: "timekeeping_lock_grants#revoke", format: false
+        get  "timekeeping_self_approval_grants", to: "timekeeping_self_approval_grants#index", format: false
+        post "timekeeping_self_approval_grants", to: "timekeeping_self_approval_grants#create", format: false
+        post "timekeeping_self_approval_grants/:id/revoke", to: "timekeeping_self_approval_grants#revoke", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         get "timekeeping_cutoff_mode", to: "timekeeping_cutoff_modes#show", format: false
@@ -1560,6 +1606,7 @@ Rails.application.routes.draw do
             post :run_payroll
             post :discard_certified_hours
             post :refresh_setup
+            post :add_usual_pay
             get :correction_preflight
             post :reopen_unpaid
             post :complete_rollback_review
@@ -1898,18 +1945,26 @@ Rails.application.routes.draw do
         resources :finance_api_tokens, only: [ :index, :create, :destroy ]
         resource :finance_overview, only: [ :show ]
         resources :invoice_billing_profiles, except: [ :new, :edit ] do
+          get :firm_details, on: :collection
           member do
             post :logo, action: :upload_logo
             delete :logo, action: :remove_logo
             post :sample_pdf
           end
         end
-        resources :invoice_recipients, except: [ :new, :edit ]
+        resources :invoice_recipients, except: [ :new, :edit ] do
+          collection do
+            get :payroll_clients
+            post :for_payroll_client
+          end
+        end
         resources :invoice_recurrences, only: [ :index, :create, :update ]
         resources :invoice_send_schedules, only: [ :index, :create, :update ]
         resources :invoices, except: [ :new, :edit ] do
           collection do
             post :import
+            post :save_and_send
+            get :save_and_send_state
           end
           member do
             patch :update_status

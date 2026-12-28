@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { TimekeepingShortLunch } from '@/lib/short-lunch';
 
 export type AttendanceStatus = 'early' | 'on_time' | 'late' | 'unscheduled';
 
@@ -108,9 +109,13 @@ export interface WorkingRow {
   clocked_in_at: string;
   elapsed_seconds?: number;
   worked_seconds_so_far: number;
+  /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
+  worked_seconds_before_break?: number | null;
   on_break_since: string | null;
   break_elapsed_seconds?: number | null;
   break_type: string | null;
+  /** The company's name for the break, when it has one (W-B1). */
+  break_type_label?: string | null;
   /** The current category, after any mid-shift switch (p3.02). */
   work_category_id?: string | null;
   work_category_name: string | null;
@@ -132,7 +137,6 @@ export interface NotClockedInRow {
 export interface WhosWorking {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
   // Ask "I did no work" after lunch (W-B); off by default.
   meal_relief_question?: boolean;
   // The offered breaks: company types or built-ins (W-B).
@@ -167,6 +171,8 @@ export interface ActivityWorker {
   late_count: number;
   unscheduled_count: number;
   review_flag_count: number;
+  /** This week's unpaid lunches under 20 minutes (a note only). */
+  short_lunches?: TimekeepingShortLunch[];
   currently: 'off' | 'working' | 'on_break';
 }
 
@@ -191,7 +197,6 @@ export interface StaffAssistedBreakOption {
   kind: StaffAssistedBreakType;
   paid: boolean;
   expected_minutes: number;
-  minimum_unpaid_minutes: number | null;
 }
 
 export interface WorkerWorkSiteChoice {
@@ -229,7 +234,6 @@ export interface RecordableWorker {
 export interface TeamActivity {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
   // Ask "I did no work" after lunch (W-B); off by default.
   meal_relief_question?: boolean;
   // The offered breaks: company types or built-ins (W-B).

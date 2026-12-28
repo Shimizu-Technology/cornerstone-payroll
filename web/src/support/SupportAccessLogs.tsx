@@ -1,23 +1,31 @@
 import { useEffect, useState } from 'react';
 import { Header } from '@/components/layout/Header';
+import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import api from '@/services/api';
 
 interface SupportEvent { id: string; description: string; viewed_at: string }
 
 export function SupportAccessLogs() {
   const { activeCompanyId } = useCompany();
+  const { isClientViewer } = useAuth();
+  const firm = useFirmName();
+  // View-only people can't send messages, so they go through their company's manager.
+  const howToAdd = isClientViewer
+    ? `ask your company’s manager to contact ${firm}`
+    : `ask ${firm} in Messages`;
   return (
     <>
-      <Header title="Support access" description="When Cornerstone opens your portal to help you, each visit is listed here." />
-      {activeCompanyId && <SupportEvents key={activeCompanyId} companyId={activeCompanyId} />}
+      <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone: to give a coworker access, ${howToAdd}.`} />
+      {activeCompanyId && <SupportEvents key={activeCompanyId} companyId={activeCompanyId} firm={firm} />}
     </>
   );
 }
 
 const date = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Pacific/Guam' });
 
-function SupportEvents({ companyId }: { companyId: number }) {
+function SupportEvents({ companyId, firm }: { companyId: number; firm: string }) {
   const [events, setEvents] = useState<SupportEvent[] | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -29,13 +37,13 @@ function SupportEvents({ companyId }: { companyId: number }) {
   }, [companyId]);
 
   return (
-    <section className="max-w-3xl p-4 sm:p-6" aria-label="Recent support sessions">
-      {error ? <p role="alert">Could not load support access.</p> :
-        events === null ? <p role="status">Loading support access…</p> :
+    <section className="max-w-3xl p-4 sm:p-6" aria-label="Recent visits">
+      {error ? <p role="alert">The visits didn&apos;t load. Refresh the page to try again.</p> :
+        events === null ? <p role="status">Loading visits…</p> :
         events.length === 0 ? (
           <div className="space-y-2 text-sm text-neutral-700">
-            <p className="font-semibold text-neutral-900">Cornerstone hasn&apos;t opened your portal yet.</p>
-            <p>If Cornerstone opens your portal while helping you, the visit appears here with who opened it and when. These visits are view-only, so nothing can be changed.</p>
+            <p className="font-semibold text-neutral-900">{sentenceStart(firm)} hasn&apos;t opened your portal yet.</p>
+            <p>If {firm} opens your portal while helping you, the visit appears here with who opened it and when. These visits are view-only, so nothing can be changed.</p>
           </div>
         ) :
         <ul className="divide-y rounded-lg border bg-white">

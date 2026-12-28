@@ -133,6 +133,8 @@ export interface ContractorW9Overview {
   ceremony_gate_blocked: boolean;
   can_upload_paper: boolean;
   can_download_paper: boolean;
+  /** Set during a support session (View As or Sign in as): why sending and uploading are hidden. */
+  read_only_reason?: string | null;
   paper_retention_notice: string;
   invites: W9InviteSummary[];
   submissions: W9SubmissionSummary[];

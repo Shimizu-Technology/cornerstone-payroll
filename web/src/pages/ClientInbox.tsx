@@ -4,6 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { FirmHrTaskQueuePanel } from '@/components/client-portal/FirmHrTaskQueuePanel';
 import { FirmPayrollRunBoardPanel } from '@/components/client-portal/FirmPayrollRunBoardPanel';
+import { InboxPayrollWork } from '@/components/client-portal/InboxPayrollWork';
 import { Button } from '@/components/ui/button';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Select } from '@/components/ui/select';
@@ -38,15 +39,19 @@ export function ClientInbox(): ReactElement {
   const [rows, setRows] = useState<InboxRow[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [counts, setCounts] = useState<InboxCounts | null>(null);
+  // The filters the counts were loaded for: a new filter never shows the last one's counts.
+  const [countsFor, setCountsFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(true);
+  const [refreshToken, setRefreshToken] = useState(0);
   const version = useRef(0);
   const loadedPages = useRef(1);
   const invalidateRequests = useCallback(() => { ++version.current; }, []);
   const container = useRef<HTMLDivElement>(null);
   const scrollKey = `${user?.id}:${activeOrganizationId}:${location.pathname}${location.search}`;
   const filterKey = params.toString();
+  const shownCounts = countsFor === filterKey ? counts : null;
   const activeClients = companies.filter(company => company.organization_id === user?.organization_id && company.active);
   const hrEnabledClients = activeClients.filter(company =>
     company.hr_checklists_enabled === true && company.payroll_environment === 'live' && !company.demo);
@@ -104,7 +109,8 @@ export function ClientInbox(): ReactElement {
       setRows(current => mergeInboxRows(next ? current : [], incoming));
       loadedPages.current = next ? loadedPages.current + 1 : pages;
       setCursor(response.meta.next_cursor);
-      setCounts(summary.data);
+      setCounts(summary.w4_forms_waiting_by_company ? { ...summary.data, w4_forms_waiting_by_company: summary.w4_forms_waiting_by_company } : summary.data);
+      setCountsFor(filterKey);
     } catch (err) {
       if (version.current === request) {
         setError(err instanceof Error ? err.message : 'Could not load inbox');
@@ -243,6 +249,21 @@ export function ClientInbox(): ReactElement {
     navigate(`${pathname}?${target}`);
   };
 
+  const openRunsWith = (filters: Record<string, string>): void => {
+    const next = new URLSearchParams(params);
+    ['kind', 'status', 'owner', 'due', 'stage', 'blocker'].forEach(key => next.delete(key));
+    if (!runClientId) next.delete('client');
+    next.set('view', 'runs');
+    Object.entries(filters).forEach(([key, value]) => { if (value) next.set(key, value); });
+    setParams(next);
+  };
+
+  const openW4Reviews = (companyId: number): void => {
+    if (!switchCompany(companyId)) return;
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
+    navigate(`/companies/${companyId}/employees/w4-reviews`);
+  };
+
   const openReadiness = (alert: PayPeriodReadinessAlert, path: string): void => {
     if (!switchCompany(alert.company_id)) return;
     scrollPositions.set(scrollKey, getScroll().scrollTop);
@@ -345,15 +366,25 @@ export function ClientInbox(): ReactElement {
         />
       ) : (
         <>
-          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}{counts?.hr_tasks_overdue !== undefined ? `${counts.hr_tasks_overdue} HR overdue · ${counts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${counts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
+          <InboxPayrollWork
+            firmOpsClients={firmOpsEnabledClients.map(company => ({ id: company.id, name: company.name, live: company.payroll_environment === 'live', demo: company.demo === true }))}
+            otherClients={activeClients.filter(company => company.firm_ops_enabled !== true && company.payroll_environment === 'live' && !company.demo).map(company => ({ id: company.id, name: company.name }))}
+            selectedClientId={params.get('client') || ''}
+            counts={shownCounts}
+            countsStatus={shownCounts ? 'ready' : error ? 'failed' : 'loading'}
+            refreshToken={refreshToken}
+            onOpenRuns={openRunsWith}
+            onOpenW4Reviews={openW4Reviews}
+          />
+          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{shownCounts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{shownCounts ? `${shownCounts.unread_messages} conversations · ${shownCounts.unread_documents} files` : error ? 'Counts didn’t load' : 'Loading counts'}</span></p><p><strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{shownCounts ? `${shownCounts.waiting_payroll ?? 0} pay periods · ${shownCounts.waiting_file_requests ?? 0} requested files · ${shownCounts.pending_changes} pending employee changes · ` : ''}{shownCounts?.pending_verifications !== undefined ? `${shownCounts.pending_verifications} to verify · ` : ''}{shownCounts?.hr_tasks_overdue !== undefined ? `${shownCounts.hr_tasks_overdue} HR overdue · ${shownCounts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${shownCounts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter({ client: e.target.value })}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
             <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter({ kind: e.target.value })}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>
             <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter({ status: e.target.value })}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
           </div>
-          <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => void load(undefined, true)}>Refresh</Button></div>
+          <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => { setRefreshToken(token => token + 1); void load(undefined, true); }}>Refresh</Button></div>
           {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
-          {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'All caught up. Nothing is waiting on staff.' : 'No portal work matches these filters.'}</p>}
+          {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'No messages, files or requests are waiting on staff.' : 'No portal work matches these filters.'}</p>}
           <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
           {busy && <p role="status">Loading portal work…</p>}
           {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}

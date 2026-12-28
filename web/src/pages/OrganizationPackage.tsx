@@ -4,12 +4,14 @@ import { Header } from '@/components/layout/Header';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from '@/components/platform/organization/access';
 import { OrganizationLockNotice } from '@/components/platform/organization/OrganizationLockNotice';
 import { ORGANIZATION_TABS, organizationTab } from '@/components/platform/organization/organizationTabs';
+import { SupportContactReminder } from '@/components/platform/organization/SupportContactPanel';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
+import { FIRM_CLIENT_CONTACT_TAB } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import type { CompanyListItem } from '@/services/api';
 
@@ -76,7 +78,7 @@ export function OrganizationPackage() {
   const lock: OrganizationLock | null = viewAs ? { kind: 'view_as' }
     : contained(activeCompany) ? { kind: 'contained', companyName: activeCompany!.name, liveCompany: liveCompany ? { id: liveCompany.id, name: liveCompany.name } : null }
       : null;
-  const access = organizationAccess({ organizationId, organizationName, role, userId: user.id, lock });
+  const access = organizationAccess({ organizationId, organizationName, role, userId: user.id, lock, ownOrganization: organizationId === user.organization_id });
 
   function selectTab(id: string) {
     // The tab already open keeps its search, filter and view.
@@ -109,6 +111,7 @@ export function OrganizationPackage() {
       {header}
       <div className="mx-auto max-w-6xl min-w-0 space-y-5 p-4 sm:p-6 lg:p-8">
         {lock && <OrganizationLockNotice lock={lock} />}
+        {tab.id !== FIRM_CLIENT_CONTACT_TAB && <SupportContactReminder key={organizationId} access={access} />}
         {/* A 2×2 grid until md, then one row: every tab stays in view and the page never scrolls sideways (UI-01). */}
         <div role="tablist" aria-label="Organization settings" onKeyDown={moveTab}
           className="grid grid-cols-2 gap-1.5 md:flex md:flex-wrap">

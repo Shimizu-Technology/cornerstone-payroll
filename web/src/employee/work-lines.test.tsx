@@ -56,7 +56,7 @@ function makeApi(state: WorkLinesState, extra: Partial<EmployeeApi> = {}): Emplo
   } as unknown as EmployeeApi;
 }
 
-function makeSession(api: EmployeeApi): EmployeeSessionValue {
+function makeSession(api: EmployeeApi, workerType?: '1099'): EmployeeSessionValue {
   return {
     api,
     state: {
@@ -64,7 +64,7 @@ function makeSession(api: EmployeeApi): EmployeeSessionValue {
       link: { id: '1', companyName: 'Cornerstone Demo', subdomainSlug: 'cornerstone-demo', demo: true, status: 'active', formerAccessUntil: null, latestPayDate: null },
       links: [],
       info: {
-        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true,
+        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true, workerType,
         features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock: true },
       },
     },
@@ -78,9 +78,9 @@ function makeSession(api: EmployeeApi): EmployeeSessionValue {
   } as EmployeeSessionValue;
 }
 
-function renderScreen(api: EmployeeApi, path = '/clock/work') {
+function renderScreen(api: EmployeeApi, path = '/clock/work', workerType?: '1099') {
   return render(
-    <EmployeeSessionContext.Provider value={makeSession(api)}>
+    <EmployeeSessionContext.Provider value={makeSession(api, workerType)}>
       <MemoryRouter initialEntries={[path]}>
         <Routes><Route path="/clock/work" element={<WorkLinesScreen />} /></Routes>
       </MemoryRouter>
@@ -607,5 +607,31 @@ describe('a screen that holds still (UI-07)', () => {
     await waitFor(() => expect(within(screen.getByTestId('day-restored-slot')).queryByText(/We kept the lines/)).toBeNull());
     expect(screen.getByTestId('day-restored-slot')).toBe(slot);
     expect(form.contains(slot)).toBe(true);
+  });
+});
+
+// Review 2, point 7: a 1099 contractor has no manager or employer there.
+describe('a contractor\'s work lines', () => {
+  it('says the company, not your manager or employer, in a refusal, a correction and a missing client list', async () => {
+    const user = userEvent.setup();
+    const submitDayLog = vi.fn().mockRejectedValueOnce(new EmployeeApiError('work_lines_unavailable', 409));
+    const corrected = savedLog({ id: '903', reviewStatus: 'not_required', corrected: true });
+    renderScreen(makeApi(makeState({ dayLogs: [corrected] }), { submitDayLog }), '/clock/work', '1099');
+    await screen.findByRole('form', { name: 'Log my day' });
+    expect(screen.getByText('Corrected by the company')).toBeTruthy();
+    await user.type(lineFields(0).minutes, '20');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(await screen.findByText("Work lines aren't available for the company right now. Your lines are still here.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/your manager|your employer/i);
+    cleanup();
+
+    renderScreen(makeApi(makeState({ catalog: null as unknown as WorkLinesState['catalog'] })), '/clock/work', '1099');
+    expect(await screen.findByText("The company hasn't loaded its client list for the time clock. Ask them to refresh client choices.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/your manager|your employer/i);
+  });
+
+  it('keeps the employee words for an employee', async () => {
+    renderScreen(makeApi(makeState({ dayLogs: [savedLog({ id: '903', reviewStatus: 'not_required', corrected: true })] })));
+    expect(await screen.findByText('Corrected by your manager')).toBeTruthy();
   });
 });

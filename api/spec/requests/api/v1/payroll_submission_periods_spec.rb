@@ -317,7 +317,7 @@ RSpec.describe "Pay-period submissions", type: :request do
     it "requires changes or an explicit no-changes answer independently of workbook evidence" do
       send_package(no_changes: false)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("details", "changes")).to include('List the changes this period or choose "No changes this period"')
+      expect(response.parsed_body.dig("details", "changes")).to include('Answer "Anything else changed?": choose No, or choose Yes and add what changed.')
       expect(PayrollSubmission.count).to eq(0)
       send_package(no_changes: true)
       expect(response).to have_http_status(:created), response.body
@@ -676,8 +676,11 @@ RSpec.describe "Pay-period submissions", type: :request do
       get "/api/v1/admin/client_inbox", params: { status: "all" }
       expect(response.parsed_body["data"].first).to include("unread" => false, "waiting" => true)
       post "#{staff_base}/#{period.id}/acknowledge", params: { submission_id: period.submissions.first.id }
+      # Confirmed is not done: the files wait until they are in a payroll or set aside.
       get "/api/v1/admin/client_inbox/counts"
-      expect(response.parsed_body.dig("data", "waiting_payroll")).to eq(0)
+      expect(response.parsed_body.dig("data", "waiting_payroll")).to eq(1)
+      get "/api/v1/admin/client_inbox", params: { status: "all" }
+      expect(response.parsed_body["data"].first).to include("waiting" => true, "state_label" => "Received · not in a payroll yet")
     end
   end
   describe "every-period defaults" do

@@ -181,8 +181,9 @@ module PortalNotifications
     "payroll_review_decided" => { category: "payroll_submissions" },
     "payroll_commit_receipt" => { category: "payroll_commit_receipts" },
     "payroll_draft_posted" => { category: "payroll_updates" },
-    # File requests ride the conversation alerts, one alert per unread burst.
-    "file_requested" => { category: "portal_replies", message: true },
+    # File requests ride the conversation alerts. A new request always sends
+    # its own email (see coalesced?), and only to people who can send the file.
+    "file_requested" => { category: "portal_replies", message: true, client_managers_only: true },
     "file_request_reviewed" => { category: "portal_replies", message: true },
     "file_request_responded" => { category: "client_messages", message: true },
     "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
@@ -658,6 +659,9 @@ module PortalNotifications
     # conversation, so they coalesce only with an alert still waiting to send.
     def coalesced?(event, target)
       return false unless event.message_event? && event.subject.is_a?(ClientPortalThread)
+      # Each request names its own due date and link, so an earlier unread alert
+      # in the same conversation never stands in for it.
+      return false if event.event_type == "file_requested"
 
       scope = PortalNotificationDelivery.joins(:portal_notification_event)
         .where(recipient_key: target.key)

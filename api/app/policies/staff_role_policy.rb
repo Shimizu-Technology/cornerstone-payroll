@@ -161,6 +161,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
     "api/v1/admin/organizations/portal_host" => :manage_organization_modules,
+    "api/v1/admin/organizations/support_contact" => :manage_organization,
     "api/v1/admin/organizations/compliance_clearances" => :manage_platform,
     "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
@@ -197,6 +198,8 @@ class StaffRolePolicy
     # Timekeeping::LockAuthority and shift review access decide in the controller.
     "api/v1/admin/timekeeping_cutoffs" => :staff_workspace,
     "api/v1/admin/timekeeping_lock_grants" => :manage_time_tracking_lock,
+    # Who may approve their own time is set by the people who set up who reviews it.
+    "api/v1/admin/timekeeping_self_approval_grants" => :manage_client_administration,
     "api/v1/admin/timekeeping_cutoff_modes" => :manage_time_tracking_lock,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
@@ -269,8 +272,16 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/deductions" => :manage_client_configuration,
+    # Portal export settings (CP-2.2); turning on personal details also needs Form I-9
+    # verification access (manage_i9_verification: super admins, org admins and admins only).
+    "api/v1/admin/certified_payroll/portal_mappings" => :manage_client_configuration,
     # Certified hours (CP-1.1) are payroll input, like time tracking imports.
     "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,
+    # Weekly certified payroll reports (CP-1.5) are payroll output, built from committed payrolls.
+    "api/v1/admin/certified_payroll/reports" => :payroll_operations,
+    # Certifying officials (CP-1.7): naming who may sign is setup, like the other certified payroll setup screens;
+    # payroll operations staff can see the list only (#index below). Signing itself also needs the designation.
+    "api/v1/admin/certified_payroll/certifying_officials" => :manage_client_configuration,
     # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
     # never a time supervisor, and no pay figures outside the admin workspace.
     "api/v1/admin/employee_separation_previews" => :manage_client_administration,
@@ -293,11 +304,13 @@ class StaffRolePolicy
     "api/v1/admin/employee_policies#index" => :payroll_operations,
     "api/v1/admin/employee_policies#create_acknowledgment" => :payroll_operations,
     "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/certifying_officials#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
     "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/deductions#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
+    "api/v1/admin/certified_payroll/portal_mappings#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,
@@ -315,6 +328,7 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
     "api/v1/admin/pay_periods#supplemental_withholding_method" => :payroll_operations,
     "api/v1/admin/pay_periods#save_worksheet_draft" => :payroll_operations,
+    "api/v1/admin/pay_periods#add_usual_pay" => :payroll_operations,
     "api/v1/admin/pay_periods#discard_worksheet_draft" => :payroll_operations,
     "api/v1/admin/pay_periods#void" => :break_glass,
     "api/v1/admin/pay_periods#reopen_unpaid" => :break_glass,
@@ -550,6 +564,8 @@ class StaffRolePolicy
     "api/v1/admin/employees#transition_tax_classification" => :manage_platform,
     "api/v1/admin/employee_notes#original" => :reveal_hidden_employee_notes,
     "api/v1/admin/employee_work_profiles#create" => :manage_client_configuration,
+    "api/v1/admin/employee_work_profiles#confirm" => :manage_client_configuration,
+    "api/v1/admin/employee_work_profile_reviews#confirm" => :manage_client_configuration,
     "api/v1/admin/quickbooks_stub_uploads#view_page" => :manage_client_configuration,
     "api/v1/admin/quickbooks_stub_uploads#preview" => :manage_client_configuration,
     "api/v1/admin/quickbooks_stub_uploads#confirm" => :manage_client_configuration,

@@ -11,6 +11,7 @@ import { MyScheduleCard } from './schedule-shifts';
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   sessionStorage.clear();
 });
 
@@ -105,6 +106,9 @@ describe('Time off', () => {
   });
 
   it('asks for Other leave only with a description and shows the new request waiting', async () => {
+    const scrolled: Element[] = [];
+    // jsdom has no layout: record what the screen asks to bring into view.
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
     const user = userEvent.setup();
     const created = makeRequest({ id: '72', leaveType: 'other', leaveTypeLabel: 'Other', otherDescription: 'Jury duty', startDate: '2026-12-28', endDate: '2026-12-28', dayCount: 1 });
     const requestLeave = vi.fn().mockResolvedValue(created);
@@ -125,7 +129,11 @@ describe('Time off', () => {
     })));
     expect(await screen.findByText('Other: Jury duty')).toBeTruthy();
     expect(screen.getByText('Waiting for review')).toBeTruthy();
-    expect(screen.getByText(/is waiting for review/)).toBeTruthy();
+    const sent = screen.getByText(/is waiting for review/);
+    // Brought into view above the bottom bar and a phone's home-bar inset (round 1, N2).
+    const holder = sent.closest('.emp-clear-tabbar');
+    expect(holder).toBeTruthy();
+    expect(scrolled).toContain(holder);
   });
 
   it('sends a part-day window in minutes', async () => {

@@ -316,8 +316,8 @@ RSpec.describe "Kiosk delivery", type: :request do
     end
 
     # The adversarial case [R4-B1e]: a notice at meal minute 29:00 and a
-    # commit held back 15 minutes ends the break at 29:05, paid, and a
-    # manager hears about it.
+    # commit held back 15 minutes ends the break at 29:05, not 44:05, and a
+    # manager hears about it. (Unpaid since Dec 26, 2026, like any lunch.)
     it "ends a held-back meal at the countdown's end and sends it to the manager" do
       clock_in_at!("2026-12-07 07:00")
       at("2026-12-07 11:00") do
@@ -332,7 +332,7 @@ RSpec.describe "Kiosk delivery", type: :request do
       at("2026-12-07 11:44:05") do
         expect(kiosk_post("breaks/end", { action_key: "meal-end" }, token: nil, grant: @grant, attended: false))
           .to have_http_status(:ok), response.body
-        expect(response.parsed_body["break"]).to include("paid" => true, "duration_seconds" => 29 * 60 + 5,
+        expect(response.parsed_body["break"]).to include("paid" => false, "duration_seconds" => 29 * 60 + 5,
           "ended_at" => guam.parse("2026-12-07 11:29:05").iso8601)
       end
       expect(reviews("late_delivery_review").sole.metadata).to include("action_kind" => "break_end", "break_id" => break_id,

@@ -18,7 +18,6 @@ export type PolicyNumberField =
 
 export interface TimekeepingPolicyValues {
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
   long_break_pay_policy: LongBreakPayPolicy;
   long_meal_threshold_minutes: number;
   long_rest_threshold_minutes: number;

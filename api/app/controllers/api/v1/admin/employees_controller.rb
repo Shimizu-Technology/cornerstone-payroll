@@ -44,6 +44,8 @@ module Api
           employees = employees.includes(:department, :employee_wage_rates, :employee_work_profiles, :employee_w4_elections)
             .preload(:employee_wage_rate_versions, :employee_compensation_changes)
           employees = employees.page(params[:page]).per(params[:per_page] || 25)
+          @listing = true
+          @new_hire_states = NewHireApprovalState.for(employees.to_a) unless EmployeeContactProjection.requested?(params)
 
           render json: {
             data: employees.map do |e|
@@ -810,6 +812,9 @@ module Api
           data = employee.as_json(
             except: [ :intake_exception, :ssn_encrypted, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
           )
+          data["new_hire_approval_state"] = @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
+          # One person's page (show, and every action that returns the person); not lists.
+          data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: can_review_employee_intake?)
@@ -872,9 +877,15 @@ module Api
             data.merge!(latest_election.profile_attributes.stringify_keys) if latest_election
             data["w4_elections"] = elections.map { |election| serialize_w4_election(election) }
             data["current_w4_election"] = serialize_w4_election(employee.w4_election_on(PayrollBusinessClock.today))
-            data["upcoming_w4_election"] = serialize_w4_election(
-              elections.select { |election| election.effective_on > PayrollBusinessClock.today }.min_by { |election| [ election.effective_on, election.id ] }
-            )
+            data["upcoming_w4_election"] = serialize_w4_election(upcoming_w4_election(employee, elections))
+            # A W-4 the worker sent that staff haven't applied: the overview
+            # shows the current election with "W-4 received, not yet applied".
+            pending_w4 = EmployeeChangeRequest.w4.pending.where(company_id: employee.company_id, employee_id: employee.id)
+              .order(created_at: :desc, id: :desc).first
+            data["pending_w4_review"] = pending_w4 && {
+              "id" => pending_w4.id,
+              "received_on" => (pending_w4.proposed_changes["received_on"].presence || PayrollBusinessClock.date_for(pending_w4.created_at).iso8601)
+            }
             if ModuleSwitch.on?(employee.company, W4PaperEntryService::KEY)
               data["w4_digital_enabled"] = true
               data["w4_editions"] = W4PaperEntryService.editions_payload
@@ -914,6 +925,21 @@ module Api
           return elections.includes(:created_by).recent_first.to_a unless action_name == "show"
 
           elections.sort_by { |row| [ row.effective_on, row.created_at, row.id ] }.reverse
+        end
+
+        # The election payroll will use on the next date one starts. A same-date
+        # correction supersedes the earlier row, so ask payroll's own lookup and
+        # fall back to its ordering (latest created) when a letter governs instead.
+        def upcoming_w4_election(employee, elections)
+          upcoming = elections.select { |election| election.effective_on > PayrollBusinessClock.today }
+          next_date = upcoming.map(&:effective_on).min
+          return nil unless next_date
+
+          governing = employee.w4_election_on(next_date)
+          return governing if governing.is_a?(EmployeeW4Election) && governing.effective_on == next_date
+
+          upcoming.select { |election| election.effective_on == next_date }
+            .max_by { |election| [ election.created_at, election.id ] }
         end
 
         def serialize_w4_election(election)

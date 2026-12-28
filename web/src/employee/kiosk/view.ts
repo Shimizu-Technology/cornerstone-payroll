@@ -142,7 +142,7 @@ export function breakTiles(types: readonly KioskBreakType[]): (typeof BREAK_TILE
 export function breakPayLabel(type: KioskBreakType, lengths: KioskBreakLengths): string {
   if (type === 'paid_rest') return t('actions.restBreakSub', { minutes: lengths.rest_break_minutes ?? 15 });
   if (type === 'on_duty_meal') return t('actions.onDutySub');
-  return t('actions.mealBreakSub', { minutes: lengths.minimum_unpaid_meal_minutes ?? 30 });
+  return t('actions.mealBreakSub');
 }
 
 const BUILT_IN_NAME: Record<KioskBreakType, string> = { unpaid_meal: 'Lunch', paid_rest: 'Short break', on_duty_meal: 'On-duty meal' };
@@ -156,8 +156,7 @@ export function builtInBreakOptions(types: readonly KioskBreakType[], lengths: K
     name: BUILT_IN_NAME[kind],
     kind,
     paid: kind !== 'unpaid_meal',
-    expected_minutes: kind === 'paid_rest' ? (lengths.rest_break_minutes ?? 15) : (lengths.minimum_unpaid_meal_minutes ?? 30),
-    minimum_unpaid_minutes: kind === 'unpaid_meal' ? (lengths.minimum_unpaid_meal_minutes ?? 30) : null,
+    expected_minutes: kind === 'paid_rest' ? (lengths.rest_break_minutes ?? 15) : 30,
   }));
 }
 
@@ -179,12 +178,11 @@ export function breakOptionTitle(option: KioskBreakOption): string {
   return t('actions.startMealBreak');
 }
 
-/** The pay line under a break button: "Unpaid · 30+ min", "15 min · Paid", "Paid · Staying on duty". */
+/** The pay line under a break button: "Unpaid", "15 min · Paid", "Paid · Staying on duty". */
 export function breakOptionSub(option: KioskBreakOption, worker: KioskBreakLengths & { meal_relief_question?: boolean }): string {
   if (option.kind === 'on_duty_meal') return t('actions.onDutySub');
   if (option.kind === 'unpaid_meal') {
-    const minutes = option.minimum_unpaid_minutes ?? worker.minimum_unpaid_meal_minutes ?? 30;
-    return worker.meal_relief_question === true ? t('actions.mealBreakSub', { minutes }) : t('actions.lunchSub', { minutes });
+    return worker.meal_relief_question === true ? t('actions.mealBreakSub') : t('actions.lunchSub');
   }
   const minutes = option.expected_minutes ?? (option.company_break_type_id ? null : worker.rest_break_minutes ?? 15);
   return minutes ? t('actions.customPaidSub', { minutes }) : t('actions.customPaidNoLengthSub');
@@ -287,7 +285,10 @@ function breakPay(brk: KioskBreakSummary): string {
   if (brk.break_type === 'on_duty_meal') return t('pay.onDuty');
   if (brk.break_type === 'unpaid_meal') {
     if (brk.qualifying_unpaid_meal) return t('pay.unpaid');
-    return brk.fully_relieved === false ? t('pay.workedPaid') : t('pay.underMinimum', { minutes: (brk.minimum_unpaid_meal_seconds ?? 1800) / 60 });
+    if (brk.fully_relieved === false) return t('pay.workedPaid');
+    // Only a lunch recorded before Dec 26, 2026 has a minimum (30 minutes); a later one is paid only when relief wasn't confirmed.
+    const minimum = brk.minimum_unpaid_meal_seconds ?? 0;
+    return minimum > 0 && (brk.duration_seconds ?? 0) < minimum ? t('pay.underMinimum', { minutes: minimum / 60 }) : t('pay.workedPaid');
   }
   return t('pay.paid');
 }
@@ -334,13 +335,12 @@ export function successContent(
     }
     case 'break_start': {
       const type = result.break.break_type;
-      const minutes = (result.break.minimum_unpaid_meal_seconds ?? 1800) / 60;
       return {
         title: t(type === 'unpaid_meal' ? 'success.lunch_start' : 'success.break_start'),
         time: isoTime(result.break.started_at, timeZone),
         sub: null,
         detail: t('success.breakStarted', { type: breakName(result.break), pay: type === 'unpaid_meal'
-          ? t(options.mealReliefQuestion === true ? 'pay.mealStart' : 'pay.lunchStart', { minutes })
+          ? t(options.mealReliefQuestion === true ? 'pay.mealStart' : 'pay.lunchStart')
           : t('pay.paid') }),
         tone,
       };

@@ -1,6 +1,13 @@
 // Paths of screens that load on demand, kept here so the shell and the startup
 // screens can link to them without pulling those screens into the first download.
 export const SECURITY_PATH = '/security';
+/**
+ * The security screen opens before the employee session, so it can't tell a 1099 contractor itself.
+ * Links from inside the app say so in the navigation state (review 2, point 7).
+ */
+export function securityLinkState(contractor: boolean): { contractor: true } | undefined {
+  return contractor ? { contractor: true } : undefined;
+}
 /** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
 export const TIME_ONLY_PATH = '/time';
 

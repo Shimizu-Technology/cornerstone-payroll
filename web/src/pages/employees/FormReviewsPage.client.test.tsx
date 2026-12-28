@@ -67,7 +67,7 @@ describe('client manager form reviews', () => {
 
     expect(await screen.findByRole('link', { name: 'Casey Synthetic' })).toBeTruthy();
     expect(vi.mocked(api.get).mock.calls[0][0]).toBe('/client/w9_reviews');
-    expect(screen.getByText(/Cornerstone sees every change you apply before payroll/)).toBeTruthy();
+    expect(screen.getByText(/sees every change you apply before payroll/)).toBeTruthy();
   });
 
   it('asks for a tick and a reason before replacing a taxpayer ID, and sends both', async () => {

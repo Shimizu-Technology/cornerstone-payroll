@@ -171,6 +171,23 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response.parsed_body.fetch("error")).to include("Email can't be blank")
     end
 
+    it "names a person in this firm who already has the email, and nobody elsewhere" do
+      post "/api/v1/admin/users", params: { user: { email: managed_user.email, role: "accountant", company_ids: [ client_company.id ] } }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_in_use",
+        "existing_user" => { "id" => managed_user.id, "name" => managed_user.name, "email" => managed_user.email })
+
+      foreign = User.create!(company: foreign_company, organization: foreign_organization, email: "foreign-person@example.com",
+        name: "Foreign Person", role: "accountant", active: true)
+      post "/api/v1/admin/users", params: { user: { email: foreign.email, role: "accountant", company_ids: [ client_company.id ] } }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "email_unavailable")
+      expect(response.parsed_body).not_to have_key("existing_user")
+      expect(response.body).not_to include("Foreign Person")
+    end
+
     it "keeps an invite without company_ids on the inviter's live client company" do
       expect {
         post "/api/v1/admin/users", params: { user: { email: "legacy-portal@example.com", role: "client" } }

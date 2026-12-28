@@ -425,6 +425,36 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(body.dig("summary", "blocked_count")).to eq(2)
     end
 
+    it "reads a passed files date as late on a draft run with no files in, until payroll is calculated" do
+      no_portal = company_b
+      firm_ops_on!(no_portal)
+      schedule!(no_portal)
+      create(:pay_period, :committed, company: no_portal, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14), pay_date: Date.new(2026, 11, 20))
+      late = create(:pay_period, company: no_portal, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 8))
+
+      row = board.fetch("data").find { |candidate| candidate["pay_period_id"] == late.id }
+      expect(row).to include("stage" => "draft", "overdue" => true)
+      expect(row.fetch("blockers").find { |blocker| blocker["kind"] == "files_overdue" })
+        .to include("label" => "Files due date passed and payroll isn't calculated yet", "due_on" => "2026-12-04", "overdue" => true)
+
+      late.update_columns(status: "calculated")
+      row = board.fetch("data").find { |candidate| candidate["pay_period_id"] == late.id }
+      expect(row.fetch("blockers").map { |blocker| blocker["kind"] }).not_to include("files_overdue")
+    end
+
+    it "counts this payday's missing files apart from later paydays still open" do
+      PayrollSubmissionPeriod.create!(source: "schedule", company: company_a, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28),
+        pay_date: Date.new(2026, 12, 4))
+      body = board
+      rows = rows_for(body, company_a).select { |row| row["stage"] == "awaiting_files" }
+      expect(rows.map { |row| row["files_open"] }).to include(true, false)
+      expect(body.fetch("summary")).to include(
+        "awaiting_files_count" => rows.size,
+        "awaiting_files_now_count" => rows.count { |row| row["files_open"] },
+        "awaiting_files_later_count" => rows.count { |row| !row["files_open"] }
+      )
+    end
+
     it "links statutory tax deposit status only while R4/R3 is active" do
       create(:pay_period, :committed, company: company_a, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 4))
       posted = create(:pay_period, :committed, company: company_a, start_date: Date.new(2026, 10, 18), end_date: Date.new(2026, 10, 31), pay_date: Date.new(2026, 11, 6))
