@@ -368,6 +368,52 @@ describe('EmployeeWorkspace imported setup certification', () => {
     expect(screen.queryByRole('link', { name: 'Confirm bank payment for Aug 19, 2026' })).toBeNull();
   });
 
+  it('offers Lost check on a paper paycheck written in Payroll, and never on imported, voided or view-only rows', async () => {
+    const paper = {
+      record_type: 'native', pay_period_id: 5,
+      source: { system: 'cornerstone', label: 'Cornerstone', locked: true },
+      gross_pay: 900, total_deductions: 100, net_pay: 800,
+      payment_delivery_method: 'paper_check', payment_method_label: 'Paper check', check_number: '30000',
+    };
+    const history = [
+      { ...paper, key: 'native:4', payroll_item_id: 4, pay_date: '2026-12-31', period_description: 'December payroll',
+        payment_evidence: { status: 'issued', label: 'Check delivered', effective_on: '2026-12-31' } },
+      { ...paper, key: 'native:6', payroll_item_id: 6, pay_period_id: 7, check_number: '29900', pay_date: '2026-12-15', period_description: 'Voided payroll',
+        payment_evidence: { status: 'voided', label: 'Voided', effective_on: null } },
+      { ...paper, key: 'imported:9', record_type: 'imported', payroll_item_id: null, pay_period_id: null, historical_pay_period_id: 9,
+        check_number: '1500', pay_date: '2026-11-30', period_description: 'Imported payroll',
+        source: { system: 'quickbooks_online', label: 'QuickBooks', locked: true } },
+    ];
+    apiMocks.employeePayHistory.mockResolvedValue({ report: { summary: {}, history } });
+    const view = render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/pay-history']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+
+    const links = await screen.findAllByRole('link', { name: 'Lost check #30000 from Dec 31, 2026' });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      const destination = new URL(link.getAttribute('href')!, 'https://payroll.example');
+      expect(destination.pathname).toBe('/companies/1/pay-runs/5/checks');
+      expect(destination.searchParams.get('check')).toBe('4');
+      expect(destination.searchParams.get('lost')).toBe('1');
+      expect(destination.searchParams.get('return_to')).toBe('/companies/1/employees/2/pay-history');
+    }
+    expect(screen.queryByRole('link', { name: /Lost check #29900/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /Lost check #1500/ })).toBeNull();
+    view.unmount();
+
+    companyState.activeCompany = { id: 1, workspace_can_write: false };
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/pay-history']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findAllByText('Check #30000')).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: /Lost check/ })).toBeNull();
+  });
+
   it('keeps a zero-net loan statement discoverable with an accurate payment label on phone and desktop', async () => {
     apiMocks.employeePayHistory.mockResolvedValue({ report: {
       summary: {},

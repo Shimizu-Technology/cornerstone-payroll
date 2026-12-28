@@ -82,6 +82,7 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
 
   def void_record(payment, why: "bookkeeping_reallocation")
     post "/api/v1/admin/non_employee_checks/#{payment.id}/void_check", params: {
+      expected_check_number: payment.check_number,
       released_reason: why, reason: "Correct the obligation on the receipt"
     }, as: :json
   end
@@ -125,7 +126,7 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
     expect(outputs.call).to eq(baseline)
     expect(RemittanceSettlement.count).to eq(0)
 
-    post "/api/v1/admin/non_employee_checks/#{check.id}/void_check", params: { reason: "Legacy void" }, as: :json
+    post "/api/v1/admin/non_employee_checks/#{check.id}/void_check", params: { expected_check_number: check.check_number, reason: "Legacy void" }, as: :json
     expect(response).to have_http_status(:ok)
     expect(check.reload).to be_voided
   end
@@ -311,11 +312,11 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
     expect(first_proof.unapplied_amount).to eq(100)
 
     path = "/api/v1/admin/non_employee_checks/#{check.id}/void_check"
-    post path, params: { reason: "Possible duplicate" }, as: :json
+    post path, params: { expected_check_number: check.check_number, reason: "Possible duplicate" }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(check.reload).not_to be_voided
 
-    post path, params: { reason: "Destroyed before mailing", confirmed_destroyed_or_unsent: true }, as: :json
+    post path, params: { expected_check_number: check.check_number, reason: "Destroyed before mailing", confirmed_destroyed_or_unsent: true }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(check.reload).to be_voided
 

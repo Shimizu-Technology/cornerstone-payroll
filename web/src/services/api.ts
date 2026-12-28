@@ -815,6 +815,7 @@ import type {
   CheckPrintQueueResponse,
   CheckPrintGeneration,
   CheckPrintRun,
+  BankStopPaymentAnswer,
   CheckItem,
   CheckLayoutResponse,
   CheckSettings,
@@ -5094,18 +5095,18 @@ export const checksApi = {
     }),
 
   // Void a check
-  void: (payrollItemId: number, reason: string) =>
-    api.post<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/void`, { reason }),
+  void: (payrollItemId: number, reason: string, expectedCheckNumber: string | null) =>
+    api.post<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/void`, { reason, expected_check_number: expectedCheckNumber }),
 
-  reversePaycheck: (payrollItemId: number, reason: string) =>
-    api.post<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/reverse_paycheck`, { reason }),
+  reversePaycheck: (payrollItemId: number, reason: string, expectedCheckNumber: string | null) =>
+    api.post<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/reverse_paycheck`, { reason, expected_check_number: expectedCheckNumber }),
 
   // Reissue a physical check (in-place check-number reassignment)
-  reprint: (payrollItemId: number, reason: string, replacementCheckNumber?: string) =>
-    api.post<{ original_check_number: string; replacement_check_number: string; reprint: CheckItem }>(`/admin/payroll_items/${payrollItemId}/reprint`, {
-      reason,
-      replacement_check_number: replacementCheckNumber,
-    }),
+  reprint: (payrollItemId: number, data: {
+    expected_check_number: string | null;
+    replacement_check_number?: string;
+  } & ({ reason: string } | { purpose: 'lost_check'; bank_stop_payment: BankStopPaymentAnswer })) =>
+    api.post<{ original_check_number: string; replacement_check_number: string; reprint: CheckItem }>(`/admin/payroll_items/${payrollItemId}/reprint`, data),
 
   // Replace check (uncashed) - preview the corrected snapshot + delta.
   // Used when the original physical check has not been distributed or has
@@ -5124,7 +5125,7 @@ export const checksApi = {
   // and a new one assigned (void_and_reissue).
   replaceCheck: (
     payrollItemId: number,
-    data: { corrected_inputs: Record<string, unknown>; reason: string }
+    data: { corrected_inputs: Record<string, unknown>; reason: string; expected_check_number: string | null }
   ) =>
     api.post<ReplaceCheckResult>(
       `/admin/payroll_items/${payrollItemId}/replace_check`,
@@ -7500,8 +7501,12 @@ export const nonEmployeeChecksApi = {
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),
   supersedeWithPayrollItem: (id: number, payrollItemId: number, reason: string, recipientVerified: boolean): Promise<{ non_employee_check: NonEmployeeCheck }> =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/supersede_with_payroll_item`, { payroll_item_id: payrollItemId, reason, recipient_verified: recipientVerified }),
-  voidCheck: (id: number, reason: string, options?: { released_reason?: import('@/types').PaymentReleaseReason; confirmed_destroyed_or_unsent?: boolean }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, { reason, ...options }),
+  voidCheck: (id: number, options: {
+    expected_check_number: string | null;
+    released_reason?: import('@/types').PaymentReleaseReason;
+    confirmed_destroyed_or_unsent?: boolean;
+  } & ({ reason: string } | { purpose: 'lost_check'; bank_stop_payment: BankStopPaymentAnswer })) =>
+    api.post<{ non_employee_check: NonEmployeeCheck; replacement_check?: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, options),
   /** The PDF of the check as reviewed: a check renumbered or saved since is refused (409 check_changed). */
   checkPdf: (reviewed: ReviewedCheck, options?: { startingSlot?: number }) =>
     api.getBlob(`/admin/non_employee_checks/${reviewed.id}/check_pdf`, {

@@ -28,6 +28,7 @@ import { OperationStatusPanel } from './OperationStatusPanel';
 import { PdfPreviewPlaceholder } from './PdfPreviewPlaceholder';
 import { PdfDocumentView } from '@/components/documents/PdfPreview';
 import { PrinterProfileManagerDialog } from './PrinterProfileManagerDialog';
+import { saveQuickPrinter } from './saveQuickPrinter';
 import { checkNumberNamedInError, checkNumberValidationError, sequentialCheckNumbers } from './checkNumberDrafts';
 import { CheckPrintingSetupLink } from './CheckPrintingSetupLink';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
@@ -223,6 +224,13 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [replacementMode, setReplacementMode] = useState(false);
   const [printerProfiles, setPrinterProfiles] = useState<PrinterProfile[]>([]);
   const [profileManagerOpen, setProfileManagerOpen] = useState(false);
+  const [quickSetupPending, setQuickSetupPending] = useState(false);
+  const quickSetupRef = useRef<Promise<PrinterProfile> | null>(null);
+  const setupPayPeriodRef = useRef<number | null>(null);
+  useEffect(() => {
+    setupPayPeriodRef.current = payPeriodId;
+    return () => { setupPayPeriodRef.current = null; };
+  }, [payPeriodId]);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [retryingProfiles, setRetryingProfiles] = useState(false);
   const [printerSwitch, setPrinterSwitch] = useState<PrinterSwitch | null>(null);
@@ -320,11 +328,13 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printerBusy = printerSwitch !== null;
   const printerWorking = printerSwitch?.status === 'switching' || printerSwitch?.status === 'checking';
   // Read-only while a printer switch is open (working or failed) and while the check list reloads.
-  const worksheetLocked = editingLocked || printerBusy || queueLoading;
+  const worksheetLocked = editingLocked || printerBusy || quickSetupPending || queueLoading;
   const compatibleProfiles = useMemo(
     () => printerProfiles.filter((profile) => profile.check_stock_type === queue?.meta.check_stock_type),
     [printerProfiles, queue?.meta.check_stock_type]
   );
+  // No printer for this paper yet (and the list did load): set one up right here.
+  const noPrinterYet = compatibleProfiles.length === 0 && !profileLoadError;
 
   const revokePreview = useCallback(() => {
     setPreviewBlob(null);
@@ -368,7 +378,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       const previous = before.get(key);
       const next = after.get(key);
       const submitted = options.renumbered?.get(key);
-      const expected = next?.eligible && (submitted === undefined
+      const expected = next?.eligible && previous?.payee === next.payee && previous.amount === next.amount && (submitted === undefined
         ? previous?.status === next.status && (previous?.check_number || '') === (next.check_number || '')
         : (next.check_number || '') === submitted && (next.status === previous?.status || next.status === 'unprinted'));
       if (expected) {
@@ -379,8 +389,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       if (!next || !next.eligible) dropped.push(`${name} can't be printed now`);
       else if (submitted !== undefined && (next.check_number || '') !== submitted) dropped.push(`${name} has a different number than the one you saved`);
       else if (submitted === undefined && (previous?.check_number || '') !== (next.check_number || '')) dropped.push(`#${previous?.check_number || '—'} (${next.payee}) was renumbered to #${next.check_number || '—'}`);
+      else if (previous?.payee !== next.payee) dropped.push(`${name} has a different payee`);
+      else if (previous?.amount !== next.amount) dropped.push(`${name} has a different amount`);
       else dropped.push(`${name} is now ${STATUS_WORDS[next.status]}`);
     });
+    selectedRef.current = kept;
     setSelected(kept);
     if (dropped.length > 0) {
       setSelectionNotice(`${dropped.length === 1 ? 'A check was' : `${dropped.length} checks were`} taken out of the selection because ${dropped.length === 1 ? 'it' : 'they'} changed while you worked: ${dropped.join('; ')}. Look ${dropped.length === 1 ? 'it' : 'them'} over before you add ${dropped.length === 1 ? 'it' : 'them'} back.`);
@@ -518,6 +531,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
     void (async () => {
       try {
+        // Reopening Print checks while setup is finishing must load the
+        // printer selection after that save, including after a lost reply.
+        await quickSetupRef.current?.catch(() => undefined);
+        if (requestToken !== workspaceRequestRef.current) return;
         const profileToken = ++profileRequestRef.current;
         const profileRequest = printerProfilesApi.list().catch((profileError: unknown) => {
           if (requestToken === workspaceRequestRef.current && profileToken === profileRequestRef.current) {
@@ -690,7 +707,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const hasNumberErrors = Object.keys(numberErrors).length > 0;
   // Why a package can't be generated right now, named plainly for Retry.
   // Generate and a failed package's Retry share it.
-  const generateBlockedReason = printerWorking ? 'Wait for the printer switch to finish, then try again.'
+  const generateBlockedReason = printerWorking || quickSetupPending ? 'Wait for the printer switch to finish, then try again.'
     : printerSwitch?.status === 'failed' ? 'The printer switch did not finish. Try the switch again or keep the saved printer first.'
     : queueLoad === 'failed' ? "The current checks didn't load. Choose Try again above the checks first."
     : queueLoading ? 'Wait for the check list to finish loading.'
@@ -1022,7 +1039,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   };
 
   const runPrinterSwitch = async (request: PrinterRequest): Promise<void> => {
-    const stockType = queueRef.current?.meta.check_stock_type;
+    const stockType = request.profile.check_stock_type;
     if (!stockType || editingLocked || savingNumbers || queueLoading || printerWorking) return;
     const switchToken = ++printerSwitchRef.current;
     const workspaceToken = workspaceRequestRef.current;
@@ -1060,6 +1077,24 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       setPrinterSwitch({ status: 'failed', label, request,
         message: err instanceof Error && err.message ? err.message : 'The printer could not be saved.' });
     }
+  };
+
+  const runQuickSetup: typeof saveQuickPrinter = (stockType, name) => {
+    if (quickSetupRef.current) return quickSetupRef.current;
+    setQuickSetupPending(true);
+    const request = saveQuickPrinter(stockType, name).then(async (profile) => {
+      if (setupPayPeriodRef.current !== payPeriodId) return profile;
+      setProfileManagerOpen(false);
+      // Keep the saved profile available even if selecting it needs a retry.
+      setPrinterProfiles((current) => current.some((entry) => entry.id === profile.id) ? current : [...current, profile]);
+      await runPrinterSwitch({ kind: 'select', profile });
+      return profile;
+    }).finally(() => {
+      quickSetupRef.current = null;
+      setQuickSetupPending(false);
+    });
+    quickSetupRef.current = request;
+    return request;
   };
 
   // After a failed switch: reload the check list and use whatever printer is
@@ -1426,14 +1461,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <>
                         <p className="mt-2 text-lg font-bold text-neutral-950" data-testid="selected-printer">{printerName ?? 'No printer chosen yet'}</p>
                         <p className="mt-1 text-xs leading-5 text-neutral-600">The package is lined up for this printer. Using a different printer? Change it before you save the package.</p>
-                        <select ref={printerSelectRef} aria-label="Printer profile" className={controlClassName('mt-3 font-medium')} value={queue?.meta.printer_profile?.id ?? ''} onChange={(event) => { const profile = compatibleProfiles.find((candidate) => candidate.id === Number(event.target.value)); if (profile) void runPrinterSwitch({ kind: 'select', profile }); }} disabled={!queue || editingLocked || printerWorking || savingNumbers || queueLoading}>
+                        <select ref={printerSelectRef} aria-label="Printer profile" className={controlClassName('mt-3 font-medium')} value={queue?.meta.printer_profile?.id ?? ''} onChange={(event) => { const profile = compatibleProfiles.find((candidate) => candidate.id === Number(event.target.value)); if (profile) void runPrinterSwitch({ kind: 'select', profile }); }} disabled={!queue || editingLocked || printerWorking || quickSetupPending || savingNumbers || queueLoading}>
                           <option value="" disabled>Select a calibrated printer…</option>{compatibleProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
                         </select>
                         {printerSwitchStatus}
                         <p className="mt-2 text-xs leading-5 text-neutral-500">Printers are shared by your organization. Your choice applies only to you.</p>
-                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : 'Choose a printer'}</Button>
+                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : noPrinterYet ? 'Set up a printer' : 'Choose a printer'}</Button>
                         {profileLoadError && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"><p>{profileLoadError}</p><Button className="mt-2" size="sm" variant="outline" loading={retryingProfiles} loadingLabel="Retrying…" onClick={() => { const workspaceToken = workspaceRequestRef.current; setRetryingProfiles(true); void loadPrinterProfiles().catch(() => undefined).finally(() => { if (workspaceToken === workspaceRequestRef.current) setRetryingProfiles(false); }); }}>Retry printer profiles</Button></div>}
-                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">Choose a printer before you save the package. To add one, use Check printing setup below.</p>}
+                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">{noPrinterYet ? 'No printer is set up for this paper yet. Choose Set up a printer above. Checks you picked stay picked if their details are still the same.' : 'Choose a printer before you save the package. To add one, use Check printing setup below.'}</p>}
                       </>
                     )}
                     <CheckPrintingSetupLink className="mt-3 w-full" onBeforeNavigate={confirmLeaveWithNumbers} returnHere />
@@ -1463,7 +1498,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             <li>Look over the printed checks.</li>
                             <li>After you hand each check over, close this window and choose <strong>Record Issued</strong> for it on the Checks list.</li>
                           </ol>
-                          <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Checks &amp; payments.</p>
+                          <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Payments &amp; check register.</p>
                         </div>
                       )}
                       {run.confirmation_state === 'outdated' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950"><div className="flex items-start gap-2"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>This package is outdated.</strong> {run.confirmation_issue} Generate a replacement from current data.</span></div></div>}
@@ -1488,7 +1523,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
             {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">Safe to close — generation will continue in the background.</p>}
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
-            {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">Choose a printer first</span>}</p>}
+            {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">{noPrinterYet ? 'Set up a printer first' : 'Choose a printer first'}</span>}</p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
             {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? holdTitleWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
@@ -1500,7 +1535,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       </Dialog>
 
       {/* Mounted only while open: closing releases Escape and focus at once, and each opening is a new form. */}
-      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
+      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} setupPending={quickSetupPending} onSetup={runQuickSetup} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
 
       <Dialog open={previewExpanded && Boolean(previewUrl)} onOpenChange={setPreviewExpanded} dismissOnEscape={!downloading}>
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">

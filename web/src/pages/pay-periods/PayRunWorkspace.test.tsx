@@ -184,11 +184,11 @@ describe('PayRunWorkspace rehearsal checks', () => {
     apiMocks.getPayPeriod.mockResolvedValue({ pay_period: { ...payRun, status: 'committed' } });
     render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayRunWorkspace />} /></Routes></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Correction saved' }));
-    fireEvent.click(screen.getByRole('link', { name: /Checks & payments/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Paychecks/ }));
     expect((await screen.findByTestId('workspace-checks-refresh')).getAttribute('data-refresh')).toBe('1');
     fireEvent.click(screen.getByRole('link', { name: 'Activity' }));
     fireEvent.click(screen.getByRole('button', { name: 'Correction saved' }));
-    fireEvent.click(screen.getByRole('link', { name: /Checks & payments/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Paychecks/ }));
     expect((await screen.findByTestId('workspace-checks-refresh')).getAttribute('data-refresh')).toBe('2');
   });
 
@@ -319,7 +319,7 @@ describe('PayRunWorkspace rehearsal checks', () => {
     expect(screen.queryByText('Process payroll')).toBeNull();
     expect(screen.queryByText('Open processing')).toBeNull();
     expect(screen.getByRole('button', { name: 'Open payroll item for Alice Reyes' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Checks & payments/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Paychecks/ })).toBeTruthy();
   });
 
   it('allows the reviewer to inspect a VOID rehearsal PDF without enabling payment actions', async () => {
@@ -349,7 +349,7 @@ describe('PayRunWorkspace rehearsal checks', () => {
     expect(await screen.findByText('Locked reference history')).toBeTruthy();
     expect(screen.getByText('Locked reference records')).toBeTruthy();
     expect(screen.queryByText('Process payroll')).toBeNull();
-    expect(screen.queryByText('Checks & payments')).toBeNull();
+    expect(screen.queryByText('Paychecks')).toBeNull();
   });
 
   for (const mode of ['training_baseline', 'backup_snapshot', 'workspace_access']) {
@@ -390,7 +390,7 @@ describe('PayRunWorkspace rehearsal checks', () => {
     expect(await screen.findByText('Read-only snapshot')).toBeTruthy();
     expect(screen.getByText('Read-only payroll records')).toBeTruthy();
     expect(screen.queryByText('Process payroll')).toBeNull();
-    expect(screen.queryByText('Checks & payments')).toBeNull();
+    expect(screen.queryByText('Paychecks')).toBeNull();
     expect(screen.queryByText('Open processing')).toBeNull();
   });
 
@@ -715,7 +715,7 @@ describe('PayRunWorkspace check status refresh', () => {
     );
 
     expect((await screen.findByTestId('mounted-processing-refresh-token')).textContent).toBe('0');
-    fireEvent.click(screen.getByRole('link', { name: /Checks & payments/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Paychecks/ }));
     expect(await screen.findAllByText('Prepared')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Simulate check status change' }));
     expect(await screen.findAllByText('Issued')).toHaveLength(2);

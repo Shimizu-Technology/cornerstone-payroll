@@ -94,23 +94,25 @@ class ReplaceCheckService
     new(payroll_item: payroll_item, corrected_inputs: corrected_inputs).preview
   end
 
-  def self.replace!(payroll_item:, corrected_inputs:, reason:, actor:, ip_address: nil)
+  def self.replace!(payroll_item:, corrected_inputs:, reason:, actor:, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED)
     new(
       payroll_item:     payroll_item,
       corrected_inputs: corrected_inputs,
       reason:           reason,
       actor:            actor,
-      ip_address:       ip_address
+      ip_address:       ip_address,
+      expected_check_number:
     ).replace!
   end
 
-  def initialize(payroll_item:, corrected_inputs:, reason: nil, actor: nil, ip_address: nil)
+  def initialize(payroll_item:, corrected_inputs:, reason: nil, actor: nil, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED)
     @payroll_item     = payroll_item
     @corrected_inputs = (corrected_inputs || {}).symbolize_keys
                                                 .slice(*REPLACEABLE_INPUT_FIELDS)
     @reason           = reason
     @actor            = actor
     @ip_address       = ip_address
+    @expected_check_number = expected_check_number
   end
 
   # Read-only delta computation for the modal — does not touch the DB.
@@ -140,6 +142,11 @@ class ReplaceCheckService
       # check writer.
       CheckWriteLock.lock!(company_id: @payroll_item.company_id, pay_period_ids: [ @payroll_item.pay_period_id ])
       @payroll_item.lock!
+      begin
+        CheckActionReview.verify!(@payroll_item, @expected_check_number)
+      rescue ArgumentError => e
+        raise InvalidStateError, e.message
+      end
       assert_replaceable!
 
       mode = detect_mode

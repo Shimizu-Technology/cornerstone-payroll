@@ -102,10 +102,10 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
     expect(saved.payroll_items[0].employee_id).not.toBe(fixture.unselected_employee_id);
     // A success confirms as a polite toast and leaves focus where the user is.
     await expect(page.locator('[data-feedback-portal] [role="status"]').getByText(/Payroll calculated for/)).toBeVisible();
-    for (const [label, path] of [['Reports', 'reports'], ['Checks & payments', 'checks'], ['Activity', 'activity']] as const) {
+    for (const [label, path] of [['Reports', 'reports'], ['Paychecks', 'checks'], ['Activity', 'activity']] as const) {
       await showPayrollTab(page, label);
       await expect(page).toHaveURL(new RegExp(`/pay-runs/${id}/${path}(?:\\?|$)`));
-      await expect(page.getByRole('heading', { level: 2, name: label === 'Checks & payments' ? 'Checks and payments' : label, exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: label, exact: true })).toBeVisible();
     }
     await showPayrollTab(page, 'Payroll');
   }

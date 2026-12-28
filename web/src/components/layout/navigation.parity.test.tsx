@@ -420,7 +420,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
       items: [
         item('Client overview', '/app', 'lucide-layout-dashboard'),
         item('Pay periods', companyPath('/pay-runs', '/pay-periods'), 'lucide-calendar-days'),
-        item('Checks & payments', '/checks-payments', 'lucide-wallet-cards'),
+        item('Payments & check register', '/checks-payments', 'lucide-wallet-cards'),
         ...(payrollOperations ? [item('Saved payees & templates', '/checks-payments/saved-payees', 'lucide-contact')] : []),
         item('Check printing setup', '/check-settings', 'lucide-printer'),
         item('Reports', '/reports', 'lucide-file-chart-column'),

@@ -493,7 +493,7 @@ export function CorrectivePaycheckModal({
                         <>
                           <p className="font-medium">A new direct-deposit payment of {formatCurrency(deltas.net_pay)} will be recorded.</p>
                           <p>Send the transfer at the bank, then confirm it on
-                          Checks & payments. The supplemental period gets its own
+                          the pay run&apos;s Paychecks tab. The supplemental period gets its own
                           pay stub, FIT deposit (if enabled), tax sync, and
                           transmittal. YTDs and reports update automatically.</p>
                         </>

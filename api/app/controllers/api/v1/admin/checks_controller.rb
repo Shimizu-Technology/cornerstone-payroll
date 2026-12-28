@@ -59,6 +59,7 @@ module Api
                              .order("employees.last_name ASC, employees.first_name ASC, payroll_items.id ASC")
 
           loaded_items = items.to_a
+          packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: @pay_period.company_id, checks: loaded_items)
           statement_items = @pay_period.payroll_items.financially_reportable.reportable
             .includes(:employee, :direct_deposit_payment_confirmation, :payroll_item_earnings, :payroll_item_deductions, :payroll_item_field_entries, :check_events, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations)
             .select { |item| EarningsStatementEligibility.printable?(item) }
@@ -68,7 +69,7 @@ module Api
           end
 
           render json: {
-            checks: loaded_items.map { |item| check_item_json(item) },
+            checks: loaded_items.map { |item| check_item_json(item, packaged_numbers:) },
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
                 source_payment_blocker: source_payment_hold(item).first,
@@ -310,9 +311,10 @@ module Api
           skip_default_audit_log!
 
           refreshed = PayrollItem.includes(:time_tracking_entry_allocations, { check_events: :user }, employee: :department)
-                                 .where(id: result.items.map(&:id)).order(:check_number, :id)
+                                 .where(id: result.items.map(&:id)).order(:check_number, :id).to_a
+          packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: @pay_period.company_id, checks: refreshed)
           render json: {
-            data: { payroll_items: refreshed.map { |item| check_item_json(item) } },
+            data: { payroll_items: refreshed.map { |item| check_item_json(item, packaged_numbers:) } },
             meta: { recorded_count: result.recorded.size, already_delivered_count: result.already_delivered_count }
           }
         rescue ActiveRecord::RecordNotFound
@@ -476,7 +478,8 @@ module Api
           reason = params[:reason].to_s.strip
           user   = User.find(current_user_id)
 
-          @payroll_item.void!(user: user, reason: reason, ip_address: request.remote_ip)
+          @payroll_item.void!(user: user, reason: reason, ip_address: request.remote_ip,
+            expected_check_number: CheckActionReview.expected_number(params))
 
           render json: { payroll_item: check_item_json(@payroll_item.reload) }
         rescue ActiveRecord::RecordNotFound
@@ -488,7 +491,8 @@ module Api
         end
 
         def reverse_paycheck
-          ReversePaycheckService.call(payroll_item: @payroll_item, actor: User.find(current_user_id), reason: params[:reason])
+          ReversePaycheckService.call(payroll_item: @payroll_item, actor: User.find(current_user_id), reason: params[:reason],
+            expected_check_number: CheckActionReview.expected_number(params))
           render json: { payroll_item: check_item_json(@payroll_item.reload) }
         rescue ArgumentError, ActiveRecord::RecordInvalid, PayrollLiabilityPostingService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
@@ -513,7 +517,7 @@ module Api
             return render json: { error: "Check actions are only available for committed pay periods" }, status: :unprocessable_entity
           end
 
-          reason = params[:reason].to_s.strip
+          reason = CheckActionReview.reason(params)
           if reason.blank?
             return render json: { error: "A reason is required to reissue a check" }, status: :unprocessable_entity
           end
@@ -535,6 +539,7 @@ module Api
             period.reload
             @payroll_item.with_source_release_fence do
               @payroll_item.lock!
+              CheckActionReview.verify!(@payroll_item, CheckActionReview.expected_number(params))
               # p5.04: a detached AIRE check is reissued only with bank non-clearing proof.
               Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse!(@payroll_item, :reprint)
               raise ArgumentError, "Check actions are only available for committed pay periods" unless period.committed?
@@ -683,7 +688,8 @@ module Api
             corrected_inputs: permit_replace_check_inputs,
             reason:          params[:reason].to_s.strip,
             actor:           current_user,
-            ip_address:      request.remote_ip
+            ip_address:      request.remote_ip,
+            expected_check_number: CheckActionReview.expected_number(params)
           )
 
           render json: { payroll_item: check_item_json(updated_item) }, status: :ok
@@ -691,7 +697,7 @@ module Api
                ReplaceCheckService::UnsupportedEmployeeError,
                ReplaceCheckService::MissingHistoricalContextError => e
           render json: { error: e.message }, status: :unprocessable_entity
-        rescue ReplaceCheckService::InvalidInputError => e
+        rescue ReplaceCheckService::InvalidInputError, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
@@ -1052,7 +1058,8 @@ module Api
           @source_freshness_holds[item.pay_period_id]
         end
 
-        def check_item_json(item)
+        def check_item_json(item, packaged_numbers: nil)
+          packaged_numbers ||= CheckExposureHistory.packaged_numbers(company_id: item.company_id, checks: [ item ])
           {
             id: item.id,
             pay_period_id: item.pay_period_id,
@@ -1064,6 +1071,7 @@ module Api
             net_pay: item.net_pay,
             gross_pay: item.gross_pay,
             check_status: item.check_status,
+              check_exposure_recorded: CheckExposureHistory.paycheck_recorded?(item, packaged_numbers:),
             source_payment_blocker: source_payment_hold(item).first,
             source_payment_hold_code: source_payment_hold(item).last,
             reconciliation_status: CheckReconciliationStatus.for(item),

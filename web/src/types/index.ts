@@ -2809,7 +2809,10 @@ export interface PaymentCancellationSync {
   hours_reserved: boolean;
 }
 
+export type BankStopPaymentAnswer = 'requested' | 'destroyed_or_never_left';
+
 export interface CheckItem {
+  check_exposure_recorded?: boolean;
   payroll_included?: boolean;
   payroll_reversed_at?: string | null;
   source_payment_blocker?: string | null;
@@ -3449,6 +3452,7 @@ export type OutgoingPaymentMethod = 'check' | 'ach' | 'eftps' | 'wire' | 'card' 
 export type PaymentReleaseReason = 'bookkeeping_reallocation' | 'payment_returned';
 
 export interface NonEmployeeCheck {
+  check_exposure_recorded?: boolean;
   remittance_settlement_id?: number;
   confirm_destroyed_or_unsent?: boolean;
   supersession?: { payroll_item_id: number; payroll_check_number: string; reason: string; linked_at: string } | null;

@@ -798,7 +798,7 @@ describe('explicit paycheck reversal', () => {
     const dialog = screen.getByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Erroneous duplicate earned wages' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reverse paycheck' }));
-    await waitFor(() => expect(apiMocks.reversePaycheck).toHaveBeenCalledWith(42, 'Erroneous duplicate earned wages'));
+    await waitFor(() => expect(apiMocks.reversePaycheck).toHaveBeenCalledWith(42, 'Erroneous duplicate earned wages', check.check_number));
     expect((await within(dialog).findByText('Review issued payment evidence first')).textContent).toContain('issued payment evidence');
     expect((within(dialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe('Erroneous duplicate earned wages');
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeTruthy();

@@ -437,7 +437,7 @@ function ChecksPaymentsRegisterPanel() {
           to="/checks-payments"
           className="inline-flex items-center justify-center rounded-xl bg-primary-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
         >
-          Open Checks & Payments
+          Open Payments &amp; check register
         </Link>
         <p className="mt-3 text-sm text-neutral-500">
           Filter the Payments list, then choose Export CSV to download every payment the filters match.

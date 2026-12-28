@@ -57,7 +57,7 @@ const seededEmployeeEditPath = '/companies/1/employees/900/edit';
 function historicalReport(reportType: HistoricalReportType): HistoricalReport {
   return {
     report_type: reportType,
-    title: reportType === 'taxes' ? 'Historical Tax Detail' : 'Historical Payroll Register',
+    title: reportType === 'checks' ? 'Historical Check & Payment History' : reportType === 'taxes' ? 'Historical Tax Detail' : 'Historical Payroll Register',
     description: 'Final payroll facts preserved from QuickBooks.',
     generated_at: '2026-09-06T01:00:00Z',
     source_statement: 'Authoritative QuickBooks snapshots — never recalculated by Cornerstone Payroll',
@@ -1858,6 +1858,19 @@ test('makes accepted QuickBooks history easy to filter, understand, and export',
   await expect(page.getByRole('cell', { name: 'Opening summary' })).toBeVisible();
   await expect(page.getByText(/not an individual pay period/)).toBeVisible();
   await expect(page.getByText('Evidence: 1 accepted source batch · 5 verified original files')).toBeVisible();
+
+  const reportType = page.locator('#historical-report-type');
+  await expect(reportType.locator('option[value="checks"]')).toHaveText('Paychecks');
+  if (process.env.LOST_CHECK_SCREENSHOTS) {
+    await reportType.selectOption('checks');
+    await expect(page.getByRole('heading', { name: 'Historical Check & Payment History' })).toBeVisible();
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await reportType.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.LOST_CHECK_SCREENSHOTS}/historical-paychecks-report-${width}.png`, animations: 'disabled' });
+    }
+    await page.setViewportSize({ width: 1280, height: 844 });
+  }
 
   await page.locator('#historical-report-type').selectOption('taxes');
   await expect(page.getByRole('heading', { name: 'Historical Tax Detail' })).toBeVisible();
