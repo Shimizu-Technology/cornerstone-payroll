@@ -742,10 +742,13 @@ module PortalNotifications
           privacy_line: "Amounts, employee details, and change-request notes stay behind sign-in."
         }
       elsif single_period && period_text && decisions == [ "change_request_withdrawn" ]
+        # History, not an instruction: they may have asked again since.
+        taken_back_at = events.map(&:occurred_at).compact.max&.in_time_zone(PayrollBusinessClock::TIME_ZONE)
         paragraphs = [
-          "#{company_name} took back their change request on the payroll preview for the pay period #{period_text}.",
+          "#{company_name} took back their change request on the payroll preview for the pay period #{period_text}" \
+            "#{taken_back_at ? " on #{taken_back_at.strftime('%b %-d, %Y at %-l:%M %p')} ChST" : ''}.",
           ("Pay date: #{pay_date_text}." if pay_date_text),
-          "The same payroll is waiting for their approval again. You don't need to change anything."
+          "Open the pay run to see where it stands."
         ].compact
         {
           subject: "#{demo_prefix}Change request taken back — #{company_name} (#{period_text})",

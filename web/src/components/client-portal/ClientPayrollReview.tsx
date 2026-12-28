@@ -18,6 +18,11 @@ import { useSupportSession } from '@/lib/support-session';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 
+// Answers to a take-back that say where the request stands now; the page
+// reloads after each so it shows that.
+const TAKE_BACK_ANSWERS = new Set(['change_already_started', 'change_request_taken_back', 'payroll_already_approved',
+  'payroll_finalized', 'no_change_request']);
+
 const REVIEW_STATUS: Record<string, string> = {
   pending: 'Waiting for approval',
   approved: 'Approved',
@@ -119,7 +124,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
     if (!outcome.ok) await handleFailure(outcome.error, 'Could not send your decision. Your note is still here.');
     setBusy(false);
   };
-  const takeBack = async () => {
+  const takeBack = async (): Promise<void> => {
     if (!review || !canTakeBack) return;
     setBusy(true); setError(null);
     const outcome = await run(async () => {
@@ -135,9 +140,11 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
     });
     if (!outcome.ok && active.current) {
       setConfirmTakeBack(false);
-      // The firm already started on the change: say so and show where things are now.
-      if (apiErrorCode(outcome.error) === 'change_already_started') {
-        setError(outcome.error instanceof Error ? outcome.error.message : `${Firm} has already started on your change.`);
+      // Where the request stands now (the firm started, a newer draft, already
+      // taken back, approved or finished): say so and show it.
+      const code = apiErrorCode(outcome.error);
+      if (code && TAKE_BACK_ANSWERS.has(code)) {
+        setError(outcome.error instanceof Error && outcome.error.message ? outcome.error.message : 'Your request changed. See where it stands below.');
         try { await onDone(); } catch { /* Keep the message if reload fails. */ }
       } else await handleFailure(outcome.error, 'Could not take back your request. Try again.');
     }

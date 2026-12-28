@@ -2318,8 +2318,10 @@ export const payPeriodsApi = {
     api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/approve`),
   restoreEmployee: (id: number, employeeId: number): Promise<{ expected_entries: PayPeriod['expected_entries']; add_back: AddBackResult }> =>
     api.delete<{ expected_entries: PayPeriod['expected_entries']; add_back: AddBackResult }>(`/admin/pay_periods/${id}/excluded_employees/${employeeId}`),
-  unapprove: (id: number, reason: string) =>
-    api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/unapprove`, { reason }),
+  // changeRequestRevisionId: the change request "Unapprove to make changes" acts on.
+  unapprove: (id: number, reason: string, changeRequestRevisionId?: number) =>
+    api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/unapprove`,
+      changeRequestRevisionId ? { reason, change_request_revision_id: changeRequestRevisionId } : { reason }),
   commit: (id: number, snapshot?: PayrollCommitSnapshot) =>
     api.post<PayPeriodResponse>(`/admin/pay_periods/${id}/commit`, snapshot),
   promotedPaymentPreview: (id: number) =>

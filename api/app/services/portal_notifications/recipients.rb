@@ -281,8 +281,16 @@ module PortalNotifications
         return false unless period.client_approval_retained? || company&.client_payroll_approval_required?
 
         package = resolve_review_package(event, period)
-        package.present? && package.published_at.present? && package.superseded_at.nil? &&
-          package.pending? && !package.change_request_open?
+        return false unless package&.published_at
+        return package.pending? && !package.change_request_open? if package.superseded_at.nil?
+
+        # A manager asked and took it back before this went out: the same
+        # payroll, shared again (same calculation, same shared time), still
+        # waits. That copy never sends its own notice, so this one still counts.
+        current = PayrollReviewPackage.summary.current.find_by(company_id: event.company_id, pay_period_id: period.id)
+        current.present? && current.revision > package.revision && current.pending? && !current.change_request_open? &&
+          current.calculation_checksum == package.calculation_checksum && current.published_at == package.published_at &&
+          current.shared_again_after_take_back?
       end
 
       def resolve_review_package(event, period)

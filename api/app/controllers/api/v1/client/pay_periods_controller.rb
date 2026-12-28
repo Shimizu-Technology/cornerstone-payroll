@@ -84,6 +84,7 @@ module Api
             .take_back_change_request!(revision_id: params[:revision_id])
           render json: { payroll_review: PayrollReview::PackagePresenter.call(package, include_notification_status: true) }
         rescue PayrollReview::RevisionService::ChangeAlreadyStartedError,
+          PayrollReview::RevisionService::TakeBackRefusedError,
           PayrollReview::RevisionService::TimeChangedError => e
           message = e.is_a?(PayrollReview::RevisionService::TimeChangedError) ? e.class::CLIENT_MESSAGE : e.message
           render json: { error: message, code: e.code }, status: :conflict
@@ -167,18 +168,17 @@ module Api
           render json: { error: "Pay period not found" }, status: :not_found
         end
 
-        # Like set_pay_period, but once the firm has taken a payroll back to
-        # make the change the client asked for, it is hidden from the client,
-        # and the answer says that instead of "not found".
+        # Like set_pay_period, but a payroll the firm has taken back to edit is
+        # hidden from the client, so it also loads when revision_id is a draft
+        # of this pay period that was shared with this company. Nothing is
+        # decided here: the service says where the request stands, and a
+        # support session reaches its own refusal. Everything else is 404.
         def set_take_back_pay_period
           period = PayPeriod.reportable_periods.where(company_id: current_company_id).find_by(id: params[:id])
-          @pay_period = period if client_visible_period?(period)
+          shared = period && period.payroll_review_packages.where(company_id: current_company_id)
+            .where.not(published_at: nil).exists?(id: params[:revision_id].to_s)
+          @pay_period = period if period && (client_visible_period?(period) || shared)
           return if @pay_period
-
-          if period && period.payroll_review_packages.where.not(published_at: nil).where.not(changes_requested_at: nil).exists?
-            started = PayrollReview::RevisionService::ChangeAlreadyStartedError.started(period.company)
-            return render json: { error: started.message, code: started.code }, status: :conflict
-          end
 
           render json: { error: "Pay period not found" }, status: :not_found
         end

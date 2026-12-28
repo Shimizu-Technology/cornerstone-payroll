@@ -75,12 +75,13 @@ class PayPeriodLifecycleService
     raise InvalidTransitionError, e.message
   end
 
-  def unapprove!(reason:)
+  def unapprove!(reason:, change_request_revision_id: nil)
     reason = AdminOverrideService.reason!(reason)
     with_financial_pay_period_lock do
       unless pay_period.approved?
         raise InvalidTransitionError, "Can only unapprove an approved pay period"
       end
+      PayrollReview::RevisionService.new(pay_period: pay_period).verify_change_request_open!(change_request_revision_id) if change_request_revision_id.present?
       # Unapprove writes no worksheet inputs, so saved draft edits never overlap.
       worksheet_drafts.preserve_through_change!(touched: {})
 

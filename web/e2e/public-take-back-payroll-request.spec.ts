@@ -44,6 +44,9 @@ const sharedAgain = {
   change_request_withdrawn_at: null, change_request_withdrawn_by_name: null, notification_status: null,
 };
 
+const approvedAgain = { ...sharedAgain, status: 'approved', approved_at: '2026-12-29T03:45:00Z', approved_by_name: 'Wren Example',
+  approval_method: 'client_portal', notification_status: 'queued' };
+
 const line = (id: number, name: string, method: string, gross: string, net: string) => ({
   id, employee_id: id, employee_name: name, employment_type: 'hourly', payment_method: method, salary_type: null, contractor_pay_type: null,
   total_hours: '80.0', hours_worked: '80.0', overtime_hours: '0.0', pay_rate: '14.00', gross_pay: gross, net_pay: net,
@@ -54,20 +57,20 @@ const line = (id: number, name: string, method: string, gross: string, net: stri
 });
 const items = [line(801, 'Mia Santos', 'paper_check', '1120.00', '1043.00'), line(802, 'Leo Perez', 'direct_deposit', '1120.00', '1043.00')];
 
-type Stage = 'asked' | 'taken_back';
+type Stage = 'asked' | 'taken_back' | 'approved';
 function clientPeriod(stage: Stage) {
   return {
     id: 702, company_id: 97, start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2026-12-31', status: 'approved',
     run_purpose: 'regular', includes_base_salary: true, employee_count: 2, total_gross: '2240.00', total_net: '2086.00',
     client_payroll_approval_required: true,
-    payroll_review: stage === 'asked' ? asked : sharedAgain,
-    payroll_review_history: stage === 'asked' ? [asked] : [sharedAgain, takenBack],
+    payroll_review: stage === 'asked' ? asked : stage === 'approved' ? approvedAgain : sharedAgain,
+    payroll_review_history: stage === 'asked' ? [asked] : [stage === 'approved' ? approvedAgain : sharedAgain, takenBack],
     can_decide_payroll_review: stage === 'taken_back', can_take_back_change_request: stage === 'asked',
     can_download_payroll: false, payroll_items: items,
   };
 }
 
-async function mockClient(page: Page, state: { stage: Stage; posts: unknown[] }): Promise<void> {
+async function mockClient(page: Page, state: { stage: Stage; posts: unknown[]; approvals: unknown[] }): Promise<void> {
   await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, stats: {} }));
   await page.route('**/api/v1/auth/me', route => json(route, { user: {
     id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: 'manager',
@@ -82,6 +85,11 @@ async function mockClient(page: Page, state: { stage: Stage; posts: unknown[] })
       state.posts.push(route.request().postDataJSON());
       state.stage = 'taken_back';
       return json(route, { payroll_review: sharedAgain });
+    }
+    if (url.pathname.endsWith('/approve_review') && route.request().method() === 'POST') {
+      state.approvals.push(route.request().postDataJSON());
+      state.stage = 'approved';
+      return json(route, { payroll_review: approvedAgain });
     }
     if (url.pathname.endsWith('/client/pay_periods/702')) return json(route, { pay_period: clientPeriod(state.stage) });
     return json(route, { error: 'Not found' }, 404);
@@ -123,7 +131,7 @@ for (const viewport of VIEWPORTS) {
     test.use({ viewport, timezoneId: 'Pacific/Guam', colorScheme: 'light' });
 
     test('a client manager takes back their request, then can approve the same draft', async ({ page }) => {
-      const state = { stage: 'asked' as Stage, posts: [] as unknown[] };
+      const state = { stage: 'asked' as Stage, posts: [] as unknown[], approvals: [] as unknown[] };
       await mockClient(page, state);
       await page.goto('/companies/97/pay-runs/702/overview');
       const box = page.getByRole('status').filter({ hasText: 'You asked for a change' });
@@ -155,6 +163,13 @@ for (const viewport of VIEWPORTS) {
       await history.scrollIntoViewIfNeeded();
       await shot(page, 'client-history', viewport.width);
       await noSidewaysScroll(page);
+
+      // The approval goes to the draft shared again, not the row taken back.
+      await page.getByRole('checkbox').check();
+      await approve.click();
+      await expect.poll(() => state.approvals).toEqual([{ revision_id: 92, acknowledgement }]);
+      expect(state.posts).toEqual([{ revision_id: 91 }]);
+      await expect(page.getByRole('button', { name: 'Approve this payroll' })).toHaveCount(0);
     });
 
     test('the firm sees that the client took back their request', async ({ page }) => {

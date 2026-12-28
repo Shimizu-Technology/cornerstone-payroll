@@ -195,7 +195,9 @@ export function PayRunBlockers({
                     // The same payroll shared again after the client took back their request.
                     const current = payPeriod.payroll_review;
                     const takenBack = payPeriod.payroll_review_history?.find(entry => entry.change_request_withdrawn_at && entry.revision === current.revision - 1);
-                    return takenBack && !hasOpenChangeRequest(current) && current.status === 'pending' && <div role="status" className="mt-3 space-y-1 text-neutral-900">
+                    // Only while the firm's approval stands and the client's approval is needed.
+                    const waiting = payPeriod.status === 'approved' && payPeriod.client_payroll_approval_required === true;
+                    return takenBack && waiting && !hasOpenChangeRequest(current) && current.status === 'pending' && <div role="status" className="mt-3 space-y-1 text-neutral-900">
                       <p className="font-semibold">{takenBack.change_request_withdrawn_by_name} took back their change request</p>
                       <p>{takenBack.change_request_withdrawn_at && formatGuam(takenBack.change_request_withdrawn_at)}. The same payroll is waiting for the client’s approval again. You don’t need to change anything.</p>
                     </div>;

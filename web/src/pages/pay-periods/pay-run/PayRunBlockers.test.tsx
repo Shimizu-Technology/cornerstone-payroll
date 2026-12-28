@@ -164,4 +164,11 @@ it('tells the firm the client took back their change request, and keeps it in th
   expect(screen.getByText(/The same payroll is waiting for the client’s approval again\./)).toBeTruthy();
   expect(screen.queryByText("Resolve the client's change request before committing (unapprove to make changes).")).toBeNull();
   expect(screen.getByText(/Taken back by Pat Manager/)).toBeTruthy();
+
+  // Only while the firm's approval stands and the client's is required.
+  for (const payPeriod of [{ ...props.payPeriod, status: 'calculated' }, { ...props.payPeriod, client_payroll_approval_required: false }]) {
+    cleanup();
+    render(<MemoryRouter><PayRunBlockers {...props} payPeriod={payPeriod as typeof props.payPeriod} /></MemoryRouter>);
+    expect(screen.queryByText(/waiting for the client’s approval again/)).toBeNull();
+  }
 });

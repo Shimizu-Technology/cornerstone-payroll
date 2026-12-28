@@ -18,6 +18,12 @@ module PayrollReview
           "They'll share a new draft for you to look over. To stop the change, send them a message.")
       end
 
+      # The firm already shared a newer draft: point at it, and promise nothing more.
+      def self.newer_draft(company)
+        new("#{firm(company, start: true)} already shared a new draft of this payroll. Look over that one: you can " \
+          "approve it or ask for a change there.")
+      end
+
       def self.payroll_changed(company)
         new("This payroll changed after it was shared with you, so #{firm(company)} will share a new draft " \
           "for you to look over. Your request stays with them.")
@@ -31,7 +37,33 @@ module PayrollReview
       def code = CODE
     end
 
+    # A take-back that can't happen because of where the request or the
+    # payroll stands (already taken back, approved, finished, or no request).
+    class TakeBackRefusedError < Error
+      attr_reader :code
+
+      def initialize(message, code:)
+        super(message)
+        @code = code
+      end
+    end
+
+    # Staff asked to unapprove for a change request that is no longer the
+    # open one on the current draft. Nothing is unapproved.
+    class ChangeRequestNotOpenError < Error
+      CODE = "change_request_not_open"
+
+      def code = CODE
+    end
+
     TAKE_BACK_VIEWER = "Only a client manager can take back a change request."
+    CLIENT_DECIDER_REQUIRED = "Select an active client portal user assigned to this client."
+    TAKE_BACK_ANSWERS = {
+      already_taken_back: [ "This request was already taken back.", "change_request_taken_back" ],
+      approved: [ "This payroll is already approved, so there's no request to take back.", "payroll_already_approved" ],
+      finalized: [ "This payroll is already finalized, so there's no request to take back.", "payroll_finalized" ],
+      no_request: [ "There's no change request to take back on this draft.", "no_change_request" ]
+    }.freeze
 
     # Native time changed after Cornerstone approved (p2.10). Staff recheck
     # the time; the client portal shows CLIENT_MESSAGE, never staff steps.
@@ -179,17 +211,19 @@ module PayrollReview
         end
         current = pay_period.payroll_review_packages.current.lock.order(revision: :desc).first
 
-        if requested.change_request_withdrawn?
-          if current&.shared_again_from&.id == requested.id && current.pending? && !current.change_request_open?
-            shared_again = current
-            next
-          end
-          raise Error, "This request was already taken back."
-        end
-        raise Error, "This payroll is already approved, so there's no request to take back." if requested.approved?
-        raise Error, "There's no change request to take back on this draft." unless requested.change_request_open?
-        unless pay_period.approved? && current&.id == requested.id
-          raise ChangeAlreadyStartedError.started(pay_period.company)
+        case (state = take_back_state(requested, current))
+        when :taken_back_and_waiting
+          # Done once already. Record the firm's notice again under the same
+          # key: one that failed the first time goes out now, never twice.
+          notify!(requested, "payroll_review_decided", decision: "change_request_withdrawn", key_suffix: "take_back")
+          shared_again = current
+          next
+        when :firm_started then raise ChangeAlreadyStartedError.started(pay_period.company)
+        when :newer_draft_shared then raise ChangeAlreadyStartedError.newer_draft(pay_period.company)
+        when :open then nil
+        else
+          message, code = TAKE_BACK_ANSWERS.fetch(state)
+          raise TakeBackRefusedError.new(message, code: code)
         end
 
         begin
@@ -211,6 +245,58 @@ module PayrollReview
       shared_again
     rescue ActiveRecord::RecordInvalid => e
       raise Error, e.record.errors.full_messages.join(", ")
+    end
+
+    # Where a client's change request stands, from the requested row, the
+    # current row and the pay period, all read under the decision lock.
+    # Exactly one state; every answer to a take-back comes from here.
+    #
+    #   :open                    open on the current draft: take it back
+    #   :taken_back_and_waiting  taken back, and that same draft still waits
+    #   :already_taken_back      taken back, and things moved on since
+    #   :finalized               the payroll is finished
+    #   :approved                this row, or a newer draft, is approved
+    #   :no_request              this row never had a request
+    #   :newer_draft_shared      the firm shared a newer draft that waits
+    #   :firm_started            the payroll is being edited, nothing newer shared
+    #
+    # "Payroll changed after it was shared" is the checksum check that follows
+    # :open; a row of another pay period, or never shared, never gets here.
+    def take_back_state(requested, current)
+      if requested.change_request_withdrawn?
+        waiting = pay_period.approved? && current&.pending? && current.published_at.present? &&
+          current.shared_again_from&.id == requested.id && !current.change_request_open?
+        return waiting ? :taken_back_and_waiting : :already_taken_back
+      end
+      return :finalized if pay_period.client_finished? || pay_period.committed?
+
+      newer = current if current && current.id != requested.id && current.published_at.present?
+      return :approved if requested.approved? || newer&.approved?
+      return :no_request if requested.changes_requested_at.blank?
+      return :open if pay_period.approved? && current&.id == requested.id && requested.change_request_open?
+      return :newer_draft_shared if pay_period.approved? && newer
+
+      :firm_started
+    end
+
+    # Staff pressed "Unapprove to make changes" for this request. Under the
+    # unapprove lock it must still be the open request on the current draft;
+    # if the client took it back meanwhile, say so and unapprove nothing.
+    def verify_change_request_open!(revision_id)
+      current = pay_period.payroll_review_packages.current.order(revision: :desc).first
+      return true if current && current.id.to_s == revision_id.to_s && current.change_request_open?
+
+      requested = pay_period.payroll_review_packages.includes(:change_request_withdrawn_by).find_by(id: revision_id.to_s)
+      if requested&.change_request_withdrawn?
+        name = requested.change_request_withdrawn_by&.name.presence || "The client"
+        raise ChangeRequestNotOpenError, if current&.change_request_open?
+          "#{name} took back this request and asked for a change again. Nothing was unapproved. Reload to see the new request."
+        else
+          "#{name} took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. " \
+            "Reload to see where it stands."
+        end
+      end
+      raise ChangeRequestNotOpenError, "This change request isn't open any more. Nothing was unapproved. Reload to see where it stands."
     end
 
     def request_changes!(revision_id:, note:)
@@ -235,6 +321,8 @@ module PayrollReview
       review_package = nil
 
       with_decision_lock do
+        # A client approving in the portal is the actor, read again under the lock.
+        approver = actor if actor&.client? && approver&.id == actor.id
         review_package = decision_package!(revision_id)
         validate_approver!(approver)
         deny_self_decision!(review_package, approver) if approval_method == "client_portal"
@@ -269,7 +357,7 @@ module PayrollReview
         raise Error, "Enter an override reason of 10–500 characters."
       end
 
-      with_decision_lock do
+      with_decision_lock(client_decision: false) do
         @actor = validate_admin_recorder!(actor)
         package = decision_package!(revision_id)
         verify_source_freshness!
@@ -319,14 +407,37 @@ module PayrollReview
     # uses, so audit and notification inserts never invert it. A client decision
     # takes Organization FOR SHARE and re-reads the client portal entitlement
     # under the lock; staff-recorded approvals and overrides take FOR KEY SHARE.
-    def with_decision_lock
+    # client_decision: false for the firm's override, which checks its own
+    # actor (validate_admin_recorder!) and must refuse a client with its own words.
+    def with_decision_lock(client_decision: true)
       company = Company.find(pay_period.company_id)
       Company.transaction(requires_new: true) do
         OrganizationLock.acquire!(company.organization_id, mode: actor&.client? ? "FOR SHARE" : "FOR KEY SHARE")
         company.lock!
         PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if actor&.client?
+        @actor = lock_client_decider!(actor) if client_decision && actor&.client?
         pay_period.with_lock { yield }
       end
+    end
+
+    # A client's decision (approve, ask, take back) reads the client and their
+    # assignment to this company again under the lock, after Organization and
+    # Company and before PayPeriod, in the user/company access lock order
+    # (UserCompanyAccessLocks: User, then CompanyAssignment). FOR SHARE waits
+    # for a removal, deactivation or role change in flight, so a manager
+    # removed, deactivated or made view-only after signing in can't decide.
+    # Each decision then checks the fresh row (validate_approver!).
+    def lock_client_decider!(user)
+      fresh = ApplicationRecord.uncached do
+        row = User.lock("FOR SHARE").find_by(id: user.id)
+        CompanyAssignment.where(user_id: user.id, company_id: pay_period.company_id).lock("FOR SHARE").load if row
+        row
+      end
+      # Company access and the manager level are checked on this fresh row by
+      # validate_approver!; the FOR SHARE locks keep them from changing meanwhile.
+      raise Error, CLIENT_DECIDER_REQUIRED unless fresh&.payroll_access_allowed?(deactivate_closed_practice: false)
+
+      fresh
     end
 
     # A client approves the same native time Cornerstone approved. A change
@@ -432,7 +543,7 @@ module PayrollReview
 
     def validate_approver!(approver)
       unless approver&.active? && approver.client? && approver.can_access_company?(pay_period.company_id)
-        raise Error, "Select an active client portal user assigned to this client."
+        raise Error, CLIENT_DECIDER_REQUIRED
       end
       # A Client viewer is read-only, including approvals staff record for
       # them (email attestation).

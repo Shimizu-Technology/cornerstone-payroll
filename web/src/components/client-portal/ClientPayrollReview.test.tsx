@@ -341,6 +341,28 @@ it('says what is true when the firm already started on the change', async () => 
   expect(await screen.findByText(/already started on your change/)).toBeTruthy();
   await waitFor(() => expect(onDone).toHaveBeenCalled());
 });
+it.each([
+  ['change_already_started', 'Tasa Bookkeeping already shared a new draft of this payroll. Look over that one: you can approve it or ask for a change there.'],
+  ['change_request_taken_back', 'This request was already taken back.'],
+  ['payroll_already_approved', 'This payroll is already approved, so there’s no request to take back.'],
+  ['payroll_finalized', 'This payroll is already finalized, so there’s no request to take back.'],
+  ['no_change_request', 'There’s no change request to take back on this draft.'],
+])('shows the server’s answer and reloads the page for %s', async (code, message) => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockRejectedValueOnce(Object.assign(new Error(message), { status: 409, data: { code } }));
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+});
+it('keeps an unknown failure on the page without reloading', async () => {
+  vi.mocked(clientPayPeriodsApi.takeBackChangeRequest).mockRejectedValueOnce(Object.assign(new Error('Connection lost'), { status: 500, data: {} }));
+  render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Take back my request' }));
+  expect(await screen.findByText(/Connection lost|Could not take back your request/)).toBeTruthy();
+  expect(onDone).not.toHaveBeenCalled();
+});
 it('never offers a take-back to a client viewer or during Sign in as', () => {
   auth.isClientViewer = true;
   render(<ClientPayrollReview payPeriod={asked} companyId={3} onDone={onDone} />);

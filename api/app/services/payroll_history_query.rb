@@ -44,7 +44,7 @@ class PayrollHistoryQuery
       .index_by(&:id)
     warnings = compliance_warnings(native_periods)
     packages = PayrollReviewPackage.current.where(company_id: @company_id, pay_period_id: native_periods.keys)
-      .select(:pay_period_id, :status, :changes_requested_at, :change_request_withdrawn_at, :published_at, :generated_by_id)
+      .select(:pay_period_id, :status, :changes_requested_at, :change_request_withdrawn_at, :superseded_at, :published_at, :generated_by_id)
       .index_by(&:pay_period_id)
     rows = raw_rows.map do |row|
       period = native_periods[row.fetch("id").to_i] if row["record_type"] == "native"

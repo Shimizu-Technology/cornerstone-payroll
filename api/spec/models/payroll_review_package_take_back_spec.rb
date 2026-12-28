@@ -34,6 +34,17 @@ RSpec.describe PayrollReviewPackage, "taken-back change requests" do
     expect(open_ids).not_to include(package.id)
   end
 
+  it "is not open once the firm retired the row, and the request stays on it" do
+    ask!
+    expect(described_class.where(described_class.open_change_request_sql).pluck(:id)).to include(package.id)
+    package.update!(status: "superseded", superseded_at: Time.current, supersession_reason: "Payroll recalculated")
+    expect(package.reload.change_request_open?).to be(false)
+    expect(package).to have_attributes(change_request_note: "Add two hours", changes_requested_by: client, change_request_withdrawn_at: nil)
+    expect(described_class.where(described_class.open_change_request_sql).pluck(:id)).not_to include(package.id)
+    expect(PayrollReview::PackagePresenter.call(package)).to include(status: "superseded", change_request_open: false,
+      change_request_note: "Add two hours")
+  end
+
   it "needs a request, who and when, and a retired row" do
     expect { package.update!(take_back_attributes) }.to raise_error(ActiveRecord::RecordInvalid, /Only a change request can be taken back/)
     ask!

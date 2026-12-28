@@ -906,8 +906,12 @@ module Api
         # POST /api/v1/admin/pay_periods/:id/unapprove
         # Roll back an approved pay period to calculated status.
         def unapprove
-          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]))
+          # "Unapprove to make changes" sends the change request it acts on.
+          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]),
+            change_request_revision_id: params[:change_request_revision_id].presence)
           render json: { pay_period: pay_period_json(@pay_period) }
+        rescue PayrollReview::RevisionService::ChangeRequestNotOpenError => e
+          render json: { error: e.message, code: e.code }, status: :conflict
         rescue ArgumentError, PayPeriodLifecycleService::Error, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end

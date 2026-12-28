@@ -59,8 +59,28 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       "They'll share a new draft for you to look over. To stop the change, send them a message."
   end
 
+  def newer_draft_message
+    "Tasa Bookkeeping already shared a new draft of this payroll. Look over that one: you can approve it or ask for a change there."
+  end
+
   def firm_unapprove!
     PayPeriodLifecycleService.new(pay_period: period.reload, actor: staff).unapprove!(reason: "Making the client's change")
+  end
+
+  # The firm makes the change: unapprove, recalculate with new hours, approve (shares a newer draft).
+  def firm_shares_newer_draft!
+    firm_unapprove!
+    @actor = staff
+    post "#{admin}/run_payroll", params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 82, overtime: 0 } } }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    staff_approve
+    review
+  end
+
+  def expect_answer(status, code, error = nil)
+    expect(response).to have_http_status(status), response.body
+    expect(response.parsed_body.fetch("code")).to eq(code)
+    expect(response.parsed_body.fetch("error")).to eq(error) if error
   end
 
   it "takes the request back, keeps it on its row, and shares the same payroll again" do
@@ -187,9 +207,43 @@ RSpec.describe "Taking back a payroll change request", type: :request do
     # Once the client asked again, an old retry can't say it was taken back.
     ask_for_change("Second note")
     take_back(asked.id)
-    expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body.fetch("error")).to eq("This request was already taken back.")
+    expect_answer(:conflict, "change_request_taken_back", "This request was already taken back.")
     expect(review.change_request_open?).to be(true)
+  end
+
+  it "sends the firm's notice on a repeat click when the first one failed, and never twice" do
+    ask_for_change
+    asked = review
+    key = "payroll_review_decided:#{asked.id}:take_back"
+    allow(PortalNotifications).to receive(:record!).and_wrap_original do |original, **args|
+      raise ActiveRecord::StatementInvalid, "notice store down" if args[:dedupe_key] == key && !@notices_back
+
+      original.call(**args)
+    end
+    take_back(asked.id)
+    expect(response).to have_http_status(:ok), response.body
+    expect(PortalNotificationEvent.where(dedupe_key: key)).to be_empty
+
+    @notices_back = true
+    rows_and_audits = -> { [ PayrollReviewPackage.count, AuditLog.where(action: "payroll_review#change_request_withdrawn").count ] }
+    before_retry = rows_and_audits.call
+    expect {
+      take_back(asked.id)
+      take_back(asked.id)
+    }.to change { PortalNotificationEvent.where(dedupe_key: key).count }.from(0).to(1)
+    expect(rows_and_audits.call).to eq(before_retry)
+    expect(response).to have_http_status(:ok), response.body
+    expect(PortalNotificationEvent.find_by!(dedupe_key: key).metadata).to include("decision" => "change_request_withdrawn")
+  end
+
+  it "says it was already taken back once the client approved the same draft since" do
+    ask_for_change
+    asked = review
+    take_back(asked.id)
+    client_approve
+    expect(response).to have_http_status(:ok), response.body
+    take_back(asked.id)
+    expect_answer(:conflict, "change_request_taken_back", "This request was already taken back.")
   end
 
   describe "refusals" do
@@ -264,17 +318,36 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       expect(response).to have_http_status(:ok), response.body
       approved = review
       take_back(approved.id)
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq("This payroll is already approved, so there's no request to take back.")
+      expect_answer(:conflict, "payroll_already_approved", "This payroll is already approved, so there's no request to take back.")
       expect(approved.reload).to be_approved
+    end
+
+    it "says the payroll is approved when the firm's newer draft was approved since" do
+      asked = review
+      newer = firm_shares_newer_draft!
+      client_approve(newer.id)
+      expect(response).to have_http_status(:ok), response.body
+      take_back(asked.id)
+      expect_answer(:conflict, "payroll_already_approved", "This payroll is already approved, so there's no request to take back.")
+      expect(newer.reload).to be_approved
+    end
+
+    it "says the payroll is finalized once it is finished" do
+      asked = review
+      newer = firm_shares_newer_draft!
+      client_approve(newer.id)
+      @actor = staff
+      post "#{admin}/commit"
+      expect(response).to have_http_status(:ok), response.body
+      take_back(asked.id)
+      expect_answer(:conflict, "payroll_finalized", "This payroll is already finalized, so there's no request to take back.")
     end
 
     it "refuses a draft with no request on it" do
       take_back
       plain = review
       take_back(plain.id)
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq("There's no change request to take back on this draft.")
+      expect_answer(:conflict, "no_change_request", "There's no change request to take back on this draft.")
     end
 
     it "says the firm has started when the payroll is back being edited, and undoes nothing" do
@@ -289,20 +362,15 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       expect(period.payroll_review_packages.current).to be_empty
     end
 
-    it "says the firm has started when a newer draft is out, and keeps that draft" do
+    it "points at the newer draft when the firm already shared one, and keeps that draft" do
       asked = review
-      firm_unapprove!
-      @actor = staff
-      post "#{admin}/run_payroll", params: { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 82, overtime: 0 } } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
-      staff_approve
-      newer = review
+      newer = firm_shares_newer_draft!
       expect(newer.revision).to be > asked.revision
 
       take_back(asked.id)
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body).to eq("error" => started_message,
-        "code" => "change_already_started")
+      expect(response.parsed_body).to eq("error" => newer_draft_message, "code" => "change_already_started")
+      expect(response.body).not_to include("They'll share a new draft")
       expect(newer.reload).to have_attributes(status: "pending", superseded_at: nil)
       expect(asked.reload.change_request_withdrawn_at).to be_nil
     end
@@ -346,12 +414,133 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       expect_unchanged(asked)
     end
 
+    it "refuses Sign in as on a payroll being edited with its own answer" do
+      asked = review
+      firm_unapprove!
+      allow_any_instance_of(ApplicationController).to receive(:support_session_request?).and_return(true)
+      take_back(asked.id)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("error" => SupportSessionRefusal::SIGNING_MESSAGE, "code" => "impersonated")
+      expect(asked.reload.change_request_withdrawn_at).to be_nil
+    end
+
+    it "reveals nothing about a payroll being edited unless the draft was shared with this company" do
+      asked = review
+      never_shared = period.payroll_review_packages.create!(asked.attributes.slice(*%w[company_id schema_version calculation_checksum
+        source_manifest calculation_snapshot generated_by_id generated_at]).merge(revision: 99, status: "superseded",
+        superseded_at: Time.current, supersession_reason: "Fixture draft never shared"))
+      other_period = create(:pay_period, :calculated, company: company, start_date: period.start_date - 14, end_date: period.end_date - 14,
+        pay_date: period.pay_date - 14)
+      firm_unapprove!
+      [ never_shared.id, -1, "abc" ].each do |id|
+        take_back(id)
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq("error" => "Pay period not found")
+      end
+      post "/api/v1/client/pay_periods/#{other_period.id}/take_back_change_request", params: { revision_id: asked.id }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "refuses approving or overriding the retired row" do
+      asked = review
+      take_back(asked.id)
+      client_approve(asked.id)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("stale_payroll_review_revision")
+      staff.update!(role: "org_admin")
+      expect {
+        PayrollReview::RevisionService.new(pay_period: period.reload, actor: staff).override!(revision_id: asked.id,
+          acknowledgement: PayrollReviewPackage::OVERRIDE_ACKNOWLEDGEMENT, override_reason: "Client said go ahead by phone.")
+      }.to raise_error(PayrollReview::RevisionService::StaleRevisionError)
+      expect(asked.reload).to have_attributes(status: "superseded", approved_at: nil)
+      expect(review).to be_pending
+    end
+
     it "refuses a stale or unknown draft id" do
       asked = review
       take_back(-1)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("code")).to eq("stale_payroll_review_revision")
       expect_unchanged(asked)
+    end
+  end
+
+  describe "access read again under the decision lock" do
+    # The change lands after sign-in (the service holds the user object from
+    # sign-in, still active and still a manager) and before the decision lock.
+    let(:service) { PayrollReview::RevisionService.new(pay_period: period.reload, actor: client) }
+    let(:refused) { /active client portal user assigned|client manager can take back|Client viewer/ }
+
+    {
+      "removed from the company" => -> { CompanyAssignment.where(user_id: client.id, company_id: company.id).delete_all },
+      "deactivated" => -> { User.where(id: client.id).update_all(active: false, deactivated_at: Time.current) },
+      "lowered to view-only" => -> { User.where(id: client.id).update_all(client_access_level: "viewer") }
+    }.each do |change, apply|
+      it "refuses taking back for a manager #{change} since sign-in" do
+        ask_for_change
+        asked = review
+        client.reload
+        instance_exec(&apply)
+        expect(client).to have_attributes(active: true, client_access_level: "manager")
+        expect { service.take_back_change_request!(revision_id: asked.id) }.to raise_error(PayrollReview::RevisionService::Error, refused)
+        expect(asked.reload).to have_attributes(status: "pending", change_request_withdrawn_at: nil)
+      end
+
+      it "refuses asking and approving for a manager #{change} since sign-in" do
+        draft = review
+        client.reload
+        instance_exec(&apply)
+        expect { service.request_changes!(revision_id: draft.id, note: "Add hours") }
+          .to raise_error(PayrollReview::RevisionService::Error, refused)
+        expect {
+          service.approve!(approver: client, recorded_by: client, method: "client_portal",
+            acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT, revision_id: draft.id)
+        }.to raise_error(PayrollReview::RevisionService::Error, refused)
+        expect(draft.reload).to have_attributes(status: "pending", changes_requested_at: nil)
+      end
+    end
+  end
+
+  describe "the firm unapproves for a request that was just taken back" do
+    def unapprove(change_request_revision_id: nil)
+      @actor = staff
+      post "#{admin}/unapprove", params: { reason: "Making the client's change", change_request_revision_id: change_request_revision_id }.compact,
+        as: :json
+    end
+
+    it "refuses in plain words and unapproves nothing" do
+      ask_for_change
+      asked = review
+      take_back(asked.id)
+      unapprove(change_request_revision_id: asked.id)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq("code" => "change_request_not_open",
+        "error" => "Pat Manager took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. " \
+          "Reload to see where it stands.")
+      expect(period.reload).to be_approved
+      expect(review).to be_pending
+    end
+
+    it "says the client asked again when they did" do
+      ask_for_change
+      asked = review
+      take_back(asked.id)
+      ask_for_change("Second note")
+      unapprove(change_request_revision_id: asked.id)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to start_with("Pat Manager took back this request and asked for a change again.")
+      expect(period.reload).to be_approved
+    end
+
+    it "unapproves for the open request, and without an id works as today" do
+      ask_for_change
+      unapprove(change_request_revision_id: review.id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(period.reload).not_to be_approved
+      staff_approve
+      unapprove
+      expect(response).to have_http_status(:ok), response.body
+      expect(period.reload).not_to be_approved
     end
   end
 

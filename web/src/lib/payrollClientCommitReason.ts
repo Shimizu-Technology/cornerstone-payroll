@@ -2,12 +2,13 @@ import type { PayPeriod, PayrollReviewPackage } from '@/types';
 
 /**
  * Is there an open change request on this review? The server decides
- * (PayrollReviewPackage#change_request_open?: asked, and not taken back);
+ * (PayrollReviewPackage#change_request_open?: asked, not taken back, and the
+ * draft not already retired by the firm);
  * status "changes_requested" is the same answer from older payloads.
  */
 export function hasOpenChangeRequest(review?: PayrollReviewPackage | null): boolean {
   if (!review) return false;
-  if (typeof review.change_request_open === 'boolean') return review.change_request_open && review.status !== 'superseded';
+  if (typeof review.change_request_open === 'boolean') return review.change_request_open;
   return review.status === 'changes_requested';
 }
 

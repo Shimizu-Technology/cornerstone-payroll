@@ -50,17 +50,19 @@ class PayrollReviewPackage < ApplicationRecord
   scope :summary, -> { select(column_names - [ "calculation_snapshot" ]) }
   scope :shared_history, -> { where.not(sent_for_client_approval_at: nil).or(where.not(changes_requested_at: nil)) }
 
-  # The one answer to "is there an open change request?": the client asked
-  # and nobody took it back. Every reader (Ruby or SQL) uses this rule.
+  # The one answer to "is there an open change request?": the client asked,
+  # nobody took it back, and the firm hasn't already handled it by retiring
+  # the draft. Every reader (Ruby or SQL) uses this rule; history still lists
+  # every request from changes_requested_at.
   CHANGE_REQUEST_TAKE_BACK_FIELDS = %w[change_request_withdrawn_at change_request_withdrawn_by_id].freeze
   TAKE_BACK_SUPERSESSION_REASON = "The change request was taken back. The same payroll was shared again for approval."
 
   def self.open_change_request_sql(table = table_name)
-    "(#{table}.changes_requested_at IS NOT NULL AND #{table}.change_request_withdrawn_at IS NULL)"
+    "(#{table}.changes_requested_at IS NOT NULL AND #{table}.change_request_withdrawn_at IS NULL AND #{table}.superseded_at IS NULL)"
   end
 
   def change_request_open?
-    changes_requested_at.present? && change_request_withdrawn_at.nil?
+    changes_requested_at.present? && change_request_withdrawn_at.nil? && superseded_at.nil?
   end
 
   def change_request_withdrawn?

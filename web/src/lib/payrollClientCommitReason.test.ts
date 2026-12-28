@@ -18,4 +18,11 @@ describe('payrollClientCommitReason', () => {
     expect(payrollClientCommitReason({ payroll_review: takenBack, client_payroll_approval_required: true })).toBe('Client approval is required for this revision before commit.');
     expect(payrollClientCommitReason({ payroll_review: { ...takenBack, status: 'approved' }, client_payroll_approval_required: true })).toBeUndefined();
   });
+
+  it('takes the server’s answer, so a row the firm retired with a request on it is not open', () => {
+    const retired = { ...review, status: 'superseded' as const, change_request_open: false, change_request_note: 'Add hours', changes_requested_at: '2026-11-17T01:00:00Z' };
+    expect(hasOpenChangeRequest(retired)).toBe(false);
+    expect(hasOpenChangeRequest({ ...retired, change_request_open: undefined, status: 'changes_requested' as const })).toBe(true);
+    expect(hasOpenChangeRequest({ ...retired, change_request_open: undefined })).toBe(false);
+  });
 });

@@ -93,6 +93,40 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
         expect(delivery.reload).to have_attributes(status: "skipped", skip_reason: "access_revoked")
       end
     end
+
+    it "still tells the other managers when one asked and took it back before the email went out, and only once" do
+      other_manager = create(:user, company: company, organization: organization, role: "client", client_access_level: "manager",
+        name: "Riley Manager", email: "riley.manager@example.test")
+      create(:company_assignment, user: other_manager, company: company)
+      with_portal_email do
+        PayPeriodLifecycleService.new(pay_period: pay_period, actor: staff_lead).approve!
+        package = pay_period.payroll_review_packages.current.first!
+        service = PayrollReview::RevisionService.new(pay_period: pay_period.reload, actor: client_manager)
+        service.request_changes!(revision_id: package.id, note: "Add two hours")
+        PayrollReview::RevisionService.new(pay_period: pay_period.reload, actor: client_manager).take_back_change_request!(revision_id: package.id)
+        expect(pay_period.payroll_review_packages.current.first!).to be_shared_again_after_take_back
+
+        dispatch_at(3.minutes.from_now)
+        dispatch_at(10.minutes.from_now)
+
+        ready = captured_portal_emails.select { |mail| mail[:subject].start_with?("Payroll ready for approval") }
+        expect(ready.map { |mail| mail[:to] }).to contain_exactly("casey.manager@example.test", "riley.manager@example.test")
+        expect(PortalNotificationEvent.where(event_type: "payroll_review_published").count).to eq(1)
+      end
+    end
+
+    it "doesn't send the ready email while a manager's request is still open" do
+      with_portal_email do
+        PayPeriodLifecycleService.new(pay_period: pay_period, actor: staff_lead).approve!
+        package = pay_period.payroll_review_packages.current.first!
+        PayrollReview::RevisionService.new(pay_period: pay_period.reload, actor: client_manager)
+          .request_changes!(revision_id: package.id, note: "Add two hours")
+
+        dispatch_at(3.minutes.from_now)
+
+        expect(captured_portal_emails.select { |mail| mail[:subject].start_with?("Payroll ready for approval") }).to be_empty
+      end
+    end
   end
 
 
@@ -249,7 +283,9 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
         expect(taken_back.map { |mail| mail[:to] }).to contain_exactly("dana.lead@example.test", "morgan.backup@example.test")
         mail = taken_back.first
         expect(mail[:subject]).to eq("Change request taken back — Pacific Harbor Grill (Nov 1 – Nov 14, 2026)")
-        expect(mail[:html]).to include("Client took back their change request", "waiting for their approval again", ">Open pay run</a>")
+        expect(mail[:html]).to include("Client took back their change request", "Open the pay run to see where it stands.",
+          " ChST.", ">Open pay run</a>")
+        expect(mail[:html]).not_to include("You don't need to change anything", "You don&#39;t need to change anything")
         expect([ mail[:subject], mail[:text], mail[:html] ].join("\n")).not_to include("Jordan", "45 hours")
       end
     end
