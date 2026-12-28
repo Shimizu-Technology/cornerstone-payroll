@@ -6811,6 +6811,7 @@ export interface InvoiceRecipientPayload {
 }
 
 export interface InvoicePayload {
+  company_id?: number | null;
   due_date_manual?: boolean;
   service_period_manual?: boolean;
   invoice_recipient_id: number;
@@ -6946,6 +6947,10 @@ export interface InvoiceSendSchedule {
   provider_reference?: string | null;
   last_error?: string | null;
   claimed_at?: string | null;
+  /** When the provider first got this send; a failed one can be tried again for a day after. */
+  first_claimed_at?: string | null;
+  /** Failed after the email service had it, or stopped mid-send: it may have gone out. */
+  delivery_unknown?: boolean;
   sent_at?: string | null;
   /** Text reviewed before sending; null sends the invoice's email as it stands when claimed. */
   subject?: string | null;
@@ -7084,7 +7089,102 @@ export const financeBooksApi = {
     api.patch<{ finance_book: FinanceBook }>(`/admin/finance_books/${id}`, { finance_book: data }),
 };
 
+/** A payroll client the signed-in person can open, with what is on file for billing (nothing saved). */
+export interface InvoicePayrollClient {
+  company_id: number;
+  name: string;
+  email: string | null;
+  address: string | null;
+  /** The customer already made from this client, reused as saved instead of a second one. */
+  customer: InvoiceRecipient | null;
+  /** That customer was archived; choosing the client brings it back unchanged. */
+  customer_removed?: boolean;
+  /** Why this one, when the client has several: the one last billed, else the newest. */
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
+}
+
+/** The answer when a payroll client's customer is added or brought back. */
+export interface InvoicePayrollClientCustomerResult {
+  invoice_recipient: InvoiceRecipient;
+  /** An existing customer, returned exactly as saved. */
+  reused: boolean;
+  /** It had been archived and is back, unchanged. */
+  restored?: boolean;
+  customer_choice?: 'last_billed' | 'newest' | null;
+  customer_count?: number;
+}
+
+/** What the firm already saved about itself, to fill in its first sender. */
+export interface InvoiceFirmDetails {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+}
+
+/**
+ * What has happened to a saved invoice's email, decided on the server from all
+ * of its sends (InvoiceEmailState). The page draws only this, never a copy.
+ */
+export interface InvoiceEmailState {
+  /** The plain sentence: what happened to its email and what to do now. */
+  sentence: string;
+  tone: 'success' | 'info' | 'warning' | 'error';
+  /** send: a new email, confirmed first. send_again: the stopped one again. none: nothing to do. */
+  next_action: 'send' | 'send_again' | 'none';
+  /** Send again repeats the stopped send itself, so it can go without asking again. */
+  repeat: boolean;
+  /** Said in the confirmation of a new email while an earlier one may have gone. */
+  confirm_note: string | null;
+  /** Where the next email goes unless the person corrects it. */
+  send_to: string[];
+  /** The newest send, as the person sees it now. */
+  seen_send_id: number | null;
+  deleted: boolean;
+  /** An email is waiting or being sent: the page checks again until it settles. */
+  sending: boolean;
+}
+
+/** The answer to Save and send: the saved invoice, its newest email and its email state. */
+export interface InvoiceSaveAndSendResult {
+  /** False when nothing was saved, or the invoice was deleted. */
+  saved: boolean;
+  invoice: Invoice;
+  send_schedule: InvoiceSendSchedule | null;
+  email_state: InvoiceEmailState;
+  /**
+   * Which step stopped, when one did: confirm (something changed after it was
+   * confirmed), issue (no PDF), email, or deleted (deleted in Invoices).
+   */
+  step?: 'confirm' | 'issue' | 'email' | 'deleted';
+  error?: string;
+  /** The email already went (or is going) somewhere other than the address asked for. */
+  notice?: string;
+}
+
+export interface InvoiceSaveAndSendRequest {
+  request_key: string;
+  invoice: InvoicePayload;
+  draft_only?: boolean;
+  /** What the person confirmed: the email it goes to, the customer, the total and the amount due. */
+  recipients?: string[];
+  confirmed_recipient_id?: number;
+  confirmed_total?: string;
+  confirmed_amount_due?: string;
+  /** The newest send the person saw when confirming; a newer failed or cancelled one isn't repeated. */
+  seen_send_id?: number | null;
+  /** The confirmation said an earlier email may have gone, and the person sent anyway. */
+  unknown_acknowledged?: boolean;
+}
+
 export const invoiceRecipientsApi = {
+  /** Payroll clients this person can open, checked on the server. */
+  payrollClients: (): Promise<{ payroll_clients: InvoicePayrollClient[] }> =>
+    api.get<{ payroll_clients: InvoicePayrollClient[] }>('/admin/invoice_recipients/payroll_clients'),
+  /** The customer for a payroll client: made once, then returned exactly as saved. */
+  forPayrollClient: (companyId: number, data: { name?: string; email?: string | null; address?: string | null }): Promise<InvoicePayrollClientCustomerResult> =>
+    api.post<InvoicePayrollClientCustomerResult>('/admin/invoice_recipients/for_payroll_client', { company_id: companyId, invoice_recipient: data }),
   list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
     api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
@@ -7098,6 +7198,8 @@ export const invoiceRecipientsApi = {
 };
 
 export const invoiceBillingProfilesApi = {
+  firmDetails: (): Promise<{ firm_details: InvoiceFirmDetails }> =>
+    api.get<{ firm_details: InvoiceFirmDetails }>('/admin/invoice_billing_profiles/firm_details'),
   list: (params?: { active?: boolean }) =>
     api.get<{ invoice_billing_profiles: InvoiceBillingProfile[] }>('/admin/invoice_billing_profiles', params),
   get: (id: number) =>
@@ -7150,6 +7252,12 @@ export const invoicesApi = {
     api.postBlob(`/admin/invoices/${id}/generate_pdf`, {}),
   issue: (id: number) =>
     api.post<{ invoice: Invoice; artifact_id: number }>(`/admin/invoices/${id}/issue`, {}),
+  /** Save, issue and email in one step. The same requestKey never makes or sends a second invoice. */
+  saveAndSend: (data: InvoiceSaveAndSendRequest): Promise<InvoiceSaveAndSendResult> =>
+    api.post<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send', data),
+  /** The invoice saved from this page's key, as it is now (404 when nothing was saved yet). */
+  saveAndSendState: (requestKey: string): Promise<InvoiceSaveAndSendResult> =>
+    api.get<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send_state', { request_key: requestKey }),
   import: (data: {
     file: File;
     invoice_recipient_id: number;
@@ -7201,7 +7309,7 @@ export const invoiceRecurrencesApi = {
 };
 
 export const invoiceSendSchedulesApi = {
-  list: () => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules'),
+  list: (params?: { invoice_id?: number }): Promise<{ invoice_send_schedules: InvoiceSendSchedule[] }> => api.get<{ invoice_send_schedules: InvoiceSendSchedule[] }>('/admin/invoice_send_schedules', params),
   create: (data: { invoice_id: number; recipients: string[]; send_at?: string; send_now?: boolean; subject?: string; body?: string }) =>
     api.post<{ invoice_send_schedule: InvoiceSendSchedule }>('/admin/invoice_send_schedules', data),
   update: (id: number, data: { recipients?: string[]; send_at?: string; cancel?: boolean; retry?: boolean; subject?: string; body?: string }) =>
@@ -8492,6 +8600,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'company-checklist-draft:',
   // Unsaved Website editor drafts (pages, brand and search details).
   'website-draft:',
+  // The one-page new invoice (signed-in person, organization and book in the key).
+  'invoice-new:',
 ] as const;
 
 // Auth

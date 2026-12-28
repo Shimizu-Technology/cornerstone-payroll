@@ -13,6 +13,7 @@ module Api
 
         def index
           rows = scoped.order(send_at: :desc, id: :desc)
+          rows = rows.where(invoice_id: params[:invoice_id]) if params[:invoice_id].present?
           render json: { invoice_send_schedules: rows.map { |row| payload(row) } }
         end
 
@@ -20,28 +21,19 @@ module Api
           invoice = tax_visible(Invoice.find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id))
           return render json: { error: "Invoice not found" }, status: :not_found unless invoice
           return refuse_tax_practice_automation!(invoice) if invoice.tax_practice_restricted?
-          raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?
-          raise ArgumentError, "An issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
 
-          recipients = InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || invoice.invoice_recipient.email)
           content = email_content_params
           send_now = ActiveModel::Type::Boolean.new.cast(params[:send_now])
           send_at = send_now ? Time.current : Time.iso8601(params.require(:send_at))
-          schedule = InvoiceSendSchedule.transaction do
-            row = InvoiceSendSchedule.create!(
-              organization: invoice.organization,
-              finance_book: current_finance_book,
-              invoice: invoice,
-              created_by: current_user,
-              recipients: recipients,
-              send_at: send_at,
-              rendered_subject: content[:rendered_subject],
-              rendered_body: content[:rendered_body]
+          schedule = Invoice.transaction do
+            # The invoice's row lock first, as on every path that emails an
+            # invoice; InvoiceEmailState decides under it.
+            state = InvoiceEmailState.lock(invoice.id)
+            state.queue_from_invoices!(
+              recipients: InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || state.invoice.invoice_recipient.email),
+              send_at: send_at, subject: content[:rendered_subject], body: content[:rendered_body],
+              actor: current_user, finance_book: current_finance_book
             )
-            InvoiceEvent.record!(invoice: invoice, event_type: "email_scheduled", actor: current_user,
-                                 metadata: { send_schedule_id: row.id, send_at: send_at.iso8601, recipients: recipients,
-                                             subject: row.rendered_subject }.compact)
-            row
           end
           if send_now
             begin
@@ -55,22 +47,19 @@ module Api
           render json: { invoice_send_schedule: payload(schedule) }, status: :created
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, InvoiceEmailState::Refused => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
         def update
           schedule = scoped.find(params[:id])
-          schedule.with_lock do
+          # The invoice first, then its send, in the same order as every other
+          # path (save and send, create), so two screens never deadlock.
+          Invoice.transaction do
+            state = InvoiceEmailState.lock(schedule.invoice_id)
+            schedule.lock!
             if params[:retry] == true || params[:retry] == "true"
-              raise ArgumentError, "Only failed invoice emails can be retried" unless schedule.status == "failed"
-              if schedule.first_claimed_at.present? && schedule.first_claimed_at <= 24.hours.ago
-                raise ArgumentError, "The provider idempotency window has expired; verify delivery and create a new schedule"
-              end
-
-              schedule.update!(status: "pending", last_error: nil)
-              InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_retry_requested", actor: current_user,
-                                   metadata: { send_schedule_id: schedule.id })
+              state.retry_from_invoices!(schedule, actor: current_user)
             elsif schedule.status != "pending"
               raise ArgumentError, "Only pending invoice emails can be cancelled or changed"
             elsif params[:cancel] == true || params[:cancel] == "true"
@@ -86,9 +75,12 @@ module Api
               updates.merge!(email_content_params)
               schedule.update!(updates)
               if updates.present?
-                InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_schedule_updated", actor: current_user,
-                                     metadata: { send_schedule_id: schedule.id, send_at: schedule.send_at.iso8601,
-                                                 recipients: schedule.recipients, subject: schedule.rendered_subject }.compact)
+                metadata = { send_schedule_id: schedule.id, send_at: schedule.send_at.iso8601,
+                             recipients: schedule.recipients, subject: schedule.rendered_subject }.compact
+                # The page sends the words back every time; only new words are
+                # kept with today's amount due.
+                metadata.merge!(state.rewritten_metadata(schedule))
+                InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_schedule_updated", actor: current_user, metadata: metadata)
               end
             end
           end
@@ -97,7 +89,7 @@ module Api
           render json: { error: "Scheduled email not found" }, status: :not_found
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, InvoiceEmailState::Refused => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -120,8 +112,8 @@ module Api
         # uses the invoice's email; after a send they are the text sent.
         def payload(row)
           row.as_json(only: %i[id organization_id invoice_id recipients send_at status attempts provider_reference
-                               last_error claimed_at sent_at created_at])
-             .merge("subject" => row.rendered_subject, "body" => row.rendered_body)
+                               last_error claimed_at first_claimed_at sent_at created_at])
+             .merge("subject" => row.rendered_subject, "body" => row.rendered_body, "delivery_unknown" => row.delivery_unknown?)
         end
       end
     end

@@ -379,21 +379,37 @@ RSpec.describe "Invoice email content", type: :request do
       InvoiceSendSchedule.find(response.parsed_body.dig("invoice_send_schedule", "id"))
     end
 
+    # One send of an invoice waits at a time (a second is refused while one
+    # is pending), so the two kinds are scheduled one after the other.
     it "sends the reviewed text of a schedule that has it, and the current email of one that doesn't" do
       invoice = issue(november_invoice)
-      reviewed = schedule_send(invoice, subject: "Reviewed subject", body: "Reviewed body")
+      messages = stub_provider
       deferred = schedule_send(invoice)
       patch "/api/v1/admin/invoices/#{invoice.id}/email", params: { email_subject: "Changed later", email_body: "Changed body" }, as: :json
       expect(response).to have_http_status(:ok)
-      messages = stub_provider
-      [ reviewed, deferred ].each { |schedule| schedule.update_columns(send_at: 1.minute.ago) }
-
-      InvoiceScheduledSender.send!(reviewed.id)
+      deferred.update_columns(send_at: 1.minute.ago)
       InvoiceScheduledSender.send!(deferred.id)
 
+      reviewed = schedule_send(invoice, subject: "Reviewed subject", body: "Reviewed body")
+      patch "/api/v1/admin/invoices/#{invoice.id}/email", params: { email_subject: "Changed again", email_body: "Changed again" }, as: :json
+      expect(response).to have_http_status(:ok)
+      reviewed.update_columns(send_at: 1.minute.ago)
+      InvoiceScheduledSender.send!(reviewed.id)
+
       expect(messages.map { |message| [ message[:subject], message[:text] ] })
-        .to eq([ [ "Reviewed subject", "Reviewed body" ], [ "Changed later", "Changed body" ] ])
-      expect(invoice.deliveries.order(:id).map(&:email_subject)).to eq([ "Reviewed subject", "Changed later" ])
+        .to eq([ [ "Changed later", "Changed body" ], [ "Reviewed subject", "Reviewed body" ] ])
+      expect(invoice.deliveries.order(:id).map(&:email_subject)).to eq([ "Changed later", "Reviewed subject" ])
+    end
+
+    it "refuses a second send of an invoice while one is waiting, in plain words" do
+      invoice = issue(november_invoice)
+      first = schedule_send(invoice)
+      post "/api/v1/admin/invoice_send_schedules", params: {
+        invoice_id: invoice.id, recipients: [ "billing@mosas.example" ], send_at: 2.hours.from_now.iso8601
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to start_with("Invoice #{invoice.invoice_number} already has an email waiting to go to billing@mosas.example on")
+      expect(InvoiceSendSchedule.where(invoice: invoice).pluck(:id)).to eq([ first.id ])
     end
   end
 

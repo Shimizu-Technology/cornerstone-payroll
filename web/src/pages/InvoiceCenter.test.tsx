@@ -9,7 +9,7 @@ import type { Invoice, InvoiceBillingProfile } from '@/services/api';
 import { InvoiceCenter } from './InvoiceCenter';
 
 const api = vi.hoisted(() => ({
-  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn() },
+  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn(), update: vi.fn() },
   recipients: { list: vi.fn() },
   profiles: { list: vi.fn() },
   receivables: { summary: vi.fn() },
@@ -78,6 +78,29 @@ async function openInvoice() {
   return { user, dialog };
 }
 
+// The draft form is reached by Edit draft; New invoice opens the one-page
+// invoice (InvoiceNew) instead.
+function draftInvoice(overrides: Partial<Invoice> = {}): Invoice {
+  return issuedInvoice({
+    id: 9, invoice_number: 'DRAFT-a', status: 'draft', base_status: 'draft', artifacts: [], deliveries: [], company_id: null,
+    line_items: [{ id: 21, description: '', quantity: 1, rate: 0, position: 0, line_kind: 'service_fee' }],
+    ...overrides,
+  });
+}
+
+async function openDraftForm(overrides: Partial<Invoice> = {}) {
+  const draft = draftInvoice(overrides);
+  api.invoices.list.mockResolvedValue({ invoices: [draft] });
+  api.invoices.get.mockResolvedValue({ invoice: draft });
+  const user = userEvent.setup();
+  render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+  await user.click(await screen.findByRole('button', { name: /Draft/ }));
+  const details = await screen.findByRole('dialog', { name: /Draft/ });
+  await user.click(within(details).getByRole('button', { name: 'Edit draft' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Edit draft invoice' });
+  return { user, dialog };
+}
+
 describe('InvoiceCenter', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
@@ -111,12 +134,8 @@ describe('InvoiceCenter', () => {
       { id: 3, name: 'Kitchen customer', payment_terms: 'Net 15', active: true, company_id: 5 },
       { id: 4, name: 'Live customer', payment_terms: 'Net 15', active: true, company_id: 2 },
     ] });
-    api.invoices.create.mockResolvedValue({ invoice: issuedInvoice({ id: 9, invoice_number: 'DRAFT-c', status: 'draft', base_status: 'draft' }) });
-    const user = userEvent.setup();
-    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-
-    await user.click(await screen.findByRole('button', { name: 'New invoice' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New invoice' });
+    api.invoices.update.mockResolvedValue({ invoice: draftInvoice() });
+    const { user, dialog } = await openDraftForm({ invoice_recipient_id: 4, company_id: 2 });
     const payrollClient = within(dialog).getByLabelText('Payroll client (optional)') as HTMLSelectElement;
     expect(within(payrollClient).queryByRole('option', { name: 'Harbor Finch Kitchen' })).toBeNull();
 
@@ -126,9 +145,17 @@ describe('InvoiceCenter', () => {
     expect(payrollClient.value).toBe('');
 
     await user.type(within(dialog).getByRole('textbox', { name: 'Line 1 description' }), 'Payroll services');
-    await user.click(within(dialog).getByRole('button', { name: 'Save draft' }));
-    await waitFor(() => expect(api.invoices.create).toHaveBeenCalled());
-    expect(api.invoices.create.mock.calls[0][0]).toMatchObject({ invoice_recipient_id: 3, company_id: null });
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(api.invoices.update).toHaveBeenCalled());
+    expect(api.invoices.update.mock.calls[0][1]).toMatchObject({ invoice_recipient_id: 3, company_id: null });
+  });
+
+  it('starts a new invoice on its own page, with the assistant as a named second choice', async () => {
+    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+    await screen.findByRole('button', { name: /07052/ });
+    expect(screen.getByRole('link', { name: 'New invoice' }).getAttribute('href')).toBe('/tools/invoices/new');
+    expect(screen.getByRole('link', { name: 'Write one with the AI assistant' }).getAttribute('href')).toBe('/tools/invoices/assistant');
+    expect(screen.queryByRole('button', { name: 'New invoice' })).toBeNull();
   });
 
   it('prefills the send panel with the default email and sends the edited subject', async () => {
@@ -167,24 +194,14 @@ describe('InvoiceCenter', () => {
     await waitFor(() => expect(api.invoices.updateEmail).toHaveBeenCalledWith(7, { email_subject: '', email_body: 'Hi Mo,\n\nNovember is attached.' }));
   });
 
-  it('labels the new-invoice dialog and previews the continuing number', async () => {
-    const user = userEvent.setup();
-    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-    await screen.findByRole('button', { name: /07052/ });
-
-    await user.click(screen.getByRole('button', { name: 'New invoice' }));
-
-    const dialog = await screen.findByRole('dialog', { name: 'New invoice' });
+  it('labels the draft dialog and previews the continuing number', async () => {
+    const { dialog } = await openDraftForm();
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(within(dialog).getByRole('textbox', { name: /Invoice number/ }).getAttribute('placeholder')).toBe('Next: 07055 (assigned when issued)');
   });
 
   it('keeps each line-item field labelled after the row layout change', async () => {
-    const user = userEvent.setup();
-    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-    await screen.findByRole('button', { name: /07052/ });
-    await user.click(screen.getByRole('button', { name: 'New invoice' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New invoice' });
+    const { user, dialog } = await openDraftForm();
 
     await user.type(within(dialog).getByRole('textbox', { name: 'Line 1 product or service' }), 'Bookkeeping');
     await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Line 1 kind' }), 'reimbursement');
@@ -212,11 +229,7 @@ describe('InvoiceCenter', () => {
   });
 
   it('lets a cleared rate or quantity stay blank while a new value is typed', async () => {
-    const user = userEvent.setup();
-    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-    await screen.findByRole('button', { name: /07052/ });
-    await user.click(screen.getByRole('button', { name: 'New invoice' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New invoice' });
+    const { user, dialog } = await openDraftForm();
 
     const rate = within(dialog).getByRole('textbox', { name: 'Rate' });
     await user.clear(rate);
@@ -261,10 +274,13 @@ describe('InvoiceCenter', () => {
     const B_SUBJECT = "Invoice 07055 - MoSa's Hot Box, Inc. - December 2026";
     const draftB = issuedInvoice({
       id: 9, invoice_number: 'DRAFT-b', status: 'draft', base_status: 'draft', artifacts: [], deliveries: [],
+      line_items: [{ id: 22, description: '', quantity: 1, rate: 300, position: 0, line_kind: 'service_fee' }],
       email: { subject: B_SUBJECT, body: BODY, default_subject: B_SUBJECT, default_body: BODY, subject_customized: false, body_customized: false },
     });
     api.recipients.list.mockResolvedValue({ invoice_recipients: [{ id: 3, name: "MoSa's Hot Box, Inc.", payment_terms: 'Net 15', active: true }] });
-    api.invoices.create.mockResolvedValue({ invoice: draftB });
+    api.invoices.list.mockResolvedValue({ invoices: [issuedInvoice(), draftB] });
+    api.invoices.get.mockImplementation(async (id: number) => ({ invoice: id === 9 ? draftB : issuedInvoice() }));
+    api.invoices.update.mockResolvedValue({ invoice: draftB });
     const { user, dialog } = await openInvoice();
 
     const card = within(dialog).getByRole('region', { name: 'Email message' });
@@ -275,11 +291,11 @@ describe('InvoiceCenter', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    await user.click(screen.getByRole('button', { name: 'New invoice' }));
-    const newDialog = await screen.findByRole('dialog', { name: 'New invoice' });
-    await user.selectOptions(within(newDialog).getByLabelText('Bill to'), '3');
+    await user.click(screen.getByRole('button', { name: /Draft/ }));
+    await user.click(within(await screen.findByRole('dialog', { name: /Draft/ })).getByRole('button', { name: 'Edit draft' }));
+    const newDialog = await screen.findByRole('dialog', { name: 'Edit draft invoice' });
     await user.type(within(newDialog).getByRole('textbox', { name: 'Line 1 description' }), 'Payroll services');
-    await user.click(within(newDialog).getByRole('button', { name: 'Save draft' }));
+    await user.click(within(newDialog).getByRole('button', { name: 'Save changes' }));
 
     const dialogB = await screen.findByRole('dialog', { name: /Draft/ });
     const cardB = within(dialogB).getByRole('region', { name: 'Email message' });
