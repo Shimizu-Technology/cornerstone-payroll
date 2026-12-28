@@ -70,6 +70,17 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     end
   end
 
+  it "makes no employee update when a rate is blank on file and the form sends 0, and says one plain thing" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    patch "/api/v1/client/employees/#{hourly.id}", params: { employee: form_payload(hourly) }, headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["change_request"]).to be_nil
+    expect(EmployeeChangeRequest.where(employee: hourly).pluck(:request_kind)).to eq([ "w4" ])
+    expect(response.parsed_body["message"]).to eq("Paper W-4 sent to Example Bookkeeping. They check it before it's used for pay.")
+    expect(hourly.reload.retirement_rate).to be_nil
+  end
+
   it "sends an employee update too only when the form also changes something the firm approves" do
     patch "/api/v1/client/employees/#{hourly.id}",
       params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json

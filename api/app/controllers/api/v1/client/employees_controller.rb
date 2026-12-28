@@ -202,7 +202,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: result.w4_request ? "Paper W-4 sent to #{payroll_firm_name} for review. #{update_message(result.change_request)}" : update_message(result.change_request)
+              message: result.w4_request ? paper_w4_message(result.change_request) : update_message(result.change_request)
             }
           end
         rescue ModuleSwitch::Off => e
@@ -1033,6 +1033,14 @@ module Api
         rescue StandardError => e
           Rails.logger.error("[ClientEmployeesController] Audit log failed; rolling back #{action}: #{e.class}")
           raise AuditWriteFailed, e.message
+        end
+
+        # One plain sentence for a paper W-4, naming any other change sent with it.
+        def paper_w4_message(change_request)
+          sent = "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
+          return sent unless change_request
+
+          "#{sent} Your other changes went to them for approval too."
         end
 
         def update_message(change_request)

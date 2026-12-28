@@ -419,6 +419,12 @@ class ClientEmployeeUpdateService
     return EmployeeContactChanges.email_changed?(employee, value) if key.to_sym == :email
     return EmployeeContactChanges.phone_changed?(employee, value) if key.to_sym == :phone
     type = employee.class.attribute_types[key.to_s]
+    # A blank rate on file and the form's 0 are the same rate: not a change
+    # for the firm to approve (a paper W-4 save once made an empty request).
+    if %i[decimal integer float].include?(type&.type)
+      current = 0 if current.blank?
+      value = 0 if value.blank?
+    end
     if type&.type == :date && value.present?
       cast_date = type.cast(value)
       return true if cast_date.nil? # Keep malformed raw input for model validation.
