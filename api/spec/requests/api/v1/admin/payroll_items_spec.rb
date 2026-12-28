@@ -19,6 +19,67 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
     )
   end
 
+  describe "high hours on manual paycheck writes" do
+    let(:pay_period) { create(:pay_period, company: company, status: "calculated",
+      start_date: Date.new(2026, 12, 14), end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31)) }
+    let(:collection) { "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items" }
+    let(:paycheck) { "#{collection}/#{payroll_item.id}" }
+
+    it "rejects an older tab's unconfirmed new paycheck and accepts the exact confirmed hours" do
+      payroll_item.destroy!
+      payload = { employee_id: employee.id, payroll_item: { hours_worked: 80, overtime_hours: 6, holiday_hours: 84 } }
+
+      expect { post collection, params: payload, as: :json }.not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+        "error" => include(employee.full_name, "170 hours", "Nothing was saved"))
+
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+      post collection, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(pay_period.payroll_items.find_by!(employee: employee).holiday_hours).to eq(84)
+    end
+
+    [ false, true ].each do |calculate|
+      it "leaves inputs and pay intact when high hours are unconfirmed (auto_calculate: #{calculate})" do
+        payroll_item.update!(hours_worked: 80, overtime_hours: 6, holiday_hours: 0)
+        payload = { payroll_item: { holiday_hours: 84, bonus: 100 } }
+        payload[:auto_calculate] = true if calculate
+
+        expect { patch paycheck, params: payload, as: :json }.not_to change { payroll_item.reload.attributes }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+          "error" => include(employee.full_name, "170 hours"))
+      end
+    end
+
+    it "uses the confirmed job hours for the saved paycheck totals" do
+      first = create(:employee_wage_rate, employee: employee, label: "Counter", rate: 15, is_primary: true)
+      second = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 20)
+      jobs = [
+        { employee_wage_rate_id: first.id, label: first.label, rate: first.rate, regular_hours: 40, overtime_hours: 6 },
+        { employee_wage_rate_id: second.id, label: second.label, rate: second.rate, regular_hours: 40, holiday_hours: 84 }
+      ]
+      payload = { payroll_item: { hours_worked: 200, wage_rate_hours: jobs } }
+      patch paycheck, params: payload, as: :json
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required", "error" => include("170 hours"))
+
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+      patch paycheck, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(payroll_item.reload).to have_attributes(hours_worked: 80, overtime_hours: 6, holiday_hours: 84)
+    end
+
+    it "refuses impossible hours first and allows fixing other pay at the saved high hours" do
+      payroll_item.update!(hours_worked: 170)
+      patch paycheck, params: { payroll_item: { hours_worked: 400 } }, as: :json
+      expect(response.parsed_body.fetch("errors").first).to include("too many for one paycheck")
+      patch paycheck, params: { payroll_item: { hours_worked: 170, bonus: 100 } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(payroll_item.reload.bonus).to eq(100)
+    end
+  end
+
   it "keeps scalar PATCH hours on the reviewed MoSa job instead of its old zero-hour allocation" do
     rate = create(:employee_wage_rate, employee: employee, label: "Shared Kitchen", rate: 16.50)
     payroll_item.update!(hours_worked: 0, import_source: "mosa_revel")
@@ -1182,6 +1243,9 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
     it "grows the limit with the days in the period" do
       pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31), pay_date: Date.new(2024, 2, 5))
       patch path, params: { payroll_item: { hours_worked: 744 } }, as: :json
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required")
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+      patch path, params: { payroll_item: { hours_worked: 744 }, high_hours_confirmations: { employee.id.to_s => confirmation } }, as: :json
       expect(response).to have_http_status(:ok), response.body
 
       patch path, params: { payroll_item: { hours_worked: 745 } }, as: :json

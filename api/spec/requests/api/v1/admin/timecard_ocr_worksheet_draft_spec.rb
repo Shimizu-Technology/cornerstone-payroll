@@ -34,6 +34,40 @@ RSpec.describe "B-06 worksheet drafts on an OCR timecard apply", type: :request 
 
   def draft = PayPeriodWorksheetDraft.find_by(pay_period_id: pay_period.id)
 
+  it "leaves reviewed punches and payroll untouched until their high total is confirmed" do
+    # Reviewed punch hours are the only input to the payroll write.
+    allow_any_instance_of(PunchEntry).to receive(:calculated_hours).and_return(170)
+    expect { apply! }.not_to change(PayrollItem, :count)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+      "error" => include(employee.full_name, "170 hours"))
+    expect(timecard.reload.applied_payroll_item_id).to be_nil
+
+    confirmation = response.parsed_body.dig("high_hours_question", "hours")
+    apply!(high_hours_confirmations: { employee.id.to_s => confirmation })
+    expect(response).to have_http_status(:ok), response.body
+    expect(timecard.reload.applied_payroll_item.hours_worked).to eq(170)
+  end
+
+  it "rolls back every timecard CSV row when a later worker needs to confirm high hours" do
+    allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_user).and_return(admin_user)
+    allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_company_id).and_return(company.id)
+    path = "/api/v1/admin/pay_periods/#{pay_period.id}/apply_timecard_import"
+    payload = { mappings: [ { employee_id: other.id, regular_hours: 10 },
+                            { employee_id: employee.id, regular_hours: 169 },
+                            { employee_id: employee.id, regular_hours: 164, overtime_hours: 6 } ] }
+    expect { post path, params: payload, as: :json }.not_to change(PayrollItem, :count)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+      "error" => include(employee.full_name, "170 hours"))
+
+    confirmation = response.parsed_body.dig("high_hours_question", "hours")
+    post path, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(pay_period.payroll_items.count).to eq(2)
+    expect(pay_period.payroll_items.find_by!(employee: employee)).to have_attributes(hours_worked: 164, overtime_hours: 6)
+  end
+
   it "prompts before replacing draft hours and keeps unrelated draft edits when payroll.firm_ops is on" do
     CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin_user)
     draft!

@@ -103,3 +103,21 @@ it('flags a new hire whose documents still block approval', (): void => {
   expect(within(screen.getByRole('row', { name: /Maya Manual/ })).getByRole('link', { name }).getAttribute('href')).toBe(documentsHref);
   expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByRole('link', { name }).getAttribute('href')).toBe(documentsHref);
 });
+
+it.each(['hourly', 'multi-rate', 'contractor', 'salary'] as const)('shows holiday and PTO on both layouts for %s', kind => {
+  const item: PayrollItem = { ...props.sortPayrollItems[0], employment_type: kind === 'multi-rate' ? 'hourly' : kind,
+    hours_worked: kind === 'salary' ? 0 : 80, overtime_hours: kind === 'salary' ? 0 : 6, holiday_hours: 84, pto_hours: 4 };
+  if (kind === 'multi-rate') item.wage_rate_hours = [
+    { employee_wage_rate_id: 2, label: 'Counter', rate: 15, regular_hours: 40, overtime_hours: 6, holiday_hours: 84, pto_hours: 0 },
+    { employee_wage_rate_id: 3, label: 'Kitchen', rate: 20, regular_hours: 40, overtime_hours: 0, holiday_hours: 0, pto_hours: 4 },
+  ];
+  const displayed = kind === 'salary' ? 88 : 174;
+  render(<MemoryRouter><PayRunResultsView {...props} sortPayrollItems={[item]} payrollItemDisplayedHours={() => displayed} /></MemoryRouter>);
+  const desktop = within(screen.getByRole('row', { name: /Maya Manual/ })).getAllByRole('cell')[1];
+  const phone = within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText('Hours').nextElementSibling!;
+  for (const cell of [desktop, phone]) {
+    expect(cell.textContent).toContain(displayed.toFixed(2));
+    expect(cell.textContent).toContain('+84 holiday');
+    expect(cell.textContent).toContain('+4 PTO');
+  }
+});

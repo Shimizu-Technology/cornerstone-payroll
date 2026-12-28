@@ -215,13 +215,21 @@ module Api
               worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
               worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
 
+              saved_hours = PayrollHoursLimit.hours_of(item)
+              multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
+              raise ActiveRecord::Rollback if multi_rate_error
+
+              entered = PayrollHoursLimit.hours_of(item)
+              if (message = PayrollHoursLimit.message(entered, saved_hours, pay_period.start_date, pay_period.end_date))
+                return render json: { error: "#{employee.full_name}: #{message}" }, status: :unprocessable_entity
+              end
+              PayrollHoursLimit.require_confirmation!(entered, saved_hours, period: pay_period, employee: employee,
+                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours)
+
               # The paycheck is about to be recalculated, which rewrites
               # scheduled loan lines that an approved run freezes. Each
               # refusal above returns before this, so a 422/409 keeps the approval.
               PayrollFrozenLines.release!(pay_period, reason: "A timecard was applied to payroll after approval.")
-
-              multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
-              raise ActiveRecord::Rollback if multi_rate_error
 
               item.import_source = "timecard_ocr"
               item.import_origin = "timecard_ocr"
@@ -244,7 +252,7 @@ module Api
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error
+          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error, PayrollHoursLimit::ConfirmationRequired
             raise
           rescue ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
             # A certified paycheck's refusal names the worker and the fix (CALCULATION_DESIGN.md §5.6).

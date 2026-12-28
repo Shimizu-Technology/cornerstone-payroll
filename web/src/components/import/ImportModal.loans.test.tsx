@@ -163,5 +163,5 @@ it('defaults equal-rate jobs to the primary job without blocking Apply, and send
   expect(screen.queryByText('Hours on the primary job for 1 worker')).toBeNull();
 
   fireEvent.click(screen.getByRole('button', { name: /Apply/ }));
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ wage_rate_choices: { 5: 2 } })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ wage_rate_choices: { 5: 2 } }), expect.any(Function)));
 });

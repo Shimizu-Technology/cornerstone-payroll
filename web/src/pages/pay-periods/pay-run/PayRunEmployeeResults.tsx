@@ -6,7 +6,7 @@ import { Link } from 'react-router';
 import { ArrowRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { PayRunResultsView } from './PayRunResultsView';
+import { PayrollResultHours, PayRunResultsView } from './PayRunResultsView';
 
 import { Select } from '@/components/ui/select';
 import { controlClassName } from '@/components/ui/field-styles';
@@ -139,7 +139,7 @@ export function PayRunEmployeeResults({
                   <div className="flex items-start justify-between gap-3"><div className="min-w-0"><Link className="font-semibold text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>{item.employee_name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{item.employment_type}{item.department_name ? ` · ${item.department_name}` : ''}{item.import_source ? ` · ${item.import_source.replaceAll('_', ' ')}` : ''}</p></div><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(toNumber(item.net_pay))}</p>{item.voided && <Badge variant="danger">Voided</Badge>}</div></div>
                   <PayrollRateDetails rate={item.pay_rate_explanation} />
                   <dl className="grid grid-cols-2 gap-3 text-sm">
-                    <div><dt className="text-xs text-neutral-600">Hours</dt><dd className="font-medium tabular-nums">{payrollItemDisplayedHours(item).toFixed(2)}</dd></div>
+                    <div><dt className="text-xs text-neutral-600">Hours</dt><dd className="font-medium tabular-nums"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} /></dd></div>
                     <div><dt className="text-xs text-neutral-600">Gross</dt><dd className="font-medium tabular-nums">{formatCurrency(toNumber(item.gross_pay))}</dd></div>
                     <div><dt className="text-xs text-neutral-600">Employee taxes</dt><dd className="tabular-nums">{formatCurrency(payrollTaxSummary(item).total)}</dd></div>
                     <div><dt className="text-xs text-neutral-600">Total deductions</dt><dd className="tabular-nums">{formatCurrency(toNumber(item.total_deductions))}</dd></div>
@@ -149,7 +149,7 @@ export function PayRunEmployeeResults({
                     <div><dt className="text-xs text-neutral-600">Employee Medicare</dt><dd className="tabular-nums">{formatCurrency(payrollTaxSummary(item).totalMedicare)}</dd></div>
                     <div><dt className="text-xs text-neutral-600">Employer Medicare</dt><dd className="tabular-nums">{formatCurrency(toNumber(item.employer_medicare_tax))}</dd></div>
                   </dl>
-                  {item.wage_rate_hours?.filter(rate => rate.source_bucket_key).map(rate => <p key={rate.source_bucket_key} className="text-xs text-neutral-600">{rate.label} · {formatCurrency(toNumber(rate.rate))}/hr · {item.employment_type === 'contractor' ? `${Number((toNumber(rate.regular_hours) + toNumber(rate.overtime_hours)).toFixed(2))} hrs` : `${toNumber(rate.regular_hours)} REG / ${toNumber(rate.overtime_hours)} OT`}{capturedSourceContext(rate) ? ` · ${capturedSourceContext(rate)}` : ""}</p>)}
+                  {item.wage_rate_hours?.filter(rate => rate.source_bucket_key).map(rate => <p key={rate.source_bucket_key} className="text-xs text-neutral-600">{rate.label} · {formatCurrency(toNumber(rate.rate))}/hr · {item.employment_type === 'contractor' ? `${Number((toNumber(rate.regular_hours) + toNumber(rate.overtime_hours) + toNumber(rate.holiday_hours) + toNumber(rate.pto_hours)).toFixed(2))} hrs` : `${toNumber(rate.regular_hours)} REG / ${toNumber(rate.overtime_hours)} OT${rate.holiday_hours ? ` +${rate.holiday_hours} holiday` : ''}${rate.pto_hours ? ` +${rate.pto_hours} PTO` : ''}`}{capturedSourceContext(rate) ? ` · ${capturedSourceContext(rate)}` : ""}</p>)}
                   {item.correction_pay_basis_hold && <p className="text-xs text-warning-800">Retained saved amounts · {item.correction_pay_basis_hold.reason}</p>}
                   {item.check_number && <p className="text-xs text-neutral-600">Check #{item.check_number}</p>}
                   <div className="grid grid-cols-2 gap-2">
@@ -214,9 +214,6 @@ export function PayRunEmployeeResults({
                     const contractorPayType = item.contractor_pay_type || empRecord?.contractor_pay_type;
                     const isContractorHourly = isContractor && contractorPayType === 'hourly';
                     const isContractorFlat = isContractor && contractorPayType !== 'hourly';
-                    const regularHours = toNumber(item.hours_worked);
-                    const overtimeHours = toNumber(item.overtime_hours);
-                    const hasSalaryTimekeeping = Boolean(item.timekeeping_source) || regularHours > 0 || overtimeHours > 0;
                     const itemWageRates = (item.wage_rate_hours || []).filter((rate) => rate.active !== false);
                     const hasMultiRateResults = (item.employment_type === 'hourly' || isContractorHourly) && (item.wage_rate_hours || []).length > 1;
                     const prevGroup = idx > 0 ? employmentGroupKey(displayItems[idx - 1]?.employment_type || '') : null;
@@ -314,56 +311,13 @@ export function PayRunEmployeeResults({
                             </button>
                           </TableCell>
                           <TableCell className={`text-right tabular-nums ${rowTone}`}>
-                            {isSalary ? (
-                              payPeriod.includes_base_salary === false && !hasSalaryTimekeeping ? (
-                                <span className="text-neutral-600" title="Salary hours do not apply to this run">—</span>
-                              ) : hasSalaryTimekeeping ? (
-                                <div
-                                  className="inline-flex flex-col items-end leading-tight"
-                                  title="Informational salary hours from the timekeeping ledger; base salary is not calculated from these hours"
-                                >
-                                  <span className="font-medium text-neutral-900">
-                                    {regularHours} <span className="font-normal text-neutral-600">regular</span>
-                                  </span>
-                                  {overtimeHours > 0 && (
-                                    <span className="mt-1 font-medium text-warning-800">
-                                      +{overtimeHours} overtime
-                                    </span>
-                                  )}
-                                  <span className="mt-1 text-xs font-semibold text-neutral-600">
-                                    Informational
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-xs font-medium text-neutral-600" title="Paid by salary; no hours were recorded for this payroll item">
-                                  Salary
-                                </span>
-                              )
-                            ) : isContractorFlat ? (
-                              <span className="text-neutral-600">—</span>
-                            ) : hasMultiRateResults ? (
-                              <div className="space-y-1 text-left inline-block">
-                                {itemWageRates.map((rate) => {
-                                  const totalHours = toNumber(rate.regular_hours) + toNumber(rate.overtime_hours);
-                                  return (
-                                    <div key={`${item.id}-${rate.source_bucket_key || rate.label}-hours`} className="text-xs">
-                                      <span className="font-medium text-neutral-900">{rate.label}</span>{' '}
-                                      <span className="text-neutral-600">{totalHours}</span>
-                                      {!isContractor && toNumber(rate.overtime_hours) > 0 && (
-                                        <span className="text-warning-800 ml-1">({toNumber(rate.overtime_hours)} OT)</span>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              isContractor ? <>{Number((regularHours + overtimeHours).toFixed(2))}</> : <>
-                                {regularHours}
-                                {overtimeHours > 0 && (
-                                  <span className="text-warning-800 ml-1">+{overtimeHours} OT</span>
-                                )}
-                              </>
-                            )}
+                            {isContractorFlat ? <span className="text-neutral-600">—</span> : <>
+                              <PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} />
+                              {hasMultiRateResults && itemWageRates.map(rate => <div key={rate.source_bucket_key ?? rate.employee_wage_rate_id ?? rate.label} className="text-xs text-neutral-600">
+                                {rate.label} · {Number((toNumber(rate.regular_hours) + toNumber(rate.overtime_hours) + toNumber(rate.holiday_hours) + toNumber(rate.pto_hours)).toFixed(2))} hrs
+                                {!isContractor && toNumber(rate.overtime_hours) > 0 && ` (${toNumber(rate.overtime_hours)} OT)`}
+                              </div>)}
+                            </>}
                           </TableCell>
                           <TableCell className={`text-right tabular-nums ${rowTone}`}>
                             {(() => {

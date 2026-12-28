@@ -48,6 +48,18 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
     <PayRunBlockers {...sections.blockers} part="lifecycle" />
     <ExpectedEntriesPanel key={payPeriod.id} onUnapprove={sections.processing.handleUnapprove} payPeriod={payPeriod} disabled={sections.roster.processing || sections.roster.financialActionsHeld || !sections.roster.canEditPayPeriod || (payPeriod.status !== 'approved' && sections.roster.hasStagedWorksheetChanges)}
       onRestore={employeeId => sections.roster.handleRestoreEmployee(employeeId)} addBackNotice={sections.roster.addBackNotice} onCalculate={sections.roster.onCalculateExpectedEntry} onSaved={() => sections.roster.loadPayPeriod(payPeriod.id, true, true)} onEnterPay={id => {
+        const employee = sections.results.employeeLookup.get(id);
+        if (sections.roster.isCalculated && !payPeriod.corrects_pay_period_id && employee
+          && !sections.results.payrollItems.some(item => item.employee_id === id)) {
+          sections.dialogs.setEditingItem({
+            employee_id: id,
+            employee_name: [employee.first_name, employee.last_name].join(' '),
+            employment_type: employee.employment_type,
+            pay_rate: employee.pay_rate,
+            salary_type: employee.salary_type,
+          });
+          return;
+        }
         sections.roster.setAdditionalEmployeeIds(prev => new Set([...prev, id]));
         sections.roster.setHoursMap(prev => ({ ...prev, [id]: prev[id] || { regular: 0, overtime: 0 } }));
         const step = document.getElementById('payroll-hours') as HTMLDetailsElement | null;

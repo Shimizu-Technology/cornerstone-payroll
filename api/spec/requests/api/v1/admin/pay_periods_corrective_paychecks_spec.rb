@@ -243,6 +243,23 @@ RSpec.describe "Api::V1::Admin::PayPeriods corrective paychecks", type: :request
           pay_date: "2024-01-26", reason: "Verified target" }, as: :json
     end
 
+    it "asks about the exact high corrected total before creating a supplemental" do
+      inputs = { hours_worked: 80, overtime_hours: 6, holiday_hours: 84 }
+      path = "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks"
+      payload = { employee_id: employee.id, corrected_inputs: inputs, expected_review_digest: review_digest(inputs),
+                  pay_date: "2024-01-26", reason: "Verified target" }
+      expect { post path, params: payload, as: :json }.not_to change(PayPeriod, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+        "error" => include(employee.full_name, "170 hours"))
+
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+      expect {
+        post path, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+      }.to change(PayPeriod, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
+    end
+
     it "requires proof without changing payroll, checks or YTD" do
       baseline = employee.ytd_totals_for(2024).reload.attributes
       expect { issue_reviewed({ hours_worked: 80 }, digest: nil) }.not_to change(PayPeriod, :count)

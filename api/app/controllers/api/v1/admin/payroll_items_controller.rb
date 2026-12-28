@@ -87,8 +87,6 @@ module Api
               missing_keys: readiness_blocker.missing_keys
             }, status: :unprocessable_entity
           end
-          preserve_worksheet_draft!(employee.id, worksheet_touched_fields)
-
           attrs = payroll_item_params
           if (message = check_fields_refusal!(attrs))
             return render json: { error: message, details: { check_number: [ message ] } }, status: :unprocessable_entity
@@ -97,6 +95,8 @@ module Api
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           refuse_hours_text!(attrs, wage_rate_hours)
           refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
+          require_high_hours_confirmation!(employee, attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
+          preserve_worksheet_draft!(employee.id, worksheet_touched_fields)
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
 
           @payroll_item = @pay_period.payroll_items.build(attrs)
@@ -164,6 +164,8 @@ module Api
               refuse_too_many_hours!(attrs, nil, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
             end
           end
+          require_high_hours_confirmation!(@payroll_item.employee, attrs, wage_rate_hours,
+            saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
           touched_fields = worksheet_touched_fields
           changed_leave = %w[holiday_hours pto_hours].select do |field|
             attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d
@@ -180,8 +182,14 @@ module Api
             touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
           end
           preserve_worksheet_draft!(@payroll_item.employee_id, touched_fields)
-          apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
-          sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
+          if wage_rate_hours.present?
+            apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee)
+            # The rate buckets set these totals. Do not let a second set of
+            # totals in the request overwrite the hours that were reviewed.
+            attrs.except!(*PayrollHoursLimit::FIELDS.map(&:to_sym)) unless @payroll_item.certified_calculated_at.present?
+          else
+            sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee)
+          end
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }
           # Track regular and overtime ownership independently so editing only one
           # component (e.g. staff adjusting overtime) preserves client evidence for
@@ -624,14 +632,29 @@ module Api
         # More hours than the pay period could hold (PayrollHoursLimit, the same
         # rule the Edit paycheck window uses): refused before anything is saved.
         def refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours:, saved_allocations:)
-          entered = if wage_rate_hours.present?
-            PayrollHoursLimit.across_entries(wage_rate_hours)
-          else
-            PayrollHoursLimit.hours_of(saved_hours.to_h.merge(attrs.slice(*PayrollHoursLimit::FIELDS.map(&:to_sym)).stringify_keys))
-          end
-          already = wage_rate_hours.present? && saved_allocations.any? ? PayrollHoursLimit.across_entries(saved_allocations) : saved_hours
+          entered, already = paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
           message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
           raise ArgumentError, message if message
+        end
+
+        def require_high_hours_confirmation!(employee, attrs, wage_rate_hours, saved_hours:, saved_allocations:)
+          entered, already = paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
+          PayrollHoursLimit.require_confirmation!(entered, already, period: @pay_period, employee: employee,
+            confirmation: high_hours_confirmation(employee.id), wage_rates: wage_rate_hours)
+        end
+
+        def paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
+          if wage_rate_hours.present?
+            entered = PayrollHoursLimit.across_entries(wage_rate_hours)
+            if @payroll_item&.certified_calculated_at.present?
+              # Certified lines already set worked hours. The buckets only add leave.
+              return [ entered.merge(saved_hours.slice("hours_worked", "overtime_hours")), saved_hours ]
+            end
+            already = saved_allocations.any? ? PayrollHoursLimit.across_entries(saved_allocations) : saved_hours
+            [ entered, already ]
+          else
+            [ saved_hours.to_h.merge(attrs.slice(*PayrollHoursLimit::FIELDS.map(&:to_sym)).stringify_keys), saved_hours ]
+          end
         end
 
         # "400 hours" would be 0 to the limit and 400 to the calculator: refuse it.

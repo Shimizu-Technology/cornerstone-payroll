@@ -3,7 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { PayrollIntakeDescriptor } from '@/services/api';
+import { ApiError, type PayrollIntakeDescriptor } from '@/services/api';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { PayPeriod } from '@/types';
 import { PayPeriodDetail } from '@/pages/PayPeriodDetail';
 
@@ -177,4 +178,29 @@ it('runs one recalculation from concurrent header and alert clicks and retains u
   await waitFor(() => expect(screen.queryByText('Recalculate payroll — employee details changed after calculation')).toBeNull());
   expect(apiMocks.runPayroll).toHaveBeenCalledOnce();
   expect(apiMocks.runPayroll).toHaveBeenCalledWith(12, expect.objectContaining({ employee_ids: [7], hours: {} }));
+});
+
+it('retains the worksheet edit with a neutral message when staff cancel the hours source choice', async () => {
+  const employee = { id: 7, first_name: 'Example', last_name: 'Worker', employment_type: 'hourly', pay_rate: 10.25 };
+  const period = {
+    id: 12, company_id: 7, start_date: '2026-11-16', end_date: '2026-11-29', pay_date: '2026-12-03',
+    status: 'draft', cycle: 'regular', run_purpose: 'regular',
+    payroll_items: [{ id: 15, employee_id: 7, employee_name: 'Example Worker', employment_type: 'hourly', pay_rate: 10.25,
+      hours_worked: 8, gross_pay: 82, wage_rate_hours: [] }],
+    time_tracking: { active_source_types: [], linked_aire_records: [] },
+  } as unknown as PayPeriod;
+  apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  apiMocks.runPayroll.mockRejectedValueOnce(new ApiError('Hours source selection canceled.', 409, undefined, { code: 'hours_source_canceled' }));
+  render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes>
+    <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} activeTab="work" />} />
+  </Routes></MemoryRouter></FeedbackProvider>);
+  const [hours] = await screen.findAllByRole('textbox', { name: 'Regular hours for Example Worker' });
+  fireEvent.change(hours, { target: { value: '9' } });
+  fireEvent.blur(hours);
+  fireEvent.click(within(screen.getByRole('region', { name: 'Payroll processing actions' })).getByRole('button', { name: 'Calculate Payroll' }));
+  expect(await screen.findByText('Recalculation canceled. You can keep editing the worksheet.')).toBeTruthy();
+  expect((hours as HTMLInputElement).value).toBe('9');
+  expect(screen.queryByText('Hours source selection canceled.')).toBeNull();
 });

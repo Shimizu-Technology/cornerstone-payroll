@@ -5,10 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PayrollItemEditModal } from './PayrollItemEditModal';
 import type { PayrollItem } from '@/types';
 
-const mocks = vi.hoisted(() => ({ update: vi.fn(), recalculate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), recalculate: vi.fn() }));
 vi.mock('@/services/api', () => ({ payrollItemsApi: mocks }));
 afterEach(cleanup);
-beforeEach(() => { mocks.update.mockReset(); mocks.recalculate.mockReset(); });
+beforeEach(() => { mocks.create.mockReset(); mocks.update.mockReset(); mocks.recalculate.mockReset(); });
 
 it('loads saved hours before autofocus and explicitly clears a request previously capped to zero', async () => {
   const user = userEvent.setup();
@@ -41,8 +41,7 @@ const savedItem = {
 function mountSaved(item = savedItem) {
   const onSaved = vi.fn();
   const onOpenChange = vi.fn();
-  mocks.update.mockResolvedValue({ payroll_item: item });
-  mocks.recalculate.mockResolvedValue({ payroll_item: { ...item, custom_deductions: [], net_pay: 92.35 } });
+  mocks.update.mockResolvedValue({ payroll_item: { ...item, custom_deductions: [], net_pay: 92.35 } });
   render(<PayrollItemEditModal open onOpenChange={onOpenChange} payPeriodId={3} item={item} onSaved={onSaved} />);
   return { onSaved, onOpenChange };
 }
@@ -91,8 +90,9 @@ it('displays the saved deduction and explicitly clears its last row before norma
   expect((screen.getByRole('textbox', { name: 'Mistaken standalone deduction amount' }) as HTMLInputElement).value).toBe('10.00');
   await user.click(screen.getByRole('button', { name: 'Remove Mistaken standalone deduction' }));
   await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
-  expect(mocks.update).toHaveBeenCalledWith(3, 2, expect.objectContaining({ custom_deductions: [] }));
-  expect(mocks.recalculate).toHaveBeenCalledWith(3, 2);
+  expect(mocks.update).toHaveBeenCalledWith(3, 2, expect.objectContaining({ custom_deductions: [], auto_calculate: true }),
+    expect.objectContaining({ confirmHighHours: expect.any(Function) }));
+  expect(mocks.recalculate).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ net_pay: 92.35, custom_deductions: [] }));
   expect(mocks.update.mock.calls[0][2]).not.toHaveProperty('payroll_adjustments');
   expect(mocks.update.mock.calls[0][2]).not.toHaveProperty('payroll_field_entries');
@@ -451,4 +451,39 @@ it('compares split hours with the split hours already saved, so they can always 
   expect(screen.queryByRole('alert')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
   await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+});
+
+it.each([
+  { add: true, action: 'Save', autoCalculate: undefined },
+  { add: true, action: 'Save & Recalculate', autoCalculate: true },
+  { add: false, action: 'Save', autoCalculate: undefined },
+  { add: false, action: 'Save & Recalculate', autoCalculate: true },
+])('asks before paying newly typed high hours ($add, $action)', async ({ add, action, autoCalculate }) => {
+  const user = userEvent.setup();
+  const draft = { ...savedItem, hours_worked: 80, overtime_hours: 6, id: add ? undefined : savedItem.id };
+  const onSaved = vi.fn();
+  const save = add ? mocks.create : mocks.update;
+  save.mockImplementation(async (...args) => {
+    const { confirmHighHours } = args.at(-1);
+    if (!await confirmHighHours({ employeeId: 2, name: draft.employee_name, message: '170 hours in 14 days is more than 12 hours a day.' })) {
+      throw Object.assign(new Error('Canceled'), { data: { code: 'high_hours_canceled' } });
+    }
+    return { payroll_item: { ...draft, id: 2, holiday_hours: 84 } };
+  });
+  render(<PayrollItemEditModal open onOpenChange={vi.fn()} payPeriodId={3} item={draft}
+    startDate="2026-12-14" endDate="2026-12-27" onSaved={onSaved} />);
+  const holiday = screen.getByRole('textbox', { name: /Holiday/i });
+  await user.type(holiday, '84');
+  await user.click(screen.getByRole('button', { name: action }));
+  expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+  expect(onSaved).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: 'Go back and fix' }));
+  expect((holiday as HTMLInputElement).value).toBe('84');
+  await user.click(screen.getByRole('button', { name: action }));
+  await user.dblClick(await screen.findByRole('button', { name: 'These hours are right' }));
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save.mock.calls[1][add ? 1 : 2].holiday_hours).toBe(84);
+  expect(save.mock.calls[1][add ? 1 : 2].auto_calculate).toBe(autoCalculate);
+  expect(mocks.recalculate).not.toHaveBeenCalled();
 });

@@ -94,18 +94,18 @@ class ReplaceCheckService
     new(payroll_item: payroll_item, corrected_inputs: corrected_inputs).preview
   end
 
-  def self.replace!(payroll_item:, corrected_inputs:, reason:, actor:, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED)
+  def self.replace!(payroll_item:, corrected_inputs:, reason:, actor:, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED, high_hours_confirmation: nil)
     new(
       payroll_item:     payroll_item,
       corrected_inputs: corrected_inputs,
       reason:           reason,
       actor:            actor,
       ip_address:       ip_address,
-      expected_check_number:
+      expected_check_number:, high_hours_confirmation:
     ).replace!
   end
 
-  def initialize(payroll_item:, corrected_inputs:, reason: nil, actor: nil, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED)
+  def initialize(payroll_item:, corrected_inputs:, reason: nil, actor: nil, ip_address: nil, expected_check_number: CheckActionReview::UNSPECIFIED, high_hours_confirmation: nil)
     @payroll_item     = payroll_item
     @corrected_inputs = (corrected_inputs || {}).symbolize_keys
                                                 .slice(*REPLACEABLE_INPUT_FIELDS)
@@ -113,6 +113,7 @@ class ReplaceCheckService
     @actor            = actor
     @ip_address       = ip_address
     @expected_check_number = expected_check_number
+    @high_hours_confirmation = high_hours_confirmation
   end
 
   # Read-only delta computation for the modal — does not touch the DB.
@@ -148,6 +149,9 @@ class ReplaceCheckService
         raise InvalidStateError, e.message
       end
       assert_replaceable!
+      entered, already = refuse_too_many_hours!
+      PayrollHoursLimit.require_confirmation!(entered, already, period: @payroll_item.pay_period,
+        employee: @payroll_item.employee, confirmation: @high_hours_confirmation, wage_rates: @corrected_inputs[:wage_rate_hours])
 
       mode = detect_mode
 
@@ -263,17 +267,29 @@ class ReplaceCheckService
   # rule the Replace check window uses). Hours no higher than the check
   # already has are never refused.
   def refuse_too_many_hours!
+    entered, already = hours_for_limit
+    period = @payroll_item.pay_period
+    message = PayrollHoursLimit.message(entered, already, period.start_date, period.end_date)
+    raise InvalidInputError, message if message
+
+    [ entered, already ]
+  end
+
+  def hours_for_limit
     recorded = PayrollHoursLimit.hours_of(@payroll_item)
     buckets = @corrected_inputs[:wage_rate_hours]
+    typed = { regular: @corrected_inputs[:hours_worked], overtime: @corrected_inputs[:overtime_hours],
+              holiday: @corrected_inputs[:holiday_hours], pto: @corrected_inputs[:pto_hours], wage_rates: buckets }
+    text_problem = PayrollHoursLimit.not_a_number_message(typed)
+    raise InvalidInputError, text_problem if text_problem
+
     entered = if buckets.present?
       PayrollHoursLimit.across_entries(buckets)
     else
       recorded.merge(@corrected_inputs.slice(*PayrollHoursLimit::FIELDS.map(&:to_sym)).stringify_keys)
     end
     already = buckets.present? && @payroll_item.wage_rate_hours.any? ? PayrollHoursLimit.across_entries(@payroll_item.wage_rate_hours) : recorded
-    period = @payroll_item.pay_period
-    message = PayrollHoursLimit.message(entered, already, period&.start_date, period&.end_date)
-    raise InvalidInputError, message if message
+    [ entered, already ]
   end
 
   def validate_for_replace!

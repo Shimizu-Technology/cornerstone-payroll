@@ -155,7 +155,10 @@ export function resolveApiUrl(baseUrl: string, endpoint: string, origin = global
   return new URL(`${baseUrl}${endpoint}`, origin);
 }
 
+export type ConfirmHighHours = (question: { employeeId: number; name: string; message: string }) => Promise<boolean>;
+
 interface RequestOptions extends RequestInit {
+  confirmHighHours?: ConfirmHighHours;
   authToken?: string | null;
   /** This request's financial book, in place of the active one (for a screen that bills from a book it chose itself). */
   financeBookId?: number;
@@ -455,7 +458,7 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, notifyMfa, authToken, financeBookId, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, notifyMfa, authToken, financeBookId, confirmHighHours, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
     const financeHeaders = this.financeHeaders(endpoint, financeBookId);
@@ -486,15 +489,27 @@ class ApiClient {
     const choices: Record<string, { token: string; choice: HoursSourceChoice }> = {};
     // Answers collected from prompts, resent with every retry of this request.
     const confirmations: Record<string, unknown> = {};
+    const highHoursConfirmations: Record<string, unknown> = {};
     let worksheetDraftConfirmed = false;
     const resend = () => send(JSON.stringify({ ...JSON.parse(typeof fetchOptions.body === 'string' ? fetchOptions.body : '{}'), ...confirmations,
+      ...(Object.keys(highHoursConfirmations).length ? { high_hours_confirmations: highHoursConfirmations } : {}),
       ...(Object.keys(choices).length ? { hours_source_choices: choices } : {}) }));
-    while (response.status === 409 && (fetchOptions.body == null || typeof fetchOptions.body === 'string') && !isReadOnlyRequest(fetchOptions)) {
+    while ((response.status === 409 || (response.status === 422 && confirmHighHours)) && (fetchOptions.body == null || typeof fetchOptions.body === 'string') && !isReadOnlyRequest(fetchOptions)) {
       const payload = record(await response.clone().json().catch(() => null));
-      if (payload.code === 'hours_source_conflict') {
+      if (payload.code === 'high_hours_confirmation_required' && confirmHighHours) {
+        const question = record(payload.high_hours_question);
+        const { employee_id: employeeId, name, message, hours } = question;
+        if (typeof employeeId !== 'number' || typeof name !== 'string' || typeof message !== 'string' || !hours
+          || JSON.stringify(highHoursConfirmations[String(employeeId)]) === JSON.stringify(hours)) break;
+        const confirmed = this.activeCompanyId === activeCompanyAtRequest && await confirmHighHours({ employeeId, name, message });
+        if (!confirmed || this.activeCompanyId !== activeCompanyAtRequest) {
+          throw new ApiError('Kept your entries. You can check the hours and try again.', 422, undefined, { code: 'high_hours_canceled' });
+        }
+        highHoursConfirmations[String(employeeId)] = hours;
+      } else if (payload.code === 'hours_source_conflict') {
         const conflict = payload.hours_source_conflict as HoursSourceConflict;
         const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
-        if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
+        if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Hours source selection canceled.', 409, undefined, { code: 'hours_source_canceled' });
         choices[conflict.employee_id] = { token: conflict.token, choice };
       } else if (worksheetDraftPromptCode(payload, fetchOptions.method) && !worksheetDraftConfirmed) {
         // B-06: confirm against the draft version the operator was shown.
@@ -575,7 +590,7 @@ class ApiClient {
     return (key && this.takePrefetched<T>(key)) || read();
   }
 
-  async post<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'notifyMaintenance' | 'signal'> = {}): Promise<T> {
+  async post<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'notifyMaintenance' | 'signal' | 'confirmHighHours'> = {}): Promise<T> {
     return this.request<T>(endpoint, {
       method: 'POST',
       body: data ? JSON.stringify(data) : undefined,
@@ -707,7 +722,7 @@ class ApiClient {
     });
   }
 
-  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'headers'> = {}): Promise<T> {
+  async patch<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'headers' | 'confirmHighHours'> = {}): Promise<T> {
     return this.request<T>(endpoint, {
       method: 'PATCH',
       body: data ? JSON.stringify(data) : undefined,
@@ -2441,8 +2456,9 @@ export const payPeriodsApi = {
       confirm_client_changes?: boolean;
       reviewed_changes?: { change_index: number; amount?: string; hours?: string; regular_hours?: string; overtime_hours?: string; workweek?: number; baseline_regular_hours?: string; baseline_overtime_hours?: string; preview_token?: string; decision?: string; reason?: string; pay_choice?: string; saved_period_pay?: string; workbook_period_pay?: string }[];
     },
+    confirmHighHours?: ConfirmHighHours,
   ): Promise<ImportApplyResponse> =>
-    api.post<ImportApplyResponse>(`/admin/pay_periods/${id}/apply_import`, data),
+    api.post<ImportApplyResponse>(`/admin/pay_periods/${id}/apply_import`, data, { confirmHighHours }),
   downloadSupplementalTemplate: (id: number): Promise<Blob> =>
     api.getBlob(`/admin/pay_periods/${id}/supplemental_template`),
 
@@ -2483,13 +2499,14 @@ export const payPeriodsApi = {
       pay_date: string;
       reason: string;
       notes?: string;
-    }
+    },
+    confirmHighHours?: ConfirmHighHours,
   ) =>
     api.post<{
       supplemental_pay_period: PayPeriod;
       corrective_payroll_item: PayrollItem;
       original_pay_period_id: number;
-    }>(`/admin/pay_periods/${id}/corrective_paychecks`, data),
+    }>(`/admin/pay_periods/${id}/corrective_paychecks`, data, { confirmHighHours }),
   supplementalPayPeriods: (id: number) =>
     api.get<{ supplemental_pay_periods: SupplementalPayPeriodSummary[] }>(
       `/admin/pay_periods/${id}/supplemental_pay_periods`
@@ -2501,8 +2518,8 @@ export const payPeriodsApi = {
     formData.append('file', csvFile);
     return api.postForm<TimecardImportPreviewResponse>(`/admin/pay_periods/${id}/preview_timecard_import`, formData);
   },
-  applyTimecardImport: (id: number, mappings: TimecardImportMapping[]) =>
-    api.post<TimecardImportApplyResponse>(`/admin/pay_periods/${id}/apply_timecard_import`, { mappings }),
+  applyTimecardImport: (id: number, mappings: TimecardImportMapping[], confirmHighHours?: ConfirmHighHours) =>
+    api.post<TimecardImportApplyResponse>(`/admin/pay_periods/${id}/apply_timecard_import`, { mappings }, { confirmHighHours }),
   previewTimeTrackingImport: (id: number, data: { source_id: number; start_date?: string; end_date?: string }) =>
     api.post<{ import: TimeTrackingImportData }>(`/admin/pay_periods/${id}/preview_time_tracking_import`, data),
   previewTimeTrackingCorrection: (id: number, data: { import_id: number; source_user_id: string; source_time_entry_id: string; line_key: string }): Promise<{ correction: ExactTimeCorrectionPreview }> =>
@@ -2639,8 +2656,8 @@ export interface TimecardImportPreviewResponse {
 
 export interface TimecardImportMapping {
   employee_id: number;
-  regular_hours: number;
-  overtime_hours: number;
+  regular_hours: number | string;
+  overtime_hours: number | string;
 }
 
 export interface TimecardImportApplyResponse {
@@ -2757,12 +2774,12 @@ export const timecardsApi = {
     api.patch<TimecardData>(`/admin/timecards/${id}/review`, { review: { reviewed_by_name: reviewedByName } }),
   reprocess: (id: number) => api.patch<TimecardData>(`/admin/timecards/${id}/reprocess`),
   delete: (id: number) => api.delete(`/admin/timecards/${id}`),
-  applyToPayroll: (id: number, payPeriodId: number, employeeId?: number, wageRateId?: number) =>
+  applyToPayroll: (id: number, payPeriodId: number, employeeId?: number, wageRateId?: number, confirmHighHours?: ConfirmHighHours) =>
     api.post<ApplyToPayrollResponse>(`/admin/timecards/${id}/apply_to_payroll`, {
       pay_period_id: payPeriodId,
       ...(employeeId ? { employee_id: employeeId } : {}),
       ...(wageRateId ? { wage_rate_id: wageRateId } : {}),
-    }),
+    }, { confirmHighHours }),
 };
 
 export interface PayrollIntakeWarning {
@@ -3300,10 +3317,10 @@ export const payrollItemsApi = {
     api.get<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`, undefined, { companyId }),
   // expectedImportId: the import review saving this row. The server refuses
   // the write if that review is no longer current or pay was already entered.
-  create: (payPeriodId: number, data: Partial<PayrollItem> & { employee_id: number; auto_calculate?: boolean }, options: { expectedImportId?: number } = {}) =>
-    api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items`, { employee_id: data.employee_id, payroll_item: data, auto_calculate: data.auto_calculate, expected_import_id: options.expectedImportId }),
-  update: (payPeriodId: number, id: number, data: Partial<PayrollItem> & { auto_calculate?: boolean; wage_rate_hours?: PayrollItemWageRateHours[] }, options: { expectedImportId?: number; fitOverrideReason?: string } = {}) =>
-    api.patch<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`, { payroll_item: data, auto_calculate: data.auto_calculate, expected_import_id: options.expectedImportId, fit_override_reason: options.fitOverrideReason }),
+  create: (payPeriodId: number, data: Partial<PayrollItem> & { employee_id: number; auto_calculate?: boolean }, options: { expectedImportId?: number; fitOverrideReason?: string; confirmHighHours?: ConfirmHighHours } = {}) =>
+    api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items`, { employee_id: data.employee_id, payroll_item: data, auto_calculate: data.auto_calculate, expected_import_id: options.expectedImportId, fit_override_reason: options.fitOverrideReason }, { confirmHighHours: options.confirmHighHours }),
+  update: (payPeriodId: number, id: number, data: Partial<PayrollItem> & { auto_calculate?: boolean; wage_rate_hours?: PayrollItemWageRateHours[] }, options: { expectedImportId?: number; fitOverrideReason?: string; confirmHighHours?: ConfirmHighHours } = {}) =>
+    api.patch<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`, { payroll_item: data, auto_calculate: data.auto_calculate, expected_import_id: options.expectedImportId, fit_override_reason: options.fitOverrideReason }, { confirmHighHours: options.confirmHighHours }),
   delete: (payPeriodId: number, id: number) =>
     api.delete<void>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`),
   recalculate: (payPeriodId: number, id: number) =>
@@ -5127,11 +5144,13 @@ export const checksApi = {
   // and a new one assigned (void_and_reissue).
   replaceCheck: (
     payrollItemId: number,
-    data: { corrected_inputs: Record<string, unknown>; reason: string; expected_check_number: string | null }
+    data: { corrected_inputs: Record<string, unknown>; reason: string; expected_check_number: string | null },
+    confirmHighHours?: ConfirmHighHours,
   ) =>
     api.post<ReplaceCheckResult>(
       `/admin/payroll_items/${payrollItemId}/replace_check`,
-      data
+      data,
+      { confirmHighHours },
     ),
 
   // Company check settings
