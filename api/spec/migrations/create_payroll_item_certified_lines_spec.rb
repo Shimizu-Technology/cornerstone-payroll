@@ -5,6 +5,7 @@ require Dir[Rails.root.join("db/migrate/*_create_payroll_item_certified_lines.rb
 require Dir[Rails.root.join("db/migrate/*_seed_prevailing_wage_cash_fringe_tax_rule.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_index_certified_payroll_columns.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_validate_certified_payroll_constraints.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards. The spec isn't
@@ -15,6 +16,7 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
 
   let(:connection) { ApplicationRecord.connection }
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  let(:retention_shared) { AddCertifiedPayrollRetentionSharedGuards.new.tap { |m| m.verbose = false } }
   let(:seed) { SeedPrevailingWageCashFringeTaxRule.new.tap { |m| m.verbose = false } }
   let(:table) { described_class::TABLE.to_s }
 
@@ -32,6 +34,7 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
 
   it "rolls back cleanly and comes back with its table, columns, company policy, triggers and registered guards" do
     rolled_back do
+      retention_shared.down
       migration.down
       expect(exists?("to_regclass('payroll_item_certified_lines')")).to be(false)
       expect(connection.column_exists?(:payroll_items, :certified_calculated_at)).to be(false)
@@ -39,6 +42,7 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
       expect(exists?("to_regproc('protect_certified_payroll_item_hours')")).to be(false)
 
       migration.up
+      retention_shared.up
       expect(exists?("to_regclass('payroll_item_certified_lines')")).to be(true)
       expect(connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}"))
         .to eq([ "company_isolation" ])

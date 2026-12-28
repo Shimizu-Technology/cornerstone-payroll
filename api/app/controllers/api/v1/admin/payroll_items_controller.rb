@@ -95,6 +95,7 @@ module Api
           end
           fit_reason = fit_override_reason!(attrs)
           wage_rate_hours = attrs.delete(:wage_rate_hours)
+          refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
 
           @payroll_item = @pay_period.payroll_items.build(attrs)
@@ -166,6 +167,7 @@ module Api
               allocations: wage_rate_hours, requested: requested_leave))
             raise ArgumentError, leave_problem
           end
+          refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
           if kept_saved_hours && !holiday_or_pto_changed
             touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
           end
@@ -609,6 +611,19 @@ module Api
           return unless conflict
 
           conflict == :retired ? Company.retired_check_number_message(number) : "Check number #{number} is already used by another check"
+        end
+
+        # More hours than the pay period could hold (PayrollHoursLimit, the same
+        # rule the Edit paycheck window uses): refused before anything is saved.
+        def refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours:, saved_allocations:)
+          entered = if wage_rate_hours.present?
+            PayrollHoursLimit.across_entries(wage_rate_hours)
+          else
+            PayrollHoursLimit.hours_of(saved_hours.to_h.merge(attrs.slice(*PayrollHoursLimit::FIELDS.map(&:to_sym)).stringify_keys))
+          end
+          already = wage_rate_hours.present? && saved_allocations.any? ? PayrollHoursLimit.across_entries(saved_allocations) : saved_hours
+          message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
+          raise ArgumentError, message if message
         end
 
         def payroll_item_params

@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130130000_create_company_module_switches")
 require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 require Rails.root.join("db/migrate/20261130131000_create_hr_tasks")
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261130170000_create_remittance_evidence")
@@ -183,7 +184,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_signatures = CreateCertifiedPayrollSignatures.new
         # The retention lock (CP-1.8a) sits on all of those tables, so it goes first and comes back last.
         certified_payroll_retention = AddCertifiedPayrollRetentionLock.new
+        certified_payroll_retention_shared = AddCertifiedPayrollRetentionSharedGuards.new
         connection.execute("LOCK TABLE #{CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        certified_payroll_retention_shared.suppress_messages { certified_payroll_retention_shared.down }
         certified_payroll_retention.suppress_messages { certified_payroll_retention.down }
         certified_payroll_portal_mappings.suppress_messages { certified_payroll_portal_mappings.down }
         certified_payroll_signatures.suppress_messages { certified_payroll_signatures.down }
@@ -330,6 +333,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_signatures.suppress_messages { certified_payroll_signatures.up }
         certified_payroll_portal_mappings.suppress_messages { certified_payroll_portal_mappings.up }
         certified_payroll_retention.suppress_messages { certified_payroll_retention.up }
+        certified_payroll_retention_shared.suppress_messages { certified_payroll_retention_shared.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -394,6 +398,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
         CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
+        AddCertifiedPayrollRetentionSharedGuards.new,
         AddCertifiedPayrollRetentionLock.new,
         CreateCertifiedPayrollPortalMappings.new,
         CreateCertifiedPayrollSignatures.new,

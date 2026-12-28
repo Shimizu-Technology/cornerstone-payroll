@@ -1000,7 +1000,9 @@ export function ShiftFixDrawer({
                         <legend className="px-1 text-sm font-semibold text-neutral-900">Real break time</legend>
                         <p id="real-break-help" className="text-xs text-neutral-600">
                           This break ran past its limit, so it was saved as paid. If the worker really took an unpaid lunch,
-                          enter when it started and ended. The rest of the break counts as work.
+                          enter when it started and ended. The rest of the break counts as work. If they worked through it,
+                          or it was a paid break, choose Keep this break paid. Each flagged break needs one answer before
+                          you approve.
                         </p>
                         {longBreakSources.map((source, index) => {
                           const draft = realBreakDrafts[source.source_break_id];
@@ -1030,6 +1032,19 @@ export function ShiftFixDrawer({
                                 <span id={titleId} className="min-w-0 break-words">
                                   Take the real lunch off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
                                   {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
+                                </span>
+                              </label>
+                              <label className="flex items-start gap-2 text-sm text-neutral-800">
+                                <input
+                                  type="checkbox"
+                                  className="mt-1 h-4 w-4 shrink-0"
+                                  aria-label={fieldName('Keep this break paid')}
+                                  checked={draft.keepPaid}
+                                  disabled={isMutationBlocked}
+                                  onChange={(e) => onUpdateRealBreak(source.source_break_id, { keepPaid: e.target.checked })}
+                                />
+                                <span className="min-w-0 break-words">
+                                  Keep this break paid: the worker worked through it, or it was a paid break. Hours stay as they are.
                                 </span>
                               </label>
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

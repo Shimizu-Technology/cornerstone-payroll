@@ -4,6 +4,7 @@ require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_reports.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_signatures.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards.
@@ -16,13 +17,15 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
   let(:signatures_migration) { CreateCertifiedPayrollSignatures.new.tap { |m| m.verbose = false } }
   # CP-1.8a's retention lock sits on reports and signatures: off first, on last.
   let(:retention_migration) { AddCertifiedPayrollRetentionLock.new.tap { |m| m.verbose = false } }
+  # CP-1.8a PR B's shared-table guards go off before it and come back after.
+  let(:retention_migration_shared) { AddCertifiedPayrollRetentionSharedGuards.new.tap { |m| m.verbose = false } }
   let(:table) { described_class::TABLE.to_s }
 
   def rolled_back
     ApplicationRecord.transaction do
       TenantScope.as_system(reason: "Migration spec") do
         connection.execute("SET LOCAL lock_timeout = '5s'")
-        connection.execute("LOCK TABLE #{(described_class::ROLLBACK_LOCK_ORDER + CreateCertifiedPayrollSignatures::ROLLBACK_LOCK_ORDER + AddCertifiedPayrollRetentionLock::ROLLBACK_LOCK_ORDER).uniq.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        connection.execute("LOCK TABLE #{(described_class::ROLLBACK_LOCK_ORDER + CreateCertifiedPayrollSignatures::ROLLBACK_LOCK_ORDER + AddCertifiedPayrollRetentionLock::ROLLBACK_LOCK_ORDER + AddCertifiedPayrollRetentionSharedGuards::ROLLBACK_LOCK_ORDER).uniq.join(', ')} IN ACCESS EXCLUSIVE MODE")
         yield
       end
       raise ActiveRecord::Rollback
@@ -38,6 +41,7 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
 
   it "rolls back cleanly and comes back with its table, company policy and guards" do
     rolled_back do
+      retention_migration_shared.down
       retention_migration.down
       signatures_migration.down
       migration.down
@@ -47,6 +51,7 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
       migration.up
       signatures_migration.up
       retention_migration.up
+      retention_migration_shared.up
       expect(table_exists?).to be(true)
       expect(connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}"))
         .to eq([ "company_isolation" ])
