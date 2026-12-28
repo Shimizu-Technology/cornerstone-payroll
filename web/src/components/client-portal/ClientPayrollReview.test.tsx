@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientPayrollReview } from './ClientPayrollReview';
 import { clientPayPeriodsApi } from '@/services/api';
 import type { PayPeriod } from '@/types';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
@@ -18,7 +19,15 @@ const period = { id: 5, status: 'approved', can_decide_payroll_review: true, tot
 } as PayPeriod;
 const onDone = vi.fn();
 beforeEach(() => { vi.resetAllMocks(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; setClerkImpersonating(false); });
+it('never offers the client’s decision during Sign in as, says why, and still shows the draft', () => {
+  setClerkImpersonating(true);
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
+  expect(screen.getByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'View draft' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
+});
 it('hides the decision from a client viewer even when the period says decisions are open', () => {
   auth.isClientViewer = true;
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);

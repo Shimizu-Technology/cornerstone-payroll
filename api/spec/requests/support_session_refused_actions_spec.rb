@@ -93,6 +93,7 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       CompanyAssignment.create!(user: live_manager, company: source_company, granted_by: root)
       ModuleSwitch.turn_on!(source_company, ModuleSwitch::FIRM_OPS_KEY, actor: root, expected_id: nil, checks: {})
       @source = create(:time_tracking_source, company: source_company, source_type: "aire_services")
+      @client_period = create(:pay_period, :committed, company: source_company)
     end
   end
 
@@ -232,7 +233,16 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       "api/v1/admin/payroll_go_live#sign_technical" => [ :post, "/api/v1/admin/payroll_go_live/sign_technical", :staff,
         { acknowledgement: true } ],
       "api/v1/admin/payroll_go_live#sign_operations" => [ :post, "/api/v1/admin/payroll_go_live/sign_operations", :staff,
-        { acknowledgement: true } ]
+        { acknowledgement: true } ],
+      # Review 4: a client's own approval, and firm-wide access defaults.
+      "api/v1/client/pay_periods#approve_review" => [ :post, "/api/v1/client/pay_periods/#{@client_period.id}/approve_review", :source_client,
+        { revision_id: 1, acknowledgement: "I approve." } ],
+      "api/v1/client/pay_periods#request_changes" => [ :post, "/api/v1/client/pay_periods/#{@client_period.id}/request_changes", :source_client,
+        { revision_id: 1, note: "Add two hours" } ],
+      "api/v1/admin/organizations/config_defaults#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/config_defaults",
+        :source_staff, { effective_on: Date.current.iso8601, reason: "Example", options: { "client_portal.sensitive_documents_visible" => true } } ],
+      "api/v1/admin/organizations/portal_host#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/portal_host",
+        :source_staff, { portal_host_label: "example-label" } ]
     }
   end
 

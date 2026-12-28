@@ -54,6 +54,22 @@ RSpec.describe "Published payroll review loop", type: :request do
     expect(review).to be_pending
   end
 
+  it "never takes the client's approval or change request from a support session" do
+    staff_approve
+    allow_any_instance_of(ApplicationController).to receive(:support_session_request?).and_return(true)
+    client_approve
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to eq("error" => SupportSessionRefusal::SIGNING_MESSAGE, "code" => "impersonated")
+    post "#{base}/request_changes", params: { revision_id: review.id, note: "Add two hours" }
+    expect(response).to have_http_status(:forbidden)
+    expect(review).to have_attributes(status: "pending", approved_by_id: nil, change_request_note: nil)
+
+    allow_any_instance_of(ApplicationController).to receive(:support_session_request?).and_return(false)
+    client_approve
+    expect(response).to have_http_status(:ok), response.body
+    expect(review).to be_approved
+  end
+
   it "filters each client preview part and audits the exact selection" do
     deposit = create(:payroll_item, company: company, pay_period: period,
       employee: create(:employee, company: company, first_name: "Dina", last_name: "Deposit"),

@@ -12,6 +12,8 @@ import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 
@@ -34,6 +36,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   const Firm = sentenceStart(firm);
   const timeChangedMessage = `Employee time changed after this payroll was prepared. ${Firm} needs to recheck the updated time before you can approve it.`;
   const viewOnly = useClientViewOnly();
+  // The decision is the client's own: nobody gives it for them under Sign in as.
+  const supportSession = useSupportSession();
   const run = useRunWithFeedback();
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -46,7 +50,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   const canReview = payPeriod.status === 'approved' && !!review?.published_at;
   // The server's flag is already false for a Client viewer; this keeps the
   // controls hidden even if a stale payload says otherwise.
-  const canDecide = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
+  const decisionOpen = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
+  const canDecide = decisionOpen && !supportSession;
 
   const handleFailure = async (cause: unknown, fallback: string) => {
     if (!active.current) return;
@@ -153,6 +158,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
           <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
         </div>
       </div>}
+      {decisionOpen && supportSession && <SupportSessionNote className="max-w-3xl" />}
       {viewOnly && canReview && review?.status === 'pending' && <div className="max-w-3xl space-y-3">
         <ViewOnlyNotice does="approves this payroll or asks for a change" />
         <WhoToCall question="Questions about this draft?" />

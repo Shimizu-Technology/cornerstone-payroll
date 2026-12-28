@@ -4,6 +4,9 @@
 # work still runs, but anything that sends an invite, creates or changes a
 # login, resets sign-in, shows or changes a PIN or key, or gives or takes away
 # access or signing authority must go out under the person's own sign-in.
+# That includes giving a client's or an employee's own approval or signature,
+# and the firm-wide defaults that decide who can see or open something. Staff
+# approvals, reviews and settings inside payroll, time and people work stay.
 #
 # Every POST, PUT, PATCH and DELETE route is in exactly one section below.
 # spec/requests/support_session_access_routes_spec.rb walks the real routes and
@@ -33,6 +36,12 @@ refused:
     message: access
     actions: [create, update, transfer_company]
   api/v1/admin/organizations/module_switches:
+    message: access
+    actions: [update]
+  api/v1/admin/organizations/config_defaults:
+    message: access
+    actions: [update]
+  api/v1/admin/organizations/portal_host:
     message: access
     actions: [update]
   api/v1/admin/company_module_switches:
@@ -77,6 +86,9 @@ refused:
   api/v1/admin/payroll_go_live:
     message: signing
     actions: [sign_technical, sign_operations]
+  api/v1/client/pay_periods:
+    message: signing
+    actions: [approve_review, request_changes]
   api/v1/admin/employee_w9:
     message: employee_request
     actions: [create_invite, paper_upload]
@@ -140,6 +152,9 @@ already_refuses:
   api/v1/client/onboarding_forms:
     actions: [preview, start_batch, cancel_batch, w4_invite, paper_search, update_settings]
     how: refuse_impersonated_session! (OnboardingFormTrackerActions::WRITE_ACTIONS), and OnboardingForms::Guard again in each service.
+  api/v1/admin/certified_payroll/reports:
+    actions: [sign, wet_signature]
+    how: CertifiedPayroll::SigningCeremony#verify_factor! takes no "act" token and no View As grant, 403 "impersonated".
   api/v1/admin/employee_w4_assisted_sessions:
     actions: [create]
     how: require_facilitator_step_up! refuses Sign in as before a facilitator session starts.
@@ -216,6 +231,7 @@ allowed:
     api/v1/admin/time_tracking_sources: [test_connection]
     api/v1/admin/timekeeping_kiosks: [handle_unsaved_action] # keeps or drops a punch a kiosk couldn't save
     api/v1/employee_portal/delivery_consents: [w2gu_access_proof]
+    api/v1/admin/certified_payroll/reports: [create, update, rebuild, ready, reopen, revise]
     api/v1/admin/payroll_go_live: [apply_setup, preview_setup, record_parallel_run, review_company_setup, update_review]
     api/v1/admin/employee_w4_assisted_sessions: [in_person_copy]
     api/v1/view_as_grants: [destroy]
@@ -232,7 +248,6 @@ allowed:
     - api/v1/admin/certified_payroll/portal_mappings
     - api/v1/admin/certified_payroll/projects
     - api/v1/admin/certified_payroll/regimes
-    - api/v1/admin/certified_payroll/reports
     - api/v1/admin/certified_payroll/time_entries
     - api/v1/admin/certified_payroll/wage_determinations
     - api/v1/admin/certified_payroll/wd_rates
@@ -308,7 +323,6 @@ allowed:
     - api/v1/admin/workforce_evidence
     - api/v1/admin/year_end
     - api/v1/admin/year_end_box12_classifications
-    - api/v1/client/pay_periods
     - api/v1/client/payroll_submission_periods
     - api/v1/client/w4_reviews
     - api/v1/client/w9_reviews
@@ -384,8 +398,6 @@ allowed:
     - api/v1/admin/fulfillment_step_defaults
     - api/v1/admin/hr_offboarding_options
     - api/v1/admin/organizations/checklist_defaults
-    - api/v1/admin/organizations/config_defaults
-    - api/v1/admin/organizations/portal_host
     - api/v1/admin/organizations/support_contact
     - api/v1/admin/organizations/website
     - api/v1/admin/payroll_reminder_configs

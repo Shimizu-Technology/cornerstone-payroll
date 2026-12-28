@@ -703,6 +703,15 @@ describe('Employee lifecycle controls', () => {
     expect(lifecycleMocks.retry).toHaveBeenCalledWith(34);
   });
 
+  it('shows a blocked switch but no retry or revert during Sign in as', async () => {
+    setClerkImpersonating(true);
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, locked_keys: [], employee_lifecycle_preflight: pendingChecks });
+    open();
+    expect(await screen.findByRole('heading', { name: 'Scheduled employee lifecycle switch blocked' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry activation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Revert to Cornerstone approval' })).toBeNull();
+  });
+
   it('explains by Save why the selected mode cannot be saved', async () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, locked_keys: [], employee_lifecycle_preflight: {
       ...pendingChecks, lifecycle_mode_activation_status: 'inactive',
