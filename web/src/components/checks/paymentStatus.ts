@@ -1,7 +1,7 @@
 import type { CheckRegisterRow, NonEmployeeCheck, PaymentListStatus, PayrollLiabilityObligationStatus } from '@/types';
 
 /**
- * The one status vocabulary on Checks & payments. Every state the app stores
+ * The one status vocabulary on Payments & check register. Every state the app stores
  * maps to one of these words; nothing is dropped. Payments and the check
  * register share it; Taxes owed keeps its own obligation words below.
  */

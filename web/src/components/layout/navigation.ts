@@ -491,9 +491,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'checks-payments',
-    label: 'Checks & payments',
-    formerLabel: 'Checks & Payments',
-    description: 'Manage standalone checks, tax deposits, and payment records.',
+    label: 'Payments & check register',
+    formerLabel: 'Checks & payments',
+    description: 'Tax payments, other checks and payment records, and the register of every check written. Paychecks are printed from each payday\'s Paychecks tab.',
     group: 'payroll',
     scope: 'client',
     href: () => '/checks-payments',
@@ -501,7 +501,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     alsoAt: ['/checks-payments/catch-up'],
     visible: (ctx) => !ctx.isClient,
     icon: WalletCards,
-    keywords: ['checks', 'payments', 'deposits', 'direct deposit'],
+    keywords: ['checks', 'payments', 'checks & payments', 'check register', 'register', 'deposits', 'direct deposit', 'lost check'],
   },
   {
     id: 'saved-payees',

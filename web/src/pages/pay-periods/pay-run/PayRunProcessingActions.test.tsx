@@ -111,7 +111,7 @@ it.each([
   ['draft', 'hours', 'Calculate Payroll'],
   ['calculated', 'results', 'Approve'],
   ['approved', 'commit', 'Commit'],
-  ['committed', 'results', 'Checks & payments'],
+  ['committed', 'results', 'Paychecks'],
 ] as const)('keeps only the header action filled for %s while the step stays usable', async (status, step, label) => {
   const run = vi.fn(), approve = vi.fn(), commit = vi.fn();
   const props = { step, companyId: 1, payPeriod: { id: 2, status, run_purpose: 'regular' }, isDraft: status === 'draft', isCalculated: status === 'calculated', isApproved: status === 'approved', isCommitted: status === 'committed', hasManualHours: true, calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [], handleRunPayroll: run, handleApprove: approve, setCommitPeriodId: commit } as unknown as ComponentProps<typeof PayRunStepAction>;

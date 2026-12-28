@@ -170,7 +170,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     const offered = await refreshSuggestion();
     if (offered) setFormData((current) => (current.check_number === '' ? { ...current, check_number: offered } : current));
   };
-  const [voidingId, setVoidingId] = useState<number | null>(null);
+  const [voidTarget, setVoidTarget] = useState<NonEmployeeCheck | null>(null);
+  const voidingId = voidTarget?.id;
   const [voidReason, setVoidReason] = useState('');
   const [releasedReason, setReleasedReason] = useState<PaymentReleaseReason | ''>('');
   const [confirmedUnsent, setConfirmedUnsent] = useState(false);
@@ -371,21 +372,21 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     }
   };
 
-  const handleVoid = async (check: NonEmployeeCheck) => {
-    if (!voidReason || (check.remittance_settlement_id && !releasedReason) || (check.confirm_destroyed_or_unsent && !confirmedUnsent)) return;
+  const handleVoid = async () => {
+    const check = voidTarget;
+    if (!check || !voidReason || (check.remittance_settlement_id && !releasedReason) || (check.confirm_destroyed_or_unsent && !confirmedUnsent)) return;
     setVoidConfirming(true);
     setVoidError('');
     try {
-      if (check.remittance_settlement_id && releasedReason) {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason, { released_reason: releasedReason });
-      } else if (check.confirm_destroyed_or_unsent) {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason, { confirmed_destroyed_or_unsent: confirmedUnsent });
-      } else {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason);
-      }
+      await nonEmployeeChecksApi.voidCheck(check.id, {
+        reason: voidReason,
+        expected_check_number: check.check_number ?? null,
+        ...(releasedReason ? { released_reason: releasedReason } : {}),
+        ...(check.confirm_destroyed_or_unsent ? { confirmed_destroyed_or_unsent: confirmedUnsent } : {}),
+      });
       onChecksChanged?.();
       notify({ tone: 'success', message: 'Check voided.' });
-      setVoidingId(null);
+      setVoidTarget(null);
       setFitNotice(null);
       setVoidReason('');
       loadChecks();
@@ -942,6 +943,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-sm">{check.payable_to}</span>
                         <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type as NonEmployeeCheckType] || check.check_type}</Badge>
+                        {check.list_status === 'cleared' && <Badge variant="success">Cleared</Badge>}
                         {check.auto_generated_type === 'fit_deposit' && (
                           <Badge className="bg-amber-100 text-amber-800">Auto FIT</Badge>
                         )}
@@ -1045,26 +1047,26 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                           Edit
                         </Button>
                       )}
-                      {!check.voided && voidingId !== check.id && (
-                        <Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }}>
+                      {!check.voided && check.list_status !== 'cleared' && voidingId !== check.id && (
+                        <Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => { setVoidTarget(check); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }}>
                           {check.remittance_settlement_id ? 'Void payment record' : 'Void'}
                         </Button>
                       )}
-                      {voidingId === check.id && (
+                      {check.list_status !== 'cleared' && voidTarget && voidingId === check.id && (
                         <div className="col-span-2 grid grid-cols-1 gap-2 sm:flex sm:gap-1">
                           <input className="w-full rounded border px-2 py-2 text-xs sm:w-32 sm:py-1" placeholder="Reason..." value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                          {check.remittance_settlement_id && <PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} />}
+                          {voidTarget.remittance_settlement_id && <PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} />}
                           {voidError && <p className="text-sm text-danger-700" role="alert">{voidError}</p>}
-                          {check.confirm_destroyed_or_unsent && (
+                          {voidTarget.confirm_destroyed_or_unsent && (
                             <label className="col-span-2 flex items-center gap-2 text-sm">
                               <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
                               This check was destroyed or never sent
                             </label>
                           )}
-                          <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={voidConfirming || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>
+                          <Button size="sm" variant="destructive" onClick={() => handleVoid()} disabled={voidConfirming || (!!voidTarget.remittance_settlement_id && !releasedReason) || (!!voidTarget.confirm_destroyed_or_unsent && !confirmedUnsent)}>
                             {voidConfirming ? 'Voiding...' : 'Confirm'}
                           </Button>
-                          <Button size="sm" variant="outline" onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }} disabled={voidConfirming}>Cancel</Button>
+                          <Button size="sm" variant="outline" onClick={() => { setVoidTarget(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }} disabled={voidConfirming}>Cancel</Button>
                         </div>
                       )}
                       {!check.printed_at && !check.prepared_at && !check.voided && confirmingDeleteId !== check.id && (

@@ -1562,7 +1562,7 @@ export function CheckSettingsPage() {
           </div>
           <CardContent className="p-4">
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
-              <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
+              <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. If there&apos;s no printer for your paper yet, <strong>Print checks</strong> can set one up with standard alignment.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <PayRunChecksTab />.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
@@ -1630,8 +1630,8 @@ function NextNumberSource({ source }: { source?: NextCheckNumberSource }) {
   );
 }
 
-// The pay run's tab for checks, named as it shows at every size: the pay run
-// shortens it to "Checks" on a phone (PayRunWorkspace mobileLabel).
+// The pay run's tab for checks, named as it shows at every size
+// (PayRunWorkspace label and mobileLabel).
 function PayRunChecksTab() {
-  return <><strong>Checks &amp; payments</strong> tab (<strong>Checks</strong> on a phone)</>;
+  return <><strong>Paychecks</strong> tab</>;
 }

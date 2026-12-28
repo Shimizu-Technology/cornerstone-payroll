@@ -297,11 +297,11 @@ it('says nothing was found only when the list actually loaded empty', async () =
   const user = userEvent.setup();
   renderPage();
   const problem = await screen.findByText(/The payments list didn’t load/);
-  expect(screen.queryByText('No payments found.')).toBeNull();
+  expect(screen.queryByText('No tax or other payments yet.')).toBeNull();
   expect(screen.queryByText('0 payments')).toBeNull();
   fail = false;
   await user.click(within(problem.parentElement as HTMLElement).getByRole('button', { name: 'Try again' }));
-  expect(await screen.findByText('No payments found.')).toBeTruthy();
+  expect(await screen.findByText('No tax or other payments yet.')).toBeTruthy();
 });
 
 it('warns with Refresh the list when the reload after a void fails', async () => {

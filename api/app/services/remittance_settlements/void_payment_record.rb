@@ -2,7 +2,7 @@
 
 module RemittanceSettlements
   class VoidPaymentRecord
-    def self.call(payment:, actor:, reason:, released_reason:, confirmed_destroyed_or_unsent: false)
+    def self.call(payment:, actor:, reason:, released_reason:, confirmed_destroyed_or_unsent: false, expected_check_number: CheckActionReview::UNSPECIFIED)
       Current.prevent_view_as_side_effects!
       NonEmployeeCheck.transaction(requires_new: true) do
         # The check write lock (organization, company, pay period) before the
@@ -10,6 +10,7 @@ module RemittanceSettlements
         # takes the organization before the company.
         payment.lock_check_write!
         payment.lock!
+        CheckActionReview.verify!(payment, expected_check_number)
         applications = payment.remittance_settlement_applications.active.order(:id).lock.to_a
         if applications.empty?
           if payment.issued_reservation_with_unresolved_proof? && confirmed_destroyed_or_unsent

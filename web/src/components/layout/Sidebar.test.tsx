@@ -349,24 +349,24 @@ it('highlights only Contact details when visiting its route', () => {
   expect(screen.getByRole('link', { name: 'Contact details' }).getAttribute('aria-current')).toBe('page');
 });
 
-it('highlights only Saved payees, not its parent Checks & payments, on the saved payees page', () => {
+it('highlights only Saved payees, not its parent Payments & check register, on the saved payees page', () => {
   const view = render(<MemoryRouter initialEntries={['/checks-payments/saved-payees']}><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'Checks & payments' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Payments & check register' }).getAttribute('aria-current')).toBeNull();
   expect(screen.getByRole('link', { name: 'Saved payees & templates' }).getAttribute('aria-current')).toBe('page');
   view.unmount();
 
   render(<MemoryRouter initialEntries={['/checks-payments']}><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'Checks & payments' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('link', { name: 'Payments & check register' }).getAttribute('aria-current')).toBe('page');
   expect(screen.getByRole('link', { name: 'Saved payees & templates' }).getAttribute('aria-current')).toBeNull();
 });
 
 it.each([
-  ['/checks-payments', 'Checks & payments'],
-  ['/checks-payments/catch-up', 'Checks & payments'],
+  ['/checks-payments', 'Payments & check register'],
+  ['/checks-payments/catch-up', 'Payments & check register'],
   ['/checks-payments/saved-payees', 'Saved payees & templates'],
-])('highlights exactly one Checks & payments destination on %s', (path, current) => {
+])('highlights exactly one Payments & check register destination on %s', (path, current) => {
   render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
-  for (const name of ['Checks & payments', 'Saved payees & templates']) {
+  for (const name of ['Payments & check register', 'Saved payees & templates']) {
     expect(screen.getByRole('link', { name }).getAttribute('aria-current')).toBe(name === current ? 'page' : null);
   }
 });

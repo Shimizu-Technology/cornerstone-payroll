@@ -2,7 +2,7 @@ import type { NonEmployeeCheckType } from '@/types';
 import type { TemplatePeriodKind } from '@/services/check-payees';
 
 // Plain-words labels for the saved payees and templates screens. The payment
-// form keeps its own copy until the Checks & payments page is rebuilt.
+// form keeps its own copy until the Payments & check register page is rebuilt.
 export const PAYMENT_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   tax_deposit: 'FIT / Tax deposit',
   grt: 'GRT',

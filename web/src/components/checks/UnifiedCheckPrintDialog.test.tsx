@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -1709,17 +1710,136 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.createPrinterProfile).not.toHaveBeenCalled();
   });
 
-  it('says where to add a printer when none is lined up for this paper', async () => {
-    const user = userEvent.setup();
-    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
-    apiMocks.printQueue.mockResolvedValue({ ...queue, meta: { ...queue.meta, printer_profile: null } });
-    renderDialog();
+  describe('with no printer set up for this paper', () => {
+    const second = { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Ben Sample', amount: 500 };
+    const noPrinter: CheckPrintQueueResponse = { items: [queue.items[0], second], meta: { ...queue.meta, total: 2, eligible: 2, unprinted: 2, printer_profile: null } };
+    const created = { ...printerProfile, id: 21, name: 'Office printer (bottom check)', check_offset_x: 0, check_offset_y: 0, lock_version: 0 };
 
-    expect(await screen.findByText('Choose a printer before you save the package. To add one, use Check printing setup below.')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Choose a printer' }));
-    const manager = await screen.findByRole('dialog', { name: 'Choose a printer' });
-    expect(within(manager).getByText('No printer is lined up for this paper yet')).toBeTruthy();
-    expect(within(manager).getByText('Add one on the Check printing setup page, print a test page, then come back here.')).toBeTruthy();
+    beforeEach(() => {
+      apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
+      apiMocks.printQueue.mockResolvedValue(noPrinter);
+    });
+    afterEach(() => { authMocks.capabilities = new Set(); });
+
+    it('sets one up inside the print window with standard alignment, and keeps the checks picked', async () => {
+      const user = userEvent.setup();
+      apiMocks.printQueue.mockResolvedValueOnce(noPrinter).mockResolvedValue({ ...noPrinter, meta: { ...noPrinter.meta,
+        printer_profile: { id: 21, name: created.name, check_stock_type: 'bottom_check', lock_version: 0, updated_at: '2026-12-28T00:00:00Z' } } });
+      apiMocks.createPrinterProfile.mockResolvedValue({ printer_profile: created });
+      renderDialog();
+
+      expect(await screen.findByText('No printer is set up for this paper yet. Choose Set up a printer above. Checks you picked stay picked if their details are still the same.')).toBeTruthy();
+      expect(screen.getByText('Set up a printer first')).toBeTruthy();
+      const first = screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement;
+      const other = screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement;
+      if (!first.checked) await user.click(first);
+      if (other.checked) await user.click(other);
+
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      const manager = await screen.findByRole('dialog', { name: 'Set up a printer' });
+      expect((within(manager).getByLabelText('Printer name') as HTMLInputElement).value).toBe('Office printer (bottom check)');
+      expect(within(manager).getByRole('link', { name: /Check printing setup page/ })).toBeTruthy();
+      await user.click(within(manager).getByRole('button', { name: 'Set up this printer' }));
+
+      await waitFor(() => expect(screen.getByTestId('selected-printer').textContent).toBe('Office printer (bottom check)'));
+      expect(screen.queryByRole('dialog', { name: 'Set up a printer' })).toBeNull();
+      expect(apiMocks.createPrinterProfile).toHaveBeenCalledWith({ name: 'Office printer (bottom check)', check_stock_type: 'bottom_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {} });
+      expect(apiMocks.selectPrinterProfile).toHaveBeenCalledWith('bottom_check', 21);
+      expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it.each(['before', 'after'])('shows why setup failed when the printer window is reopened %s the answer', async (reopened) => {
+      const user = userEvent.setup();
+      const save = deferred<{ printer_profile: typeof created }>();
+      apiMocks.createPrinterProfile.mockReturnValue(save.promise);
+      apiMocks.printQueue.mockResolvedValue(noPrinter);
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Set up a printer' }));
+      const manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      await user.click(within(manager).getByRole('button', { name: 'Set up this printer' }));
+      await user.click(within(manager).getByRole('button', { name: 'Done' }));
+      if (reopened === 'before') await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      await act(async () => save.reject(Object.assign(new Error('You can’t add printers right now.'), { status: 403 })));
+      if (reopened === 'after') await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+
+      expect(within(screen.getByRole('dialog', { name: 'Set up a printer' })).getByRole('alert').textContent).toContain('You can’t add printers right now.');
+    });
+
+    it('selects the saved printer after closing and reopening setup in Strict Mode', async () => {
+      const user = userEvent.setup();
+      const save = deferred<{ printer_profile: typeof created }>();
+      apiMocks.createPrinterProfile.mockReturnValue(save.promise);
+      // Strict Mode starts the initial work twice. Both reads before selection
+      // must still report no printer.
+      apiMocks.printQueue.mockImplementation(() => Promise.resolve(
+        apiMocks.selectPrinterProfile.mock.calls.length ? queueOn(created.id, created.name) : noPrinter
+      ));
+      render(<StrictMode><MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter></StrictMode>);
+
+      await user.click(await screen.findByRole('button', { name: 'Set up a printer' }));
+      let manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      await user.click(within(manager).getByRole('button', { name: 'Set up this printer' }));
+      await user.click(within(manager).getByRole('button', { name: 'Done' }));
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      expect((within(manager).getByRole('button', { name: 'Set up this printer' }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => save.resolve({ printer_profile: created }));
+
+      await waitFor(() => expect(screen.getByTestId('selected-printer').textContent).toBe(created.name));
+      expect(apiMocks.createPrinterProfile).toHaveBeenCalledOnce();
+      expect(apiMocks.selectPrinterProfile).toHaveBeenCalledExactlyOnceWith('bottom_check', created.id);
+    });
+
+    it.each([
+      ['amount', { amount: 501 }, '4102'],
+      ['payee', { payee: 'New Payee Demo' }, '4102'],
+      ['number', { check_number: '4103' }, '4103'],
+      ['status', { status: 'prepared' as const }, '4102'],
+    ])('takes out a check after its %s changes during setup and leaves it out of the package request', async (_field, changed, newNumber) => {
+      const user = userEvent.setup();
+      apiMocks.createPrinterProfile.mockResolvedValue({ printer_profile: created });
+      apiMocks.createPrintGeneration.mockResolvedValue({ check_print_generation: queuedGeneration });
+      apiMocks.printQueue.mockResolvedValueOnce(noPrinter).mockResolvedValue({
+        ...queueOn(created.id, created.name),
+        items: [noPrinter.items[0], { ...second, ...changed }],
+      });
+      renderDialog();
+
+      expect((await screen.findByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(true);
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
+
+      expect(await screen.findByText(/taken out of the selection/)).toBeTruthy();
+      expect((screen.getByRole('checkbox', { name: `Select check ${newNumber}` }) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
+      await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
+      expect(apiMocks.createPrintGeneration).toHaveBeenCalledExactlyOnceWith(9, expect.objectContaining({
+        payrollItemIds: [7], nonEmployeeCheckIds: [], printerProfileId: created.id,
+      }));
+    });
+
+    it('offers no setup to someone who cannot add printers, and points them to who can', async () => {
+      const user = userEvent.setup();
+      authMocks.capabilities = new Set(['use_printer_profiles']);
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Set up a printer' }));
+      const manager = await screen.findByRole('dialog', { name: 'Set up a printer' });
+      expect(within(manager).queryByRole('button', { name: 'Set up this printer' })).toBeNull();
+      expect(within(manager).getByText(/Ask someone who sets up printers to add one on the Check printing setup page/)).toBeTruthy();
+      expect(apiMocks.createPrinterProfile).not.toHaveBeenCalled();
+    });
+
+    it('keeps asking to choose a printer when the printer list did not load', async () => {
+      apiMocks.listPrinterProfiles.mockRejectedValue(new Error('Could not load printer profiles.'));
+      renderDialog();
+
+      expect(await screen.findByText('Choose a printer before you save the package. To add one, use Check printing setup below.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Choose a printer' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Set up a printer' })).toBeNull();
+    });
   });
 
   // Codex final round, #3: one time limit for the whole switch, and nothing stays busy past it.

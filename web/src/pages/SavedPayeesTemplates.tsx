@@ -598,7 +598,7 @@ function SavedPayeesPage() {
       />
       <div className="mx-auto min-w-0 max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
         <Link to="/checks-payments" className="flex w-fit min-h-11 items-center gap-2 text-sm font-semibold text-primary-800 hover:underline">
-          <ArrowLeft aria-hidden="true" className="h-4 w-4" />Checks &amp; payments
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />Payments &amp; check register
         </Link>
 
         <div role="tablist" aria-label="Show" className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto" onKeyDown={onTabKeyDown}>

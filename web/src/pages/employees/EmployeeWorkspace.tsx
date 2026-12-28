@@ -87,6 +87,7 @@ import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
+import { LOST_CHECK_LABEL, payHistoryOffersLostCheck, paycheckPath } from '@/components/checks/lostCheck';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
 type ConfigurationReviewItem = NonNullable<Employee['configuration_review_items']>[number];
@@ -895,7 +896,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
                   <div><p className="text-xs text-neutral-500">Gross</p><p className="font-medium tabular-nums">{formatCurrency(item.gross_pay)}</p></div>
                   <div><p className="text-xs text-neutral-500">Net</p><p className="font-semibold tabular-nums text-emerald-700">{formatCurrency(item.net_pay)}</p></div>
                   <div><p className="text-xs text-neutral-500">Deductions</p><p className="tabular-nums">{formatCurrency(item.total_deductions)}</p></div>
-                  <div><p className="text-xs text-neutral-500">Payment</p><p>{payrollPaymentLabel(item)}</p>{item.check_number && <p className="text-xs text-neutral-500">Check #{item.check_number}</p>}</div>
+                  <div><p className="text-xs text-neutral-500">Payment</p><p>{payrollPaymentLabel(item)}</p>{item.check_number && <p className="text-xs text-neutral-500">Check #{item.check_number}</p>}<PayHistoryLostCheckLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></div>
                 </div>
                 <SavedHours item={item} />
                 {item.net_pay > 0 && <p className="text-sm text-neutral-600">{paymentEvidenceLabel(item)}<ConfirmBankPaymentLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></p>}
@@ -931,7 +932,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
                   <TableCell>{formatCurrency(item.gross_pay)}</TableCell>
                   <TableCell>{formatCurrency(item.total_deductions)}</TableCell>
                   <TableCell className="font-semibold text-emerald-700">{formatCurrency(item.net_pay)}</TableCell>
-                  <TableCell>{item.net_pay > 0 && <p className="text-xs text-neutral-500">{paymentEvidenceLabel(item)}<ConfirmBankPaymentLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></p>}{payrollPaymentLabel(item)}{item.check_number && <span className="block text-xs text-neutral-500">Check #{item.check_number}</span>}</TableCell>
+                  <TableCell>{item.net_pay > 0 && <p className="text-xs text-neutral-500">{paymentEvidenceLabel(item)}<ConfirmBankPaymentLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></p>}{payrollPaymentLabel(item)}{item.check_number && <span className="block text-xs text-neutral-500">Check #{item.check_number}</span>}<PayHistoryLostCheckLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></TableCell>
                   <TableCell className="text-right"><div className="flex flex-wrap items-center justify-end gap-3">
                     <Link aria-label={`Open ${item.record_type === 'native' ? 'payroll item' : 'imported pay run'} for ${formatDate(item.pay_date)}`} className="inline-flex min-h-11 items-center gap-1 font-bold text-primary-700 hover:text-primary-900" to={item.record_type === 'native' && item.pay_period_id && item.payroll_item_id ? payrollItemPath(companyId, item.pay_period_id, item.payroll_item_id, { returnTo }) : payHistoryRunPath(companyId, item, returnTo)}>Open <ArrowRight className="h-4 w-4" /></Link>
                   </div></TableCell>
@@ -947,7 +948,13 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
   );
 }
 
-// Bank payments are confirmed on the pay run's Checks tab.
+// A lost, stolen or damaged paper paycheck opens Lost check on its payday.
+function PayHistoryLostCheckLink({ companyId, item, readOnly, returnTo }: { companyId: number; item: PayHistoryReport['history'][number]; readOnly: boolean; returnTo: string }) {
+  if (readOnly || !payHistoryOffersLostCheck(item) || !item.pay_period_id || !item.payroll_item_id) return null;
+  return <Link className="mt-1 flex min-h-11 items-center text-sm font-semibold text-primary-700 underline underline-offset-4 sm:min-h-0" aria-label={`${LOST_CHECK_LABEL} #${item.check_number} from ${formatDate(item.pay_date)}`} to={paycheckPath(companyId, item.pay_period_id, item.payroll_item_id, { lost: true, returnTo })}>{LOST_CHECK_LABEL}</Link>;
+}
+
+// Bank payments are confirmed on the pay run's Paychecks tab.
 function ConfirmBankPaymentLink({ companyId, item, readOnly, returnTo }: { companyId: number; item: PayHistoryReport['history'][number]; readOnly: boolean; returnTo: string }) {
   if (readOnly || item.record_type !== 'native' || !item.pay_period_id || !needsBankPaymentConfirmation(item)) return null;
   return <Link className="mt-1 flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-4 sm:min-h-0" aria-label={`Confirm bank payment for ${formatDate(item.pay_date)}`} to={payRunPath(companyId, item.pay_period_id, 'checks', { returnTo })}>Confirm bank payment</Link>;
