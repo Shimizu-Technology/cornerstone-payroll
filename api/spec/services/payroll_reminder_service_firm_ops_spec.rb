@@ -45,6 +45,15 @@ RSpec.describe PayrollReminderService do
     PayrollReminderLog.where(company: company, reminder_type: type).order(:id)
   end
 
+  # Staff approved the run and shared it: the payroll waits on the client.
+  def send_to_client!(period)
+    company.update!(client_payroll_approval_required: true)
+    period.update!(status: "approved")
+    PayrollReviewPackage.create!(company: company, pay_period: period, revision: 1, schema_version: "v1",
+      calculation_checksum: SecureRandom.hex(32), generated_at: Time.current, status: "pending",
+      published_at: Time.current, sent_for_client_approval_at: Time.current)
+  end
+
   context "when payroll.firm_ops is off" do
     it "keeps the legacy create_payroll and upcoming reminders and never sends cycle reminders" do
       run_on(Date.new(2026, 12, 15))
@@ -79,6 +88,10 @@ RSpec.describe PayrollReminderService do
         pay_date: Date.new(2026, 12, 18), status: "draft")
       run_on(Date.new(2026, 12, 13))
       expect(logs("files_due").count).to eq(1)
+      # Approve by waits until the payroll is sent to the client.
+      expect(logs("approval_due")).to be_empty
+      send_to_client!(period)
+      run_on(Date.new(2026, 12, 13))
       approval_due = logs("approval_due").sole
       expect(approval_due).to have_attributes(pay_period_id: period.id, expected_pay_date: nil, scheduled_pay_date: Date.new(2026, 12, 18))
 
@@ -122,13 +135,17 @@ RSpec.describe PayrollReminderService do
       run_on(Date.new(2026, 12, 13))
       expect(logs(%w[files_due approval_due])).to be_empty
       run_on(Date.new(2026, 12, 14))
+      expect(logs(%w[files_due approval_due]).pluck(:reminder_type)).to contain_exactly("files_due")
+      send_to_client!(PayPeriod.find_by!(company: company, start_date: Date.new(2026, 11, 29)))
+      run_on(Date.new(2026, 12, 14))
       expect(logs(%w[files_due approval_due]).pluck(:reminder_type)).to contain_exactly("files_due", "approval_due")
     end
 
     it "skips a missed deadline and committed cycles" do
       run_on(Date.new(2026, 12, 15))
       expect(logs("files_due")).to be_empty
-      expect(logs("approval_due").count).to eq(1)
+      # No pay period yet, so nothing waits on the client's approval.
+      expect(logs("approval_due")).to be_empty
 
       create(:pay_period, company: company, start_date: Date.new(2026, 12, 13), end_date: Date.new(2026, 12, 26),
         pay_date: Date.new(2027, 1, 1), status: "committed")
@@ -180,9 +197,10 @@ RSpec.describe PayrollReminderService do
         notes: "Confirmed semimonthly schedule")
 
       # For Oct 1-15, 2026 with a 7-day payday offset, payday is Thu Oct 22; files due Fri Oct 16, approval due Tue Oct 20.
-      # On Mon Oct 19 (after period end, before payday), approval_due sends using the schedule's exact semimonthly cycle.
-      run_on(Date.new(2026, 10, 19))
-      pre_log = logs("approval_due").sole
+      # On Fri Oct 16 (the files due day, before any pay period exists), files_due sends using the schedule's exact
+      # semimonthly cycle.
+      run_on(Date.new(2026, 10, 16))
+      pre_log = logs("files_due").sole
       expect(pre_log).to have_attributes(
         cycle_start_date: Date.new(2026, 10, 1),
         cycle_end_date: Date.new(2026, 10, 15),

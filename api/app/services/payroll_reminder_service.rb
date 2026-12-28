@@ -171,6 +171,7 @@ class PayrollReminderService
           # Sent within days_before_due of the deadline; a missed deadline is
           # left to the overdue alert after payday.
           next unless (due_on - config.days_before_due.days..due_on).cover?(today)
+          next unless cycle_reminder_needed?(company, cycle, reminder_type)
           next if already_sent_for_cycle?(company.id, reminder_type, cycle)
 
           send_cycle_reminder(config, company, cycle, reminder_type, deadlines)
@@ -178,10 +179,33 @@ class PayrollReminderService
       end
     end
 
+    # Files due: only while the client's files for the cycle are still
+    # needed. Approve by: only while the payroll waits on the client.
+    def cycle_reminder_needed?(company, cycle, reminder_type)
+      period = cycle[:pay_period]
+      if reminder_type == "files_due"
+        !period&.approved? && files_still_needed?(cycle[:override])
+      else
+        period.present? && PayrollReview::ClientDecisionStage.waiting_on_client?(period, company: company)
+      end
+    end
+
+    # Files the client sent for the cycle (the run board's "files received"
+    # statuses) count as in, unless Cornerstone asked for a file again or
+    # asked for another file and it hasn't come in yet.
+    def files_still_needed?(submission_period)
+      return true unless submission_period
+      return true if submission_period.file_requests.any? { |request| request.status == "requested" }
+
+      !FirmPayrollRunBoardQuery::FILES_RECEIVED_STATUSES.include?(submission_period.status)
+    end
+
+    # Approved runs stay in so the approval reminder can find a payroll that
+    # waits on the client; the files reminder skips them.
     def firm_cycles(company, today)
       live_periods = company.pay_periods.where(correction_status: [ nil, "correction" ])
       window = today..(today + CYCLE_LOOKAHEAD_DAYS.days)
-      cycles = live_periods.where(status: %w[draft calculated], pay_date: window).order(:pay_date, :id).map do |period|
+      cycles = live_periods.where(status: %w[draft calculated approved], pay_date: window).order(:pay_date, :id).map do |period|
         { start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date, pay_period: period }
       end
 
@@ -369,13 +393,16 @@ class PayrollReminderService
         sent_at: Time.current
       )
 
-      html = cycle_reminder_html(company: company, cycle: cycle, reminder_type: reminder_type, deadlines: deadlines)
-      due_on = reminder_type == "files_due" ? deadlines.files_due_on : deadlines.approval_due_on
-      subject = "#{reminder_type == 'files_due' ? '📁 Payroll files due' : '✅ Payroll approval due'} " \
-        "#{due_on.strftime('%b %-d')} for #{company.name}"
-
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, recipients: recipients,
-        reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}"))
+      # A client and the firm's staff are asked for different things and
+      # sent to their own page, so each recipient gets their own copy.
+      client_emails = client_recipients(company, recipients)
+      outcomes = recipients.flat_map do |email|
+        copy = cycle_reminder_copy(company: company, cycle: cycle, reminder_type: reminder_type, deadlines: deadlines,
+          client: client_emails.include?(email.to_s.strip.downcase))
+        deliver_to_recipients(config, copy[:subject], cycle_reminder_html(copy: copy, cycle: cycle, deadlines: deadlines, company: company),
+          log: log, recipients: [ email ], reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}")
+      end
+      record_delivery_outcome(log, outcomes)
 
       Rails.logger.info("[PayrollReminder] Sent #{reminder_type} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]}") unless StagingOutboundPolicy.staging?
     rescue ActiveRecord::RecordNotUnique
@@ -459,6 +486,15 @@ class PayrollReminderService
     # address is never sent twice.
     def normalized_recipients(config)
       allowed_recipients(config).map { |email| email.to_s.strip.downcase }.uniq
+    end
+
+    # The recipients who are this client's own portal logins, normalized.
+    # Everyone else (the firm's staff, or an address with no login) gets the
+    # staff wording and links.
+    def client_recipients(company, recipients)
+      emails = recipients.map { |email| email.to_s.strip.downcase }.uniq
+      User.where("LOWER(email) IN (?)", emails).select { |user| user.client? && user.can_access_company?(company.id) }
+        .to_set { |user| user.email.to_s.strip.downcase }
     end
 
     # The period's alert as of now, or nil once the period no longer warns.
@@ -807,24 +843,94 @@ class PayrollReminderService
       end
     end
 
-    def cycle_reminder_html(company:, cycle:, reminder_type:, deadlines:)
+    # What each reminder asks of its reader and where its button goes. A
+    # client is asked to act in the portal; the firm's staff are told what is
+    # still out and sent to their own page for the cycle.
+    def cycle_reminder_copy(company:, cycle:, reminder_type:, deadlines:, client:)
       files_due = reminder_type == "files_due"
       due_on = files_due ? deadlines.files_due_on : deadlines.approval_due_on
-      link = cycle[:pay_period] ? "#{frontend_url}/pay-periods/#{cycle[:pay_period].id}" : "#{frontend_url}/pay-periods"
-      heading = files_due ? "Payroll Files Due" : "Payroll Approval Due"
-      body = if files_due
-        "Payroll files for <strong style=\"color: #111827;\">#{h(company.name)}</strong> are due " \
-          "<strong style=\"color: #111827;\">#{h(due_on.strftime('%B %d, %Y'))}</strong>."
+      due_label = due_on.strftime("%B %-d, %Y")
+      period = PayrollSubmissions::PeriodLabel.call(cycle[:start_date], cycle[:end_date])
+      firm = company.organization&.name.presence || "your payroll firm"
+      name = "<strong style=\"color: #111827;\">#{h(company.name)}</strong>"
+      due = "<strong style=\"color: #111827;\">#{h(due_label)}</strong>"
+      paid = "everyone is paid #{h(deadlines.pay_date.strftime('%B %-d, %Y'))}"
+      submission_period = cycle[:override]
+      ref = submission_period&.ref || PayrollSubmissionPeriod.ref_for(cycle[:start_date], cycle[:end_date])
+      asked_again = submission_period&.file_requests&.select { |request| request.status == "requested" }&.min_by(&:id)
+
+      if files_due && client
+        link, label = if asked_again
+          [ "#{frontend_url}/messages?thread_id=#{asked_again.client_portal_thread_id}", "Send the requested file" ]
+        elsif company.portal_payroll_files_enabled?
+          [ "#{frontend_url}/payroll-files/#{CGI.escape(ref.to_s)}", "Send payroll files" ]
+        end
+        body = if asked_again
+          "#{h(firm)} is still waiting on a file it asked you for: #{h(asked_again.title)}, for #{name}'s payroll for #{h(period)}. " \
+            "Send it by #{due}, so #{paid}."
+        else
+          "Send #{h(firm)} the payroll files for #{name} for #{h(period)} by #{due}, so #{paid}.#{' Send them the way you usually do.' unless link}"
+        end
+        {
+          subject: "📁 Send payroll files by #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: asked_again ? "Send the file you were asked for" : "Send your payroll files",
+          body: body,
+          link: link, label: label, badge: "Files due #{due_on.strftime('%b %-d')}"
+        }
+      elsif files_due
+        {
+          subject: "📁 Payroll files due #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Payroll files not in yet",
+          body: (asked_again ? "#{name} still owes a file you asked for, for #{h(period)}: #{h(asked_again.title)}. " : "#{name} hasn't sent its payroll files for #{h(period)} yet. ") +
+            "Files are due #{due}. Check with the client if they don't come in.",
+          link: "#{frontend_url}/companies/#{company.id}/payroll-submissions/#{CGI.escape(ref.to_s)}",
+          label: "Open pay period files", badge: "Files due #{due_on.strftime('%b %-d')}"
+        }
+      elsif client
+        {
+          subject: "✅ Please approve payroll by #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Payroll is ready for your approval",
+          body: "#{h(firm)} sent the payroll for #{name} for #{h(period)}. Review it, then approve it or ask for a change by #{due}, so #{paid}.",
+          link: "#{frontend_url}/companies/#{company.id}/pay-runs/#{cycle[:pay_period].id}",
+          label: "Review and approve payroll", badge: "Approve by #{due_on.strftime('%b %-d')}"
+        }
       else
-        "The payroll for <strong style=\"color: #111827;\">#{h(company.name)}</strong> needs client approval by " \
-          "<strong style=\"color: #111827;\">#{h(due_on.strftime('%B %d, %Y'))}</strong>."
-      end
+        {
+          subject: "✅ Payroll approval due #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Waiting on the client's approval",
+          body: "The payroll for #{name} for #{h(period)} is waiting on the client's approval, due #{due}. " \
+            "Follow up with the client if they haven't answered.",
+          link: "#{frontend_url}/companies/#{company.id}/pay-runs/#{cycle[:pay_period].id}",
+          label: "Open the pay run", badge: "Approve by #{due_on.strftime('%b %-d')}"
+        }
+      end.merge(firm: firm)
+    end
+
+    def cycle_reminder_html(copy:, cycle:, deadlines:, company:)
       rows = [
         [ "Period:", "#{cycle[:start_date].strftime('%m/%d/%Y')} – #{cycle[:end_date].strftime('%m/%d/%Y')}" ],
         [ "Files due:", deadlines.files_due_on.strftime("%B %d, %Y") ],
         [ "Approve by:", deadlines.approval_due_on.strftime("%B %d, %Y") ],
         [ "Pay date:", deadlines.pay_date.strftime("%B %d, %Y") ]
       ]
+      cta = if copy[:link]
+        <<~CTA
+          <!-- CTA -->
+          <tr>
+            <td style="padding: 24px 32px 0 32px;" align="center">
+              <table role="presentation" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="border-radius: 6px; background-color: #2563eb;">
+                    <a href="#{h(copy[:link])}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
+                      #{h(copy[:label])}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        CTA
+      end
 
       email_wrapper do
         <<~CONTENT
@@ -832,7 +938,7 @@ class PayrollReminderService
           <tr>
             <td style="padding: 28px 32px 0 32px; text-align: center;">
               <span style="display: inline-block; padding: 4px 12px; background-color: #dbeafe; color: #1e40af; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 9999px;">
-                #{h(CYCLE_REMINDER_LABELS.fetch(reminder_type))} #{h(due_on.strftime('%b %-d'))}
+                #{h(copy[:badge])}
               </span>
             </td>
           </tr>
@@ -841,7 +947,7 @@ class PayrollReminderService
           <tr>
             <td style="padding: 20px 32px 0 32px; text-align: center;">
               <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
-                #{h(heading)}
+                #{h(copy[:heading])}
               </h1>
             </td>
           </tr>
@@ -850,7 +956,7 @@ class PayrollReminderService
           <tr>
             <td style="padding: 16px 32px 0 32px; text-align: center;">
               <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
-                #{body}
+                #{copy[:body]}
               </p>
             </td>
           </tr>
@@ -868,25 +974,12 @@ class PayrollReminderService
                 </tr>
               </table>
               <p style="margin: 8px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280;">
-                These are Cornerstone's working deadlines for this payroll, not tax deposit due dates.
+                These are #{h(copy[:firm])}'s working deadlines for this payroll, not tax deposit due dates.
               </p>
             </td>
           </tr>
 
-          <!-- CTA -->
-          <tr>
-            <td style="padding: 24px 32px 0 32px;" align="center">
-              <table role="presentation" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td style="border-radius: 6px; background-color: #2563eb;">
-                    <a href="#{h(link)}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
-                      #{cycle[:pay_period] ? "Open Pay Period" : "Go to Pay Periods"}
-                    </a>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
+          #{cta}
         CONTENT
       end
     end

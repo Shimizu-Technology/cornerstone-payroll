@@ -1,0 +1,77 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// Firm tools retest follow-ups, with every API call mocked and made-up names:
+// the staff Client overview's next step after the client asked for a change,
+// and the Checks tab line above "Record all as issued". Set
+// E2E_SCREENSHOT_DIR to save shots; E2E_BEFORE=1 answers the overview the way
+// main did and expects main's checks line, for the "before" pictures (run it
+// with main's ChecksPanel.tsx).
+const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
+const before = process.env.E2E_BEFORE === '1';
+const companyId = 3;
+const company = { id: companyId, name: 'Coral Lantern Kitchen', organization_name: 'Tasa Bookkeeping', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' };
+
+async function mockApi(page: Page, bodies: Record<string, unknown>): Promise<void> {
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const key = Object.keys(bodies).find((suffix) => path.endsWith(suffix));
+    let body: unknown = { data: [] };
+    if (path.endsWith('/auth/me')) {
+      body = { user: { id: 2, email: 'staff@example.test', name: 'Sample Staff', organization_id: 1, company_id: companyId, role: 'super_admin',
+        capabilities: ['payroll_operations', 'manage_organization'], assigned_company_ids: [companyId], home_company_id: companyId } };
+    } else if (path.endsWith('/companies')) body = { companies: [company], current_company_id: companyId, can_switch_company: false };
+    else if (key) body = bodies[key];
+    await route.fulfill({ json: body });
+  });
+}
+
+async function expectNoSidewaysScroll(page: Page): Promise<void> {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+}
+
+const paycheck = (index: number, status: 'prepared' | 'printed') => ({
+  id: 100 + index, pay_period_id: 8, employee_id: index + 1, employee_name: `Sample Worker ${index + 1}`, check_number: String(4185 + index),
+  check_status: status, reconciliation_status: status, check_print_count: status === 'printed' ? 1 : 0,
+  check_printed_at: status === 'printed' ? '2026-12-31T00:00:00Z' : null, check_prepared_at: '2026-12-30T22:00:00Z',
+  voided: false, voided_at: null, void_reason: null, reprint_of_check_number: null, gross_pay: 1200, net_pay: 960, events: [],
+});
+
+for (const width of [390, 1280]) {
+  test(`the Client overview's next step follows the client's change request at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockApi(page, {
+      '/admin/client_inbox/counts': { data: { waiting_count: 1, unread_count: 0 } },
+      '/admin/reports/dashboard': { stats: {
+        active_employees: 25, total_employees: 25, ytd_totals: { net_pay: 0, gross_pay: 0, payroll_count: 0 }, recent_payrolls: [],
+        current_pay_period: { id: 77, period_description: 'Dec 14 – 27, 2026', pay_date: '2026-12-31', status: 'approved', run_purpose: 'regular',
+          next_action: before ? 'Commit approved payroll' : 'Unapprove to make changes', blocker: null, employee_count: 25, total_gross: 32378.57, total_net: 28013.06 },
+      } },
+    });
+    await page.goto('/app');
+    await expect(page.getByText(before ? 'Next: Commit approved payroll' : 'Next: Unapprove to make changes')).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-client-overview-next.png` });
+  });
+
+  for (const [name, statuses] of [['prepared', Array(14).fill('prepared')], ['mixed', [...Array(3).fill('printed'), ...Array(11).fill('prepared')]]] as const) {
+    test(`the Checks tab says only what is true about ${name} checks at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const checks = statuses.map((status, index) => paycheck(index, status));
+      const printed = checks.filter((item) => item.check_status === 'printed').length;
+      await mockApi(page, {
+        '/admin/pay_periods/8/checks': { checks, direct_deposit_items: [], meta: { total: 14, unprinted: 0, prepared: 14 - printed, printed, delivered: 0, voided: 0, direct_deposit_count: 0, check_stock_type: 'bottom_check' } },
+      });
+      await page.goto('/');
+      await page.addScriptTag({ type: 'module', content: `import { mountChecksPanelHarness } from '/e2e/fixtures/checks-panel-issue-line-harness.tsx'; mountChecksPanelHarness();` });
+      const line = before ? '14 printed checks are ready to record as issued.' : name === 'prepared'
+        ? "14 checks are prepared. Record a check as issued only after it's printed and handed out."
+        : "14 checks: 3 printed, 11 prepared. Record a check as issued only after it's printed and handed out.";
+      const shown = page.getByText(line);
+      await expect(shown).toBeVisible();
+      if (!before) await expect(page.getByText(/printed checks are ready/)).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      await shown.scrollIntoViewIfNeeded();
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-checks-${name}.png` });
+    });
+  }
+}

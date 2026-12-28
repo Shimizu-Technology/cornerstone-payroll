@@ -160,18 +160,18 @@ class ClientDashboardSummary
     EmployeeVerificationItem.where(company_id: @company.id).returned_to_client.count
   end
 
-  # Approved runs whose current published preview is still pending, with no
-  # change request: the same runs the client pay period list offers for a
-  # decision. Oldest pay date first.
+  # Approved runs waiting on the client (PayrollReview::ClientDecisionStage):
+  # the same runs the client pay period list offers for a decision and the
+  # firm run board shows as waiting on the approver. Oldest pay date first.
   def pending_approvals
     @pending_approvals ||= begin
       periods = PayPeriod.reportable_periods.includes(:company).where(company_id: @company.id, status: "approved")
-        .order(:pay_date, :id).to_a.select(&:client_payroll_approval_required?)
-      packages = PayrollReviewPackage.summary.current.where(pay_period_id: periods.map(&:id)).where.not(published_at: nil)
+        .order(:pay_date, :id).to_a
+      packages = PayrollReviewPackage.summary.current.where(pay_period_id: periods.map(&:id))
         .order(:revision).index_by(&:pay_period_id)
       periods.filter_map do |period|
         package = packages[period.id]
-        [ period, package ] if package&.pending? && !package.change_request_open?
+        [ period, package ] if PayrollReview::ClientDecisionStage.waiting_on_client?(period, package, company: period.company)
       end
     end
   end

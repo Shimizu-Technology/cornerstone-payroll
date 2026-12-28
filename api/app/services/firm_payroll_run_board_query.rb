@@ -281,17 +281,7 @@ class FirmPayrollRunBoardQuery
 
   def stage_for(run, package)
     period = run.pay_period
-    if period&.approved?
-      approval_required = period.client_approval_retained? || run.company.client_payroll_approval_required?
-      return [ "ready_to_commit", "cornerstone" ] unless approval_required
-
-      published = package if package&.published_at
-      return [ "awaiting_approval", "cornerstone" ] unless published
-      return [ "changes_requested", "cornerstone" ] if published.change_request_open?
-      return [ "ready_to_commit", "cornerstone" ] if published.approved?
-
-      return [ "awaiting_approval", "approver" ]
-    end
+    return PayrollReview::ClientDecisionStage.call(period, package, company: run.company) if period&.approved?
     return [ "changes_requested", "cornerstone" ] if run.submission&.status == "changes_requested"
 
     portal_files = run.company.portal_payroll_files_enabled?

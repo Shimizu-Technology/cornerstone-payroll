@@ -362,6 +362,12 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const issuableChecks = readyToIssue.filter((item) => !item.source_payment_blocker);
   const heldChecks = readyToIssue.filter((item) => Boolean(item.source_payment_blocker));
   const batchToIssue = issuableChecks.slice(0, MAX_CHECKS_PER_ISSUE);
+  // Only printed checks are called printed: a prepared check has a number and a saved PDF, nothing more.
+  const printedToIssue = issuableChecks.filter((item) => item.check_status === 'printed').length;
+  const preparedToIssue = issuableChecks.length - printedToIssue;
+  const issueReadyText = preparedToIssue === 0
+    ? `${printedToIssue} printed check${printedToIssue === 1 ? ' is' : 's are'} ready to record as issued.`
+    : `${printedToIssue === 0 ? `${preparedToIssue} check${preparedToIssue === 1 ? ' is' : 's are'} prepared.` : `${issuableChecks.length} checks: ${printedToIssue} printed, ${preparedToIssue} prepared.`} Record a check as issued only after it's printed and handed out.`;
 
   const checkNumberChanges = useMemo(() => checks.filter((item) =>
     !item.voided && (checkNumberDrafts[item.id] ?? item.check_number ?? '').trim() !== (item.check_number || '').trim()
@@ -627,7 +633,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         {!readOnly && readyToIssue.length > 0 && (
           <div className="mt-3 flex flex-col gap-2 border-t border-blue-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-sm leading-5">
-              <p>{issuableChecks.length} printed check{issuableChecks.length === 1 ? ' is' : 's are'} ready to record as issued.</p>
+              <p>{issueReadyText}</p>
               {issuableChecks.length > MAX_CHECKS_PER_ISSUE && <p className="text-xs text-blue-900">Up to {MAX_CHECKS_PER_ISSUE} are recorded at a time; record the rest after.</p>}
               {heldChecks.length > 0 && (
                 <p className="text-xs text-amber-900">
