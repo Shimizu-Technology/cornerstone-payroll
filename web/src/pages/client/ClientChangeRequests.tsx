@@ -24,6 +24,7 @@ import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload'
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
+import { firmCheckingLine } from '@/pages/employees/w4-turn';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
@@ -174,8 +175,8 @@ export function ClientChangeRequests() {
     <div>
       <Header title="Change requests"
         description={viewOnly
-          ? (profileRequestsEnabled ? 'See address requests and applied contact changes.' : 'See payroll-sensitive updates and where the payroll team’s approval stands.')
-          : (profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.')} />
+          ? `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.`
+          : `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
@@ -230,6 +231,7 @@ export function ClientChangeRequests() {
                         <StatusBadge status={request.status} />
                       </div>
                       <p className="mt-2 text-sm text-neutral-600">{requestLabel(request)} · {formatGuamDateTime(request.created_at)}</p>
+                      {whoseTurn(request, firm) && <p className="mt-1 text-sm text-neutral-700">{whoseTurn(request, firm)}</p>}
                       <p className="mt-1 text-xs text-neutral-500">Requested by {request.requested_by_name || '—'}</p>
                       <Button className="mt-4 w-full" variant="outline" onClick={() => void loadRequest(request.id)}>View request</Button>
                     </MobileRecordCard>
@@ -254,7 +256,10 @@ export function ClientChangeRequests() {
                             {request.requested_by_name && <p className="text-xs font-normal text-neutral-500">By {request.requested_by_name}</p>}
                           </div>
                         </TableCell>
-                        <TableCell><StatusBadge status={request.status} /></TableCell>
+                        <TableCell className="whitespace-normal">
+                          <StatusBadge status={request.status} />
+                          {whoseTurn(request, firm) && <p className="mt-1 text-xs text-neutral-700">{whoseTurn(request, firm)}</p>}
+                        </TableCell>
                         <TableCell className="whitespace-normal">{requestLabel(request)}</TableCell>
                         <TableCell className="whitespace-normal text-sm text-neutral-700">{formatGuamDateTime(request.created_at)}</TableCell>
                       </TableRow>
@@ -294,6 +299,7 @@ export function ClientChangeRequests() {
                     <p className="text-sm text-gray-600">{selected.employee_name}</p>
                   </div>
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
+                  {whoseTurn(selected, firm) && <DetailBlock title="Do I need to do anything?" value={whoseTurn(selected, firm)} />}
                   {selected.people_request_kind && selected.requested_effective_on && <DetailBlock
                     title={selected.people_request_kind === 'raise' ? 'Starts' : selected.people_request_kind === 'termination' ? 'Last day on payroll' : 'Back at work on'}
                     value={selected.applied_effective_on && selected.applied_effective_on !== selected.requested_effective_on
@@ -387,6 +393,11 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
       <p className="mt-1 text-sm text-gray-600">{value || '—'}</p>
     </div>
   );
+}
+
+/** A pending W-4 has no button for the client: say whose turn it is, as the W-4 tracker does. */
+function whoseTurn(request: EmployeeChangeRequest, firm: string): string | null {
+  return request.request_kind === 'w4' && request.status === 'pending' ? firmCheckingLine(firm) : null;
 }
 
 function requestLabel(request: EmployeeChangeRequest) {

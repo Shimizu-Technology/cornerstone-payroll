@@ -146,7 +146,7 @@ it('tells a login that can only look who asks for changes, not how to ask for on
   expect(screen.getByText(/When a manager at your company adds an employee, or changes an employee's pay/)).toBeTruthy();
   expect(screen.queryByText(/To ask for a change/)).toBeNull();
   expect(screen.queryByText(/When you add an employee/)).toBeNull();
-  expect(screen.getByText('See address requests and applied contact changes.')).toBeTruthy();
+  expect(screen.getByText(/New hires, pay, W-4s and other changes .* checks before payroll uses them, and where each one stands\.$/)).toBeTruthy();
   expect(screen.queryByText(/Review address requests/)).toBeNull();
 });
 
@@ -183,4 +183,14 @@ it('says a pending raise waits for the firm, lowercase mid-sentence when the fir
   open('/change-requests');
   expect(await screen.findByText('Jan 5, 2027')).toBeTruthy();
   expect(screen.getByText(/Waiting for your payroll firm/)).toBeTruthy();
+});
+
+it('says a pending W-4 is the firm’s to check, with nothing for the client to do, and the subtitle covers more than addresses', async () => {
+  const w4: EmployeeChangeRequest = { ...request, id: 40, request_kind: 'w4' };
+  api.list.mockResolvedValue({ data: [w4], meta });
+  api.get.mockResolvedValue({ data: w4 });
+  open('/change-requests');
+  expect((await screen.findAllByText('Tasa Practice is checking this. Nothing for you to do.')).length).toBeGreaterThan(0);
+  expect(screen.getByText(/New hires, pay, W-4s and other changes Tasa Practice checks before payroll uses them/)).toBeTruthy();
+  expect(screen.queryByText(/Review address requests/)).toBeNull();
 });
