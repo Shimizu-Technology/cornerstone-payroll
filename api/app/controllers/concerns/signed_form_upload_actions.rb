@@ -305,7 +305,7 @@ module SignedFormUploadActions
 
   def serialize_upload(upload, replaced_by_id:)
     uploader_name = if client_audience?
-      upload.uploaded_by&.client? ? upload.uploaded_by.name : "Cornerstone"
+      upload.uploaded_by&.client? ? upload.uploaded_by.name : current_company.payroll_firm_name.upcase_first
     else
       upload.uploaded_by&.name
     end

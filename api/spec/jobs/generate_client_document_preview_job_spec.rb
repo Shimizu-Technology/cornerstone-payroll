@@ -18,7 +18,7 @@ RSpec.describe GenerateClientDocumentPreviewJob, type: :job do
       document.ensure_usable_for!(:preview)
     end
     described_class.perform_now(document.id)
-    expect(document.reload).to have_attributes(preview_status: "failed", preview_error: "This file has been archived. Contact Cornerstone if you need it.")
+    expect(document.reload).to have_attributes(preview_status: "failed", preview_error: "This file has been archived. Contact #{document.company.organization.name} if you need it.")
   end
 
   it "preserves a concurrent status update when generation is blocked" do

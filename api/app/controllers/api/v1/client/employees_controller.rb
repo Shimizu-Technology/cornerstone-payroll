@@ -939,7 +939,7 @@ module Api
         end
 
         def payroll_firm_name
-          current_company.organization&.name.to_s.squish.presence || "your payroll firm"
+          current_company.payroll_firm_name
         end
 
         def create_client_managed_message(result)

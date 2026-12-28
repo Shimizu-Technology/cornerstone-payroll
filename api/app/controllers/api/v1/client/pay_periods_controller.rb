@@ -6,8 +6,8 @@ module Api
       class PayPeriodsController < BaseController
         include ClientComponentHistoryErrors
 
-        PAY_LINE_DETAILS_UNAVAILABLE = "Details for this pay line aren't available yet. Contact Cornerstone."
-        REVIEW_DETAILS_UNAVAILABLE = "Some pay lines can't be shown yet, so this review can't be approved. Contact Cornerstone."
+        PAY_LINE_DETAILS_UNAVAILABLE = "Details for this pay line aren't available yet. Contact %{firm}."
+        REVIEW_DETAILS_UNAVAILABLE = "Some pay lines can't be shown yet, so this review can't be approved. Contact %{firm}."
 
         audit_actions :approve_review
         before_action :set_pay_period, only: %i[show approve_review request_changes preview_pdf]
@@ -48,7 +48,7 @@ module Api
           ) do |locked_period|
             ActiveRecord::Base.uncached do
               if client_pay_items(locked_period).any? { |item| pay_item_summary(item, locked_period).key?(:details_error) }
-                raise PayrollReview::RevisionService::Error, REVIEW_DETAILS_UNAVAILABLE
+                raise PayrollReview::RevisionService::Error, format(REVIEW_DETAILS_UNAVAILABLE, firm: current_company.payroll_firm_name)
               end
             end
           end
@@ -276,7 +276,7 @@ module Api
         rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError => error
           Rails.logger.warn("Client pay line #{item.id} for company #{item.company_id}: #{error.class}: #{error.message}")
           Rails.error.report(error, handled: true, context: { company_id: item.company_id, payroll_item_id: item.id })
-          summary.merge(details_error: PAY_LINE_DETAILS_UNAVAILABLE, pay_stub_available: false)
+          summary.merge(details_error: format(PAY_LINE_DETAILS_UNAVAILABLE, firm: current_company.payroll_firm_name), pay_stub_available: false)
         end
 
         def client_check_state(item)

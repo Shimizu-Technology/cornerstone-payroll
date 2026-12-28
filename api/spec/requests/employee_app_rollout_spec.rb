@@ -531,7 +531,7 @@ RSpec.describe "Employee app rollout administration", type: :request do
       mutate(client, "resend", access_id: issued.link.id, delivery: "email")
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "sign_up_accepted",
-        "error" => "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up.")
+        "error" => "This person already created their account, but that sign-up can no longer finish. Ask #{company.organization.name} to reset this sign-up.")
 
       mutate(staff, "resend", access_id: issued.link.id, delivery: "code")
       expect(response).to have_http_status(:conflict)

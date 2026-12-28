@@ -524,7 +524,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
                   const display = payRunPaymentDisplay(item, { committed: payRun.status === 'committed', rehearsal: isRehearsal, canPreview: canPreviewMockChecks });
                   return (
                     <TableRow key={item.id} data-linked-payment={linkedPaymentId === item.id ? '' : undefined}
-                      className={linkedPaymentId === item.id ? 'bg-primary-50 ring-2 ring-inset ring-primary-300' : undefined}>
+                      className={linkedPaymentId === item.id ? '!bg-primary-50 ring-2 ring-inset ring-primary-300' : undefined}>
                       <TableCell><Link className="font-semibold text-primary-700 hover:text-primary-900" to={employeePath(companyId, item.employee_id, 'overview', { returnTo })}>{item.employee_name}</Link></TableCell>
                       <TableCell>{display.method}</TableCell>
                       <TableCell>{display.check}</TableCell>

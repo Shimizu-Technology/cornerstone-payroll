@@ -124,7 +124,7 @@ RSpec.describe "Api::V1::Client::Reports", type: :request do
     get "/api/v1/client/reports/ytd_summary", params: { year: 2026 }
 
     expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body).to eq("error" => "Payroll details are unavailable right now. Contact Cornerstone.")
+    expect(response.parsed_body).to eq("error" => "Payroll details are unavailable right now. Contact #{company.organization.name}.")
   end
 
   describe "expanded client report boundary" do

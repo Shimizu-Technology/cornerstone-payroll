@@ -66,7 +66,7 @@ RSpec.describe "Client pay stubs", type: :request do
     get "/api/v1/client/pay_stubs/#{item.id}/download", headers: headers
 
     expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body).to eq("error" => "Payroll details are unavailable right now. Contact Cornerstone.")
+    expect(response.parsed_body).to eq("error" => "Payroll details are unavailable right now. Contact #{company.organization.name}.")
   end
 
   it "rejects other companies and foreign employee history" do

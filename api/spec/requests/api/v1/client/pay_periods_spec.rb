@@ -286,7 +286,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
     expect(period).to include("employee_count" => 2, "total_gross" => "1200.0")
     rows = period.fetch("payroll_items").index_by { |row| row.fetch("id") }
     expect(rows.fetch(affected.id)).to include(
-      "details_error" => "Details for this pay line aren't available yet. Contact Cornerstone.",
+      "details_error" => "Details for this pay line aren't available yet. Contact #{company.organization.name}.",
       "net_pay" => "810.0", "pay_stub_available" => false
     )
     expect(rows.fetch(affected.id).keys).not_to include(
@@ -375,7 +375,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
     get path
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("pay_period", "can_decide_payroll_review")).to be(false)
-    expect(response.parsed_body.dig("pay_period", "payroll_items").sole).to include("details_error" => a_string_including("Contact Cornerstone"))
+    expect(response.parsed_body.dig("pay_period", "payroll_items").sole).to include("details_error" => a_string_including("Contact #{company.organization.name}."))
 
     post "#{path}/approve_review", params: {
       revision_id: package.id,
@@ -383,7 +383,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
     }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body).to eq(
-      "error" => "Some pay lines can't be shown yet, so this review can't be approved. Contact Cornerstone."
+      "error" => "Some pay lines can't be shown yet, so this review can't be approved. Contact #{company.organization.name}."
     )
     expect(package.reload.status).to eq("pending")
   end

@@ -144,7 +144,7 @@ class ClientDocument < ApplicationRecord
 
   def ensure_usable_for!(purpose, staff_read: false)
     if archived? && !(staff_read && %i[download preview].include?(purpose))
-      raise ClientDocumentScanner::Blocked, "This file has been archived. Contact Cornerstone if you need it."
+      raise ClientDocumentScanner::Blocked, "This file has been archived. Contact #{company.payroll_firm_name} if you need it."
     end
 
     ClientDocumentScanner.ensure_allowed!(self, purpose: purpose)
@@ -177,7 +177,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def ensure_linkable!
-    raise ClientDocumentScanner::Blocked, "This file has been archived. Contact Cornerstone if you need it." if archived?
+    raise ClientDocumentScanner::Blocked, "This file has been archived. Contact #{company.payroll_firm_name} if you need it." if archived?
     return if awaiting_link_scan?
 
     ensure_usable_for!(:download, staff_read: false)

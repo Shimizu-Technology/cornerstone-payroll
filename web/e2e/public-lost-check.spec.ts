@@ -142,6 +142,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       const target = page.locator('[data-linked-payment]').filter({ visible: true });
       await expect(target).toContainText('Demo Worker 24');
       await expect(target).toHaveClass(/ring-primary-300/);
+      await expect(target).not.toHaveCSS('background-color', 'rgb(255, 255, 255)');
       await expect(page.getByRole('dialog')).toHaveCount(0);
     });
 
