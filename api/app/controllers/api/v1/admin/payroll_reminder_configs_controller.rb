@@ -49,8 +49,11 @@ module Api
           # The test goes where reminders go: not to a login that is off,
           # whose access ended, or that can't open this company, and once per
           # mailbox. An address with no login gets it without the company name.
-          PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true).each do |recipient|
+          recipients = PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true)
+          recipients.each do |recipient|
             email = recipient.email
+            # Read again right before this send: access can end while earlier ones go out.
+            recipient = PayrollReminderRecipients.for(current_company, [ email ]).first if recipient.sendable?
             unless recipient.sendable?
               failures << { email: email, error: PayrollReminderRecipients.note(recipient, firm_ops: false) }
               next
@@ -92,15 +95,15 @@ module Api
               "Test email sent to #{sent} recipient(s); #{captured} captured in staging; #{failures.size} failed."
             end
             return render json: { message: message, sent: sent, captured: captured, failed: failures.size },
-                          status: failures.size == config.recipients.size ? :unprocessable_entity : :ok
+                          status: failures.size == recipients.size ? :unprocessable_entity : :ok
           end
 
-          if failures.size == config.recipients.size
+          if failures.size == recipients.size
             render json: { error: "Failed to send test email: #{failures.first[:error]}" }, status: :unprocessable_entity
           elsif failures.any?
-            render json: { message: "Test email sent to #{config.recipients.size - failures.size} of #{config.recipients.size} recipient(s). #{failures.size} failed." }
+            render json: { message: "Test email sent to #{recipients.size - failures.size} of #{recipients.size} recipient(s). #{failures.size} failed." }
           else
-            render json: { message: "Test email sent to #{config.recipients.size} recipient(s)" }
+            render json: { message: "Test email sent to #{recipients.size} recipient(s)" }
           end
         end
 

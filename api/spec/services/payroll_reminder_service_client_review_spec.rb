@@ -159,6 +159,18 @@ RSpec.describe PayrollReminderService do
       expect(logs("approval_due")).to be_empty
     end
 
+    it "stops reaching people once the client approves while it goes out" do
+      package = package!(run!)
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        package.update!(status: "approved", approved_at: Time.current, approved_by: client, approval_recorded_by: client,
+          approval_method: "client_portal", approval_acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT)
+      end
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_to.size).to eq(1)
+      expect(logs("approval_due").sole.delivery["skipped_not_needed"].size).to eq(1)
+    end
+
     it "is not sent while the client's change request is open" do
       package!(run!, changes_requested: true)
       run_on(Date.new(2026, 12, 15))
@@ -324,6 +336,17 @@ RSpec.describe PayrollReminderService do
       expect(staff_mail[:subject]).to eq("📁 Payroll files due Dec 14 for Test Corp")
       expect(staff_mail[:html]).to include("hasn't sent its payroll files",
         "https://app.test.com/companies/#{company.id}/payroll-submissions/#{period.id}")
+    end
+
+    it "stops reaching people once the files arrive while it goes out" do
+      period = submission_period!("waiting_for_files")
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        period.update!(status: "received")
+      end
+      run_on(Date.new(2026, 12, 13))
+      expect(sent_to.size).to eq(1)
+      expect(logs("files_due").sole.delivery["skipped_not_needed"].size).to eq(1)
     end
 
     it "is sent when Cornerstone asked for a file again after the files came in" do

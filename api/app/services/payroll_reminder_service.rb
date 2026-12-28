@@ -392,13 +392,14 @@ class PayrollReminderService
         scheduled_pay_date: deadlines.pay_date, delivery: { "due_on" => due_on.iso8601, "pay_period_id" => (period.id unless files_due) }.compact)
       key_date = files_due ? "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}" : "#{period.id}_#{due_on.iso8601}"
 
-      deliver_reminder(config, company, reminder_type, existing, attributes, viewers: false, reminder_date: key_date) do |recipient|
+      deliver_reminder(config, company, reminder_type, existing, attributes, viewers: false, reminder_date: key_date,
+        still_needed: -> { current_cycle(company, cycle, reminder_type) }) do |recipient, current|
         copy = if recipient.kind == "no_login"
-          plain_cycle_copy(cycle: cycle, reminder_type: reminder_type, deadlines: deadlines)
+          plain_cycle_copy(cycle: current, reminder_type: reminder_type, deadlines: deadlines)
         else
-          cycle_reminder_copy(company: company, cycle: cycle, reminder_type: reminder_type, deadlines: deadlines, client: recipient.kind == "manager")
+          cycle_reminder_copy(company: company, cycle: current, reminder_type: reminder_type, deadlines: deadlines, client: recipient.kind == "manager")
         end
-        [ copy[:subject], copy[:plain] ? plain_html(copy) : cycle_reminder_html(copy: copy, cycle: cycle, deadlines: deadlines, company: company) ]
+        [ copy[:subject], copy[:plain] ? plain_html(copy) : cycle_reminder_html(copy: copy, cycle: current, deadlines: deadlines, company: company) ]
       end
     end
 
@@ -530,6 +531,22 @@ class PayrollReminderService
       sent = !(response.is_a?(Hash) && (response["staging_failed"] || response["staging_captured"] || response["suppressed"]))
       captured = response.is_a?(Hash) && response["local_captured"]
       captured ? PayrollReminderLog::LOCAL_CAPTURED : (sent ? "delivered" : "not_delivered")
+    end
+
+    # The cycle as of now, or nil once its reminder isn't needed: the files
+    # came in, the client approved, or the payroll was finished in between.
+    def current_cycle(company, cycle, reminder_type)
+      if reminder_type == APPROVAL_TYPE
+        period = company.pay_periods.find_by(id: cycle[:pay_period].id)
+        cycle.merge(pay_period: period) if period && PayrollReview::ClientDecisionStage.waiting_on_client?(period, company: company)
+      else
+        dates = cycle.slice(:start_date, :end_date)
+        runs = company.pay_periods.where(id: cycle[:pay_periods].map(&:id), status: %w[draft calculated approved]).order(:pay_date, :id).to_a
+        return if cycle[:pay_periods].any? && runs.empty?
+
+        now = cycle.merge(pay_periods: runs, override: PayrollSubmissionPeriod.includes(:file_requests).find_by(dates.merge(company_id: company.id)))
+        now if files_still_needed?(now)
+      end
     end
 
     # The period's alert as of now, or nil once the period no longer warns.

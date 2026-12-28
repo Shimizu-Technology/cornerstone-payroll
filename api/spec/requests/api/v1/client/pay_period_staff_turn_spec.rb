@@ -60,7 +60,7 @@ RSpec.describe "Client pay run page when staff must act first", type: :request d
   it "offers Approve while the payroll waits on the client" do
     period = shared_period!
     expect(page(period)).to include("can_decide_payroll_review" => true, "waiting_on_firm" => false)
-    expect(listed(period)).to include("can_decide_payroll_review" => true)
+    expect(listed(period)).to include("can_decide_payroll_review" => true, "client_review_status" => "pending")
   end
 
   it "says the firm is on it, with no Approve, once clock time changed after staff approved" do
@@ -68,13 +68,22 @@ RSpec.describe "Client pay run page when staff must act first", type: :request d
     native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 13))
 
     expect(page(period)).to include("can_decide_payroll_review" => false, "waiting_on_firm" => true)
-    expect(listed(period)).to include("can_decide_payroll_review" => false)
+    expect(listed(period)).to include("can_decide_payroll_review" => false, "client_review_status" => "preparing")
     package = period.payroll_review_packages.current.sole
     post "/api/v1/client/pay_periods/#{period.id}/approve_review",
       params: { revision_id: package.id, acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT }
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body["code"]).to eq("payroll_time_changed")
     expect(package.reload).to be_pending
+  end
+
+  it "still lists the pay periods, with no Approve, when the payroll changed after it was shared" do
+    period = shared_period!
+    period.payroll_review_packages.current.sole.update_column(:calculation_checksum, "0" * 64)
+
+    expect(page(period)).to include("can_decide_payroll_review" => false, "waiting_on_firm" => true)
+    expect(listed(period)).to include("can_decide_payroll_review" => false, "client_review_status" => "preparing")
+    expect(response).to have_http_status(:ok)
   end
 
   it "says the firm is on it, with no Approve, when a pay line's details can't be shown" do

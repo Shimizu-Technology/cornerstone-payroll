@@ -124,6 +124,25 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
       post "/api/v1/admin/payroll_reminder_config/test"
       expect(response.parsed_body["message"]).to eq("Test email sent to 1 of 2 recipient(s). 1 failed.")
     end
+
+    it "sends one test to an address listed twice, and none to a login turned off while earlier tests go out" do
+      owner = client_login!("owner@client.test")
+      accountant.update!(role: "admin")
+      create(:payroll_reminder_config, company: company, enabled: true, recipients: [ accountant.email, accountant.email, "owner@client.test" ])
+      allow(StagingMailTransport).to receive(:available?).and_return(true)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("RESEND_FROM_EMAIL").and_return("payroll@test.com")
+      sent = []
+      allow(Resend::Emails).to receive(:send) do |payload, **|
+        owner.update!(active: false)
+        sent << payload[:to]
+        { "id" => "x" }
+      end
+
+      post "/api/v1/admin/payroll_reminder_config/test"
+      expect(sent).to eq([ accountant.email ])
+      expect(response.parsed_body["message"]).to eq("Test email sent to 1 of 2 recipient(s). 1 failed.")
+    end
   end
 
   it "keeps the address notes from a view-only client and an employee" do

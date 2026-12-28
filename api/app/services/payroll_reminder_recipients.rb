@@ -29,11 +29,11 @@ module PayrollReminderRecipients
 
   module_function
 
-  # One entry per address as written, in list order. With one_per_mailbox,
+  # One entry per address as written (an exact repeat counts once), in list order. With one_per_mailbox,
   # a second address for a mailbox already listed is marked same_mailbox_as
   # and gets nothing (the first one gets the email).
   def for(company, emails, one_per_mailbox: false)
-    list = Array(emails).map { |email| email.to_s.strip }.compact_blank
+    list = Array(emails).map { |email| email.to_s.strip }.compact_blank.uniq
     users = PortalNotificationRecipient.matching_users_for_emails(list)
       .group_by { |user| PortalNotificationRecipient.canonical_email(user.email) }
     first_for_mailbox = {}
