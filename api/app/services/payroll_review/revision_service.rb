@@ -291,9 +291,14 @@ module PayrollReview
         name = requested.change_request_withdrawn_by&.name.presence || "The client"
         raise ChangeRequestNotOpenError, if current&.change_request_open?
           "#{name} took back this request and asked for a change again. Nothing was unapproved. Reload to see the new request."
-        else
+        elsif current&.approved?
+          "#{name} took back this request, and the payroll has been approved since. Nothing was unapproved. " \
+            "Reload to see where it stands."
+        elsif current&.pending? && current.shared_again_from&.id == requested.id
           "#{name} took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. " \
             "Reload to see where it stands."
+        else
+          "#{name} took back this request. Nothing was unapproved. Reload to see where it stands."
         end
       end
       raise ChangeRequestNotOpenError, "This change request isn't open any more. Nothing was unapproved. Reload to see where it stands."
@@ -322,7 +327,10 @@ module PayrollReview
 
       with_decision_lock do
         # A client approving in the portal is the actor, read again under the lock.
-        approver = actor if actor&.client? && approver&.id == actor.id
+        if actor&.client?
+          approver = actor if approver&.id == actor.id
+          recorded_by = actor if recorded_by&.id == actor.id
+        end
         review_package = decision_package!(revision_id)
         validate_approver!(approver)
         deny_self_decision!(review_package, approver) if approval_method == "client_portal"
@@ -428,16 +436,18 @@ module PayrollReview
     # removed, deactivated or made view-only after signing in can't decide.
     # Each decision then checks the fresh row (validate_approver!).
     def lock_client_decider!(user)
-      fresh = ApplicationRecord.uncached do
-        row = User.lock("FOR SHARE").find_by(id: user.id)
-        CompanyAssignment.where(user_id: user.id, company_id: pay_period.company_id).lock("FOR SHARE").load if row
-        row
-      end
-      # Company access and the manager level are checked on this fresh row by
-      # validate_approver!; the FOR SHARE locks keep them from changing meanwhile.
-      raise Error, CLIENT_DECIDER_REQUIRED unless fresh&.payroll_access_allowed?(deactivate_closed_practice: false)
+      # Uncached: signing in already ran these same queries, and the request's
+      # query cache would answer with what was true then.
+      ApplicationRecord.uncached do
+        fresh = User.lock("FOR SHARE").find_by(id: user.id)
+        CompanyAssignment.where(user_id: user.id, company_id: pay_period.company_id).lock("FOR SHARE").load if fresh
+        unless fresh&.client? && fresh.payroll_access_allowed?(deactivate_closed_practice: false) &&
+            fresh.can_access_company?(pay_period.company_id)
+          raise Error, CLIENT_DECIDER_REQUIRED
+        end
 
-      fresh
+        fresh
+      end
     end
 
     # A client approves the same native time Cornerstone approved. A change

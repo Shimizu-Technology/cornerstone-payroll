@@ -474,7 +474,8 @@ RSpec.describe "Taking back a payroll change request", type: :request do
     {
       "removed from the company" => -> { CompanyAssignment.where(user_id: client.id, company_id: company.id).delete_all },
       "deactivated" => -> { User.where(id: client.id).update_all(active: false, deactivated_at: Time.current) },
-      "lowered to view-only" => -> { User.where(id: client.id).update_all(client_access_level: "viewer") }
+      "lowered to view-only" => -> { User.where(id: client.id).update_all(client_access_level: "viewer") },
+      "moved to a staff role" => -> { User.where(id: client.id).update_all(role: "accountant") }
     }.each do |change, apply|
       it "refuses taking back for a manager #{change} since sign-in" do
         ask_for_change
@@ -530,6 +531,19 @@ RSpec.describe "Taking back a payroll change request", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body.fetch("error")).to start_with("Pat Manager took back this request and asked for a change again.")
       expect(period.reload).to be_approved
+    end
+
+    it "says the payroll is approved when the client approved it since" do
+      ask_for_change
+      asked = review
+      take_back(asked.id)
+      client_approve
+      expect(response).to have_http_status(:ok), response.body
+      unapprove(change_request_revision_id: asked.id)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error"))
+        .to start_with("Pat Manager took back this request, and the payroll has been approved since. Nothing was unapproved.")
+      expect(review).to be_approved
     end
 
     it "unapproves for the open request, and without an id works as today" do
