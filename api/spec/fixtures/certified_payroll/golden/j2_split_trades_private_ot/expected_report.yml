@@ -1,0 +1,20 @@
+# CP-1.5 weekly report for PROJ-A, week of 2026-06-07, hand-computed in
+# expected_workings.md ("Weekly report"). Private hours and their overtime are
+# not on the project's report; All Work equals the paycheck.
+reports:
+  - week_starting_on: "2026-06-07"
+    payroll_sequence_number: 1
+    no_work_performed: false
+    final_report: false
+    wd_references: ["federal_dbra GU20260010 Mod 1"]
+    rows:
+      # [classification, apprentice, basic_rate, daily ST Sun..Sat, daily OT Sun..Sat, ST, OT, ot_rate,
+      #  cash_in_lieu_total, fringe_credit_total, project_gross, wd_references]
+      - [LAB, false, "15.0000", ["0.0000", "8.0000", "8.0000", "4.0000", "0.0000", "0.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "20.0000", "0.0000", ~, "0.00", "0.00", "300.00",
+         ["federal_dbra GU20260010 Mod 1"]]
+      - [CARP, false, "17.4800", ["0.0000", "0.0000", "0.0000", "4.0000", "8.0000", "4.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "16.0000", "0.0000", ~, "20.00", "0.00", "299.68",
+         ["federal_dbra GU20260010 Mod 1"]]
+    totals: { workers: 1, rows: 2, st_hours: "36.0000", ot_hours: "0.0000", cash_in_lieu_total: "20.00", fringe_credit_total: "0.00", project_gross: "599.68" }
+    all_work_gross: ["797.27"]

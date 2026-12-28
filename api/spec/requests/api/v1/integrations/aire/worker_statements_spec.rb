@@ -50,7 +50,10 @@ RSpec.describe "Api::V1::Integrations::Aire::WorkerStatements", type: :request d
     rows = nil
     allow(pdf).to receive(:table) { |data, **| rows = data }
     PayStubGenerator.new(PayrollItem.find(item.id)).send(:render_earnings, pdf)
-    rows[1...-1]
+    # A contractor paid no hours gets no Hours column on the stub (round 1, I2): every line's hours are "—".
+    return rows[1...-1] if rows.first.include?("Hours")
+
+    rows[1...-1].map { |row| row.dup.insert(1, "—") }
   end
 
   def cash(value) = "$#{ActiveSupport::NumberHelper.number_to_delimited(format('%.2f', value.to_d))}"

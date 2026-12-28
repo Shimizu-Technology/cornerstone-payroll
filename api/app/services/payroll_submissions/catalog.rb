@@ -158,6 +158,8 @@ module PayrollSubmissions
     def preload_live_pay_periods(entries)
       @candidates_by_dates = unclaimed_pay_periods.where(start_date: entries.map(&:start_date), end_date: entries.map(&:end_date))
         .order(:id).to_a.group_by { |period| [ period.start_date, period.end_date ] }
+      @voided_by_dates = VoidedDates.scope(company.id).where(start_date: entries.map(&:start_date), end_date: entries.map(&:end_date))
+        .to_a.group_by { |period| [ period.start_date, period.end_date ] }
     end
 
     def live_pay_period(entry)
@@ -189,11 +191,14 @@ module PayrollSubmissions
       (entry.record&.pay_period || entry.pay_period)&.correction_status == "voided"
     end
 
+    # A voided run for these dates, linked or not, and no live run to use:
+    # say where the pay goes instead (see VoidedDates).
     def retired_link_warning(entry)
-      linked = entry.record&.pay_period
-      return unless linked&.correction_status == "voided"
+      return if live_pay_period(entry)
 
-      "The linked pay run ##{linked.id} was voided. Import these files into the replacement pay run, or contact an admin."
+      runs = @voided_by_dates&.fetch([ entry.start_date, entry.end_date ], [])
+      VoidedDates.find(company_id: company.id, start_date: entry.start_date, end_date: entry.end_date,
+        linked: entry.record&.pay_period, runs: runs)&.message
     end
 
     def ambiguous_pay_period_ids(entry)

@@ -528,6 +528,66 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
     expect(existing.reload).to be_pending
   end
 
+  describe "who asked for a change already waiting" do
+    it "names a client manager by role and day only, never their name or the change" do
+      existing = create(:employee_change_request, company: company, employee: employee, requested_by: reviewer)
+      get "#{base}/profile", headers: employee_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("other_request")).to eq(
+        "from" => "manager", "address" => false, "sent_at" => existing.created_at.as_json
+      )
+      expect(response.body).not_to include(reviewer.name, reviewer.email, "22.5", "request_notes")
+    end
+
+    it "says payroll staff asked, and that it changes the address, without the new address" do
+      staff = create(:user, company: company, role: "admin", clerk_id: "user_profile_other_staff")
+      existing = create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+      existing.update_columns(proposed_changes: { "address_line1" => "300 Other Lane" })
+      get "#{base}/profile", headers: employee_headers
+      expect(response.parsed_body.fetch("other_request")).to include("from" => "payroll", "address" => true)
+      expect(response.body).not_to include("300 Other Lane", staff.name, staff.email)
+    end
+
+    it "leaves it out for the worker's own address request, and for another company's waiting change" do
+      other_company = create(:company)
+      other_employee = create(:employee, company: other_company, first_name: "Other", last_name: "Person")
+      other_reviewer = create(:user, :with_client_assignment, company: other_company, role: "client", clerk_id: "user_profile_other_company")
+      create(:employee_change_request, company: other_company, employee: other_employee, requested_by: other_reviewer)
+      get "#{base}/profile", headers: employee_headers
+      expect(response.parsed_body).to include("other_request_pending" => false, "other_request" => nil)
+
+      submit_address
+      get "#{base}/profile", headers: employee_headers
+      expect(response.parsed_body).to include("other_request_pending" => false, "other_request" => nil)
+      expect(response.parsed_body.dig("address_request", "status")).to eq("pending")
+    end
+
+    it "is never served to a client login, view-only or manager" do
+      viewer = create(:user, company: company, role: :client, client_access_level: "viewer", clerk_id: "user_profile_viewer")
+      CompanyAssignment.create!(user: viewer, company: company)
+      create(:employee_change_request, company: company, employee: employee, requested_by: reviewer)
+      [ viewer, reviewer ].each do |user|
+        get "#{base}/profile", headers: client_headers(user)
+        expect(response).not_to have_http_status(:ok)
+        expect(response.body).not_to include("other_request")
+      end
+    end
+  end
+
+  # The dates themselves are in spec/services/employee_profiles/tax_forms_due_spec.rb.
+  it "says when the worker's next tax form is due, once they have been paid that year" do
+    today = PayrollBusinessClock.today
+    year = today > YearEnd::FilingProgress.due_date(today.year - 1) ? today.year : today.year - 1
+    get "#{base}/context", headers: employee_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("tax_forms_due")).to be_nil
+
+    run = create(:pay_period, :committed, company: company, pay_date: Date.new(year, 1, 2))
+    create(:payroll_item, pay_period: run, employee: employee, company: company, gross_pay: 500, net_pay: 500)
+    get "#{base}/context", headers: employee_headers
+    expect(response.parsed_body.fetch("tax_forms_due")).to eq("tax_year" => year, "due_on" => YearEnd::FilingProgress.due_date(year).iso8601)
+  end
+
   it "replaces an edited address, sends fresh notices, and refuses stale decisions from client and staff reviewers" do
     staff = create(:user, company: company, role: "admin", clerk_id: "user_profile_staff")
     list_portal_recipient!(company, user: staff)

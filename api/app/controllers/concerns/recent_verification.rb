@@ -42,6 +42,9 @@ module RecentVerification
 
   def require_recent_verification!
     return head :unauthorized unless @current_user
+    # A support session calling an action it may not use is refused when the
+    # action starts (SupportSessionRefusal), so it isn't asked to verify first.
+    return if respond_to?(:support_session_refusal_pending?, true) && support_session_refusal_pending?
     return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload, user: @current_user)
 
     # With MFA on, Clerk would accept a fresh password for an unenrolled user

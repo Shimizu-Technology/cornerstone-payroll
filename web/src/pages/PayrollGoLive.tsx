@@ -23,6 +23,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { employeesPath } from '@/lib/routes';
 import { formatGuamDate, formatGuamDateTime } from '@/lib/utils';
 import { payrollGoLiveApi, type PayrollGoLivePayload, type PayrollGoLiveReview } from '@/services/api';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 
 type SourceTotals = {
   employee_count: string;
@@ -62,6 +64,7 @@ const readinessLabels: Record<string, string> = {
   company_setup_gaps: 'Required company fields missing',
   employees_needing_review: 'Employee setup items open',
   employees_missing_w4: 'Employees missing W-4',
+  work_profile_gaps: 'Workers without a confirmed work profile',
   employee_document_gaps: 'Required employee documents unresolved',
   loan_setup_gaps: 'Loan balance gaps',
   pay_schedule_confirmed: 'Pay schedule confirmed',
@@ -73,7 +76,7 @@ const readinessLabels: Record<string, string> = {
 };
 
 function readinessPassed(key: string, value: boolean | number): boolean {
-  if (key === 'employees_needing_review' || key === 'employees_missing_w4' || key === 'employee_document_gaps' || key === 'loan_setup_gaps' || key === 'company_setup_gaps') return value === 0;
+  if (key === 'employees_needing_review' || key === 'work_profile_gaps' || key === 'employees_missing_w4' || key === 'employee_document_gaps' || key === 'loan_setup_gaps' || key === 'company_setup_gaps') return value === 0;
   if (key === 'consecutive_parallel_passes') return Number(value) >= 2;
   return value === true;
 }
@@ -82,6 +85,9 @@ export function PayrollGoLive(): ReactElement {
   const { companyId: companyIdParam } = useParams<{ companyId: string }>();
   const companyId = Number(companyIdParam);
   const { activeCompany, activeCompanyId } = useCompany();
+  // Sign in as: a signoff carries the signer's name and needs two different people, so it isn't
+  // given as someone else (the server refuses it).
+  const supportSession = useSupportSession();
   const [payload, setPayload] = useState<PayrollGoLivePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -343,9 +349,10 @@ export function PayrollGoLive(): ReactElement {
             <FieldTextarea label="Final review notes" value={reviewNotes} onChange={setReviewNotes} disabled={sealed} helperText="Document exceptions, owners, QuickBooks fallback access, and the planned first live pay date." />
             {!sealed && <Button variant="outline" disabled={busy !== null} onClick={() => void runAction('review', () => payrollGoLiveApi.updateReview({ attestations, review_notes: reviewNotes }, companyId), 'Operational checklist saved. Any earlier signoff was cleared because the evidence changed.')}>{busy === 'review' ? 'Saving…' : 'Save readiness record'}</Button>}
 
+            {supportSession && !(review.technical_signed_at && review.operations_signed_at) && <SupportSessionNote />}
             <div className="grid gap-4 lg:grid-cols-2">
-              <Signoff title="Technical signoff" signedAt={review.technical_signed_at} signedBy={review.technical_signed_by_name} acknowledgement={payload.acknowledgements.technical} value={technicalAcknowledgement} onChange={setTechnicalAcknowledgement} canSign={payload.permissions.can_sign_technical && !sealed} busy={busy === 'technical'} onSign={() => void runAction('technical', () => payrollGoLiveApi.signTechnical(technicalAcknowledgement, companyId), 'Technical signoff recorded.')} />
-              <Signoff title="Payroll operations signoff" signedAt={review.operations_signed_at} signedBy={review.operations_signed_by_name} acknowledgement={payload.acknowledgements.operations} value={operationsAcknowledgement} onChange={setOperationsAcknowledgement} canSign={payload.permissions.can_sign_operations && !sealed} busy={busy === 'operations'} onSign={() => void runAction('operations', () => payrollGoLiveApi.signOperations(operationsAcknowledgement, companyId), 'Operations signoff recorded.')} />
+              <Signoff title="Technical signoff" signedAt={review.technical_signed_at} signedBy={review.technical_signed_by_name} acknowledgement={payload.acknowledgements.technical} value={technicalAcknowledgement} onChange={setTechnicalAcknowledgement} canSign={payload.permissions.can_sign_technical && !sealed} hidden={supportSession} busy={busy === 'technical'} onSign={() => void runAction('technical', () => payrollGoLiveApi.signTechnical(technicalAcknowledgement, companyId), 'Technical signoff recorded.')} />
+              <Signoff title="Payroll operations signoff" signedAt={review.operations_signed_at} signedBy={review.operations_signed_by_name} acknowledgement={payload.acknowledgements.operations} value={operationsAcknowledgement} onChange={setOperationsAcknowledgement} canSign={payload.permissions.can_sign_operations && !sealed} hidden={supportSession} busy={busy === 'operations'} onSign={() => void runAction('operations', () => payrollGoLiveApi.signOperations(operationsAcknowledgement, companyId), 'Operations signoff recorded.')} />
             </div>
           </CardContent>
         </Card>
@@ -454,6 +461,6 @@ function Comparison({ label, source, target }: { label: string; source: string |
   return <div><p className="text-xs font-semibold text-neutral-600">{label}</p><p className="mt-1 font-semibold text-neutral-900">QB {source}</p><p className="text-neutral-500">CP {target}</p></div>;
 }
 
-function Signoff({ title, signedAt, signedBy, acknowledgement, value, onChange, canSign, busy, onSign }: { title: string; signedAt?: string | null; signedBy?: string | null; acknowledgement: string; value: string; onChange: (value: string) => void; canSign: boolean; busy: boolean; onSign: () => void }): ReactElement {
-  return <div className="rounded-2xl border border-neutral-200 p-5"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-neutral-950">{title}</p>{signedAt && <Badge variant="success">Signed</Badge>}</div>{signedAt ? <p className="mt-3 text-sm leading-6 text-neutral-600">{signedBy || 'Authorized staff'} · {formatGuamDateTime(signedAt)}</p> : <><Input className="mt-4" label={`Type ${acknowledgement}`} value={value} onChange={(event) => onChange(event.target.value)} disabled={!canSign} /><Button className="mt-4" variant="outline" disabled={!canSign || busy || value !== acknowledgement} onClick={onSign}>{busy ? 'Signing…' : 'Sign'}</Button></>}</div>;
+function Signoff({ title, signedAt, signedBy, acknowledgement, value, onChange, canSign, hidden = false, busy, onSign }: { title: string; signedAt?: string | null; signedBy?: string | null; acknowledgement: string; value: string; onChange: (value: string) => void; canSign: boolean; hidden?: boolean; busy: boolean; onSign: () => void }): ReactElement {
+  return <div className="rounded-2xl border border-neutral-200 p-5"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-neutral-950">{title}</p>{signedAt && <Badge variant="success">Signed</Badge>}</div>{signedAt ? <p className="mt-3 text-sm leading-6 text-neutral-600">{signedBy || 'Authorized staff'} · {formatGuamDateTime(signedAt)}</p> : hidden ? <p className="mt-3 text-sm text-neutral-600">Not signed yet.</p> : <><Input className="mt-4" label={`Type ${acknowledgement}`} value={value} onChange={(event) => onChange(event.target.value)} disabled={!canSign} /><Button className="mt-4" variant="outline" disabled={!canSign || busy || value !== acknowledgement} onClick={onSign}>{busy ? 'Signing…' : 'Sign'}</Button></>}</div>;
 }

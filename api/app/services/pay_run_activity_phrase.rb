@@ -45,7 +45,7 @@ class PayRunActivityPhrase
   # Saving a row re-reads the employee's rate and type; they are not entries.
   ROW_CONTEXT_FIELDS = %w[pay_rate employment_type wage_rate_hours].freeze
   PHRASED_ACTIONS = %w[
-    pay_periods#run_payroll
+    pay_periods#run_payroll pay_periods#add_usual_pay
     checks#preview_pdf client_payroll_review#preview_pdf
     payroll_entry_resolutions#save payroll_entry_resolutions#destroy pay_period_excluded_employees#destroy
     payroll_items#create payroll_items#update payroll_items#destroy payroll_items#recalculate
@@ -54,7 +54,8 @@ class PayRunActivityPhrase
     employee_loans#create employee_loans#reactivate
     check_print_generations#create check_print_runs#generated check_print_runs#pdf
     checks#check_number_updated checks#update_check_number
-    payroll_review#published payroll_review#withdrawn payroll_review#changes_requested payroll_review#approved payroll_review#overridden
+    payroll_review#published payroll_review#withdrawn payroll_review#changes_requested payroll_review#change_request_withdrawn
+    payroll_review#approved payroll_review#overridden
     client_pay_stubs#download
   ].freeze
 
@@ -100,6 +101,7 @@ class PayRunActivityPhrase
 
     case log.action
     when "pay_periods#run_payroll" then calculation_with_inputs
+    when "pay_periods#add_usual_pay" then usual_pay_added
     when "checks#preview_pdf", "client_payroll_review#preview_pdf" then preview_download
     when "payroll_entry_resolutions#save" then resolution_saved
     when "payroll_entry_resolutions#destroy" then resolution_undone
@@ -122,6 +124,7 @@ class PayRunActivityPhrase
     when "payroll_review#published" then "sent #{revision_label} to the client for approval"
     when "payroll_review#withdrawn" then "withdrew #{revision_label} from client review"
     when "payroll_review#changes_requested" then "asked for changes to #{revision_label}"
+    when "payroll_review#change_request_withdrawn" then "took back the change request on #{revision_label}"
     when "payroll_review#overridden" then "approved #{revision_label} for the client (Cornerstone override)"
     when "payroll_review#approved" then "recorded client approval of #{revision_label}"
     when "client_pay_stubs#download" then "downloaded the pay stub for #{name || 'an employee'} from the client portal"
@@ -298,6 +301,12 @@ class PayRunActivityPhrase
     return "set the check number #{target}to #{after}" if before.blank?
 
     "changed the check number #{target}from #{before} to #{after}"
+  end
+
+  def usual_pay_added
+    count = Array(metadata["usual_pay_employee_ids"]).size
+    who = count.positive? ? pluralize(count, "salaried person") : "salaried people"
+    "added the usual pay for #{who} to #{run_label}"
   end
 
   def revision_label

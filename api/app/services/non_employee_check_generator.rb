@@ -199,7 +199,7 @@ class NonEmployeeCheckGenerator
       pdf.font_size(6.5) do
         if check.pay_period.present?
           pdf.text "Pay Period", style: :bold
-          pdf.text "#{format_date(check.pay_period.start_date)} - #{format_date(check.pay_period.end_date)}"
+          pdf.text DateRangeLabel.join(format_date(check.pay_period.start_date), format_date(check.pay_period.end_date))
           pdf.move_down 3
         end
         pdf.text "Check Date", style: :bold
@@ -340,7 +340,7 @@ class NonEmployeeCheckGenerator
     rows << [ "Tax Period", tax_period_label ] if tax_period_label.present?
     rows << [ "Due Date", format_date(check.due_date) ] if check.respond_to?(:due_date) && check.due_date.present?
     if check.pay_period.present?
-      rows << [ "Pay Period", "#{format_date(check.pay_period.start_date)} - #{format_date(check.pay_period.end_date)}" ]
+      rows << [ "Pay Period", DateRangeLabel.join(format_date(check.pay_period.start_date), format_date(check.pay_period.end_date)) ]
     end
     rows << [ "Created", created_at.strftime("%m/%d/%Y") ]
     rows

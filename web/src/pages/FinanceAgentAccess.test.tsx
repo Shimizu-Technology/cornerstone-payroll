@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { FinanceAgentAccess } from './FinanceAgentAccess';
 
 const state = vi.hoisted(() => ({
@@ -32,7 +33,20 @@ describe('FinanceAgentAccess', () => {
     state.create.mockReset();
     state.revoke.mockReset();
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    setClerkImpersonating(false);
+  });
+
+  it('lists keys during Sign in as but offers no create or revoke, and says why once', async () => {
+    setClerkImpersonating(true);
+    state.list.mockResolvedValueOnce({ finance_book_id: 1, tokens: [token(10, 1)] });
+    render(<MemoryRouter><FinanceAgentAccess /></MemoryRouter>);
+    expect(await screen.findByText('Key 10')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Create key|Revoke/ })).toBeNull();
+    expect(screen.queryByLabelText('Key name')).toBeNull();
+  });
 
   it('hides the previous book’s keys while another book loads', async () => {
     state.list.mockResolvedValueOnce({ finance_book_id: 1, tokens: [token(10, 1)] });

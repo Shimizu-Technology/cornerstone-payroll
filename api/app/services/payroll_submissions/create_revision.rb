@@ -199,9 +199,9 @@ module PayrollSubmissions
         rates_on: @entry.end_date,
         extra_hours_config: extra_hours_config
       )
-      raise FileSet::Invalid, { "changes" => [ "Choose either \"No changes this period\" or list the changes, not both" ] } if no_changes && rows.any? { |row| !row["skipped"] && !row["standing_change_id"] }
+      raise FileSet::Invalid, { "changes" => [ "You answered No to \"Anything else changed?\". Answer Yes to send these changes, or remove them." ] } if no_changes && rows.any? { |row| !row["skipped"] && !row["standing_change_id"] }
 
-      raise FileSet::Invalid, { "changes" => [ 'List the changes this period or choose "No changes this period"' ] } unless no_changes || rows.any? { |row| !row["skipped"] }
+      raise FileSet::Invalid, { "changes" => [ 'Answer "Anything else changed?": choose No, or choose Yes and add what changed.' ] } unless no_changes || rows.any? { |row| !row["skipped"] }
 
       link = @params[:changes_link_url].to_s.strip.presence
       if link

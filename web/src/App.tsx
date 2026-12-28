@@ -63,6 +63,7 @@ const Form941xCorrections = lazyPage(() => import('@/pages/Form941xCorrections')
 const W2cCorrections = lazyPage(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
 const RemittanceQueue = lazyPage(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
 const ClientMessages = lazyPage(() => import('@/pages/client/ClientMessages').then(module => ({ default: module.ClientMessages })));
+const ClientMissingCheck = lazyPage(() => import('@/pages/client/ClientMissingCheck').then(module => ({ default: module.ClientMissingCheck })));
 const PayrollPeriodsList = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodsList').then(module => ({ default: module.PayrollPeriodsList })));
 const PayrollPeriodPage = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodPage').then(module => ({ default: module.PayrollPeriodPage })));
 const Dashboard = lazyPage(() => import('@/pages/Dashboard').then((module) => ({ default: module.Dashboard })));
@@ -73,6 +74,7 @@ const W4ReviewsPage = lazyPage(() => import('@/pages/employees/W4ReviewsPage').t
 const W9ReviewsPage = lazyPage(() => import('@/pages/employees/W9ReviewsPage').then((module) => ({ default: module.W9ReviewsPage })));
 const ClientW4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then(module => ({ default: module.ClientW4ExemptRenewalsPage })));
 const FormsTrackerPage = lazyPage(() => import('@/pages/employees/FormsTrackerPage').then((module) => ({ default: module.FormsTrackerPage })));
+const WorkProfilesPage = lazyPage(() => import('@/pages/employees/WorkProfilesPage').then((module) => ({ default: module.WorkProfilesPage })));
 const W4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
 const EmployeeForm = lazyPage(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
 const EmployeeWorkspace = lazyPage(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
@@ -124,6 +126,7 @@ const TimecardOcrTool = lazyPage(() => import('@/pages/TimecardOcrTool').then((m
 const GeneralTransmittals = lazyPage(() => import('@/pages/GeneralTransmittals').then((module) => ({ default: module.GeneralTransmittals })));
 const InvoiceMaker = lazyPage(() => import('@/pages/InvoiceMaker').then((module) => ({ default: module.InvoiceMaker })));
 const InvoiceCenter = lazyPage(() => import('@/pages/InvoiceCenter').then((module) => ({ default: module.InvoiceCenter })));
+const InvoiceNew = lazyPage(() => import('@/pages/InvoiceNew').then((module) => ({ default: module.InvoiceNew })));
 const InvoiceStyleSettings = lazyPage(() => import('@/pages/InvoiceStyleSettings').then((module) => ({ default: module.InvoiceStyleSettings })));
 const ExpenseLedger = lazyPage(() => import('@/pages/ExpenseLedger').then((module) => ({ default: module.ExpenseLedger })));
 const FinanceOverview = lazyPage(() => import('@/pages/FinanceOverview').then((module) => ({ default: module.FinanceOverview })));
@@ -173,6 +176,7 @@ const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
 const CertifiedPayrollDeductions = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollDeductions').then(module => ({ default: module.CertifiedPayrollDeductions })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
+const CertifiedPayrollReports = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollReports').then(module => ({ default: module.CertifiedPayrollReports })));
 const WebsiteEditorWorkspace = lazyPage(() => import('@/components/website-admin/WebsiteEditorWorkspace').then(module => ({ default: module.WebsiteEditorWorkspace })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
@@ -466,6 +470,7 @@ function AppRoutes() {
         <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
+        <Route path="/missing-check" element={<ClientOnlyRoute><ClientMissingCheck /></ClientOnlyRoute>} />
         <Route path="/payroll-files" element={<PayrollFilesRoute><PayrollPeriodsList audience="client" /></PayrollFilesRoute>} />
         <Route path="/payroll-files/:ref" element={<PayrollFilesRoute><PayrollPeriodPage audience="client" /></PayrollFilesRoute>} />
         <Route path="/app/notifications" element={<NotificationSettings />} />
@@ -503,6 +508,7 @@ function AppRoutes() {
           <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/deductions" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollDeductions /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/reports" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollReports /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-today" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingToday /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />
           <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />
@@ -539,6 +545,7 @@ function AppRoutes() {
           <Route path="employees/w9-reviews/:reviewId?" element={<FormReviewRoute page={W9ReviewsPage} />} />
           <Route path="employees/w4-exempt-renewals" element={<W4ExemptRenewalsRoute />} />
           <Route path="employees/forms" element={<FormsTrackerPage />} />
+          <Route path="employees/work-profiles" element={<StaffOnlyRoute><WorkProfilesPage /></StaffOnlyRoute>} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />
           <Route path="employees/:id/:tab?" element={isClient ? <ClientEmployeeOverview /> : <EmployeeWorkspace />} />
@@ -572,6 +579,7 @@ function AppRoutes() {
         <Route path="tools/finance" element={<AdminOnlyRoute><FinanceBookGate><FinanceOverview /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/finance/agent-access" element={<AdminOnlyRoute><FinanceBookGate><FinanceAgentAccess /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/expenses" element={<AdminOnlyRoute><FinanceBookGate><ExpenseLedger /></FinanceBookGate></AdminOnlyRoute>} />
+        <Route path="tools/invoices/new" element={<AdminOnlyRoute><FinanceBookGate><InvoiceNew /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/assistant" element={<AdminOnlyRoute><FinanceBookGate><InvoiceMaker /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />

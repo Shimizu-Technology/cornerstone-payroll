@@ -43,7 +43,6 @@ export type KioskLock =
 
 export interface KioskBreakLengths {
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
 }
 
 /** One break the worker can start (W-B1): a built-in, or a company type named by company_break_type_id. */
@@ -55,7 +54,6 @@ export interface KioskBreakOption {
   kind: KioskBreakType;
   paid: boolean;
   expected_minutes?: number | null;
-  minimum_unpaid_minutes?: number | null;
 }
 
 /** A finished unpaid lunch from the last 36 hours the worker can still report working through (W-B1). */
@@ -392,6 +390,8 @@ export interface KioskBreakEndResponse {
   break: KioskBreakSummary;
   shift: KioskShiftSummary;
   review_exceptions?: KioskReviewException[];
+  /** Go home only: false once an automatic approval recorded a review decision, which ends the worker's Undo window. */
+  undo_available?: boolean;
   next_session?: KioskNextSession;
 }
 
@@ -448,8 +448,14 @@ export class KioskNetworkError extends Error {
 
 export const KIOSK_DEVICE_TOKEN_STORAGE_KEY = 'cornerstone_kiosk_device_token';
 
-/** Sign-in, actions and extend give up after 10 s (7.1). */
+/** Actions and extend give up after 10 s (7.1). */
 export const KIOSK_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * PIN sign-in waits longer: on a slow network the tablet keeps the PIN and says
+ * "Still checking" instead of clearing the keypad at 10 s. The session's own
+ * lifetime still counts from when the request left (deadlineFromServer).
+ */
+export const KIOSK_SIGN_IN_TIMEOUT_MS = 30_000;
 
 export function isDeviceRevokedOrExpiredCode(code: string): boolean {
   return code === 'kiosk_device_unauthorized' || code === 'kiosk_device_expired' || code === 'module_switched_off';
@@ -602,6 +608,7 @@ export const kioskApi = {
       deviceToken,
       body: workerCode === null ? { pin } : { worker_code: workerCode, pin },
       baseUrl,
+      timeoutMs: KIOSK_SIGN_IN_TIMEOUT_MS,
     }),
 
   /** Switch work mid-shift (AP-2). The same key replays the saved switch rather than adding another. */

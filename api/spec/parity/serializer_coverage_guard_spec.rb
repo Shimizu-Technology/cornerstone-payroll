@@ -32,6 +32,9 @@ module Parity
 
     # Presenters, serializers, and PDF generators covered by a real parity extractor.
     COVERED_SURFACES = {
+      # Renders the certified payroll report's frozen snapshot only; figures tied to the snapshot and the committed paycheck in
+      # spec/parity/wh347_pdf_parity_spec.rb.
+      "app/services/certified_payroll/wh347_pdf.rb" => "Parity::Extractors::Wh347PdfExtractor",
       "app/services/check_generator.rb" => "Parity::Extractors::CheckStubPdfExtractor",
       "app/services/employee_pay_statements/presenter.rb" => "Parity::Extractors::AireApiExtractor",
       "app/services/employee_statements/presenter.rb" => "Parity::Extractors::EmployeeApiExtractor",
@@ -86,6 +89,9 @@ module Parity
       "app/controllers/api/v1/admin/checks_controller.rb#show" => "Parity::Extractors::CheckStubPdfExtractor",
       "app/controllers/api/v1/admin/employees_controller.rb#show" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/pay_periods_controller.rb#show" => "Parity::Extractors::StaffApiExtractor",
+      # Returns the calculated pay run with paychecks; figures tied to #show and the saved paycheck in
+      # spec/parity/add_usual_pay_parity_spec.rb.
+      "app/controllers/api/v1/admin/pay_periods_controller.rb#add_usual_pay" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#employee_pay_history" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#payroll_summary_by_employee_pdf" => "Parity::Extractors::PayrollSummaryByEmployeePdfExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#tax_summary" => "Parity::Extractors::StaffApiExtractor",
@@ -192,8 +198,8 @@ module Parity
         ]
       }),
       exempt_actions("app/controllers/api/v1/client/pay_periods_controller.rb", {
-        "Client pay period list and review approval/change-request mutations (figures covered via #show and #preview_pdf)" => %w[
-          index approve_review request_changes
+        "Client pay period list and review approval/change-request/take-back mutations (figures covered via #show and #preview_pdf)" => %w[
+          index approve_review request_changes take_back_change_request
         ]
       }),
       exempt_actions("app/controllers/api/v1/client/reports_controller.rb", {

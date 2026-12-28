@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 // Lunch is the default and only break most companies offer (W-B). Short paid
 // rest breaks are opt-in; the on-duty meal is an advanced option.
 const options = [
-  ['unpaid_meal', 'Lunch break (unpaid, 30+ min)', 'One button: workers clock out for lunch and back in.'],
+  ['unpaid_meal', 'Lunch break (unpaid)', 'One button: workers clock out for lunch and back in. Unpaid whatever its length.'],
   ['paid_rest', 'Short paid breaks (rest)', 'For businesses that track short breaks. Always paid.'],
   ['on_duty_meal', 'On-duty meal (advanced)', 'The worker eats while still on duty. Always paid.'],
 ] as const;
@@ -22,12 +22,10 @@ export interface BreakOption {
   kind: BreakType;
   paid: boolean;
   expected_minutes: number;
-  minimum_unpaid_minutes: number | null;
 }
 
 export interface BreakSettings {
   rest_break_minutes: number;
-  minimum_unpaid_meal_minutes: number;
   break_types: BreakType[];
   // Ask "I did no work" after lunch. Off by default.
   meal_relief_question?: boolean;
@@ -48,7 +46,6 @@ export interface BreakTypeDraft {
   name: string;
   kind: BreakType;
   expected_minutes: number;
-  minimum_unpaid_minutes: number | null;
 }
 
 interface Props {
@@ -63,13 +60,13 @@ interface Props {
 }
 
 const KIND_LABELS: Record<BreakType, string> = {
-  unpaid_meal: 'Unpaid meal (30+ min)',
+  unpaid_meal: 'Unpaid meal (lunch)',
   paid_rest: 'Paid rest break',
   on_duty_meal: 'On-duty meal (paid)',
 };
 
-function describeOption(option: Pick<BreakOption, 'kind' | 'expected_minutes' | 'minimum_unpaid_minutes'>) {
-  if (option.kind === 'unpaid_meal') return `Unpaid · at least ${option.minimum_unpaid_minutes ?? 30} min`;
+function describeOption(option: Pick<BreakOption, 'kind' | 'expected_minutes'>) {
+  if (option.kind === 'unpaid_meal') return `Unpaid · about ${option.expected_minutes} min`;
   return `Paid · about ${option.expected_minutes} min`;
 }
 
@@ -77,7 +74,6 @@ function describeOption(option: Pick<BreakOption, 'kind' | 'expected_minutes' | 
 export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTypes, reload, onBusyChange }: Props) {
   const id = useId();
   const [rest, setRest] = useState(String(value.rest_break_minutes));
-  const [meal, setMeal] = useState(String(value.minimum_unpaid_meal_minutes));
   const [types, setTypes] = useState(value.break_types);
   const [askRelief, setAskRelief] = useState(value.meal_relief_question === true);
   const [saving, setSaving] = useState(false);
@@ -86,18 +82,15 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
   const [editing, setEditing] = useState(false);
   const custom = value.custom_break_types === true;
   const restMax = Math.min(60, value.long_rest_threshold_minutes);
-  const mealMax = Math.min(180, value.long_meal_threshold_minutes);
   const validRest = /^\d+$/.test(rest) && +rest >= 1 && +rest <= restMax;
-  const validMeal = /^\d+$/.test(meal) && +meal >= 30 && +meal <= mealMax;
   const changes: Partial<BreakSettings> = {};
   if (!custom) {
     if (+rest !== value.rest_break_minutes) changes.rest_break_minutes = +rest;
-    if (+meal !== value.minimum_unpaid_meal_minutes) changes.minimum_unpaid_meal_minutes = +meal;
     if (options.some(([key]) => types.includes(key) !== value.break_types.includes(key))) changes.break_types = types;
   }
   if (askRelief !== (value.meal_relief_question === true)) changes.meal_relief_question = askRelief;
   const dirty = Object.keys(changes).length > 0;
-  const canSave = !disabled && !saving && (custom || (validRest && validMeal)) && dirty;
+  const canSave = !disabled && !saving && (custom || validRest) && dirty;
   useEffect(() => {
     onBusyChange?.(dirty || saving || editing);
     return () => onBusyChange?.(false);
@@ -118,15 +111,7 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
     }
   }
 
-  const shownMinimum = validMeal ? +meal : value.minimum_unpaid_meal_minutes;
   const offered = value.break_options ?? [];
-  // Company break types carry their own minimum; the legacy one applies only to built-ins.
-  const unpaidOffered = offered.filter((option) => option.kind === 'unpaid_meal');
-  const minimumPhrase = custom
-    ? `the break’s configured minimum${unpaidOffered.length > 0
-      ? ` (${unpaidOffered.map((option) => `${option.name}: ${option.minimum_unpaid_minutes ?? 30} min`).join(', ')})`
-      : ''}`
-    : `${shownMinimum} minutes`;
 
   return (
     <div className="space-y-4 rounded-xl border border-neutral-200 p-4">
@@ -164,14 +149,6 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor={id + '-meal'} className="text-sm font-medium">Minimum unpaid lunch (minutes)</label>
-                  <Input id={id + '-meal'} type="number" inputMode="numeric" min={30} max={mealMax} required value={meal}
-                    aria-invalid={!validMeal} aria-describedby={id + '-meal-help'} onChange={(event) => setMeal(event.target.value)} />
-                  <p id={id + '-meal-help'} className={validMeal ? 'text-xs text-neutral-600' : 'text-xs text-danger-700'}>
-                    Enter 30–{mealMax} whole minutes. The minimum can never be less than 30.
-                  </p>
-                </div>
-                <div>
                   <label htmlFor={id + '-rest'} className="text-sm font-medium">Paid rest length (minutes)</label>
                   <Input id={id + '-rest'} type="number" inputMode="numeric" min={1} max={restMax} required value={rest}
                     aria-invalid={!validRest} aria-describedby={id + '-rest-help'} onChange={(event) => setRest(event.target.value)} />
@@ -190,20 +167,20 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
               <span id={id + '-relief-help'} className="block text-xs text-neutral-600">
                 {askRelief
                   ? 'Workers answer after each lunch. A lunch is unpaid only when they confirm they did no work.'
-                  : 'Off: lunches that meet the minimum count as unpaid. Workers can still report that they worked during lunch, and a manager marks it paid.'}
+                  : 'Off: every completed lunch counts as unpaid. Workers can still report that they worked during lunch, and a manager marks it paid.'}
               </span>
             </span>
           </label>
         </fieldset>
         <div aria-live="polite" className="space-y-1 rounded-lg bg-neutral-50 p-3 text-sm text-neutral-800">
-          <h4 className="font-semibold">How breaks are paid under federal and Guam rules</h4>
+          <h4 className="font-semibold">How breaks are paid</h4>
           <p>Short breaks of about 5 to 20 minutes must be paid (federal rule, 29 CFR 785.18). Rest breaks and on-duty meals are always paid.</p>
-          <p>Any unpaid break needs a minimum of at least 30 minutes (29 CFR 785.19). A break ended before its minimum is paid automatically.</p>
+          <p>A lunch is unpaid whatever its length.</p>
           {askRelief ? (
-            <p>Lunch is unpaid only if the worker confirms they were completely off duty and did no work for the entire break,
-              lasting at least {minimumPhrase}. Shorter lunches, any work, or no answer mean the whole break is paid.</p>
+            <p>Lunch is unpaid only if the worker confirms they were completely off duty and did no work for the entire break.
+              Any work, or no answer, means the whole break is paid.</p>
           ) : (
-            <p>A lunch of at least {minimumPhrase} counts as unpaid with no question asked. If a worker says they worked during lunch, it goes to their manager to mark paid.</p>
+            <p>A completed lunch counts as unpaid with no question asked. If a worker says they worked during lunch, it goes to their manager to mark paid.</p>
           )}
           <p>A rest break over {value.long_rest_threshold_minutes} minutes or a meal over {value.long_meal_threshold_minutes} minutes counts as a long break. It stays paid until a manager reviews it.</p>
         </div>
@@ -234,7 +211,6 @@ interface DraftRow {
   name: string;
   kind: BreakType;
   expected: string;
-  minimum: string;
   persisted: boolean;
 }
 
@@ -246,24 +222,16 @@ function toRows(options: BreakOption[]): DraftRow[] {
     name: option.name,
     kind: option.kind,
     expected: String(option.expected_minutes),
-    minimum: option.minimum_unpaid_minutes == null ? '' : String(option.minimum_unpaid_minutes),
     persisted: option.company_break_type_id != null,
   }));
 }
 
 // Why a row can't be saved, in plain words, or ''.
-function rowProblem(row: DraftRow, value: Pick<BreakPolicy, 'long_rest_threshold_minutes' | 'long_meal_threshold_minutes'>): string {
+function rowProblem(row: DraftRow, value: Pick<BreakPolicy, 'long_rest_threshold_minutes'>): string {
   const name = row.name.trim();
   if (!name) return 'Give this break a name.';
   if (name.length > 80) return 'Keep the name to 80 characters.';
   if (!/^\d+$/.test(row.expected) || +row.expected < 1 || +row.expected > 180) return 'Enter its length as 1–180 whole minutes.';
-  if (row.kind === 'unpaid_meal') {
-    if (!/^\d+$/.test(row.minimum) || +row.minimum < 30) {
-      return 'An unpaid break needs a minimum of at least 30 minutes. Shorter breaks must be paid.';
-    }
-    if (+row.minimum > value.long_meal_threshold_minutes) return `The unpaid minimum can be at most ${value.long_meal_threshold_minutes} minutes.`;
-    if (+row.expected < +row.minimum) return 'The length can’t be shorter than the unpaid minimum.';
-  }
   if (row.kind === 'paid_rest' && +row.expected > value.long_rest_threshold_minutes) {
     return `A paid rest break can be at most ${value.long_rest_threshold_minutes} minutes.`;
   }
@@ -304,7 +272,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
   function add() {
     setCounter((value) => value + 1);
     setRows((current) => [...current, {
-      key: `new-${counter}`, built_in_key: null, name: '', kind: 'paid_rest', expected: '10', minimum: '', persisted: false,
+      key: `new-${counter}`, built_in_key: null, name: '', kind: 'paid_rest', expected: '10', persisted: false,
     }]);
   }
 
@@ -321,7 +289,6 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
         name: row.name.trim(),
         kind: row.kind,
         expected_minutes: +row.expected,
-        minimum_unpaid_minutes: row.kind === 'unpaid_meal' ? +row.minimum : null,
       })), value.version);
       setSaved(true);
       setEditing(false);
@@ -337,7 +304,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
       <section aria-labelledby={id} className="space-y-2 border-t border-neutral-200 pt-4">
         <h4 id={id} className="text-sm font-semibold text-neutral-900">Your own break types</h4>
         <p className="text-sm text-neutral-600">
-          Name the breaks workers see, for example “Dinner” or “Smoke break (paid)”. Each break is paid or unpaid; unpaid needs a 30-minute minimum.
+          Name the breaks workers see, for example “Dinner” or “Smoke break (paid)”. Each break is paid or unpaid; only a meal can be unpaid, whatever its length.
         </p>
         <Button type="button" variant="outline" disabled={disabled} onClick={start}>
           {value.custom_break_types ? 'Edit break types' : 'Customize break types'}
@@ -359,7 +326,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
             const problem = problems[index];
             return (
               <li key={row.key} className="space-y-2 rounded-lg border border-neutral-200 p-3">
-                <div className="grid items-end gap-3 sm:grid-cols-[1.8fr_1.9fr_1fr_1fr]">
+                <div className="grid items-end gap-3 sm:grid-cols-[1.8fr_1.9fr_1fr]">
                   <div>
                     <label htmlFor={rowId + '-name'} className="text-sm font-medium">Name</label>
                     <Input id={rowId + '-name'} value={row.name} maxLength={80} onChange={(event) => update(index, { name: event.target.value })} />
@@ -371,10 +338,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
                       onChange={(event) => {
                         const kind = event.target.value as BreakType;
                         // A built-in keeps its kind, so a changed kind makes this the company's own break.
-                        update(index, {
-                          kind, built_in_key: null, minimum: kind === 'unpaid_meal' ? (row.minimum || '30') : '',
-                          expected: kind === 'unpaid_meal' && +row.expected < 30 ? '30' : row.expected,
-                        });
+                        update(index, { kind, built_in_key: null });
                       }}>
                       {(Object.keys(KIND_LABELS) as BreakType[]).map((kind) => <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>)}
                     </select>
@@ -384,13 +348,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
                     <Input id={rowId + '-expected'} type="number" inputMode="numeric" min={1} max={180} value={row.expected}
                       onChange={(event) => update(index, { expected: event.target.value })} />
                   </div>
-                  {row.kind === 'unpaid_meal' ? (
-                    <div>
-                      <label htmlFor={rowId + '-minimum'} className="text-sm font-medium">Unpaid minimum (min)</label>
-                      <Input id={rowId + '-minimum'} type="number" inputMode="numeric" min={30} max={value.long_meal_threshold_minutes} value={row.minimum}
-                        onChange={(event) => update(index, { minimum: event.target.value })} />
-                    </div>
-                  ) : <p className="self-end pb-2 text-xs text-neutral-600">Always paid</p>}
+                  <p className="self-end pb-2 text-xs text-neutral-600">{row.kind === 'unpaid_meal' ? 'Unpaid, any length' : 'Always paid'}</p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className={problem ? 'text-xs text-danger-700' : 'text-xs text-neutral-600'} role={problem ? 'alert' : undefined}>

@@ -2,15 +2,21 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 import { payDateLabel } from '@/lib/clientPeriodState';
 import { formatDate } from '@/lib/display-date';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import type { FirmScheduleDates } from '@/services/api';
 
-export const FIRM_SCHEDULE_NOTE = 'Cornerstone’s working deadlines for this payroll, separate from IRS and Guam statutory tax deposit due dates.';
+/** Whose deadlines these are: the payroll firm's own, named for whoever reads them. */
+function firmScheduleNote(firm: string): string {
+  return `${sentenceStart(firm)}’s working deadlines for this payroll, separate from IRS and Guam statutory tax deposit due dates.`;
+}
 export const FIRM_SCHEDULE_TIME_ZONE_NOTE = 'Dates are Guam time (ChST).';
 
 /** C-01 Files due, Approve by and Pay date for one pay cycle (payroll.firm_ops). */
 export function FirmScheduleDatesList({ dates, compact = false, payDateExpected = false }: { dates: FirmScheduleDates; compact?: boolean; payDateExpected?: boolean }): ReactElement {
+  const firm = useFirmName();
   const rows: { label: string; value: string | null; overridden?: boolean; clamped?: boolean; savedOverride?: string | null }[] = [
     {
       label: 'Files due',
@@ -51,7 +57,7 @@ export function FirmScheduleDatesList({ dates, compact = false, payDateExpected 
       </div>)}
     </dl>
     {dates.warnings.map(warning => <p key={warning} className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-sm text-warning-950">{warning}</p>)}
-    <p className="text-xs leading-5 text-neutral-600">{FIRM_SCHEDULE_TIME_ZONE_NOTE} {FIRM_SCHEDULE_NOTE}</p>
+    <p className="text-xs leading-5 text-neutral-600">{FIRM_SCHEDULE_TIME_ZONE_NOTE} {firmScheduleNote(firm)}</p>
   </div>;
 }
 
@@ -59,16 +65,20 @@ type OverrideProps = {
   dates: FirmScheduleDates;
   minDate: string;
   onSave: (dates: { files_due_on: string; approval_due_on: string }) => Promise<void>;
+  /** Told whether the dates here differ from what is saved. */
+  onUnsavedChange?: (unsaved: boolean) => void;
 };
 
 /** Staff override of one period's Files due and Approve by. Blank returns to the computed date. */
-export function FirmDeadlineOverrideForm({ dates, minDate, onSave }: OverrideProps): ReactElement {
-  const [filesDue, setFilesDue] = useState(
-    dates.files_due_overridden ? (dates.files_due_saved_override ?? dates.files_due_on ?? '') : '',
-  );
-  const [approvalDue, setApprovalDue] = useState(
-    dates.approval_due_overridden ? (dates.approval_due_saved_override ?? dates.approval_due_on ?? '') : '',
-  );
+export function FirmDeadlineOverrideForm({ dates, minDate, onSave, onUnsavedChange }: OverrideProps): ReactElement {
+  const savedFilesDue = dates.files_due_overridden ? (dates.files_due_saved_override ?? dates.files_due_on ?? '') : '';
+  const savedApprovalDue = dates.approval_due_overridden ? (dates.approval_due_saved_override ?? dates.approval_due_on ?? '') : '';
+  const [filesDue, setFilesDue] = useState(savedFilesDue);
+  const [approvalDue, setApprovalDue] = useState(savedApprovalDue);
+  // What this form last saved, so a saved change stops counting as unsaved even before the page reloads.
+  const [lastSaved, setLastSaved] = useState<{ filesDue: string; approvalDue: string } | null>(null);
+  const matches = (dates: { filesDue: string; approvalDue: string } | null) => !!dates && dates.filesDue === filesDue && dates.approvalDue === approvalDue;
+  useReportUnsaved(!matches({ filesDue: savedFilesDue, approvalDue: savedApprovalDue }) && !matches(lastSaved), onUnsavedChange);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const { notify } = useFeedback();
@@ -84,6 +94,7 @@ export function FirmDeadlineOverrideForm({ dates, minDate, onSave }: OverridePro
     setMessage(null);
     try {
       await onSave({ files_due_on: filesDue, approval_due_on: approvalDue });
+      setLastSaved({ filesDue, approvalDue });
       notify({ tone: 'success', message: 'Firm dates saved for this period.' });
     } catch (err) {
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Those dates did not save. Try again.' });

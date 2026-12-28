@@ -9,6 +9,8 @@ import { useNavigate } from 'react-router';
 import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { Card } from '@/components/ui/card';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
@@ -26,6 +28,10 @@ import { companiesApi, ApiError } from '@/services/api';
 import { RecordCreatorLine } from '@/components/records/RecordCreatorLine';
 import { RecordHistoryPanel } from '@/components/records/RecordHistoryPanel';
 import { PortalAlertRecipientsPanel } from '@/components/client-portal/PortalAlertRecipientsPanel';
+import { ClientCapacityNotice } from '@/components/clients/ClientCapacityNotice';
+import { NewClientPaydays } from '@/components/clients/NewClientPaydays';
+import { EMPTY_NEW_CLIENT_PAYDAYS, newClientPaySchedule, type NewClientPaydaysValue, type PaydayPreviewState } from '@/lib/newClientPaydays';
+import { capacityFromRefusal, newClientApi, newClientRequestKey, type ClientCapacity, type PreviewPayday } from '@/services/newClient';
 import type { CompanyDetail, CompanyListItem, CompanyFormData, MigrationPromotionPreview, MigrationRehearsalPreview, PromotionPaymentDisposition, TestWorkspaceCopyMode, TestWorkspacePreview } from '@/services/api';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -139,13 +145,21 @@ function SettingToggle({ checked, label, description, onToggle, disabled }: Sett
   );
 }
 
+/** A sandbox or training replay copy gives its staff access when it's made or retried. */
+function workspaceGivesAccess(company: CompanyListItem): boolean {
+  return company.test_workspace_purpose === 'sandbox' || company.test_workspace_purpose === 'training_replay';
+}
+
 export function Clients() {
   const navigate = useNavigate();
+  // Sign in as or View As: no test workspace is made, retried, archived or restored,
+  // since each gives or takes away staff and practice logins' access (the server refuses them).
+  const supportSession = useSupportSession();
   const rehearsalNameId = useId();
   const workspaceNameId = useId();
   const renameNameId = useId();
   const clientFormId = useId();
-  const { refreshCompanies, switchCompany, activeOrganizationId, activeCompanyId } = useCompany();
+  const { refreshCompanies, switchCompany, activeOrganizationId, activeCompanyId, companies: switchableCompanies } = useCompany();
   const { user, isAdmin: canManageClients, isAccountant, isManager, hasCapability } = useAuth();
   const canSeeRecordHistory = hasCapability('staff_workspace');
   const { notify } = useFeedback();
@@ -205,6 +219,18 @@ export function Clients() {
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // New client: the firm's client count before anything is typed, and its paydays.
+  const [capacity, setCapacity] = useState<ClientCapacity | null>(null);
+  const [capacityStatus, setCapacityStatus] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
+  const [limitReachedAtOpen, setLimitReachedAtOpen] = useState(false);
+  const capacityRequestRef = useRef(0);
+  // One key per New client form: a repeated Create gets the first client back.
+  const newClientKeyRef = useRef(newClientRequestKey());
+  // Set before the first await, so a second click can't send a second Create.
+  const savingRef = useRef(false);
+  const [paydays, setPaydays] = useState<NewClientPaydaysValue>(EMPTY_NEW_CLIENT_PAYDAYS);
+  const [paydayPreview, setPaydayPreview] = useState<PaydayPreviewState>({ status: 'idle' });
+  const [createdClient, setCreatedClient] = useState<{ id: number; name: string; paydays: PreviewPayday[] | null } | null>(null);
   const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
   const [workspaceBuilderOpen, setWorkspaceBuilderOpen] = useState(false);
   const [workspaceBuilderSourceId, setWorkspaceBuilderSourceId] = useState<number | null>(null);
@@ -474,8 +500,24 @@ export function Clients() {
     handleClosePromotion();
     setEditingId(null);
     setForm({ ...emptyForm });
+    setPaydays(EMPTY_NEW_CLIENT_PAYDAYS);
+    setPaydayPreview({ status: 'idle' });
+    setCreatedClient(null);
     setFormError(null);
     setShowForm(true);
+    newClientKeyRef.current = newClientRequestKey();
+    const requestId = ++capacityRequestRef.current;
+    setCapacity(null);
+    setLimitReachedAtOpen(false);
+    setCapacityStatus('loading');
+    newClientApi.capacity().then((response) => {
+      if (capacityRequestRef.current !== requestId) return;
+      setCapacity(response.client_capacity);
+      setLimitReachedAtOpen(response.client_capacity.at_limit);
+      setCapacityStatus('ready');
+    }).catch(() => {
+      if (capacityRequestRef.current === requestId) setCapacityStatus('unavailable');
+    });
   };
 
   const handleOpenWorkspaceBuilder = () => {
@@ -697,6 +739,10 @@ export function Clients() {
   };
 
   const handleCancel = () => {
+    capacityRequestRef.current += 1;
+    setCapacity(null);
+    setCapacityStatus('idle');
+    setLimitReachedAtOpen(false);
     setShowForm(false);
     setEditingCompanyDetails(null);
     setEditableFields(null);
@@ -726,6 +772,8 @@ export function Clients() {
       return;
     }
 
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
 
@@ -752,7 +800,26 @@ export function Clients() {
           await companiesApi.update(editingId, payload);
         }
       } else {
-        await companiesApi.create(form);
+        const schedule = newClientPaySchedule(paydays);
+        if (schedule && !schedule.first_pay_date) {
+          setFormError('Enter the first payday, or choose “I don’t know yet”.');
+          return;
+        }
+        if (schedule && paydayPreview.status === 'invalid') {
+          setFormError(paydayPreview.message);
+          return;
+        }
+        const created = await newClientApi.create(form, schedule, newClientKeyRef.current);
+        handleCancel();
+        // What the server saved, not the preview: it may not have loaded yet.
+        setCreatedClient({
+          id: created.company.id,
+          name: created.company.name,
+          paydays: created.pay_schedule?.paydays.length ? created.pay_schedule.paydays : null,
+        });
+        await load();
+        refreshCompanies();
+        return;
       }
       handleCancel();
       await load();
@@ -760,11 +827,25 @@ export function Clients() {
     } catch (err) {
       if (isReverificationCancelledError(err)) return;
       if (err instanceof ApiError) {
+        // The limit was reached while the form was open: say so, keep everything typed.
+        const refusedCapacity = capacityFromRefusal(err.data);
+        if (refusedCapacity) {
+          setCapacity(refusedCapacity);
+          setCapacityStatus('ready');
+          setFormError(null);
+          notify({ tone: 'warning', message: err.message });
+          return;
+        }
         setFormError(err.message);
+        // An earlier try did add the client: show it in the list behind the form.
+        if ((err.data as { code?: unknown } | null | undefined)?.code === 'client_already_added') {
+          void Promise.all([load(true), refreshCompanies()]);
+        }
       } else {
         setFormError(err instanceof Error ? err.message : 'Failed to save');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -797,13 +878,13 @@ export function Clients() {
         subtitle={canManageClients ? 'Manage payroll clients' : 'View and update your assigned clients'}
         actions={canManageClients && !showForm && (
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <div className="flex flex-col items-stretch gap-2 sm:items-end">
+            {!supportSession && <div className="flex flex-col items-stretch gap-2 sm:items-end">
               <Button variant="outline" onClick={handleOpenWorkspaceBuilder} aria-expanded={workspaceBuilderOpen} disabled={productionCompanies.length === 0}>
                 <FlaskConical className="mr-2 h-4 w-4" />
                 Create test workspace
               </Button>
               {productionCompanies.length === 0 && <p className="text-xs text-neutral-600">Add a production client before creating a test workspace.</p>}
-            </div>
+            </div>}
             <Button onClick={handleAddNew}>
               <Plus className="w-4 h-4 mr-2" />
               Add New Client
@@ -813,6 +894,7 @@ export function Clients() {
       />
 
       <div className="space-y-6 p-4 sm:p-6">
+        {supportSession && canManageClients && <SupportSessionNote />}
         {/* Error */}
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
@@ -820,6 +902,34 @@ export function Clients() {
         {promotionNotice && (
           <ActionFeedback tone="success" message={promotionNotice}><div className="flex items-start gap-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" /><span>{promotionNotice}</span></div>
             <button type="button" onClick={() => setPromotionNotice(null)} aria-label="Dismiss promotion confirmation" className="text-success-700 hover:text-success-800"><X className="h-4 w-4" /></button></ActionFeedback>
+        )}
+
+        {createdClient && (
+          <Card role="status" aria-labelledby="created-client-heading" className="border-success-200 p-4 sm:p-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0 space-y-2">
+                <h2 id="created-client-heading" className="flex items-center gap-2 font-semibold text-neutral-950">
+                  <Check className="h-5 w-5 shrink-0 text-success-700" aria-hidden="true" />{createdClient.name} added
+                </h2>
+                {createdClient.paydays ? (
+                  <p className="text-sm text-neutral-700">First paydays: {createdClient.paydays.map(payday => formatDate(payday.pay_date)).join(', ')}.</p>
+                ) : (
+                  <p className="text-sm text-neutral-700">Paydays are still to do. Its Client overview lists them until you set them on Pay schedule.</p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+                <Button
+                  disabled={!switchableCompanies.some((company) => company.id === createdClient.id)}
+                  onClick={() => { if (switchCompany(createdClient.id)) navigate('/app'); }}
+                >
+                  Open {createdClient.name}<ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
+                </Button>
+                <Button variant="outline" onClick={() => setCreatedClient(null)} aria-label={`Dismiss: ${createdClient.name} added`}>
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </Card>
         )}
 
         {workspaceBuilderOpen && (
@@ -1239,9 +1349,21 @@ export function Clients() {
               {editingId ? 'Edit Client' : 'New Client'}
             </h3>
 
+            {!editingId && (
+              <ClientCapacityNotice capacity={capacity} loading={capacityStatus === 'loading'} unavailable={capacityStatus === 'unavailable'} />
+            )}
+
             {formError && (
               <ActionFeedback retryKey={formErrorFeedbackAttempt} tone="error" message={formError} />
             )}
+
+            {!editingId && limitReachedAtOpen ? (
+              <div className="flex justify-end gap-3 border-t pt-4">
+                <Button variant="outline" onClick={handleCancel}>
+                  <X className="w-4 h-4 mr-1" /> Close
+                </Button>
+              </div>
+            ) : (<>
 
             {editingId && formatOptions.length > 0 && (
               <fieldset disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
@@ -1295,8 +1417,8 @@ export function Clients() {
                     disabled={!canEditField('ein')}
                   />
                 </div>
-                <div>
-                  <label htmlFor={`${clientFormId}-pay_frequency`} className="block text-xs font-medium text-neutral-600 mb-1">Pay Frequency</label>
+                {(editingId || paydays.mode === 'later') && <div>
+                  <label htmlFor={`${clientFormId}-pay_frequency`} className="block text-xs font-medium text-neutral-600 mb-1">{editingId ? 'Pay Frequency' : 'How often are they paid? (if you know)'}</label>
                   <Select
                     id={`${clientFormId}-pay_frequency`}
                     value={form.pay_frequency}
@@ -1307,8 +1429,11 @@ export function Clients() {
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </Select>
-                </div>
+                </div>}
               </div>
+              {!editingId && (
+                <NewClientPaydays value={paydays} onChange={setPaydays} onPreviewChange={setPaydayPreview} disabled={saving} />
+              )}
               {editingId && editingCompanyType === 'demo' && (
                 <div>
                   <p className="text-xs font-medium text-neutral-600">Company type</p>
@@ -1495,7 +1620,8 @@ export function Clients() {
               {editingId && canSeeRecordHistory && <RecordHistoryPanel companyId={editingId} recordId={editingId} recordType="companies" />}
 
               {/* Active toggle (edit only) */}
-              {editingId && canEditField('active') && (
+              {/* Sign in as: a client isn't turned on or off as someone else (the server refuses it). */}
+              {editingId && canEditField('active') && !supportSession && (
                 <SettingToggle
                   checked={form.active !== false}
                   label="Active client"
@@ -1509,11 +1635,12 @@ export function Clients() {
               <Button variant="outline" onClick={handleCancel} disabled={saving}>
                 <X className="w-4 h-4 mr-1" /> Cancel
               </Button>
-              <Button onClick={handleSave} disabled={saving}>
+              <Button onClick={handleSave} disabled={saving || (!editingId && capacityStatus === 'loading')}>
                 <Check className="w-4 h-4 mr-1" />
                 {saving ? 'Saving…' : editingId ? 'Update Client' : 'Create Client'}
               </Button>
             </div>
+            </>)}
           </Card>
         )}
 
@@ -1625,17 +1752,17 @@ export function Clients() {
                               Time tracking
                             </Button>
                           )}
-                          {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && (
+                          {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
                             <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id}>
                               {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
                             </Button>
                           )}
-                          {canManageClients && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
+                          {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
                             <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
                               <Archive className="mr-1 h-4 w-4" />Archive
                             </Button>
                           )}
-                          {canManageClients && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
+                          {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
                             <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
                               <RotateCcw className="mr-1 h-4 w-4" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
                             </Button>
@@ -1731,17 +1858,17 @@ export function Clients() {
                                 <ShieldCheck className="mr-1 h-3.5 w-3.5" />Promote rehearsal
                               </Button>
                             )}
-                            {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && (
+                            {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
                               <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id} className="text-xs">
                                 {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
                               </Button>
                             )}
-                            {canManageClients && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
+                            {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
                               <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
                                 <Archive className="mr-1 h-3.5 w-3.5" />Archive
                               </Button>
                             )}
-                            {canManageClients && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
+                            {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
                               <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
                                 <RotateCcw className="mr-1 h-3.5 w-3.5" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
                               </Button>

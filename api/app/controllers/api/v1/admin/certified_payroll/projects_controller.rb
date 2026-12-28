@@ -24,7 +24,9 @@ module Api
             render json: {
               can_manage: can_manage?,
               options: ::CertifiedPayroll::SetupPresenter.options(current_company),
-              project: ::CertifiedPayroll::SetupPresenter.project(project)
+              project: ::CertifiedPayroll::SetupPresenter.project(project),
+              # Whether the project page shows its portal export settings (CP-2.2).
+              portal_exports_on: ModuleSwitch.on?(current_company, ::CertifiedPayroll::PortalMappings::KEY)
             }
           end
 

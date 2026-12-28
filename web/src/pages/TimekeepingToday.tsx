@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { WhosWorkingBoard } from '@/components/timekeeping/WhosWorkingBoard';
+import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
+import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
+import { breakRulesFrom, clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, ButtonLink } from '@/components/ui/button';
@@ -50,6 +53,8 @@ interface TimekeepingTodayProps {
   todayApi?: TimekeepingTodayApi;
   pollIntervalMs?: number;
   attentionRefreshMinIntervalMs?: number;
+  /** Lets this reviewer clock out someone who forgot, from their name on Who's working. Supervisors get it. */
+  clockOut?: ClockOutApi;
 }
 
 export default function TimekeepingToday({
@@ -57,7 +62,11 @@ export default function TimekeepingToday({
   todayApi = audience === 'supervisor' ? supervisorTimekeepingTodayApi : staffTimekeepingTodayApi,
   pollIntervalMs = TODAY_REFRESH_MS,
   attentionRefreshMinIntervalMs = TODAY_ATTENTION_REFRESH_MIN_MS,
+  clockOut = audience === 'supervisor' ? supervisorClockOut : undefined,
 }: TimekeepingTodayProps = {}) {
+  const [clockOutTarget, setClockOutTarget] = useState<ClockOutTarget | null>(null);
+  const [clockOutFeedback, setClockOutFeedback, clockOutAttempt] = useFeedbackState('');
+  const clockOutReturnRef = useRef<HTMLElement | null>(null);
   const { hash, key: locationKey } = useLocation();
   const [data, setData] = useState<TimekeepingTodayPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -223,7 +232,32 @@ export default function TimekeepingToday({
       <WhosWorkingBoard
         data={data.whos_working}
         staleNote={whosWorkingError && <p role="status" className="mt-1 text-sm text-warning-800">{whosWorkingError}</p>}
+        onClockOut={clockOut ? (row) => {
+          clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          setClockOutFeedback('');
+          setClockOutTarget({
+            employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at,
+            openBreak: row.on_break_since && row.break_type ? { type: row.break_type, label: row.break_type_label, startedAt: row.on_break_since } : null,
+            breakRules: breakRulesFrom(data.whos_working),
+          });
+        } : undefined}
       />
+      {clockOut && (
+        <>
+          <ActionFeedback tone="success" message={clockOutFeedback} retryKey={clockOutAttempt} withdrawOnClear />
+          <ClockOutDialog
+            target={clockOutTarget}
+            clockOut={clockOut}
+            returnFocusRef={clockOutReturnRef}
+            onClose={() => setClockOutTarget(null)}
+            onDone={(result, target) => {
+              setClockOutTarget(null);
+              setClockOutFeedback(clockOutSavedMessage(result, target));
+              void load(true);
+            }}
+          />
+        </>
+      )}
 
       {attentionError && <Alert tone="error">{attentionError}</Alert>}
 

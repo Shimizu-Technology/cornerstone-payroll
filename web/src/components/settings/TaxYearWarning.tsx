@@ -1,14 +1,18 @@
 import { Link } from 'react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { taxYearReadinessApi, type TaxYearReadiness } from '@/services/api';
 
-export function TaxYearWarning({ companyId, payDate, showSettingsLink = false }: { companyId: number | null; payDate?: string; showSettingsLink?: boolean }) {
+/** onSettled: called once the check has answered, so a page can hold content below until this warning has its height. */
+export function TaxYearWarning({ companyId, payDate, showSettingsLink = false, onSettled }: { companyId: number | null; payDate?: string; showSettingsLink?: boolean; onSettled?: () => void }) {
   const [readiness, setReadiness] = useState<TaxYearReadiness | null>(null);
   const [failed, setFailed] = useState(false);
+  const settled = useRef(onSettled);
+  useEffect(() => { settled.current = onSettled; });
   useEffect(() => {
     let current = true;
     taxYearReadinessApi.get().then(value => { if (current) { setReadiness(value); setFailed(false); } })
-      .catch(() => { if (current) setFailed(true); });
+      .catch(() => { if (current) setFailed(true); })
+      .finally(() => { if (current) settled.current?.(); });
     return () => { current = false; };
   }, [companyId]);
   const year = payDate ? Number(payDate.slice(0, 4)) : null;

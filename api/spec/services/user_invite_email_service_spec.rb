@@ -37,7 +37,7 @@ RSpec.describe UserInviteEmailService do
     expect(html).to include(%(href="#{CGI.escapeHTML(invitation_url)}"))
     expect(html).to include("ticket=tk_synthetic_123")
     expect(html).not_to match(%r{href="[^"]*/login"})
-    expect(html).to include("opens account setup directly")
+    expect(html).to include("set up your sign-in for")
     expect(html).not_to include("Choose")
     expect(html).not_to include("Sign up")
 
@@ -144,13 +144,91 @@ RSpec.describe UserInviteEmailService do
     expect(keys.fourth).not_to eq(keys.third)
   end
 
-  it "uses Client manager/viewer and humanized staff role labels in the invite copy" do
+  it "names the business, the firm and what a client can do, escaped" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_client" } }
+    firm = create(:organization, name: "Tasa <b>Bookkeeping</b>")
+    business = create(:company, organization: firm, name: "Harbor & Finch <Kitchen>", client_payroll_approval_required: true)
+    inviter = create(:user, role: "admin", organization: firm, company: business, name: "Ana <i>Admin</i>")
+    manager = create(:user, :with_client_assignment, role: "client", client_access_level: "manager", organization: firm, company: business,
+      email: "cm@client.example")
+    viewer = create(:user, :with_client_assignment, role: "client", client_access_level: "viewer", organization: firm, company: business,
+      email: "cv@client.example")
+
+    expect(described_class.send_invite(user: manager, invited_by: inviter, invitation_url: invitation_url)).to be(true)
+    payload = sent.sole
+    expect(payload[:subject]).to eq("Tasa <b>Bookkeeping</b> invited you to Harbor & Finch <Kitchen> on Cornerstone Payroll")
+    html = payload[:html]
+    expect(html).to include("You're invited to<br>Harbor &amp; Finch &lt;Kitchen&gt;")
+    expect(html).to include("Ana &lt;i&gt;Admin&lt;/i&gt; at Tasa &lt;b&gt;Bookkeeping&lt;/b&gt; added you to Harbor &amp; Finch &lt;Kitchen&gt;. " \
+      "You can send payroll files and approve payroll.")
+    # Two-step sign-in is off here, so the email doesn't promise a code.
+    expect(html).to include("You'll choose a password.")
+    expect(html).not_to include("texted code")
+    expect(html).not_to include("text you")
+    expect(html).to include("Set up my sign-in")
+    expect(html).not_to include("<b>Bookkeeping</b>")
+    expect(html).not_to include("<Kitchen>")
+
+    sent.clear
+    expect(described_class.send_invite(user: viewer, invited_by: inviter, invitation_url: invitation_url)).to be(true)
+    expect(sent.sole[:html]).to include("You can look at payroll, but you can&#39;t change anything.")
+  end
+
+  it "names both second steps sign-in accepts when two-step sign-in is required" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_mfa" } }
+    allow(MfaPolicy).to receive(:required_for?).and_call_original
+    allow(MfaPolicy).to receive(:required_for?).with(user: user).and_return(true)
+
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    html = sent.sole[:html]
+    expect(html).to include("your mobile number for a texted code, or an authenticator app")
+    expect(html).not_to include("we text you a code each time")
+  end
+
+  it "mentions approving only where every business asks clients to approve payroll" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_approval" } }
+    firm = create(:organization, name: "Tasa Bookkeeping")
+    approves = create(:company, organization: firm, name: "Harbor Finch Kitchen", client_payroll_approval_required: true)
+    no_approval = create(:company, organization: firm, name: "Coral Path Bakery", client_payroll_approval_required: false)
+
+    off = create(:user, :with_client_assignment, role: "client", organization: firm, company: no_approval, email: "off@client.example")
+    expect(described_class.send_invite(user: off, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).to include("You can send payroll files and messages.")
+    expect(sent.last[:html]).not_to include("approve")
+
+    mixed = create(:user, :with_client_assignment, role: "client", organization: firm, company: approves, email: "mixed@client.example")
+    CompanyAssignment.create!(user: mixed, company: no_approval)
+    expect(described_class.send_invite(user: mixed, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).not_to include("approve")
+
+    no_approval.update!(client_payroll_approval_required: true)
+    expect(described_class.send_invite(user: mixed.reload, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.last[:html]).to include("You can send payroll files and approve payroll.")
+  end
+
+  it "names only the firm when a client login is for more than one business" do
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_client_many" } }
+    firm = create(:organization, name: "Tasa Bookkeeping")
+    first = create(:company, organization: firm, name: "Harbor Finch Kitchen")
+    second = create(:company, organization: firm, name: "Harbor Finch Market")
+    client = create(:user, :with_client_assignment, role: "client", organization: firm, company: first, email: "two@client.example")
+    CompanyAssignment.create!(user: client, company: second)
+
+    expect(described_class.send_invite(user: client, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.sole[:subject]).to eq("Tasa Bookkeeping invited you to Cornerstone Payroll")
+    expect(sent.sole[:html]).to include("Someone at Tasa Bookkeeping added you.")
+    expect(sent.sole[:html]).not_to include("Harbor Finch")
+  end
+
+  it "uses humanized staff role labels in the invite copy" do
     sent = []
     allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_role" } }
 
     cases = [
-      [ create(:user, role: "client", client_access_level: "manager", email: "cm@client.example"), "Client manager" ],
-      [ create(:user, role: "client", client_access_level: "viewer", email: "cv@client.example"), "Client viewer" ],
       [ create(:user, role: "super_admin", email: "sa@staff.example"), "Super Admin" ],
       [ create(:user, role: "org_admin", email: "oa@staff.example"), "Organization Admin" ],
       [ create(:user, role: "accountant", email: "acct@staff.example"), "Accountant" ],
@@ -196,9 +274,10 @@ RSpec.describe UserInviteEmailService do
     expect(payload[:html]).to include("https://tax.example.test/staff/sign-in")
     expect(payload[:html]).to include("does not open the Payroll console")
 
-    # Payroll staff & client invites keep the original Cornerstone Payroll subject & copy.
+    # Payroll staff invites keep the original Cornerstone Payroll subject & copy.
     sent.clear
-    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    staff_user = create(:user, role: "accountant", email: "acct-invite@staff.example")
+    expect(described_class.send_invite(user: staff_user, invited_by: nil, invitation_url: invitation_url)).to be(true)
     expect(sent.sole[:subject]).to eq("You're invited to Cornerstone Payroll")
     expect(sent.sole[:html]).not_to include("Cornerstone Tax staff entrance")
   ensure

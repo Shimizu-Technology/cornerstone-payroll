@@ -25,6 +25,8 @@ export interface RealBreakDraft {
   startEdited: boolean;
   endEdited: boolean;
   reliefBasis: MealReliefBasis;
+  /** "Keep this break paid": the worker worked through it, or it was a paid break. Never with `enabled`. */
+  keepPaid: boolean;
   /** True once the reviewer changes anything for this break. */
   touched: boolean;
 }
@@ -94,9 +96,21 @@ export function initialRealBreakDrafts(shift: TimekeepingShiftReviewItem): RealB
       startEdited: false,
       endEdited: false,
       reliefBasis: saved?.relief_basis ?? 'confirmed_with_worker',
+      keepPaid: !saved && longBreakKeptPaid(shift, source.source_break_id),
       touched: false,
     }];
   }));
+}
+
+/** Whether any "Keep this break paid" answer now differs from the one that still stands. */
+export function keptPaidDraftsChanged(shift: TimekeepingShiftReviewItem, drafts: RealBreakDrafts): boolean {
+  const initial = initialRealBreakDrafts(shift);
+  return Object.entries(drafts).some(([id, draft]) => initial[id] !== undefined && draft.keepPaid !== initial[id].keepPaid);
+}
+
+/** The breaks to send as kept paid (kept_paid_break_ids). */
+export function keptPaidBreakIds(drafts: RealBreakDrafts): number[] {
+  return Object.entries(drafts).filter(([, draft]) => draft.keepPaid).map(([id]) => Number(id)).sort((a, b) => a - b);
 }
 
 /** Whether any real-break row now differs from what is saved; switching one on and off again does not count. */
@@ -112,6 +126,67 @@ export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts
       || draft.reliefBasis !== start.reliefBasis
     );
   });
+}
+
+type ReviewShift = Pick<TimekeepingShiftReviewItem, 'long_break_corrections' | 'corrections' | 'exceptions' | 'effective'>;
+
+/**
+ * The "Keep this break paid" answers that stand, as break id to when each was given (ms). The same
+ * function as Timekeeping::ShiftReview.standing_kept_paid_answers; the drawer, the list, bulk approve
+ * and the server all read it (docs/contracts/fixtures/unsettled_long_break.v1.json).
+ *
+ * An answer stands when it was given at or after its break's latest flag, so a newer flag asks again.
+ * Only the latest correction's answers count. When that correction was saved before answers were
+ * recorded (its kept_paid_breaks is missing or null), the old rule stands in for the shift's only
+ * flagged break: an old correction saved since the flag that marks no new lunch paid keeps it paid,
+ * dated when that correction was saved. It never does for a break that has a real lunch time or is
+ * marked worked: that was the answer instead, and clearing it must ask again.
+ */
+export function standingKeptPaidAnswers(shift: ReviewShift): Map<string, number> {
+  const standing = new Map<string, number>();
+  const sources = shift.long_break_corrections ?? [];
+  const corrections = [...(shift.corrections ?? [])].sort((a, b) => a.revision_number - b.revision_number);
+  const latest = corrections.at(-1);
+  if (sources.length === 0 || !latest) return standing;
+
+  const latestFlag = (source: TimekeepingLongBreakCorrectionSource): number | undefined => {
+    const flaggedAt = (shift.exceptions ?? []).filter((exc) => source.exception_ids.map(String).includes(String(exc.id)))
+      .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
+    return flaggedAt.length > 0 ? Math.max(...flaggedAt) : undefined;
+  };
+
+  if (latest.kept_paid_breaks != null) {
+    for (const row of latest.kept_paid_breaks) {
+      const id = String(row.break_id);
+      const source = sources.find((item) => String(item.source_break_id) === id);
+      const flaggedAt = source ? latestFlag(source) : undefined;
+      const answeredAt = row.answered_at ? Date.parse(row.answered_at) : Number.NaN;
+      if (flaggedAt !== undefined && Number.isFinite(answeredAt) && answeredAt >= flaggedAt) standing.set(id, answeredAt);
+    }
+    return standing;
+  }
+
+  if (sources.length !== 1) return standing;
+  const soleId = String(sources[0].source_break_id);
+  const otherAnswers = [
+    ...(shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)),
+    ...(latest.worked_meal_break_ids ?? []).map(String),
+  ];
+  if (otherAnswers.includes(soleId)) return standing;
+  const flaggedAt = latestFlag(sources[0]);
+  if (flaggedAt === undefined) return standing;
+  const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
+  const oldAnswers = corrections
+    .filter((row, index) => row.kept_paid_breaks == null && markedPaid(index).length <= markedPaid(index - 1).length)
+    .map((row) => Date.parse(row.recorded_at))
+    .filter((at) => Number.isFinite(at) && at >= flaggedAt);
+  if (oldAnswers.length > 0) standing.set(soleId, Math.max(...oldAnswers));
+  return standing;
+}
+
+/** Whether this flagged break's "Keep this break paid" answer stands (standingKeptPaidAnswers). */
+export function longBreakKeptPaid(shift: ReviewShift, sourceBreakId: string): boolean {
+  return standingKeptPaidAnswers(shift).has(String(sourceBreakId));
 }
 
 interface CandidateRow {

@@ -18,6 +18,7 @@ import type {
 import { RemittanceRecordingPanel } from './RecordPaymentDialog';
 import { OBLIGATION_STATUS, PAYMENT_STATUS, paymentLinkPath } from '@/components/checks/paymentStatus';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 interface Props {
   center: PayrollLiabilityCenterData | null;
@@ -62,6 +63,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
 export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
+  const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
@@ -131,7 +133,8 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 
-      <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, any date</span></h2>
+      <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, newest first</span></h2>
+      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. The app doesn’t work out legal deposit deadlines on its own.</p>
       {unpaidGroups.length === 0 ? (
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
@@ -209,7 +212,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
       </section>
 
       <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated} />
-      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are reviewed by Cornerstone staff. The system does not guess legal deposit deadlines. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
+      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are set and checked by {firm} staff. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );
 }
@@ -219,10 +222,14 @@ function Summary({ label, detail, value, tone = 'default' }: { label: string; de
   return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p><p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-500">{detail}</p></div>;
 }
 
+/** Each agency's unpaid payrolls, newest payday first. */
 function groupByAuthority(obligations: PayrollLiabilityCenterObligation[]) {
   const grouped = new Map<string, PayrollLiabilityCenterObligation[]>();
   obligations.forEach((obligation) => grouped.set(obligation.authority, [...(grouped.get(obligation.authority) || []), obligation]));
-  return Array.from(grouped.entries()).map(([authority, items]) => ({ authority, obligations: items }));
+  return Array.from(grouped.entries()).map(([authority, items]) => ({
+    authority,
+    obligations: [...items].sort((a, b) => b.pay_date.localeCompare(a.pay_date) || b.period_end.localeCompare(a.period_end)),
+  }));
 }
 
 /** The payments prepared or paid against an obligation, each opening on Payments. */

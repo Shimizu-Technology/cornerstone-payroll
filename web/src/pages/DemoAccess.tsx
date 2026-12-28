@@ -6,6 +6,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { formatGuamDate } from '@/lib/utils';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { demoAccessApi, type DemoAccessCompany, type DemoAccessEntry, type DemoAccessSummary } from '@/services/demo-access-api';
 
 const SOURCE_LABELS: Record<DemoAccessEntry['source'], string> = {
@@ -37,6 +39,8 @@ export function DemoAccess() {
   const [emailError, setEmailError] = useState<string | undefined>();
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState<'add' | number | null>(null);
+  // Sign in as or View As: who may sign in to a demo isn't changed (the server refuses it).
+  const supportSession = useSupportSession();
 
   useEffect(() => {
     let active = true;
@@ -158,7 +162,9 @@ export function DemoAccess() {
               </p>
             </section>
 
-            <form onSubmit={addEmail} noValidate className="space-y-3 rounded-lg border border-neutral-200 bg-white p-4">
+            {supportSession && <SupportSessionNote />}
+
+            {!supportSession && <form onSubmit={addEmail} noValidate className="space-y-3 rounded-lg border border-neutral-200 bg-white p-4">
               <h3 className="font-semibold text-neutral-900">Add an email</h3>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                 <div className="min-w-0 flex-1">
@@ -172,7 +178,7 @@ export function DemoAccess() {
                   {busy === 'add' ? 'Adding…' : 'Add email'}
                 </Button>
               </div>
-            </form>
+            </form>}
 
             <section aria-labelledby="demo-approved-heading" className="space-y-3">
               <h3 id="demo-approved-heading" className="font-semibold text-neutral-900">Approved emails</h3>
@@ -189,10 +195,12 @@ export function DemoAccess() {
                         <p className="mt-0.5 text-sm text-neutral-600">{addedLine(entry)}</p>
                         {entry.has_login && <Badge variant="info" className="mt-2">Has a login</Badge>}
                       </div>
-                      <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={busy !== null}
-                        aria-label={`Remove ${entry.email}`} onClick={() => removeEmail(entry)}>
-                        {busy === entry.id ? 'Removing…' : 'Remove'}
-                      </Button>
+                      {!supportSession && (
+                        <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={busy !== null}
+                          aria-label={`Remove ${entry.email}`} onClick={() => removeEmail(entry)}>
+                          {busy === entry.id ? 'Removing…' : 'Remove'}
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -18,20 +18,20 @@ module TimekeepingReviewActions
 
   def index
     response.headers["Cache-Control"] = "private, no-store"
-    render json: review_service.workspace_payload(
+    render json: with_short_lunches(review_service.workspace_payload(
       company: current_company,
       actor: current_user,
       filters: index_filters
-    )
+    ))
   end
 
   def show_shift
     response.headers["Cache-Control"] = "private, no-store"
-    render json: review_service.shift_detail_payload(
+    render json: with_short_lunches(review_service.shift_detail_payload(
       company: current_company,
       actor: current_user,
       shift_id: params[:shift_id]
-    )
+    ))
   end
 
   def bulk_decisions
@@ -93,7 +93,7 @@ module TimekeepingReviewActions
       locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
-    render json: result.payload, status: result.status_code
+    render json: with_short_lunches(result.payload), status: result.status_code
   end
 
   def create_correction
@@ -112,6 +112,7 @@ module TimekeepingReviewActions
       corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
       unpaid_meal_intervals: input["unpaid_meal_intervals"],
       worked_meal_break_ids: input["worked_meal_break_ids"],
+      kept_paid_break_ids: input["kept_paid_break_ids"],
       export_acknowledged: input["export_acknowledged"],
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
@@ -120,7 +121,7 @@ module TimekeepingReviewActions
       locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
-    render json: result.payload, status: result.status_code
+    render json: with_short_lunches(result.payload), status: result.status_code
   end
 
   # "Mark lunch paid (worked)" (W-B): one tap that corrects the shift so one
@@ -144,10 +145,30 @@ module TimekeepingReviewActions
       locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
-    render json: result.payload, status: result.status_code
+    render json: with_short_lunches(result.payload), status: result.status_code
   end
 
   private
+
+  # Adds each shift's short-lunch note (Timekeeping::ShortLunch) to a review
+  # payload, after ShiftReview has built and authorized it: only shifts the
+  # reviewer can already see are in it, and the note never enters the
+  # payload's revision tokens or fingerprints. Every shift row gets
+  # short_lunches, empty when nothing is flagged.
+  def with_short_lunches(payload)
+    return payload unless payload.is_a?(Hash)
+
+    rows = Array(payload["shifts"]).grep(Hash)
+    rows << payload["shift"] if payload["shift"].is_a?(Hash)
+    rows = rows.select { |row| row["id"].present? }
+    return payload if rows.empty?
+
+    shifts = TimekeepingShift.where(company_id: current_company.id, id: rows.map { |row| row["id"] }.uniq)
+      .includes(:breaks, :corrections, :shift_exceptions).to_a
+    lunches = Timekeeping::ShortLunch.by_shift_id(shifts)
+    rows.each { |row| row["short_lunches"] = lunches.fetch(row["id"].to_i, []) }
+    payload
+  end
 
   def review_service
     @review_service ||= Timekeeping::ShiftReview.new(audience: timekeeping_audience)

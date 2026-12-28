@@ -107,7 +107,7 @@ class TestWorkspaceSafetyPolicy
   # Firm books are shared live records even while a copied payroll client is
   # selected. New finance actions fail closed until reviewed as read-only.
   FINANCE_READ_ACTIONS = {
-    "api/v1/admin/invoices" => %w[index show preview_pdf download_artifact],
+    "api/v1/admin/invoices" => %w[index show preview_pdf download_artifact save_and_send_state],
     "api/v1/admin/invoice_receivables" => %w[show statement],
     "api/v1/admin/expenses" => %w[index show export download_artifact],
     "api/v1/admin/finance_overviews" => %w[show],
@@ -116,8 +116,8 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/invoice_chat_sessions" => %w[index show],
     "api/v1/admin/invoice_send_schedules" => %w[index],
     "api/v1/admin/invoice_recurrences" => %w[index],
-    "api/v1/admin/invoice_recipients" => %w[index show],
-    "api/v1/admin/invoice_billing_profiles" => %w[index show sample_pdf],
+    "api/v1/admin/invoice_recipients" => %w[index show payroll_clients],
+    "api/v1/admin/invoice_billing_profiles" => %w[index show sample_pdf firm_details],
     "api/v1/admin/expense_vendors" => %w[index]
   }.freeze
 
@@ -134,6 +134,7 @@ class TestWorkspaceSafetyPolicy
     if controller_path.in?(%w[
       api/v1/admin/organizations/module_switches api/v1/admin/organizations/config_defaults
       api/v1/admin/organizations/checklist_defaults api/v1/admin/organizations/compliance_clearances
+      api/v1/admin/organizations/support_contact
     ])
       return !%w[index show].include?(action_name)
     end

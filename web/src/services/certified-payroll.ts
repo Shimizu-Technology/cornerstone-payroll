@@ -1,4 +1,7 @@
-import api, { ApiError, type BlobDownload } from '@/services/api';
+import api, { ApiError, getApiBaseUrl, readApiError, type BlobDownload } from '@/services/api';
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
+import { supportToken } from '@/support/grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export type CertifiedPayrollRegimeKey = 'federal_dbra' | 'govguam_5gca_5801' | 'govguam_ch55' | 'guam_h2b_ccpwr';
 export type CertifiedPayrollProjectStatus = 'active' | 'completed' | 'archived';
@@ -173,6 +176,69 @@ export interface CertifiedPayrollProjectResponse {
   can_manage: boolean;
   options: CertifiedPayrollOptions;
   project: CertifiedPayrollProjectRecord;
+  /** Whether the project page shows its portal export settings (payroll.certified_payroll.portal_exports, CP-2.2). */
+  portal_exports_on?: boolean;
+}
+
+export type PortalType = 'custom_csv' | 'lcptracker' | 'emars';
+
+export interface PortalClassificationMapping {
+  portal_craft: string;
+  portal_classification?: string;
+}
+
+export interface PortalMappingRecord {
+  id: number;
+  project_id: number;
+  portal_type: PortalType;
+  portal_label: string;
+  format_key: string | null;
+  portal_project_code: string | null;
+  portal_contractor_id: string | null;
+  max_rows_per_file: number;
+  /** Classification id (as a string) -> portal craft and classification. */
+  classification_mappings: Record<string, PortalClassificationMapping>;
+  /** The report's "Other" deduction name -> portal deduction code. */
+  deduction_mappings: Record<string, string>;
+  include_pii: boolean;
+  pii_opted_in_at: string | null;
+  pii_opted_in_by_name: string | null;
+  /** Sent back with a change so the server saves only over the settings the operator saw. */
+  lock_version: number;
+  updated_at: string;
+}
+
+export interface PortalMappingOptions {
+  portals: { portal_type: PortalType; label: string; available: boolean; format_key: string | null; pii_opt_in: boolean; unavailable_reason: string | null }[];
+  classifications: { id: number; code: string; name: string; status: string }[];
+  deduction_labels: string[];
+  default_max_rows_per_file: number;
+  max_rows_per_file_limit: number;
+}
+
+export interface PortalMappingsResponse {
+  can_manage: boolean;
+  /** Form I-9 verification access (admins only): needed to turn on personal details. */
+  can_include_pii: boolean;
+  options: PortalMappingOptions;
+  mappings: PortalMappingRecord[];
+}
+
+export interface PortalMappingInput {
+  portal_type?: PortalType;
+  portal_project_code?: string | null;
+  portal_contractor_id?: string | null;
+  max_rows_per_file?: number;
+  classification_mappings?: Record<string, PortalClassificationMapping>;
+  deduction_mappings?: Record<string, string>;
+  include_pii?: boolean;
+  pii_acknowledged?: boolean;
+  lock_version?: number;
+}
+
+export interface PortalExportsSummary {
+  on: boolean;
+  mappings: { portal_type: PortalType; label: string; available: boolean; max_rows_per_file: number; include_pii: boolean }[];
 }
 
 export interface CertifiedPayrollClassificationsResponse {
@@ -353,6 +419,240 @@ export interface CertifiedHoursRecoveryRow {
   /** none: no paycheck yet; certified: paid from certified hours, so it needs Reset; ordinary: paid ordinarily. */
   paycheck: 'none' | 'ordinary' | 'certified';
 }
+/** CP-1.5 weekly certified payroll reports. */
+export type CertifiedReportStatus = 'draft' | 'ready_for_signature' | 'signed' | 'submitted' | 'superseded';
+/** reported: has a live report; ready: committed work to report; waiting: a payroll isn't committed;
+ * no_work_needed: an ended idle week the project files No Work reports for; not_ready: can't be reported yet;
+ * blocked_correction: a correction on its paycheck has a shape a report can't show (support reviews it);
+ * waiting_on_earlier: an earlier week the project could report hasn't ended yet, since reports go in week order.
+ * A reported week's message says when its report needs a revision (CP-1.8b). */
+export type CertifiedReportWeekState = 'reported' | 'ready' | 'waiting' | 'no_work_needed' | 'not_ready' | 'blocked_correction' | 'waiting_on_earlier';
+
+export interface CertifiedReportWdReference {
+  regime_key: CertifiedPayrollRegimeKey;
+  wd_number: string;
+  modification_number: string;
+}
+
+export interface CertifiedReportWeek {
+  week_starting_on: string;
+  week_ending_on: string;
+  /** The dates the week holds; narrower than the 7-day frame only for a workweek-change week. */
+  first_day: string;
+  last_day: string;
+  /** True when a workweek change left the week fewer than 7 dates, contiguous or not. */
+  partial: boolean;
+  /** The dates the week holds, as runs of consecutive days. */
+  held_ranges: { start: string; end: string }[];
+  state: CertifiedReportWeekState;
+  message: string | null;
+  report_id: number | null;
+  report_label: string | null;
+}
+
+export interface CertifiedReportTotals {
+  workers: number;
+  rows: number;
+  st_hours: string;
+  ot_hours: string;
+  fringe_credit_total: string;
+  cash_in_lieu_total: string;
+  project_gross: string;
+}
+
+export interface CertifiedReportRow {
+  entry_number: number;
+  employee_id: number;
+  worker_name: string;
+  classification_id: number;
+  classification_code: string;
+  classification_name: string;
+  apprentice: boolean;
+  apprentice_level: string | null;
+  daily: { date: string; st_hours: string; ot_hours: string }[];
+  st_hours: string;
+  ot_hours: string;
+  basic_rate: string;
+  basic_rate_display: string;
+  ot_rate: string | null;
+  ot_rate_display: string | null;
+  cash_in_lieu_total: string;
+  fringe_credit_total: string;
+  project_gross: string;
+  wd_references: CertifiedReportWdReference[];
+}
+
+export interface CertifiedReportWorker {
+  employee_id: number;
+  worker_name: string;
+  worker_identifier: string;
+  all_work: {
+    /** The pay period of each paycheck counted. A paycheck that spans two workweeks shows in full on both weeks' reports. */
+    paycheck_covers: { start_date: string; end_date: string; pay_date: string }[];
+    gross: string;
+    net: string;
+    other_net_additions: string;
+    deductions: {
+      withholding_tax: string;
+      social_security_tax: string;
+      medicare_tax: string;
+      other: { label: string; amount: string }[];
+      total: string;
+    };
+    /** CP-1.8b: the supplemental corrections counted in the figures above (their deltas), when there are any. */
+    corrections?: { payroll_item_id: number; corrects_payroll_item_id: number; pay_date: string; gross: string; total_deductions: string; net: string }[];
+  };
+}
+
+export interface CertifiedReportSnapshot {
+  days: string[];
+  rows: CertifiedReportRow[];
+  workers: CertifiedReportWorker[];
+  totals: CertifiedReportTotals;
+  wd_references?: CertifiedReportWdReference[];
+}
+
+/** CP-1.8b: correction (the pay changed: void and replace, or a supplemental correction) or non_money (labels or the statement). */
+export type CertifiedRevisionKind = 'correction' | 'non_money';
+
+/** A non-money revision's label corrections. Nothing else is accepted: amounts never change in one. */
+export interface CertifiedRevisionLabels {
+  classifications?: { classification_id: number; code: string; name: string }[];
+  wd_modifications?: (CertifiedReportWdReference & { corrected_modification_number: string })[];
+  worker_identifiers?: { employee_id: number; worker_identifier: string }[];
+}
+
+export interface CertifiedReportRecord {
+  id: number;
+  project_id: number;
+  project_code: string;
+  label: string;
+  payroll_sequence_number: number;
+  revision_number: number;
+  revision_reason: string | null;
+  supersedes_report_id: number | null;
+  week_starting_on: string;
+  week_ending_on: string;
+  no_work_performed: boolean;
+  final_report: boolean;
+  status: CertifiedReportStatus;
+  wd_references: CertifiedReportWdReference[];
+  totals: CertifiedReportTotals | null;
+  snapshot_sha256: string;
+  built_at: string;
+  built_by_name: string | null;
+  ready_at: string | null;
+  ready_by_name: string | null;
+  /** Changes with every write; actions send it back so the server acts only on the report the operator saw. */
+  version: string;
+  /** Set on a late report: numbered after a later week's report (submitted late, not renumbered). */
+  late_after_report_id: number | null;
+  late_note: string | null;
+  /** CP-1.8b: the kind of revision (null on revision 0), and the "Revised" note the form carries. */
+  revision_kind?: CertifiedRevisionKind | null;
+  revision_note?: string | null;
+  /** Why the pay on this live report no longer matches committed payroll (a void, a reversal, a supplemental correction), or null. */
+  correction_notice?: string | null;
+  /** The form a PDF download is drawn on (CP-1.6), e.g. wh347_2025_01. */
+  pdf_format?: string;
+  /** Why the WH-347 can't be downloaded (built before its display fields were frozen: rebuild it), or null. */
+  pdf_unavailable_reason?: string | null;
+  /** Why the report can't be exported to a portal file (a replaced revision, or an old snapshot), or null (CP-2.2). */
+  export_unavailable_reason?: string | null;
+  /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
+  stale?: boolean;
+  message?: string;
+  snapshot?: CertifiedReportSnapshot;
+  /** Detail only (CP-1.8b): a stale revision draft's money digest after a rebuild, sent back to switch its kind. */
+  conversion_sha256?: string | null;
+  /** Detail only: the live report on the next later week, which keeps this one from being Final (by week order). */
+  later_report_label?: string | null;
+  /** The Statement of Compliance signature (CP-1.7), once the report is signed. */
+  signature?: CertifiedReportSignature | null;
+}
+
+export interface CertifiedReportSignature {
+  id: number;
+  signing_method: 'electronic' | 'wet';
+  signer_name: string;
+  signer_title: string;
+  signed_at: string;
+  statement_boxes: boolean[];
+  box5_fringe_benefits: boolean;
+  form_version: string;
+  payload_sha256: string;
+  pdf_sha256: string;
+  pdf_content_type: string;
+}
+
+/** What the signing step shows: the statement, the boxes the draft marks and who may sign. */
+export interface CertifiedSigningCeremony {
+  version: string;
+  digest: string;
+  intro: string;
+  boxes: string[];
+  warning: string;
+  notice: string;
+  default_boxes: boolean[];
+  /** The payroll pays fringe benefits (cash in lieu or a plan credit), so Box 5 must stay marked. */
+  box5_required: boolean;
+  copeland_guard: boolean;
+  /** The caller's own designation, or null when they are not a certifying official. */
+  official: { id: number; name: string; title: string } | null;
+  max_name_length: number;
+  step_up_minutes: number;
+}
+
+export interface CertifiedSignInput {
+  version: string;
+  ceremony_version: string;
+  ceremony_digest: string;
+  typed_name: string;
+  title: string;
+  box5: boolean;
+  attested: boolean;
+}
+
+export interface CertifyingOfficialRecord {
+  id: number;
+  user_id: number;
+  name: string;
+  title: string;
+  phone: string;
+  email: string;
+  active: boolean;
+  designated_at: string;
+  designated_by_name: string | null;
+  revoked_at: string | null;
+  revoked_by_name: string | null;
+  is_you: boolean;
+}
+
+export interface CertifyingOfficialsResponse {
+  officials: CertifyingOfficialRecord[];
+  candidates: { id: number; name: string }[];
+}
+
+export interface CertifyingOfficialInput {
+  user_id: number;
+  title: string;
+  phone: string;
+  email: string;
+}
+
+export interface CertifiedReportsResponse {
+  can_manage: boolean;
+  projects: { id: number; code: string; name: string; status: CertifiedPayrollProjectStatus; requires_no_work_reports: boolean }[];
+  project: {
+    id: number; code: string; name: string; status: CertifiedPayrollProjectStatus; requires_no_work_reports: boolean;
+    next_payroll_sequence_number: number; starts_on: string | null;
+  } | null;
+  weeks: CertifiedReportWeek[];
+  reports: CertifiedReportRecord[];
+  /** Portal exports (CP-2.2): off unless the child switch is on; then the portals this project is set up for. */
+  portal_exports?: PortalExportsSummary;
+}
+
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
@@ -461,4 +761,95 @@ export const certifiedPayrollApi = {
       `${BASE}/time_entries/import`, { pay_period_id: payPeriodId, text, commit: true }, { companyId },
     );
   },
+  listReports(companyId: number, projectId: number | null, signal?: AbortSignal): Promise<CertifiedReportsResponse> {
+    return api.get<CertifiedReportsResponse>(`${BASE}/reports`, projectId === null ? undefined : { project_id: projectId }, { companyId, signal });
+  },
+  getReport(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ can_manage: boolean; report: CertifiedReportRecord }> {
+    return api.get<{ can_manage: boolean; report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, undefined, { companyId, signal });
+  },
+  /** Builds the next numbered report for the week (a No Work report when the week has no covered work). */
+  buildReport(companyId: number, projectId: number, weekStartingOn: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports`, { project_id: projectId, week_starting_on: weekStartingOn }, { companyId });
+  },
+  setReportFinal(companyId: number, reportId: number, finalReport: boolean, version: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.patch<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, { final_report: finalReport, version }, { companyId });
+  },
+  /** The report on Form WH-347; every page says DRAFT until the report is signed. */
+  downloadReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/pdf`, undefined, { companyId });
+  },
+  /** The report as a portal upload file: one CSV, or a ZIP of parts when the week has more rows than a file may hold. */
+  exportReport(companyId: number, reportId: number, portalType: PortalType): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/export`, { portal_type: portalType }, { companyId });
+  },
+  listPortalMappings(companyId: number, projectId: number, signal?: AbortSignal): Promise<PortalMappingsResponse> {
+    return api.get<PortalMappingsResponse>(`${BASE}/projects/${projectId}/portal_mappings`, undefined, { companyId, signal });
+  },
+  createPortalMapping(companyId: number, projectId: number, payload: PortalMappingInput): Promise<{ mapping: PortalMappingRecord }> {
+    return api.post<{ mapping: PortalMappingRecord }>(`${BASE}/projects/${projectId}/portal_mappings`, payload, { companyId });
+  },
+  updatePortalMapping(companyId: number, projectId: number, mappingId: number, payload: PortalMappingInput): Promise<{ mapping: PortalMappingRecord }> {
+    return api.patch<{ mapping: PortalMappingRecord }>(`${BASE}/projects/${projectId}/portal_mappings/${mappingId}`, payload, { companyId });
+  },
+  reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });
+  },
+  /** A stale revision draft rebuilt as the other kind (CP-1.8b), bound to the version and money digest the operator saw. */
+  rebuildAsKind(companyId: number, reportId: number, version: string, convertTo: CertifiedRevisionKind, conversionSha256: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/rebuild`, { version, convert_to: convertTo, conversion_sha256: conversionSha256 }, { companyId });
+  },
+  /** A new revision of a signed or submitted report (CP-1.8b). It needs a new signature. */
+  reviseReport(companyId: number, reportId: number, payload: { version: string; reason: string; kind: CertifiedRevisionKind; labels?: CertifiedRevisionLabels }): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/revise`, payload, { companyId });
+  },
+  getSigningCeremony(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ ceremony: CertifiedSigningCeremony }> {
+    return api.get<{ ceremony: CertifiedSigningCeremony }>(`${BASE}/reports/${reportId}/ceremony`, undefined, { companyId, signal });
+  },
+  /** The signed original exactly as stored at signing; still available after a revision supersedes the report. */
+  downloadSignedReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/signed_pdf`, undefined, { companyId });
+  },
+  /** The DRAFT WH-347 to print and sign in ink (ready for signature only). */
+  downloadWetSignaturePdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/wet_signature_pdf`, undefined, { companyId });
+  },
+  listCertifyingOfficials(companyId: number, signal?: AbortSignal): Promise<CertifyingOfficialsResponse> {
+    return api.get<CertifyingOfficialsResponse>(`${BASE}/certifying_officials`, undefined, { companyId, signal });
+  },
+  designateCertifyingOfficial(companyId: number, payload: CertifyingOfficialInput): Promise<{ official: CertifyingOfficialRecord }> {
+    return api.post<{ official: CertifyingOfficialRecord }>(`${BASE}/certifying_officials`, payload, { companyId });
+  },
+  revokeCertifyingOfficial(companyId: number, officialId: number): Promise<{ official: CertifyingOfficialRecord }> {
+    return api.delete<{ official: CertifyingOfficialRecord }>(`${BASE}/certifying_officials/${officialId}`, { companyId });
+  },
 };
+
+/**
+ * Raw signing requests carrying the given session token, for
+ * useOptionalStepUpRequest: signing needs a fresh second factor, so when the
+ * API asks for one, Clerk prompts and the request goes out again.
+ */
+export function sendSignReportRequest(token: string, companyId: number, reportId: number, body: CertifiedSignInput): Promise<Response> {
+  return sendPayrollApprovalRequest(token, companyId, `${BASE}/reports/${reportId}/sign`, 'POST', body);
+}
+
+export function sendWetSignatureRequest(token: string, companyId: number, reportId: number, body: CertifiedSignInput, file: File): Promise<Response> {
+  if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+
+  const form = new FormData();
+  Object.entries(body).forEach(([key, value]) => form.append(key, String(value)));
+  form.append('file', file);
+  return trackedFetch(`${getApiBaseUrl()}${BASE}/reports/${reportId}/wet_signature`, {
+    method: 'POST',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Company-Id': String(companyId) },
+    body: form,
+  });
+}
+
+/** The signed report from a signing response, or the API's error. */
+export async function readSignResponse(response: Response): Promise<{ report: CertifiedReportRecord; signature: CertifiedReportSignature }> {
+  if (!response.ok) throw await readApiError(response, { notifyMfa: false });
+  return response.json() as Promise<{ report: CertifiedReportRecord; signature: CertifiedReportSignature }>;
+}

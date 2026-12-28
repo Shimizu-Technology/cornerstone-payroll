@@ -1,0 +1,42 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import { W4FormScreen } from './w4-form';
+import type { W4DraftState } from './w4-contracts';
+
+const { useReadySession, useEmployeeData } = vi.hoisted(() => ({ useReadySession: vi.fn(), useEmployeeData: vi.fn() }));
+vi.mock('./contexts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./contexts')>(),
+  useReadySession,
+  useEmployeeAuth: () => ({ stepUp: vi.fn() }),
+}));
+vi.mock('./useEmployeeData', async (importOriginal) => ({ ...await importOriginal<typeof import('./useEmployeeData')>(), useEmployeeData }));
+
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+const draftState: W4DraftState = {
+  legal_name: 'Example Worker', ssn_on_file: true, suggested_entries: {}, draft: null,
+  editions: [{ year: 2027, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf', text: {} as W4DraftState['editions'][number]['text'] }],
+};
+
+it('page 1 says why the Social Security number is asked, and explains nonresident alien, Notice 1392 and Form 8233 plainly', async () => {
+  useReadySession.mockReturnValue({
+    api: { w4Draft: vi.fn().mockResolvedValue(draftState) },
+    state: { link: { id: 'link-1', companyName: 'Harbor Finch Kitchen' }, info: { workerType: 'w2', features: { withholding: true, w4Drafts: true } } },
+    readOnly: false, memory: new Map(), reportError: vi.fn(),
+  });
+  useEmployeeData.mockReturnValue({ state: { status: 'ready', data: [{ name: 'Ana Example', role: null, phone: '6715550123', email: null, textOk: false }] }, reload: vi.fn() });
+  render(<MemoryRouter><W4FormScreen /></MemoryRouter>);
+
+  expect(await screen.findByText(/Why we ask: Form W-4 needs it, and we check it matches the number Harbor Finch Kitchen has on file, so only you can sign your W-4\./)).toBeTruthy();
+  const help = screen.getByTestId('w4-nra-help');
+  expect(help.textContent).toContain('Answer No if you’re a U.S. citizen or have a green card.');
+  expect(help.textContent).toContain('substantial presence test');
+  expect(help.textContent).toContain('Notice 1392 is the IRS’s extra set of W-4 instructions for nonresident aliens.');
+  expect(help.textContent).toContain('If a tax treaty says some or all of your pay isn’t taxed, don’t use this W-4. Fill out paper Form 8233 instead and give it to Ana Example.');
+  expect(screen.getByRole('link', { name: 'Notice 1392' }).getAttribute('href')).toBe('https://www.irs.gov/pub/irs-pdf/n1392.pdf');
+  expect(screen.getByRole('link', { name: 'Form 8233' }).getAttribute('href')).toBe('https://www.irs.gov/pub/irs-pdf/f8233.pdf');
+  // The question itself is the IRS's, unchanged.
+  expect(screen.getByText('Are you a nonresident alien for tax purposes?')).toBeTruthy();
+});

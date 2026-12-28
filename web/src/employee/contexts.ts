@@ -131,6 +131,12 @@ export function useEmployeeSession(): EmployeeSessionValue {
   return value;
 }
 
+/** A 1099 contractor (context worker_type). False outside a session, so it is safe anywhere. */
+export function useIsContractor(): boolean {
+  const session = useContext(EmployeeSessionContext);
+  return session?.state.status === 'ready' && session.state.info.workerType === '1099';
+}
+
 export interface SignOutValue {
   /** Signs out and resolves true, or shows "Couldn't sign you out" and resolves false. */
   signOut: (redirectTo?: SignOutDestination) => Promise<boolean>;

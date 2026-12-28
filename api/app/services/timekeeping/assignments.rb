@@ -309,7 +309,9 @@ module Timekeeping
         company_id: company.id,
         timezone: workweek&.timezone || PayrollBusinessClock::TIME_ZONE,
         workweek_starts_on_weekday: workweek&.starts_on_weekday || 0,
-        can_manage_reviewers: !client_manager_company_scope? && actor.present? && StaffRolePolicy.allowed?(actor, :manage_organization),
+        # A support session (Sign in as) gives or ends no reviewer access (SupportSessionRefusal).
+        can_manage_reviewers: !client_manager_company_scope? && actor.present? && !Current.impersonated_session? &&
+          StaffRolePolicy.allowed?(actor, :manage_organization),
         sites: sites.map { |s| serialize_site(s) },
         review_groups: review_groups.map { |g| serialize_review_group(g, reviewers: active_reviewers_by_group[g.id] || []) },
         eligible_reviewers: eligible_reviewers,

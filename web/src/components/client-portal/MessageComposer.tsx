@@ -30,8 +30,13 @@ type Props = {
   disabled?: boolean;
   rows?: number;
   actions?: ReactNode;
+  /** Answering a file request: one upload button (no library picker), with its own label. */
+  uploadLabel?: string;
+  uploadOnly?: boolean;
   /** The toast after a successful send. */
   sentMessage?: string;
+  /** True from the moment Send is pressed until it worked or failed. */
+  onSendingChange?: (sending: boolean) => void;
   onSend: (payload: ComposerSend) => Promise<ComposerSent>;
 };
 
@@ -45,13 +50,15 @@ function uploadMessage(error: unknown): string {
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, sentMessage = 'Message sent.', onSend }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend }: Props): ReactElement {
   const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
   const keyRef = useRef(draftKey);
   const [sending, setSending] = useState(false);
+  // Set at once, so a double tap in one render cannot send twice.
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -62,6 +69,15 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     setError(null);
     setStatus('');
   }, [draftKey]);
+
+  // A send started before the person left and came back finishes in the
+  // composer they left, which writes its files' results to the draft. Read
+  // the draft again once that send is over, so a failed file says so.
+  const wasDisabled = useRef(disabled);
+  useEffect(() => {
+    if (wasDisabled.current && !disabled) setDraft(readDraft(keyRef.current));
+    wasDisabled.current = disabled;
+  }, [disabled]);
 
   // Writes to the draft for `key`, even after the person moved to another
   // conversation, so an upload that finishes late still lands in its draft.
@@ -129,13 +145,15 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (sending || disabled) return;
+    if (inFlight.current || disabled) return;
     const key = draftKey;
     const current = readDraft(key);
     const body = current.body.trim();
     if (requireAttachment && !current.attachments.length) { setError('Attach the requested file first.'); return; }
     if (!body && !current.attachments.length && !(withSubject && current.subject.trim())) { setError('Write a message or attach a file.'); return; }
+    inFlight.current = true;
     setSending(true);
+    onSendingChange?.(true);
     setError(null);
     try {
       if (!(await uploadPending(key))) {
@@ -166,16 +184,26 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
       setStatus('');
       notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.` });
     } finally {
+      inFlight.current = false;
       setSending(false);
+      onSendingChange?.(false);
     }
   };
 
   const busy = sending || disabled;
+  const noteField = (
+    <LabeledTextarea label={label} value={draft.body} placeholder={placeholder} rows={rows} maxLength={5000}
+      onChange={event => { const value = event.target.value; mutate(draftKey, current => ({ ...current, body: value })); }} />
+  );
+  const send = (
+    <Button type="submit" disabled={busy} className={uploadOnly ? undefined : 'ml-auto'}>
+      <Send className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : submitLabel}
+    </Button>
+  );
   return (
     <form onSubmit={event => void submit(event)} className="space-y-3" aria-describedby={statusId}>
       {withSubject && <Input label="Subject" value={draft.subject} onChange={event => { const value = event.target.value; mutate(draftKey, current => ({ ...current, subject: value })); }} maxLength={200} />}
-      <LabeledTextarea label={label} value={draft.body} placeholder={placeholder} rows={rows} maxLength={5000}
-        onChange={event => { const value = event.target.value; mutate(draftKey, current => ({ ...current, body: value })); }} />
+      {!uploadOnly && noteField}
       {draft.attachments.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label="Files to send">
           {draft.attachments.map(item => (
@@ -186,7 +214,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
                 <span className="text-neutral-600"> · {formatFileSize(item.kind === 'document' ? item.document.file_size : item.file.size)}</span>
                 {item.kind === 'file' && <span className="block">{item.status === 'uploading' ? 'Uploading…' : item.status === 'failed' ? `Not uploaded: ${item.error}` : 'Uploads when you send'}</span>}
               </span>
-              <button type="button" onClick={() => remove(item)} disabled={sending} aria-label={`Remove ${item.kind === 'document' ? item.document.title : item.file.name}`}
+              <button type="button" onClick={() => remove(item)} disabled={busy} aria-label={`Remove ${item.kind === 'document' ? item.document.title : item.file.name}`}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:opacity-50">
                 <X className="h-3.5 w-3.5" aria-hidden />
               </button>
@@ -200,16 +228,15 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
       <p id={statusId} role="status" aria-live="polite" className="text-sm text-neutral-600">{status}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => fileInput.current?.click()}>
-          <Paperclip className="mr-2 h-4 w-4" aria-hidden />Upload and attach
+          <Paperclip className="mr-2 h-4 w-4" aria-hidden />{uploadLabel}
         </Button>
-        <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
+        {!uploadOnly && <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
           <FolderOpen className="mr-2 h-4 w-4" aria-hidden />Choose existing file
-        </Button>
-        {actions}
-        <Button type="submit" disabled={busy} className="ml-auto">
-          <Send className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : submitLabel}
-        </Button>
+        </Button>}
+        {/* Answering a request: Send sits right after the file, so it is on screen with it. */}
+        {uploadOnly ? <>{send}{actions}</> : <>{actions}{send}</>}
       </div>
+      {uploadOnly && noteField}
       <FilePickerDialog open={pickerOpen} onOpenChange={setPickerOpen} api={documentsApi}
         selectedIds={draft.attachments.flatMap(item => item.kind === 'document' ? [item.document.id] : [])}
         maxSelectable={room} onChoose={addDocuments} />

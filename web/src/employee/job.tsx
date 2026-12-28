@@ -104,10 +104,12 @@ function JobDetails({ job }: { job: EmployeeJob }): ReactElement {
   const employer = job.employerName ?? (brand.isFallback ? null : brand.name);
   const nextPayday = state.info.nextPayday;
   const pay = job.pay;
+  // A 1099 contractor contracts with a company: no employer, no employee number (review 1, point 5).
+  const contractor = job.workerType === '1099';
   return (
     <Card title="My job" action={hasAmounts(pay) ? <HideAmountsToggle /> : undefined}>
       <dl className="emp-job">
-        {employer && <Row label="Employer">{employer}</Row>}
+        {employer && <Row label={contractor ? 'Company' : 'Employer'}>{employer}</Row>}
         {job.role && <Row label="Job title">{job.role}</Row>}
         {job.department && <Row label="Department">{job.department}</Row>}
         {pay && <Row label={pay.type === 'hourly' && pay.rates.length > 1 ? 'Pay rates' : 'Pay'}><PayValue pay={pay} /></Row>}
@@ -123,12 +125,12 @@ function JobDetails({ job }: { job: EmployeeJob }): ReactElement {
             </span>
           </Row>
         )}
-        {job.employeeId && <Row label="Employee ID">{job.employeeId}</Row>}
+        {job.employeeId && <Row label={contractor ? 'Contractor ID' : 'Employee ID'}>{job.employeeId}</Row>}
       </dl>
       <p className="emp-hint mt-4">
         Something wrong?{' '}
         <Link to="/help" className="emp-link-inline inline-flex min-h-11 items-center" onClick={focusHeadingOnNextScreen}>
-          Contact {job.contactName ?? employer ?? 'your employer'}
+          Contact {job.contactName ?? employer ?? (contractor ? 'the company' : 'your employer')}
         </Link>
       </p>
     </Card>

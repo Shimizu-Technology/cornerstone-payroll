@@ -65,6 +65,7 @@ const TimeOnlyScreen = lazy(() => import('./employee/time-only').then((m) => ({ 
 const TaxesTab = lazy(() => loadTaxes().then((m) => ({ default: m.TaxesTab })));
 const WithholdingScreen = lazy(() => import('./employee/withholding').then((m) => ({ default: m.WithholdingScreen })));
 const W4FormScreen = lazy(() => import('./employee/w4-form').then((m) => ({ default: m.W4FormScreen })));
+const W9FormScreen = lazy(() => import('./employee/w9-form').then((m) => ({ default: m.W9FormScreen })));
 
 // The tab screens, fetched once Home has what it needs so a tab opens without waiting.
 function usePreloadTabScreens(ready: boolean): void {
@@ -183,6 +184,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="taxes" element={<TaxesTab />} />
           <Route path="taxes/withholding" element={<WithholdingScreen />} />
           <Route path="taxes/withholding/form" element={<W4FormScreen />} />
+          <Route path="taxes/w9" element={<W9FormScreen />} />
           <Route path="my-info" element={<MyInfoTab />} />
           <Route path="help" element={<HelpTab />} />
           <Route path="clock" element={<ClockScreen />} />

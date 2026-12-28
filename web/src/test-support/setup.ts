@@ -11,3 +11,18 @@ if (typeof document !== 'undefined') {
   const { configure } = await import('@testing-library/react');
   configure({ asyncUtilTimeout: 5_000 });
 }
+
+// Review shifts remembers its filters for the tab (sessionStorage), and jsdom keeps sessionStorage
+// across the tests in one file. Forget them after each test so no test starts on another's filters.
+if (typeof window !== 'undefined') {
+  const { afterEach } = await import('vitest');
+  afterEach(() => {
+    try {
+      Object.keys(window.sessionStorage)
+        .filter((key) => key.startsWith('timekeeping-review-filters:'))
+        .forEach((key) => window.sessionStorage.removeItem(key));
+    } catch {
+      // No storage in this environment.
+    }
+  });
+}

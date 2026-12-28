@@ -28,7 +28,7 @@ const NOW = '2026-12-23T12:20:00+10:00';
 function clockBody(state: Record<string, unknown>): Record<string, unknown> {
   return {
     can_clock: true, timezone: 'Pacific/Guam', server_now: NOW, local_date: '2026-12-23',
-    break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: false,
+    break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, meal_relief_question: false,
     work_choices: { assignment_version: 1, allowed_sites: [{ id: '1', name: 'Hangar 2', code: 'H2', timezone: 'Pacific/Guam', is_primary: true }], allowed_work_categories: [{ id: '5', name: 'Flight Hours', code: 'FH' }] },
     recent_shifts: [],
     ...state,

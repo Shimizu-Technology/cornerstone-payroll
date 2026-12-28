@@ -21,7 +21,14 @@ const Table = forwardRef<HTMLTableElement, TableProps>(
         ref={ref}
         className={cn(
           'w-full caption-bottom text-sm',
-          stickyHeader && '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+          // Sticky header cells need their own background and bottom edge, or
+          // rows scrolling under them show through (Employees list, tester G2).
+          stickyHeader && [
+            '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+            // Only cells that don't set their own background (e.g. a highlighted column).
+            "[&_thead_th:not([class*='bg-'])]:bg-neutral-50",
+            "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
+          ],
           className
         )}
         {...props}

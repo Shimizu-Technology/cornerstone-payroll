@@ -2,6 +2,8 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130130000_create_company_module_switches")
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 require Rails.root.join("db/migrate/20261130131000_create_hr_tasks")
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261130170000_create_remittance_evidence")
@@ -59,6 +61,9 @@ require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_proj
 require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage_determinations_and_rates")
 require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
 require Rails.root.join("db/migrate/20261214120000_create_payroll_item_certified_lines")
+require Rails.root.join("db/migrate/20261224160000_create_certified_payroll_reports")
+require Rails.root.join("db/migrate/20261225090000_create_certified_payroll_signatures")
+require Rails.root.join("db/migrate/20261225120100_create_certified_payroll_portal_mappings")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 require Rails.root.join("db/migrate/20261221030000_record_time_lock_actor_kinds")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
@@ -172,7 +177,20 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_hours = CreateCertifiedPayrollTimeEntries.new
         # The certified lines reference the hours entries and the switch rows, so they go first and come back last.
         certified_payroll_lines = CreatePayrollItemCertifiedLines.new
+        # The weekly reports reference the projects, so they go before everything certified and come back last.
+        certified_payroll_reports = CreateCertifiedPayrollReports.new
+        # The portal mappings (projects) and the certifying officials and signatures (reports) go first and come back last.
+        certified_payroll_portal_mappings = CreateCertifiedPayrollPortalMappings.new
+        certified_payroll_signatures = CreateCertifiedPayrollSignatures.new
+        # The retention lock (CP-1.8a) sits on all of those tables, so it goes first and comes back last.
+        certified_payroll_retention = AddCertifiedPayrollRetentionLock.new
+        certified_payroll_retention_shared = AddCertifiedPayrollRetentionSharedGuards.new
         connection.execute("LOCK TABLE #{CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        certified_payroll_retention_shared.suppress_messages { certified_payroll_retention_shared.down }
+        certified_payroll_retention.suppress_messages { certified_payroll_retention.down }
+        certified_payroll_portal_mappings.suppress_messages { certified_payroll_portal_mappings.down }
+        certified_payroll_signatures.suppress_messages { certified_payroll_signatures.down }
+        certified_payroll_reports.suppress_messages { certified_payroll_reports.down }
         certified_payroll_lines.suppress_messages { certified_payroll_lines.down }
         certified_payroll_hours.suppress_messages { certified_payroll_hours.down }
         certified_payroll_wds.suppress_messages { certified_payroll_wds.down }
@@ -311,6 +329,11 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_wds.suppress_messages { certified_payroll_wds.up }
         certified_payroll_hours.suppress_messages { certified_payroll_hours.up }
         certified_payroll_lines.suppress_messages { certified_payroll_lines.up }
+        certified_payroll_reports.suppress_messages { certified_payroll_reports.up }
+        certified_payroll_signatures.suppress_messages { certified_payroll_signatures.up }
+        certified_payroll_portal_mappings.suppress_messages { certified_payroll_portal_mappings.up }
+        certified_payroll_retention.suppress_messages { certified_payroll_retention.up }
+        certified_payroll_retention_shared.suppress_messages { certified_payroll_retention_shared.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -375,6 +398,11 @@ RSpec.describe CreateCompanyModuleSwitches do
         KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
         CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
+        AddCertifiedPayrollRetentionSharedGuards.new,
+        AddCertifiedPayrollRetentionLock.new,
+        CreateCertifiedPayrollPortalMappings.new,
+        CreateCertifiedPayrollSignatures.new,
+        CreateCertifiedPayrollReports.new,
         CreatePayrollItemCertifiedLines.new,
         CreateCertifiedPayrollTimeEntries.new,
         CreateCertifiedPayrollWageDeterminationsAndRates.new,

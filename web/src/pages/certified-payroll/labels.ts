@@ -1,5 +1,6 @@
 import type {
   CertifiedPayrollProjectStatus,
+  CertifiedReportRecord,
   ConformanceStatus,
   ContractorRole,
   ExcessCashFringeOtTreatment,
@@ -94,4 +95,53 @@ function toTenThousandths(value: string): number {
 export function addRates(basic: string, fringe: string): string {
   const total = toTenThousandths(basic) + toTenThousandths(fringe);
   return (total / 10_000).toFixed(4).replace(/(\.\d\d)00$/, '$1').replace(/(\.\d\d\d)0$/, '$1');
+}
+
+/** "Jun 7, 2026" from an ISO date (YYYY-MM-DD), without a time-zone shift. */
+export function shortDate(iso: string): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/**
+ * The name the server gives a report's WH-347 PDF (CertifiedPayroll::Wh347Pdf#filename), for when the response
+ * carries none: WH-347_<code>_Payroll_<n>[_RevN]_week_ending_<date>_<DRAFT|SUPERSEDED>.pdf. Every report is unsigned
+ * until signing arrives (CP-1.7), so it is marked DRAFT unless a later revision superseded it.
+ */
+export function wh347Filename(
+  report: Pick<CertifiedReportRecord, 'project_code' | 'payroll_sequence_number' | 'revision_number' | 'week_ending_on' | 'status'>,
+): string {
+  const code = report.project_code.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9-]+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '').slice(0, 40) || 'Project';
+  const revision = report.revision_number > 0 ? `_Rev${report.revision_number}` : '';
+  const mark = report.status === 'superseded' ? 'SUPERSEDED' : 'DRAFT';
+  return `WH-347_${code}_Payroll_${report.payroll_sequence_number}${revision}_week_ending_${report.week_ending_on}_${mark}.pdf`;
+}
+
+/** A bare modification number reads "Mod 3"; one that already names itself ("Rev 27") is shown as it is. */
+export function modificationLabel(number: string): string {
+  return /^\d+$/.test(number) ? `Mod ${number}` : number;
+}
+
+const WORKER_ID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const MASKED_PREFIX = 'XXX-XX-';
+export const COMPLETE_WORKER_ID = new RegExp(`^(?:XXX-XX-\\d{4}|W-[${WORKER_ID_ALPHABET}]{8})$`);
+
+/**
+ * What the worker ID field may hold: "XXX-XX-" and up to four digits, or "W-" and up to eight worker ID characters.
+ * Typed or pasted digits beyond four are never kept, so a full SSN never sits in this page's state: pasting
+ * 123-45-6789 keeps only XXX-XX-6789.
+ */
+export function constrainWorkerId(raw: string): string {
+  const value = raw.toUpperCase();
+  // A lone "W" stays as it is, so Backspace from "W-" can clear the field.
+  if (value === 'W') return value;
+  if (value.startsWith('W')) {
+    return `W-${[...value.slice(1).replace(/^-/, '')].filter((char) => WORKER_ID_ALPHABET.includes(char)).join('').slice(0, 8)}`;
+  }
+  // Still typing the prefix itself.
+  if (MASKED_PREFIX.startsWith(value)) return value;
+  if (value.startsWith(MASKED_PREFIX)) return MASKED_PREFIX + value.slice(MASKED_PREFIX.length).replace(/\D/g, '').slice(0, 4);
+  const digits = value.replace(/\D/g, '');
+  return digits ? MASKED_PREFIX + digits.slice(-4) : '';
 }

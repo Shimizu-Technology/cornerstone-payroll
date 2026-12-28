@@ -1,27 +1,53 @@
 
 
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { AlertTriangle, Loader2, MailCheck, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 import { Alert } from '@/components/ui/alert';
 
-import type { PayPeriod } from '@/types';
+import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
 import type { PayRunSectionProps } from './usePayRunController';
+import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
+import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
-export function PayRunClientFiles({ payPeriod }: { payPeriod: PayPeriod }) {
+export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { payPeriod: PayPeriod; canEdit?: boolean; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
   const files = payPeriod.client_files;
+  const [period, setPeriod] = useState<PeriodDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   if (!files) return null;
-  return <section aria-label="Files from the client" className="rounded-lg border border-neutral-200 bg-white p-3 text-sm">
+  // The client's files are already linked to this run, so they open here without picking them again.
+  const openFiles = async () => {
+    setLoading(true); setError('');
+    try { setPeriod((await adminPayrollSubmissionsApi.get(String(files.period_id))).data); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Could not open the client’s files'); }
+    finally { setLoading(false); }
+  };
+  const canUse = canEdit && files.status === 'waiting' && ['draft', 'calculated'].includes(payPeriod.status);
+  return <section aria-label="Files from the client" className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3 text-sm">
     <h3 className="font-semibold">Files from the client</h3>
     <p>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · Sent {formatGuam(files.submitted_at)}</p>
-    <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
+      <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
+    </div>
+    {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
+    {/* Files linked to another payroll are used there, never reviewed from this run;
+        files that can't be linked say why instead of opening a review that can't work. */}
+    {period && !period.pay_period_id && period.pay_period_link_error ? <p role="alert" className="break-words text-warning-950">{period.pay_period_link_error}</p>
+      : period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
+      These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
+      <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
+    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => setPeriod(null)} />}
   </section>;
 }
 
@@ -165,7 +191,18 @@ export function PayRunBlockers({
                   <p className="mt-1 text-sm leading-6 text-neutral-700">
                     Review ID <span className="font-mono font-semibold">{payPeriod.payroll_review.checksum_short}</span>. This ID changes whenever payroll inputs, source evidence, or calculation results change.
                   </p>
-                  {payPeriod.payroll_review.change_request_note && <div role="status" className="mt-3 space-y-1 text-warning-950">
+                  {(() => {
+                    // The same payroll shared again after the client took back their request.
+                    const current = payPeriod.payroll_review;
+                    const takenBack = payPeriod.payroll_review_history?.find(entry => entry.change_request_withdrawn_at && entry.revision === current.revision - 1);
+                    // Only while the firm's approval stands and the client's approval is needed.
+                    const waiting = payPeriod.status === 'approved' && payPeriod.client_payroll_approval_required === true;
+                    return takenBack && waiting && !hasOpenChangeRequest(current) && current.status === 'pending' && <div role="status" className="mt-3 space-y-1 text-neutral-900">
+                      <p className="font-semibold">{takenBack.change_request_withdrawn_by_name} took back their change request</p>
+                      <p>{takenBack.change_request_withdrawn_at && formatGuam(takenBack.change_request_withdrawn_at)}. The same payroll is waiting for the client’s approval again. You don’t need to change anything.</p>
+                    </div>;
+                  })()}
+                  {hasOpenChangeRequest(payPeriod.payroll_review) && <div role="status" className="mt-3 space-y-1 text-warning-950">
                     <p className="font-semibold">{payPeriod.payroll_review.changes_requested_by_name} requested changes</p>
                     <p className="whitespace-pre-wrap break-words">{payPeriod.payroll_review.change_request_note}</p>
                     <p>{payPeriod.payroll_review.changes_requested_at && formatGuam(payPeriod.payroll_review.changes_requested_at)}</p>
@@ -203,6 +240,7 @@ export function PayRunBlockers({
     <p className="font-semibold">Revision {entry.revision} · {entry.changes_requested_by_name}</p>
     <p className="whitespace-pre-wrap break-words">{entry.change_request_note}</p>
     {entry.changes_requested_at && <p>{formatGuam(entry.changes_requested_at)}</p>}
+    {entry.change_request_withdrawn_at && <p>Taken back by {entry.change_request_withdrawn_by_name} · {formatGuam(entry.change_request_withdrawn_at)}</p>}
   </div>)}
 </details>}
 {showHours && payPeriod.intake_stale_at && (

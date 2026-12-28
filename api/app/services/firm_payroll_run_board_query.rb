@@ -61,7 +61,7 @@ class FirmPayrollRunBoardQuery
   ].freeze
 
   SUMMARY_KEYS = %w[
-    total_active_runs overdue_count awaiting_files_count changes_requested_count draft_count
+    total_active_runs overdue_count awaiting_files_count awaiting_files_now_count awaiting_files_later_count changes_requested_count draft_count
     awaiting_approval_count ready_to_commit_count waiting_on_client_count blocked_count unassigned_count
     fulfillment_count fulfillment_overdue_count
   ].freeze
@@ -287,7 +287,7 @@ class FirmPayrollRunBoardQuery
 
       published = package if package&.published_at
       return [ "awaiting_approval", "cornerstone" ] unless published
-      return [ "changes_requested", "cornerstone" ] if published.changes_requested_at
+      return [ "changes_requested", "cornerstone" ] if published.change_request_open?
       return [ "ready_to_commit", "cornerstone" ] if published.approved?
 
       return [ "awaiting_approval", "approver" ]
@@ -468,11 +468,26 @@ class FirmPayrollRunBoardQuery
     blocker("pay_date_passed", "Pay date passed and the run isn't committed", severity: "danger", overdue: true, due_on: pay_date.iso8601)
   end
 
+  # A passed Files due date reads as late until the files are in: while the
+  # run waits on the client's files, and while a run with no portal files in
+  # (files sent some other way, or not at all) is still an uncalculated draft.
   def files_blocker(context)
     due = context[:dates].files_due_on
-    return unless context[:stage] == "awaiting_files" && due && due < @today
+    return unless due && due < @today
 
-    blocker("files_overdue", "Payroll files are overdue", severity: "danger", overdue: true, due_on: due.iso8601)
+    if context[:stage] == "awaiting_files"
+      return blocker("files_overdue", "Payroll files are overdue", severity: "danger", overdue: true, due_on: due.iso8601)
+    end
+    return unless context[:stage] == "draft" && files_date_late_for_draft?(context[:run])
+
+    blocker("files_overdue", "Files due date passed and payroll isn't calculated yet", severity: "danger", overdue: true,
+      due_on: due.iso8601)
+  end
+
+  def files_date_late_for_draft?(run)
+    return false if FILES_RECEIVED_STATUSES.include?(run.submission&.status)
+
+    run.pay_period.nil? || run.pay_period.status == "draft"
   end
 
   def approval_blocker(context)
@@ -572,6 +587,10 @@ class FirmPayrollRunBoardQuery
       "total_active_runs" => rows.size,
       "overdue_count" => rows.count { |row| row[:overdue] },
       "awaiting_files_count" => stage_counts.fetch("awaiting_files", 0),
+      # This payday's files (the period has ended) apart from later paydays
+      # whose periods are still open.
+      "awaiting_files_now_count" => rows.count { |row| row[:stage] == "awaiting_files" && row[:files_open] },
+      "awaiting_files_later_count" => rows.count { |row| row[:stage] == "awaiting_files" && !row[:files_open] },
       "changes_requested_count" => stage_counts.fetch("changes_requested", 0),
       "draft_count" => stage_counts.fetch("draft", 0),
       "awaiting_approval_count" => stage_counts.fetch("awaiting_approval", 0),

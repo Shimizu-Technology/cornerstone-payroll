@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,7 +10,16 @@ import { adminPayrollSubmissionsApi, type PeriodSummary, type PickerEmployee } f
 import { CATEGORY_LABELS } from './portalFiles';
 
 const REQUEST_CATEGORIES = ['payroll_source', 'employee_onboarding', 'tax_notice', 'direct_deposit', 'identity', 'insurance', 'misc'];
-const EMPTY = { title: '', category: 'payroll_source', employeeId: '', periodRef: '', dueOn: '', body: '' };
+// No type is chosen for staff: a wrong guess would file the client's answer
+// in the wrong place. The server also requires one.
+const NAME_THE_FILE = 'Say which file you need.';
+const CHOOSE_TYPE = 'Choose a file type.';
+const EMPTY = { title: '', category: '', employeeId: '', periodRef: '', dueOn: '', body: '' };
+
+// Enter in a one-line field never sends the request; only the button does.
+function holdEnter(event: KeyboardEvent<HTMLFormElement>): void {
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+}
 
 // Staff ask the client for one specific file. With a pay period, the request
 // goes in that period's conversation so it stays with the payroll it affects.
@@ -50,11 +59,16 @@ export function RequestFileDialog({ open, onOpenChange, threadId, threadSubject,
   }, [employees, employeeSearch, form.employeeId]);
 
   const { notify } = useFeedback();
-  const set = (field: keyof typeof EMPTY, value: string): void => setForm(current => ({ ...current, [field]: value }));
+  const set = (field: keyof typeof EMPTY, value: string): void => {
+    setForm(current => ({ ...current, [field]: value }));
+    if (field === 'category' && value) setError(current => (current === CHOOSE_TYPE ? null : current));
+    if (field === 'title' && value.trim()) setError(current => (current === NAME_THE_FILE ? null : current));
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!form.title.trim()) { setError('Say which file you need.'); return; }
+    if (!form.title.trim()) { setError(NAME_THE_FILE); return; }
+    if (!form.category) { setError(CHOOSE_TYPE); return; }
     const payload = {
       title: form.title.trim(), category: form.category,
       employee_id: form.employeeId ? Number(form.employeeId) : undefined,
@@ -91,10 +105,11 @@ export function RequestFileDialog({ open, onOpenChange, threadId, threadSubject,
           <DialogTitle>Request a file</DialogTitle>
           <DialogDescription>The client sees the request, uploads the file in it, and you accept it or ask again. {destination}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={event => void submit(event)} className="space-y-4">
+        <form onSubmit={event => void submit(event)} onKeyDown={holdEnter} className="space-y-4">
           <Input label="File needed" value={form.title} onChange={event => set('title', event.target.value)} maxLength={200} placeholder="For example: Riley’s paper timesheet" required />
           <label className="block text-xs font-medium text-neutral-600">Type of file
-            <Select value={form.category} onChange={event => set('category', event.target.value)}>
+            <Select value={form.category} onChange={event => set('category', event.target.value)} aria-required="true">
+              <option value="" disabled>Choose a file type</option>
               {REQUEST_CATEGORIES.map(category => <option key={category} value={category}>{CATEGORY_LABELS[category]}</option>)}
             </Select>
           </label>

@@ -1,13 +1,14 @@
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { ChevronDown } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
+import { MobileField } from '@/components/ui/mobile-record';
 import { clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { clientPayPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
@@ -16,9 +17,13 @@ import { clientPayRunStatus } from '@/lib/clientPayrollStatus';
 import { ClientPayrollReview } from '@/components/client-portal/ClientPayrollReview';
 import { ClientPayStubButton } from '@/components/client-portal/ClientPayStubButton';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
+import { ClientPayrollTotalsCard } from '@/components/client-portal/ClientPayrollTotals';
+import { MissingCheckPanel } from '@/components/client-portal/MissingCheckPanel';
 import {
   getVisibleOptionalColumns,
   itemInsurance,
+  itemTips,
+  itemTipsPaidInCash,
   itemLoans,
   itemNonTaxableAdditions,
   itemOtherDeductions,
@@ -30,21 +35,46 @@ import {
 import type { PayrollItem } from '@/types';
 import { payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
+import { useFirmName } from '@/hooks/useFirmName';
+
+type PeriodFiles = { ref: string; threadId: number | null };
+
+/**
+ * The payday's files page and its conversation, when this client may open
+ * them: null when there are none (or the lookup failed), undefined while the
+ * lookup is still on its way.
+ */
+function useClientPeriodFiles(startDate?: string, endDate?: string): PeriodFiles | null | undefined {
+  const [files, setFiles] = useState<{ key: string; value: PeriodFiles | null } | null>(null);
+  const key = startDate && endDate ? `${startDate}_${endDate}` : '';
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    void clientPayrollSubmissionsApi.get(key).then(result => {
+      if (active) setFiles({ key, value: { ref: result.data.ref, threadId: result.data.thread_id ?? null } });
+    }).catch(() => { if (active) setFiles({ key, value: null }); });
+    return () => { active = false; };
+  }, [key]);
+  if (!key) return null;
+  return files?.key === key ? files.value : undefined;
+}
+
+function PeriodFilesLink({ files }: { files: PeriodFiles | null | undefined }) {
+  return files ? <Link className="inline-flex min-h-11 items-center px-4 text-primary-800 underline" to={`/payroll-files/${files.ref}`}>Pay period files</Link> : null;
+}
 
 export function ClientPeriodFilesLink({ startDate, endDate }: { startDate: string; endDate: string }) {
-  const [filesRef, setFilesRef] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    setFilesRef(null);
-    void clientPayrollSubmissionsApi.get(`${startDate}_${endDate}`).then(result => {
-      if (active) setFilesRef(result.data.ref);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [startDate, endDate]);
-  return filesRef ? <Link className="inline-flex min-h-11 items-center px-4 text-primary-800 underline" to={`/payroll-files/${filesRef}`}>Pay period files</Link> : null;
+  return <PeriodFilesLink files={useClientPeriodFiles(startDate, endDate)} />;
+}
+
+/** Where a question about this payday goes: its conversation, else its files page, else Messages. */
+function questionHref(files: PeriodFiles | null): string {
+  if (files?.threadId) return `/messages?thread_id=${files.threadId}`;
+  return files ? `/payroll-files/${encodeURIComponent(files.ref)}` : '/messages';
 }
 
 export function ClientPayPeriodDetail(): ReactElement {
+  const firm = useFirmName();
   const navigate = useNavigate();
   const { companyId: companyIdParam, id } = useParams<{ companyId: string; id: string }>();
   const [searchParams] = useSearchParams();
@@ -58,10 +88,12 @@ export function ClientPayPeriodDetail(): ReactElement {
   const [payPeriod, setPayPeriod] = useState<Awaited<ReturnType<typeof clientPayPeriodsApi.get>>['pay_period'] | null>(null);
   const [search, setSearch] = useState('');
   const [employmentType, setEmploymentType] = useState('');
+  const [sort, setSort] = useState<SortKey>('name');
   const [resolvedRouteKey, setResolvedRouteKey] = useState<string | null>(null);
   const loadRequestIdRef = useRef(0);
   const resolvedPayPeriod = resolvedRouteKey === routeKey ? payPeriod : null;
   const resolvedError = resolvedRouteKey === routeKey ? error : null;
+  const periodFiles = useClientPeriodFiles(resolvedPayPeriod?.start_date, resolvedPayPeriod?.end_date);
 
   const load = useCallback(async (retainCurrent = false): Promise<void> => {
     const requestId = ++loadRequestIdRef.current;
@@ -112,7 +144,7 @@ export function ClientPayPeriodDetail(): ReactElement {
 
   const visibleItems = useMemo(() => {
     const items = resolvedPayPeriod?.payroll_items || [];
-    return items.filter((item) => {
+    const filtered = items.filter((item) => {
       const matchesType = !employmentType || item.employment_type === employmentType;
       const haystack = [
         item.employee_name,
@@ -124,14 +156,15 @@ export function ClientPayPeriodDetail(): ReactElement {
       const matchesSearch = !search.trim() || haystack.includes(search.toLowerCase());
       return matchesType && matchesSearch;
     });
-  }, [employmentType, resolvedPayPeriod?.payroll_items, search]);
+    return sortItems(filtered, sort);
+  }, [employmentType, resolvedPayPeriod?.payroll_items, search, sort]);
 
   return (
     <div>
       <Header
-        title={resolvedPayPeriod ? `Pay period: ${formatDateRange(resolvedPayPeriod.start_date, resolvedPayPeriod.end_date)}` : 'Pay period'}
-        description={resolvedPayPeriod ? `Pay date: ${formatDate(resolvedPayPeriod.pay_date)}` : 'Review employee payroll for this period.'}
-        actions={<>{resolvedPayPeriod && <ClientPeriodFilesLink key={routeKey} startDate={resolvedPayPeriod.start_date} endDate={resolvedPayPeriod.end_date} />}<Button variant="outline" onClick={() => navigate(returnTo)}>Back to list</Button></>}
+        title={resolvedPayPeriod ? `${formatDate(resolvedPayPeriod.pay_date)} payday` : 'Payday'}
+        description={resolvedPayPeriod ? `For ${formatDateRange(resolvedPayPeriod.start_date, resolvedPayPeriod.end_date)}` : 'Look over this payroll.'}
+        actions={<>{resolvedPayPeriod && <PeriodFilesLink files={periodFiles} />}<Button variant="outline" onClick={() => navigate(returnTo)}>Back to list</Button></>}
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
@@ -143,12 +176,30 @@ export function ClientPayPeriodDetail(): ReactElement {
           const showReviewAboveTable = resolvedPayPeriod.status === 'approved' && Boolean(resolvedPayPeriod.payroll_review?.published_at);
           return (
           <>
-            <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
-              <SummaryCard label="Employees" value={String(resolvedPayPeriod.employee_count ?? resolvedPayPeriod.payroll_items?.length ?? 0)} />
-              <SummaryCard label="Gross pay" value={formatCurrency(resolvedPayPeriod.total_gross ?? 0)} />
-              <SummaryCard label="Net pay" value={formatCurrency(resolvedPayPeriod.total_net ?? 0)} />
-              <SummaryCard label="Status" value={clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })} />
-            </div>
+            {resolvedPayPeriod.totals ? (
+              <>
+                <p className="text-sm text-neutral-700">
+                  <span className="font-semibold text-neutral-950">{clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })}</span>
+                  {' · '}{resolvedPayPeriod.totals.paycheck_count} {resolvedPayPeriod.totals.paycheck_count === 1 ? 'person' : 'people'} in this payroll
+                </p>
+                <ClientPayrollTotalsCard
+                  totals={resolvedPayPeriod.totals}
+                  items={resolvedPayPeriod.payroll_items || []}
+                  payPeriodId={resolvedPayPeriod.id}
+                  companyId={companyId}
+                  payDate={resolvedPayPeriod.pay_date}
+                  canDownload={resolvedPayPeriod.can_download_payroll === true}
+                />
+              </>
+            ) : (
+              // An older server, or a pay line whose saved history can't be read: what it said before.
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
+                <SummaryCard label="Employees" value={String(resolvedPayPeriod.employee_count ?? resolvedPayPeriod.payroll_items?.length ?? 0)} />
+                <SummaryCard label="Pay before taxes" value={formatCurrency(resolvedPayPeriod.total_gross ?? 0)} />
+                <SummaryCard label="Take-home pay" value={formatCurrency(resolvedPayPeriod.total_net ?? 0)} />
+                <SummaryCard label="Status" value={clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })} />
+              </div>
+            )}
 
             {resolvedPayPeriod.status === 'committed' && (
               <PayrollCommitReceiptCard
@@ -162,7 +213,7 @@ export function ClientPayPeriodDetail(): ReactElement {
             )}
 
             {showReviewAboveTable && (
-              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} onDone={() => load(true)} />
+              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles ?? null)} onDone={() => load(true)} />
             )}
 
             <Card>
@@ -170,9 +221,14 @@ export function ClientPayPeriodDetail(): ReactElement {
                 <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
                   <div>
                     <CardTitle>Employee payroll</CardTitle>
-                    <p className="mt-1 text-sm text-gray-500">Hours, earnings, taxes, deductions, and net pay for this exact payroll revision.</p>
+                    <p className="mt-1 text-sm text-gray-500">Each person’s hours, pay, tips, taxes, deductions and take-home pay, and how they’re paid.</p>
                   </div>
                   <div className="flex flex-col gap-3 md:flex-row">
+                    <Select aria-label="Sort people" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="w-full md:w-56">
+                      <option value="name">Sort by name</option>
+                      <option value="net_desc">Take-home pay, highest first</option>
+                      <option value="gross_desc">Pay before taxes, highest first</option>
+                    </Select>
                     <Select aria-label="Filter by employment type" value={employmentType} onChange={(e) => setEmploymentType(e.target.value)} className="w-full md:w-44">
                       <option value="">All types</option>
                       <option value="salary">Salary</option>
@@ -197,15 +253,17 @@ export function ClientPayPeriodDetail(): ReactElement {
                       <TableHead stickyLeft>Employee</TableHead>
                       <TableHead>Hours</TableHead>
                       <TableHead>Rate</TableHead>
-                      <TableHead>Gross</TableHead>
-                      {optionalColumns.nonTaxableAdditions && <TableHead>Non-taxable additions</TableHead>}
+                      <TableHead>Pay before taxes</TableHead>
+                      {optionalColumns.tips && <TableHead>Tips</TableHead>}
+                      {optionalColumns.nonTaxableAdditions && <TableHead>Other pay, not taxed</TableHead>}
                       <TableHead>Taxes</TableHead>
                       {optionalColumns.retirement && <TableHead>Retirement</TableHead>}
                       {optionalColumns.loans && <TableHead>Loans</TableHead>}
                       {optionalColumns.insurance && <TableHead>Insurance</TableHead>}
+                      {optionalColumns.tipsPaidInCash && <TableHead>Tips paid in cash</TableHead>}
                       {optionalColumns.otherDeductions && <TableHead>Other deductions</TableHead>}
                       <TableHead>Total deductions</TableHead>
-                      <TableHead>Net pay</TableHead>
+                      <TableHead>Take-home pay</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody striped>
@@ -215,11 +273,20 @@ export function ClientPayPeriodDetail(): ReactElement {
                   </TableBody>
                 </Table>
                 </div>
+                {(optionalColumns.tips || optionalColumns.tipsPaidInCash) && (
+                  <p className="border-t border-neutral-200 px-4 py-3 text-xs text-neutral-600 sm:px-6">
+                    Tips are part of pay before taxes. Tips paid in cash were already given to the person, so they come back out of the check.
+                  </p>
+                )}
               </CardContent>
             </Card>
 
+            {resolvedPayPeriod.can_download_payroll === true && (
+              <MissingCheckPanel payday={resolvedPayPeriod} threadId={periodFiles?.threadId ?? null} conversationKnown={periodFiles !== undefined} />
+            )}
+
             {!showReviewAboveTable && (
-              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} onDone={() => load(true)} />
+              <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} questionHref={questionHref(periodFiles ?? null)} onDone={() => load(true)} />
             )}
           </>
           );
@@ -229,7 +296,7 @@ export function ClientPayPeriodDetail(): ReactElement {
               <div className="space-y-1.5">
                 <h2 className="text-lg font-semibold text-neutral-950">This pay period isn&apos;t available yet</h2>
                 <p role="alert" className="text-sm text-neutral-600">
-                  {resolvedError || 'It may still be in draft with Cornerstone, or the link may be out of date.'}
+                  {resolvedError || `It may still be in draft with ${firm}, or the link may be out of date.`}
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-3">
@@ -305,35 +372,69 @@ function formatItemRate(item: PayrollItem): string {
   return formatCurrency(rate);
 }
 
+const PAYMENT_LABELS: Record<string, string> = {
+  paper_check: 'Paper check',
+  direct_deposit: 'Bank deposit',
+  none: 'No pay this time',
+  correction: 'Correction, not paid out',
+};
+
+const TYPE_LABELS: Record<string, string> = { hourly: 'Hourly', salary: 'Salary', contractor: 'Contractor' };
+
+/** "Hourly · Paper check": what kind of worker, and how they're paid this time (from the server). */
+function personLine(item: PayrollItem): string {
+  const type = item.employment_type ? TYPE_LABELS[item.employment_type] ?? item.employment_type : null;
+  const paid = item.payment_method ? PAYMENT_LABELS[item.payment_method] : null;
+  return [type, paid].filter(Boolean).join(' · ');
+}
+
+type SortKey = 'name' | 'net_desc' | 'gross_desc';
+
+// Sorting reorders the server's rows; it adds nothing up.
+function sortItems(items: PayrollItem[], sort: SortKey): PayrollItem[] {
+  if (sort === 'name') return [...items].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
+  const key = sort === 'net_desc' ? 'net_pay' : 'gross_pay';
+  return [...items].sort((a, b) => numericAmount(b[key]) - numericAmount(a[key]));
+}
+
+/** Phone: a short row (name, how they're paid, take-home pay) that opens on a tap. */
 function PayrollItemMobileCard({ item, optionalColumns }: PayrollItemRowProps): ReactElement {
   return (
-    <MobileRecordCard>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="font-semibold text-neutral-950">{item.employee_name}</p>
-          {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} />}
-          <p className="mt-1 text-xs uppercase tracking-wide text-neutral-500">{item.employment_type}</p>
-        </div>
-        <div className="text-left sm:text-right">
-          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Net pay</p>
-          <p className="font-semibold tabular-nums text-neutral-950">{formatCurrency(numericAmount(item.net_pay))}</p>
-        </div>
+    // A line whose details can't be shown starts open, so its message is never hidden.
+    <details open={item.details_error ? true : undefined} className="group rounded-2xl border border-neutral-200/80 bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] ring-1 ring-neutral-950/[0.03] open:border-primary-200">
+      <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="block font-semibold text-neutral-950">{item.employee_name}</span>
+          <span className="mt-0.5 block text-xs text-neutral-600">{personLine(item)}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          <span className="text-right">
+            <span className="block text-xs text-neutral-600">Take-home</span>
+            <span className="block font-semibold tabular-nums text-neutral-950">{formatCurrency(numericAmount(item.net_pay))}</span>
+          </span>
+          <ChevronDown aria-hidden="true" className="h-4 w-4 text-neutral-500 transition-transform group-open:rotate-180" />
+        </span>
+      </summary>
+      <div className="border-t border-neutral-100 px-4 pb-4 pt-3">
+        {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} />}
+        {item.details_error ? <p className="mt-2 text-sm text-neutral-700">{item.details_error}</p> : (
+          <div className="mt-2 grid grid-cols-2 gap-3">
+            <MobileField label="Hours" value={formatItemHours(item)} />
+            <MobileField label="Rate" value={formatItemRate(item)} />
+            <MobileField label="Pay before taxes" value={formatCurrency(numericAmount(item.gross_pay))} />
+            {optionalColumns.tips && <MobileField label="Tips" value={formatCurrency(itemTips(item))} />}
+            {optionalColumns.nonTaxableAdditions && <MobileField label="Other pay, not taxed" value={formatCurrency(itemNonTaxableAdditions(item))} />}
+            <MobileField label="Taxes" value={formatCurrency(itemTaxes(item))} />
+            {optionalColumns.retirement && <MobileField label="Retirement" value={formatCurrency(itemRetirement(item))} />}
+            {optionalColumns.loans && <MobileField label="Loans" value={formatCurrency(itemLoans(item))} />}
+            {optionalColumns.insurance && <MobileField label="Insurance" value={formatCurrency(itemInsurance(item))} />}
+            {optionalColumns.tipsPaidInCash && <MobileField label="Tips paid in cash" value={formatCurrency(itemTipsPaidInCash(item))} />}
+            {optionalColumns.otherDeductions && <MobileField label="Other deductions" value={formatCurrency(itemOtherDeductions(item))} />}
+            <MobileField label="Total deductions" value={formatCurrency(numericAmount(item.total_deductions))} />
+          </div>
+        )}
       </div>
-      {item.details_error ? <p className="mt-4 text-sm text-neutral-700">{item.details_error}</p> : (
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <MobileField label="Hours" value={formatItemHours(item)} />
-          <MobileField label="Rate" value={formatItemRate(item)} />
-          <MobileField label="Gross" value={formatCurrency(numericAmount(item.gross_pay))} />
-          {optionalColumns.nonTaxableAdditions && <MobileField label="Non-taxable additions" value={formatCurrency(itemNonTaxableAdditions(item))} />}
-          <MobileField label="Taxes" value={formatCurrency(itemTaxes(item))} />
-          {optionalColumns.retirement && <MobileField label="Retirement" value={formatCurrency(itemRetirement(item))} />}
-          {optionalColumns.loans && <MobileField label="Loans" value={formatCurrency(itemLoans(item))} />}
-          {optionalColumns.insurance && <MobileField label="Insurance" value={formatCurrency(itemInsurance(item))} />}
-          {optionalColumns.otherDeductions && <MobileField label="Other deductions" value={formatCurrency(itemOtherDeductions(item))} />}
-          <MobileField label="Total deductions" value={formatCurrency(numericAmount(item.total_deductions))} />
-        </div>
-      )}
-    </MobileRecordCard>
+    </details>
   );
 }
 
@@ -344,18 +445,20 @@ function PayrollItemRow({ item, optionalColumns }: PayrollItemRowProps): ReactEl
         <div>
           <p className="font-medium text-gray-900">{item.employee_name}</p>
           {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} compact />}
-          <p className="text-xs uppercase tracking-wide text-gray-500">{item.employment_type}</p>
+          <p className="text-xs text-gray-600">{personLine(item)}</p>
         </div>
       </TableCell>
       <TableCell>{formatItemHours(item)}</TableCell>
       <TableCell>{formatItemRate(item)}</TableCell>
       <TableCell>{formatCurrency(item.gross_pay ?? 0)}</TableCell>
+      {optionalColumns.tips && <TableCell>{formatCurrency(itemTips(item))}</TableCell>}
       {item.details_error ? <TableCell colSpan={2 + optionalColumns.count}>{item.details_error}</TableCell> : <>
         {optionalColumns.nonTaxableAdditions && <TableCell>{formatCurrency(itemNonTaxableAdditions(item))}</TableCell>}
         <TableCell>{formatCurrency(itemTaxes(item))}</TableCell>
         {optionalColumns.retirement && <TableCell>{formatCurrency(itemRetirement(item))}</TableCell>}
         {optionalColumns.loans && <TableCell>{formatCurrency(itemLoans(item))}</TableCell>}
         {optionalColumns.insurance && <TableCell>{formatCurrency(itemInsurance(item))}</TableCell>}
+        {optionalColumns.tipsPaidInCash && <TableCell>{formatCurrency(itemTipsPaidInCash(item))}</TableCell>}
         {optionalColumns.otherDeductions && <TableCell>{formatCurrency(itemOtherDeductions(item))}</TableCell>}
         <TableCell>{formatCurrency(item.total_deductions ?? 0)}</TableCell>
       </>}

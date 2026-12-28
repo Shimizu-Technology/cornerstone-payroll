@@ -3,6 +3,7 @@ import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { CheckCircle2, ChevronDown, CircleAlert, CircleMinus, Lock, ShieldAlert, XCircle } from 'lucide-react';
+import { HelpContactNudge } from '@/components/employee-app/HelpContactNudge';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -512,14 +513,17 @@ function ChangeDialog({ row, on, state, names, mutate, showDiagnostics, onClose,
         : `Employees lose this right away. ${alsoOff.length ? `This also turns off: ${alsoOff.join(', ')}.` : ''}`}
       confirmLabel={on ? 'Turn on' : 'Turn off'}
       danger={!on}
-      extra={failing.length > 0 && (
-        <div className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-950" role="alert">
-          <p className="font-semibold">These checks are failing:</p>
-          <ul className="mt-1 list-disc space-y-1 pl-5">
-            {failing.map((check) => <li key={check.key}>{names[check.key] ?? check.name}{check.detail && (showDiagnostics || hasPlainCheckDetail(check)) ? ` ${check.detail}` : ''}</li>)}
-          </ul>
-        </div>
-      )}
+      extra={<>
+        {on && row.key === MASTER && <HelpContactNudge companyName={state.company.name} />}
+        {failing.length > 0 && (
+          <div className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-950" role="alert">
+            <p className="font-semibold">These checks are failing:</p>
+            <ul className="mt-1 list-disc space-y-1 pl-5">
+              {failing.map((check) => <li key={check.key}>{names[check.key] ?? check.name}{check.detail && (showDiagnostics || hasPlainCheckDetail(check)) ? ` ${check.detail}` : ''}</li>)}
+            </ul>
+          </div>
+        )}
+      </>}
       onClose={onClose}
       onSubmit={async (reason) => {
         const failure = await mutate({ method: 'PATCH', suffix: '', body: { changes: { [row.key]: on }, reason } });

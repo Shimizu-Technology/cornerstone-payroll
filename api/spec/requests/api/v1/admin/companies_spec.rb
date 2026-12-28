@@ -234,10 +234,10 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       }.not_to change(Company, :count)
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body).to include(
-        "code" => "client_limit_reached",
-        "error" => "Client limit reached for this organization"
-      )
+      expect(response.parsed_body).to include("code" => "client_limit_reached")
+      # The refusal says what the New client form says before anything is typed.
+      expect(response.parsed_body.fetch("error")).to start_with("Client limit reached: your firm has 2 of 2 clients")
+      expect(response.parsed_body.dig("client_capacity", "at_limit")).to be(true)
       expect(response.parsed_body.fetch("errors")).to include("Client limit reached for this organization")
       expect(AuditLog.count).to eq(audit_count)
     end

@@ -17,11 +17,7 @@ module Timekeeping
     Error = PolicySettings::Error
 
     Option = Data.define(:id, :company_break_type_id, :built_in_key, :name, :kind, :paid, :expected_minutes,
-      :minimum_unpaid_minutes, :sort_order) do
-      def minimum_unpaid_meal_seconds
-        minimum_unpaid_minutes && minimum_unpaid_minutes * 60
-      end
-
+      :sort_order) do
       def as_json(*)
         {
           "id" => id,
@@ -30,18 +26,24 @@ module Timekeeping
           "name" => name,
           "kind" => kind,
           "paid" => paid,
-          "expected_minutes" => expected_minutes,
-          "minimum_unpaid_minutes" => minimum_unpaid_minutes
+          "expected_minutes" => expected_minutes
         }
       end
     end
 
     # What a break start records: the kind (TimekeepingBreak::BREAK_TYPES),
-    # the unpaid minimum in seconds (never under 30 minutes) and, for a
-    # company-defined type, its row and name.
+    # the meal minimum snapshot (TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
+    # so a completed lunch of any length is unpaid) and, for a company-defined
+    # type, its row and name.
     Start = Data.define(:break_type, :minimum_unpaid_meal_seconds, :company_break_type_id, :label)
 
-    FIELDS = %w[id name kind expected_minutes minimum_unpaid_minutes].freeze
+    FIELDS = %w[id name kind expected_minutes].freeze
+    # Sent by clients from before Dec 26, 2026, when a lunch had an unpaid
+    # minimum. Accepted and ignored, so an open page can still save.
+    IGNORED_FIELDS = %w[minimum_unpaid_minutes].freeze
+    # A built-in Lunch's usual length, for display and planning only: any
+    # completed lunch is unpaid whatever its length.
+    BUILT_IN_LUNCH_MINUTES = 30
     PAID_KINDS = %w[paid_rest on_duty_meal].freeze
 
     module_function
@@ -65,21 +67,19 @@ module Timekeeping
           id: "built_in:#{kind}", company_break_type_id: nil, built_in_key: kind,
           name: TimekeepingBreakType::BUILT_IN_NAMES.fetch(kind), kind: kind, paid: kind != "unpaid_meal",
           expected_minutes: built_in_expected_minutes(kind, policy),
-          minimum_unpaid_minutes: kind == "unpaid_meal" ? policy.minimum_unpaid_meal_minutes : nil,
           sort_order: index
         )
       end
     end
 
     def built_in_expected_minutes(kind, policy)
-      kind == "paid_rest" ? policy.rest_break_minutes : policy.minimum_unpaid_meal_minutes
+      kind == "paid_rest" ? policy.rest_break_minutes : BUILT_IN_LUNCH_MINUTES
     end
 
     def option_of(row)
       Option.new(
         id: row.id.to_s, company_break_type_id: row.id, built_in_key: row.built_in_key, name: row.name, kind: row.kind,
-        paid: row.paid, expected_minutes: row.expected_minutes, minimum_unpaid_minutes: row.minimum_unpaid_minutes,
-        sort_order: row.sort_order
+        paid: row.paid, expected_minutes: row.expected_minutes, sort_order: row.sort_order
       )
     end
 
@@ -112,13 +112,12 @@ module Timekeeping
         raise error_class.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
       end
 
-      Start.new(break_type: break_type, minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+      Start.new(break_type: break_type, minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
         company_break_type_id: nil, label: nil)
     end
 
     def start_of(row)
-      minimum = row.unpaid? ? row.minimum_unpaid_meal_seconds : TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
-      Start.new(break_type: row.kind, minimum_unpaid_meal_seconds: [ minimum, TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS ].max,
+      Start.new(break_type: row.kind, minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
         company_break_type_id: row.id, label: row.name)
     end
 
@@ -162,8 +161,7 @@ module Timekeeping
           type = kept || TimekeepingBreakType.new(company: locked_company, created_by_user: acting, built_in_key: item["built_in_key"])
           type.assign_attributes(
             name: item["name"], kind: item["kind"], paid: item["kind"] != "unpaid_meal",
-            expected_minutes: item["expected_minutes"], minimum_unpaid_minutes: item["minimum_unpaid_minutes"],
-            sort_order: index, updated_by_user: acting
+            expected_minutes: item["expected_minutes"], sort_order: index, updated_by_user: acting
           )
           check_thresholds!(type, policy)
           save_type!(type)
@@ -208,8 +206,8 @@ module Timekeeping
     # The legacy break_types list (kiosk settings, policy break_types) for a
     # company with its own types: archive the kinds removed, add a built-in
     # type for a kind added. Called inside the caller's locked transaction,
-    # with the policy values being saved (a new Lunch takes the minimum sent
-    # in the same request). Refuses, before writing, a list that would leave
+    # with the policy values being saved (a new Short break takes the rest
+    # length sent in the same request). Refuses, before writing, a list that would leave
     # more than MAX_ACTIVE types active. Returns whether any type changed.
     def sync_kinds!(company:, kinds:, actor:, policy:)
       rows = TimekeepingBreakType.where(company_id: company.id).lock("FOR UPDATE").to_a
@@ -235,8 +233,7 @@ module Timekeeping
         taken << name.downcase
         save_type!(TimekeepingBreakType.new(
           company: company, built_in_key: nil, name: name, kind: kind, paid: option.paid,
-          expected_minutes: option.expected_minutes, minimum_unpaid_minutes: option.minimum_unpaid_minutes,
-          sort_order: next_order, created_by_user: actor, updated_by_user: actor
+          expected_minutes: option.expected_minutes, sort_order: next_order, created_by_user: actor, updated_by_user: actor
         ))
         next_order = (next_order + 1).clamp(0, 1000)
       end
@@ -255,10 +252,6 @@ module Timekeeping
       if type.kind == "paid_rest" && type.expected_minutes.to_i > policy.long_rest_threshold_minutes
         raise Error.new("invalid_break_type",
           "#{type.name}: a paid rest break can be at most #{policy.long_rest_threshold_minutes} minutes, the long-break limit.")
-      end
-      if type.unpaid? && type.minimum_unpaid_minutes.to_i > policy.long_meal_threshold_minutes
-        raise Error.new("invalid_break_type",
-          "#{type.name}: the unpaid minimum can be at most #{policy.long_meal_threshold_minutes} minutes, the long-meal limit.")
       end
     end
 
@@ -285,6 +278,7 @@ module Timekeeping
         raise Error.new("invalid_break_types", "Send each break as an object.") unless item.is_a?(Hash)
 
         item = item.transform_keys(&:to_s)
+        item = item.except(*IGNORED_FIELDS)
         unknown = item.keys - FIELDS - [ "built_in_key", "paid" ]
         raise Error.new("invalid_break_types", "Unknown break fields: #{unknown.sort.join(', ')}.") if unknown.any?
 
@@ -306,8 +300,7 @@ module Timekeeping
       end
       unless item["paid"].nil? || item["paid"] == (kind != "unpaid_meal")
         raise Error.new("unpaid_break_not_allowed",
-          "Only a meal break of at least 30 minutes can be unpaid. Short breaks (about 5 to 20 minutes) must be paid under " \
-          "federal rules (29 CFR 785.18), and rest and on-duty breaks are always paid.")
+          "Only a lunch (unpaid meal) can be unpaid. Short breaks and on-duty meals are always paid.")
       end
       name = item["name"].is_a?(String) ? item["name"].squish : ""
       raise Error.new("invalid_break_types", "Give each break a name.") if name.empty?
@@ -316,16 +309,6 @@ module Timekeeping
       expected = item["expected_minutes"]
       raise Error.new("invalid_break_types", "#{name}: enter its length in whole minutes.") unless expected.is_a?(Integer)
 
-      minimum = item["minimum_unpaid_minutes"]
-      if kind == "unpaid_meal"
-        unless minimum.is_a?(Integer) && TimekeepingBreakType::MINIMUM_UNPAID_MINUTES.cover?(minimum)
-          raise Error.new("unpaid_break_too_short",
-            "#{name}: an unpaid break needs a minimum of 30 to 180 minutes. Federal rules (29 CFR 785.18, 785.19) pay " \
-            "any break shorter than 30 minutes, and a break ended before its minimum is paid automatically.")
-        end
-      elsif !minimum.nil?
-        raise Error.new("invalid_break_types", "#{name}: a paid break has no unpaid minimum.")
-      end
 
       built_in = item["built_in_key"]
       unless built_in.nil? || built_in == kind
@@ -339,8 +322,7 @@ module Timekeeping
         "built_in_key" => built_in,
         "name" => name,
         "kind" => kind,
-        "expected_minutes" => expected,
-        "minimum_unpaid_minutes" => minimum
+        "expected_minutes" => expected
       }
     end
 

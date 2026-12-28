@@ -256,8 +256,7 @@ RSpec.describe "Invoice recurrence and scheduled email", type: :request do
     expect(InvoiceSendSchedule.find(response.parsed_body.dig("invoice_send_schedule", "id")).status).to eq("pending")
   end
 
-  it "retries with the same email payload after the invoice balance changes" do
-    source = issued_invoice
+  def lost_provider_answer(source)
     post "/api/v1/admin/invoice_send_schedules", params: {
       invoice_id: source.id, recipients: [ "customer@example.com" ], send_at: 1.minute.ago.iso8601
     }
@@ -275,10 +274,14 @@ RSpec.describe "Invoice recurrence and scheduled email", type: :request do
     end
 
     expect { InvoiceScheduledSender.send!(schedule.id) }.to raise_error("provider response lost")
-    expect(schedule.reload.status).to eq("failed")
+    expect(schedule.reload).to have_attributes(status: "failed", delivery_unknown?: true)
+    [ schedule, messages ]
+  end
+
+  it "repeats a send that may have gone with the same message and provider key while nothing changed" do
+    source = issued_invoice
+    schedule, messages = lost_provider_answer(source)
     original_body = schedule.rendered_body
-    InvoicePaymentService.record!(invoice: source, actor: admin_user, amount: 100, received_on: Date.current,
-                                  payment_method: "check", currency: "USD")
 
     patch "/api/v1/admin/invoice_send_schedules/#{schedule.id}", params: { retry: true }
     expect(response).to have_http_status(:ok)
@@ -290,6 +293,19 @@ RSpec.describe "Invoice recurrence and scheduled email", type: :request do
     expect(messages.map { |message, _| message[:text] }).to eq([ original_body, original_body ])
     expect(messages.map { |message, _| message[:to] }).to eq([ [ "customer@example.com" ], [ "customer@example.com" ] ])
     expect(messages.map { |_, options| options[:idempotency_key] }.uniq).to eq([ "invoice-send-#{schedule.id}" ])
+  end
+
+  it "doesn't repeat a send that may have gone once the amount due changed, and says why" do
+    source = issued_invoice
+    schedule, messages = lost_provider_answer(source)
+    InvoicePaymentService.record!(invoice: source, actor: admin_user, amount: 100, received_on: Date.current,
+                                  payment_method: "check", currency: "USD")
+
+    patch "/api/v1/admin/invoice_send_schedules/#{schedule.id}", params: { retry: true }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("isn't known whether", "Check with the customer")
+    expect(schedule.reload.status).to eq("failed")
+    expect(messages.size).to eq(1)
   end
 
   it "cancels pending email before a worker claims it" do
@@ -309,12 +325,12 @@ RSpec.describe "Invoice recurrence and scheduled email", type: :request do
     source = issued_invoice
     schedule = InvoiceSendSchedule.create!(organization: source.organization, invoice: source,
                                            recipients: [ "customer@example.com" ], send_at: 2.hours.ago,
-                                           status: "sending", claimed_at: 2.hours.ago)
+                                           status: "sending", claimed_at: 2.hours.ago, first_claimed_at: 2.hours.ago)
 
     expect(InvoiceSendJob).not_to receive(:perform_later)
     InvoiceSendDispatchJob.new.perform
 
-    expect(schedule.reload).to have_attributes(status: "failed", attempts: 0)
+    expect(schedule.reload).to have_attributes(status: "failed", attempts: 0, delivery_unknown?: true)
     expect(schedule.last_error).to include("verify provider delivery")
   end
 

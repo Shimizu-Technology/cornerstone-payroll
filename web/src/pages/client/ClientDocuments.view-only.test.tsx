@@ -34,7 +34,7 @@ it('lets a client viewer open and download documents but not upload or delete th
   render(<ClientDocuments />);
 
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
-  expect(screen.getByText('Your access is view-only. Ask your account manager for changes.')).toBeTruthy();
+  expect(screen.getByText('A manager at your company can do this.')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: /Download/ }).length).toBeGreaterThan(0);
   expect(screen.queryByRole('button', { name: /Upload Document/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();

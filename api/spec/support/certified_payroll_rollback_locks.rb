@@ -15,6 +15,15 @@ module CertifiedPayrollRollbackLocks
     tables |= CreateCertifiedPayrollTimeEntries::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollTimeEntries)
     # CP-1.3a's certified lines reference those tables and payroll items; their specs roll it back first.
     tables |= CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER if defined?(CreatePayrollItemCertifiedLines)
+    # CP-1.5's weekly reports reference the projects and pay periods.
+    tables |= CreateCertifiedPayrollReports::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollReports)
+    # CP-1.7's officials and signatures reference the reports, so specs that roll back the reports roll them back first.
+    tables |= CreateCertifiedPayrollSignatures::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollSignatures)
+    # CP-2.2's portal mappings reference the projects.
+    tables |= CreateCertifiedPayrollPortalMappings::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollPortalMappings)
+    # CP-1.8a's retention lock sits on all of them and rolls back first.
+    tables |= AddCertifiedPayrollRetentionLock::ROLLBACK_LOCK_ORDER if defined?(AddCertifiedPayrollRetentionLock)
+    tables |= AddCertifiedPayrollRetentionSharedGuards::ROLLBACK_LOCK_ORDER if defined?(AddCertifiedPayrollRetentionSharedGuards)
     connection.execute("SET LOCAL lock_timeout = '5s'")
     connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
   end

@@ -101,7 +101,7 @@ export function NotificationSettings(): ReactElement {
 
   return (
     <div>
-      <Header organizationWide title="Notifications" description="Choose how Cornerstone Payroll emails you about portal activity." mobileSticky={false} />
+      <Header organizationWide title="Notifications" description="Choose when you get emails about portal activity." mobileSticky={false} />
       <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
         {loadError && (
           <div className="space-y-3">
@@ -115,7 +115,7 @@ export function NotificationSettings(): ReactElement {
           <>
             {!settings.email_delivery_enabled && (
               <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm leading-6 text-blue-900">
-                Email delivery is off for now. Your choices are saved and alerts are recorded, but no email is sent until Cornerstone turns email on.
+                Email delivery is off for now. Your choices are saved and alerts are recorded, but no email is sent until email sending is turned on for the app.
               </p>
             )}
 
@@ -163,7 +163,7 @@ export function NotificationSettings(): ReactElement {
                 </CardHeader>
                 <CardContent>
                   {settings.administration.clients_without_recipients.length === 0
-                    ? <p className="text-sm text-neutral-600">Every client with recent portal activity has a Cornerstone account team.</p>
+                    ? <p className="text-sm text-neutral-600">Every client with recent portal activity has an account team.</p>
                     : (
                       <ul className="divide-y divide-neutral-100">
                         {settings.administration.clients_without_recipients.map((client) => (

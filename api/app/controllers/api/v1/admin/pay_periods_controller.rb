@@ -19,18 +19,18 @@ module Api
         audit_actions :approve, :commit, :run_payroll, :record_client_approval,
                       :create_correction_run, :refresh_setup, :generate_fit_check,
                       :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours,
-                      :discard_worksheet_draft
+                      :discard_worksheet_draft, :add_usual_pay
         before_action :set_pay_period, only: [
           :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours, :add_usual_pay
         ]
         around_action :with_financial_pay_period_lock, only: [
           :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
-          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :add_usual_pay
         ]
 
         # GET /api/v1/admin/pay_periods
@@ -176,6 +176,71 @@ module Api
           end
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/pay_periods/:id/add_usual_pay
+        # "Add their usual pay" for salaried people missing from this run: the
+        # standard calculation, for everyone already in it plus them, at their
+        # pay on the period's end date. Only people the expected entries offer
+        # it to (fixed salary, not in the run, nothing blocking their setup, on
+        # a run that pays base salary); anyone else needs Enter pay.
+        def add_usual_pay
+          requested = Array(params[:employee_ids]).map { |value| strict_employee_id(value) }
+          if requested.empty? || requested.any?(&:nil?) || requested.uniq.size != requested.size
+            return render json: { error: "Choose who to add." }, status: :unprocessable_entity
+          end
+          offered = PayrollExpectedEntries.new(@pay_period).usual_pay_employee_ids
+          refused = requested - offered
+          # A second tab or a double click: they were just added.
+          already = @pay_period.payroll_items.where(employee_id: refused).includes(:employee).map(&:employee).compact
+          if already.any?
+            names = already.sort_by { |employee| [ employee.last_name.to_s, employee.first_name.to_s ] }.map(&:full_name)
+            return render json: { error: "#{names.to_sentence} #{names.one? ? 'is' : 'are'} already in this payroll. Reload to see their pay.",
+              code: "usual_pay_already_added", employee_ids: already.map(&:id) }, status: :unprocessable_entity
+          end
+          if refused.any?
+            names = Employee.where(company_id: @pay_period.company_id, id: refused).order(:last_name, :first_name).map(&:full_name)
+            return render json: { error: "Usual pay can't be added for #{names.presence&.to_sentence || 'this person'}. Use Enter pay instead.",
+              code: "usual_pay_unavailable", employee_ids: refused }, status: :unprocessable_entity
+          end
+          # Refused before guard_pending!, so a refused request leaves the
+          # worksheet revision as it was.
+          if @pay_period.pending_portal_submission?
+            return render json: { error: "Review the pending portal revision: import it or record a source disposition before calculating payroll." }, status: :unprocessable_entity
+          end
+          @worksheet_drafts.ensure_no_pending!("Adding usual pay")
+          existing_items = @pay_period.payroll_items.preload(employee: :employee_compensation_changes).to_a
+          # Kept rows keep their rate, but the calculation reads the pay type,
+          # salary type, pay frequency and contractor pay type as of the
+          # period's last day, so any of them changing since the row was
+          # worked out would reprice it. Staff recalculate that themselves.
+          if (changed = existing_items.find { |item| usual_pay_basis_changed?(item) })
+            name = changed.employee&.full_name || "Someone in this payroll"
+            # Hours brought in since the last calculation: nothing changed, the
+            # row just hasn't been worked out yet.
+            reason, code = if usual_pay_basis_saved?(changed)
+              [ "#{name}'s pay type changed.", "usual_pay_pay_type_changed" ]
+            else
+              [ "#{name}'s pay hasn't been worked out yet.", "usual_pay_not_calculated" ]
+            end
+            return render json: { error: "#{reason} Recalculate this payroll first, then add usual pay.", code: code },
+              status: :unprocessable_entity
+          end
+          existing = existing_items.map(&:employee_id)
+          return unless source_coverage_acknowledged?
+
+          @worksheet_drafts.guard_pending!("Adding usual pay")
+          @adding_usual_pay = requested
+          # Everyone already in the run keeps the rate saved on their row, as
+          # refresh_setup does: a pending pay change keeps its "recalculate"
+          # notice for staff to apply on purpose.
+          @preserve_rates_for_employee_ids = existing.to_set
+          # The same request a worksheet calculation makes, with no new inputs:
+          # saved hours and amounts stay as they are.
+          %i[hours salary_overrides bonuses tips tips_paid_out service_charge_wages loan_deductions
+            named_loan_payments custom_earnings custom_deductions payroll_adjustments payroll_field_inputs].each { |key| params.delete(key) }
+          params[:employee_ids] = (existing + requested).uniq
+          run_payroll
         end
 
         # POST /api/v1/admin/pay_periods
@@ -423,7 +488,7 @@ module Api
             return render json: { error: "Can only run payroll on draft or calculated pay periods" }, status: :unprocessable_entity
           end
           # refresh_setup already refused pending draft edits and passes no worksheet.
-          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup
+          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup || @adding_usual_pay
           return unless source_coverage_acknowledged?
 
           if params.key?(:named_loan_payments) && !params[:named_loan_payments].respond_to?(:to_unsafe_h)
@@ -539,7 +604,7 @@ module Api
               else
                 false
               end
-              sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
+              sync_pay_rate_from_employee(payroll_item, employee) unless preserve_entered_rates?(employee) || preserve_correction_rate
               if pay_basis_changed && !@pay_period.correction_run? && payroll_item.timekeeping_source != "correction_reference"
                 payroll_item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)
               end
@@ -564,6 +629,7 @@ module Api
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
                 use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
+                refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) if use_manual_hours && !payroll_item.correction_entry?
                 if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
                 elsif use_manual_hours && Timekeeping::NativeExactPay.requires_buckets?(payroll_item)
@@ -573,7 +639,7 @@ module Api
                   raise ArgumentError, Timekeeping::NativeExactPay::CHANGED if manual_change
                 elsif use_manual_hours
                   payroll_item.clear_wage_rate_hours!
-                  sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
+                  sync_pay_rate_from_employee(payroll_item, employee) unless preserve_entered_rates?(employee) || preserve_correction_rate
                   payroll_item.hours_worked = hours_data[:regular] if hours_data[:regular]
                   payroll_item.overtime_hours = hours_data[:overtime] if hours_data[:overtime]
                   payroll_item.holiday_hours = hours_data[:holiday] if hours_data[:holiday]
@@ -670,14 +736,14 @@ module Api
 
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
-                unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
+                unless preserve_entered_rates?(employee) || payroll_item.timekeeping_source == "correction_reference"
                   PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write,
                     prefer_saved_hours: manual_change)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
-                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true || preserve_correction_rate
+                  preserve_entered_pay_rates: preserve_entered_rates?(employee) || preserve_correction_rate
                 )
                 case PayrollItemActivity.classify(payroll_item)
                 when :verified_empty
@@ -841,8 +907,12 @@ module Api
         # POST /api/v1/admin/pay_periods/:id/unapprove
         # Roll back an approved pay period to calculated status.
         def unapprove
-          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]))
+          # "Unapprove to make changes" sends the change request it acts on.
+          lifecycle_service.unapprove!(reason: AdminOverrideService.reason!(params[:reason]),
+            change_request_revision_id: params[:change_request_revision_id].presence)
           render json: { pay_period: pay_period_json(@pay_period) }
+        rescue PayrollReview::RevisionService::ChangeRequestNotOpenError => e
+          render json: { error: e.message, code: e.code }, status: :conflict
         rescue ArgumentError, PayPeriodLifecycleService::Error, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -1318,10 +1388,10 @@ module Api
 
         def audit_record_metadata(record)
           return {} unless record.is_a?(PayPeriod)
-          return {} unless %w[run_payroll refresh_setup approve unapprove commit void].include?(action_name)
+          return {} unless %w[run_payroll refresh_setup add_usual_pay approve unapprove commit void].include?(action_name)
 
           summary = AuditRecordSnapshot.pay_period_business_summary(record)
-          if %w[run_payroll refresh_setup].include?(action_name) && defined?(@payroll_audit_results) && @payroll_audit_results
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && defined?(@payroll_audit_results) && @payroll_audit_results
             summary[:employees_processed] = @payroll_audit_results.fetch(:success, []).size
             summary[:employees_failed] = @payroll_audit_results.fetch(:errors, []).size
             summary[:outcome] = summary[:employees_failed].positive? ? "partial" : "completed"
@@ -1337,15 +1407,18 @@ module Api
             metadata[:acknowledged_verification_item_ids] = @acknowledged_verification_items.pluck(:id)
             metadata[:acknowledged_verification_items] = @acknowledged_verification_items
           end
+          if action_name == "add_usual_pay" && @adding_usual_pay.present?
+            metadata[:usual_pay_employee_ids] = @adding_usual_pay
+          end
           if action_name == "run_payroll" && @payroll_input_changes.present?
             metadata[:input_change_count] = @payroll_input_changes.size
             metadata[:input_changes] = @payroll_input_changes.first(AUDITED_INPUT_CHANGE_LIMIT)
           end
-          if %w[run_payroll refresh_setup].include?(action_name) && params[:source_coverage_reason].present?
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && params[:source_coverage_reason].present?
             metadata[:source_coverage_reason] = params[:source_coverage_reason].to_s.strip.truncate(1000)
             metadata[:source_coverage_acknowledged] = params[:source_coverage_acknowledged] == true
           end
-          if %w[run_payroll refresh_setup].include?(action_name) && defined?(@payroll_review_package) && @payroll_review_package
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && defined?(@payroll_review_package) && @payroll_review_package
             metadata[:review_revision] = {
               id: @payroll_review_package.id,
               revision: @payroll_review_package.revision,
@@ -1816,7 +1889,9 @@ module Api
             json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
             json[:can_record_client_approval] = !impersonated_session? && StaffRolePolicy.allowed?(current_user, :override_client_approval)
             json[:can_override_client_approval] = json[:can_record_client_approval]
-            reviews = pay_period.payroll_review_packages.summary.includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+            reviews = pay_period.payroll_review_packages.summary
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
             # Fetch only current/shared rows in one query, preserving the detail
             # query budget even when there is no current review.
             reviews = reviews.current.or(reviews.shared_history).to_a
@@ -2208,6 +2283,24 @@ module Api
           raise ::CertifiedPayroll::CalculationError, problem if problem
         end
 
+        # Hours typed on the worksheet that no paycheck in this period could hold
+        # (PayrollHoursLimit, the rule the paycheck windows use). The employee's
+        # row is refused before anything is saved; hours no higher than the
+        # paycheck already has are never refused.
+        def refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours)
+          saved = PayrollHoursLimit.hours_of(payroll_item)
+          entered = if wage_rate_hours.present?
+            PayrollHoursLimit.across_entries(wage_rate_hours)
+          else
+            typed = { "hours_worked" => :regular, "overtime_hours" => :overtime, "holiday_hours" => :holiday, "pto_hours" => :pto }
+              .filter_map { |field, key| [ field, hours_data[key] ] if hours_data[key] }.to_h
+            saved.merge(typed)
+          end
+          already = wage_rate_hours.present? && payroll_item.wage_rate_hours.any? ? PayrollHoursLimit.across_entries(payroll_item.wage_rate_hours) : saved
+          message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
+          raise ArgumentError, message if message
+        end
+
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
           unless employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? || payroll_item.timekeeping_source == "correction_reference"
             raise ArgumentError, "This employee now uses salary or flat-fee pay. Reload the worksheet and review the current pay setup before calculating; hourly rate entries were not applied."
@@ -2230,6 +2323,37 @@ module Api
         end
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
+        # The basis the row was worked out with (saved on it by the
+        # calculator) against the employee's basis on the period's last day.
+        # A row without that record can't be shown unchanged, so it counts as
+        # changed.
+        def usual_pay_basis_saved?(item)
+          saved = item.calculation_context_snapshot.to_h["employee"]
+          saved.is_a?(Hash) && EmployeeCompensationChangeService::BASIS_ATTRIBUTES.all? { |field| saved.key?(field) }
+        end
+
+        def usual_pay_basis_changed?(item)
+          return true unless item.employee && usual_pay_basis_saved?(item)
+
+          saved = item.calculation_context_snapshot["employee"]
+          # Read as the calculator reads it (PayrollCalculator#employee_value):
+          # a correction reference row uses the employee's own fields.
+          current = if item.timekeeping_source == "correction_reference"
+            item.employee
+          else
+            item.employee.payroll_compensation_on(@pay_period.end_date)
+          end
+          EmployeeCompensationChangeService::BASIS_ATTRIBUTES.any? do |field|
+            saved[field].presence != current.public_send(field).presence
+          end
+        end
+
+        # refresh_setup keeps every saved rate; add_usual_pay keeps the rates
+        # of the people already in the run.
+        def preserve_entered_rates?(employee)
+          @preserve_entered_pay_rates == true || @preserve_rates_for_employee_ids&.include?(employee.id) == true
+        end
+
         def sync_pay_rate_from_employee(payroll_item, employee)
           return unless PayrollCompensationImpact.applies_to?(payroll_item)
 

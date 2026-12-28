@@ -9,6 +9,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { ApiError } from '@/services/api';
 import { timekeepingRolesAccessApi, type RolesAccessGuide } from '@/services/timekeeping-roles-access';
@@ -40,6 +42,8 @@ function errorMessage(error: unknown, fallback: string): string {
 const DEMO_INVITE_NOTE = 'This person will see demo data and get emails from the demo.';
 
 function InviteTimeSupervisor({ companyId, demo }: { companyId: number; demo: boolean }): ReactElement {
+  // Sign in as or View As: no invite goes out (the server refuses it).
+  const supportSession = useSupportSession();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [saving, setSaving] = useState(false);
@@ -78,7 +82,7 @@ function InviteTimeSupervisor({ companyId, demo }: { companyId: number; demo: bo
         </p>
       </CardHeader>
       <CardContent>
-        <form className="grid gap-4 sm:max-w-md" onSubmit={(event) => { void submit(event); }} noValidate>
+        {supportSession ? <SupportSessionNote /> : <form className="grid gap-4 sm:max-w-md" onSubmit={(event) => { void submit(event); }} noValidate>
           <Input label="Name" value={name} autoComplete="off" onChange={(event) => setName(event.target.value)} disabled={saving} />
           <Input
             label="Email"
@@ -96,7 +100,7 @@ function InviteTimeSupervisor({ companyId, demo }: { companyId: number; demo: bo
             <Button type="submit" loading={saving} loadingLabel="Sending…">Send invitation</Button>
             {error && <p role="alert" className="whitespace-pre-line text-sm text-danger-600">{error}</p>}
           </div>
-        </form>
+        </form>}
         {invited && (
           <Alert tone={invited.notSent ? 'warning' : 'success'} className="mt-4">
             {invited.notSent ? (

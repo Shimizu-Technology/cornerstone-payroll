@@ -429,8 +429,8 @@ describe('shared Netlify configuration', () => {
     expect(reportOnlyLine).toBeDefined();
     expect(reportOnlyLine).toContain('https://clerk.shimizu-technology.com');
     expect(reportOnlyLine).toContain('https://img.clerk.com');
-    expect(reportOnlyLine).toContain('https://cornerstone-payroll.onrender.com');
-    expect(reportOnlyLine).toContain('wss://cornerstone-payroll.onrender.com');
+    expect(reportOnlyLine).not.toContain('https://cornerstone-payroll.onrender.com');
+    expect(reportOnlyLine).not.toContain('wss://cornerstone-payroll.onrender.com');
     expect(reportOnlyLine).toContain('https://cornerstone-payroll-usw.onrender.com');
     expect(reportOnlyLine).toContain('wss://cornerstone-payroll-usw.onrender.com');
     expect(reportOnlyLine).not.toContain('cornerstone-payroll-api.onrender.com');

@@ -15,6 +15,10 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
+import { ClientInviteCard } from '@/components/clients/ClientInviteCard';
+import { ClientSetupChecklist } from '@/components/clients/ClientSetupChecklist';
+import { clientInviteAllowed } from '@/lib/client-invite';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface DashboardPayload { companyId: number | null; stats: DashboardResponse['stats'] }
 /** Clients whose Home came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -34,6 +38,11 @@ export function Dashboard(): ReactElement {
   const portalCounts = usePortalCounts();
   const { activeCompanyId, activeCompany } = useCompany();
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
+  const { user, isAdmin, hasCapability } = useAuth();
+  // The same firm admins who invite in Users & access, on a client the server
+  // would accept (see clientInviteAllowed); the server checks again.
+  const canInvite = isAdmin && hasCapability('manage_organization') && !readOnlyWorkspace && !!activeCompanyId &&
+    clientInviteAllowed(activeCompany, user?.organization_id);
   const [loading, setLoading] = useState(true);
   const [dashboardPayload, setDashboardPayload] = useState<DashboardPayload | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -83,6 +92,8 @@ export function Dashboard(): ReactElement {
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
       {!readOnlyWorkspace && <NextPayPeriodReadiness companyId={activeCompanyId} onNavigate={(_alert, path) => navigate(path)} />}
+      {!readOnlyWorkspace && activeCompanyId && stats && <ClientSetupChecklist companyId={activeCompanyId} companyName={activeCompany?.name}
+        employeeCount={stats.total_employees} hasPayroll={Boolean(stats.current_pay_period || stats.recent_payrolls?.length || stats.ytd_totals?.payroll_count)} />}
       <Card>
         <CardHeader><div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg font-bold text-neutral-950">Current pay period</h2>
@@ -117,6 +128,8 @@ export function Dashboard(): ReactElement {
         <StatCard title="YTD net pay" value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)} subtitle={`${stats?.ytd_totals?.payroll_count ?? 0} pay periods${importedCount ? ` · ${importedCount} imported` : ''}`} loading={loading} />
         <StatCard title="YTD gross pay" value={formatCurrency(stats?.ytd_totals?.gross_pay ?? 0)} loading={loading} />
       </div>
+      {canInvite && activeCompanyId && activeCompany && <ClientInviteCard key={activeCompanyId} companyId={activeCompanyId} companyName={activeCompany.name} approvalRequired={activeCompany.client_payroll_approval_required === true} />}
+
       {lastAdjustment && <Card><CardContent className="pt-5">
         <Link className="block rounded-lg text-primary-800 underline focus-visible:outline-2 focus-visible:outline-offset-4" to={recentHref(lastAdjustment)}>
           <span className="font-semibold">Last adjustment payroll</span> · {lastAdjustment.run_purpose?.replaceAll('_', ' ')} · Pay date {formatDate(lastAdjustment.pay_date)}

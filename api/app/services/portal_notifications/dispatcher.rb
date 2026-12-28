@@ -493,13 +493,15 @@ module PortalNotifications
         else
           legacy = group.fetch(:legacy_renderer, false)
           events_for_render = kept.map(&:event)
-          app_user = legacy ? first.user_id.present? : effective_user_for(first).present?
+          recipient = effective_user_for(first)
+          app_user = legacy ? first.user_id.present? : recipient.present?
           email = Email.new(
             audience: first.event.audience,
             delivery_mode: first.delivery_mode,
             events: events_for_render,
             app_user: app_user,
-            legacy_renderer: legacy
+            legacy_renderer: legacy,
+            recipient: recipient
           )
           rendered = email.payload(from: Transport.from_email, to: fresh_address)
           kept.each { |row| row.update!(attempted_payload: rendered) if row.attempted_payload.nil? }
@@ -603,7 +605,8 @@ module PortalNotifications
           delivery_mode: group.fetch(:mode),
           events: group.fetch(:events),
           app_user: group.fetch(:app_user) { group.fetch(:user).present? },
-          legacy_renderer: group.fetch(:legacy_renderer, false)
+          legacy_renderer: group.fetch(:legacy_renderer, false),
+          recipient: group[:user]
         )
         email.payload(from: Transport.from_email, to: group.fetch(:address))
       end

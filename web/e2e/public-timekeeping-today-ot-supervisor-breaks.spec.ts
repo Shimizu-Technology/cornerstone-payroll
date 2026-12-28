@@ -206,7 +206,6 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
       // W-B1: the after-lunch question is opt-in; this test checks its prompt.
       meal_relief_question: true,
       rest_break_minutes: 10,
-      minimum_unpaid_meal_minutes: 30,
       company_id: 1,
       timezone: 'Pacific/Guam',
       as_of: '2026-12-17T10:05:00+10:00',
@@ -231,7 +230,6 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
       // W-B1: the after-lunch question is opt-in; this test checks its prompt.
       meal_relief_question: true,
       rest_break_minutes: 10,
-      minimum_unpaid_meal_minutes: 30,
       company_id: 1,
       timezone: 'Pacific/Guam',
       week_start: '2026-12-13',

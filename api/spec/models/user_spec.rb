@@ -156,6 +156,30 @@ RSpec.describe User, type: :model do
       expect(staff.can_access_company?(other_company.id)).to be(false)
     end
 
+    it "answers home-company access the same whether company assignments are preloaded or not" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      other_company = create(:company, organization: organization)
+      untouched = create(:user, company: home_company, organization: organization, role: "accountant")
+      expired_home = create(:user, company: home_company, organization: organization, role: "accountant")
+      expired_other = create(:user, company: home_company, organization: organization, role: "manager")
+      CompanyAssignment.create!(user: expired_home, company: home_company, expires_at: 1.minute.ago)
+      CompanyAssignment.create!(user: expired_other, company: other_company, expires_at: 1.minute.ago)
+
+      [ untouched, expired_home, expired_other ].each do |user|
+        fresh = User.find(user.id)
+        preloaded = User.preload(:company_assignments).find(user.id)
+        expect(preloaded.association(:company_assignments)).to be_loaded
+        expect(preloaded.home_company_fallback_revoked?).to eq(fresh.home_company_fallback_revoked?)
+        expect(preloaded.accessible_company_ids).to eq(fresh.accessible_company_ids)
+        expect(preloaded.can_access_company?(home_company.id)).to eq(fresh.can_access_company?(home_company.id))
+      end
+
+      expect(User.preload(:company_assignments).find(untouched.id).accessible_company_ids).to eq([ home_company.id ])
+      expect(User.preload(:company_assignments).find(expired_home.id).accessible_company_ids).to eq([])
+      expect(User.preload(:company_assignments).find(expired_other.id).accessible_company_ids).to eq([ home_company.id ])
+    end
+
     it "rejects users whose home company belongs to another organization" do
       company = create(:company)
       other_org = create(:organization)

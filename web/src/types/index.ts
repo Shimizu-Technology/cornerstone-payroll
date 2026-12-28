@@ -601,6 +601,28 @@ export interface PayrollAdjustment {
   employer_paid?: boolean;
 }
 
+/** What the person's page gets from the server (Client::EmployeesController#people_requests_context). */
+export interface PeopleRequestsContext {
+  available: boolean;
+  own_record: boolean;
+  today: string;
+  employee_lifecycle_mode?: string;
+  waiting_request?: PeopleWaitingRequest | null;
+  /** Set when the person has other rates besides the main one a raise changes. */
+  main_rate?: { label: string; other_rates: number } | null;
+  /** A W-9 intake or a new hire still waiting or turned down: no leaving or return. */
+  not_started?: boolean;
+}
+
+export interface PeopleWaitingRequest {
+  id: number;
+  kind: 'raise' | 'termination' | 'rehire' | 'address' | 'new_hire' | 'update';
+  from_employee_app: boolean;
+  requested_by_name: string;
+  created_at: string;
+  requested_effective_on?: string | null;
+}
+
 export interface Employee {
   /** Pre-engagement contractor waiting on a W-9 (onboarding slice 2); sent only while true. */
   w9_intake_pending?: boolean;
@@ -608,6 +630,8 @@ export interface Employee {
   readiness_gate_enforced?: boolean;
   readiness?: import('@/services/clientEmployeeLifecycle').EmployeeReadiness;
   lifecycle_edit_context?: import('@/services/clientEmployeeLifecycle').LifecycleEditContext | null;
+  /** Piece 2b: approval-first managers ask the firm for a raise, a leaving or a return. */
+  people_requests?: PeopleRequestsContext | null;
   intake_readiness?: import('@/services/employee-intake-api').EmployeeIntakeReadiness;
   id: number;
   company_id: number;
@@ -627,6 +651,10 @@ export interface Employee {
   date_of_birth?: string;
   hire_date?: string | null;
   termination_date?: string;
+  /** A client-added new hire: waiting for the firm, or not approved. Null for anyone else. */
+  new_hire_approval_state?: 'waiting' | 'not_approved' | null;
+  /** Show only: the last day worked recorded with the current separation. */
+  last_worked_on?: string | null;
   current_work_profile?: EmployeeWorkProfile | null;
   guam_minimum_wages?: [effectiveOn: string, amount: string | number][];
   wage_check_work_profiles?: Pick<EmployeeWorkProfile, 'effective_on' | 'ends_on' | 'overtime_status' | 'salary_covers_weekly_hours'>[];
@@ -656,6 +684,8 @@ export interface Employee {
   w4_effective_on?: string | null;
   current_w4_election?: EmployeeW4Election | null;
   upcoming_w4_election?: EmployeeW4Election | null;
+  /** A W-4 the worker sent that staff haven't applied yet. */
+  pending_w4_review?: { id: number; received_on: string } | null;
   w4_elections?: EmployeeW4Election[];
   w4_digital_enabled?: boolean;
   w4_assisted_signing_enabled?: boolean;
@@ -1852,8 +1882,11 @@ export interface NewHireDocumentGap {
 
 export interface ExpectedEntries {
   fields: { id: number; employee_id: number; employee_wage_rate_id: number | null; wage_rate?: string; wage_rate_label?: string; saved_wage_rate_hours?: PayrollItemWageRateHours[]; label: string; help_text?: string; kind: 'owner_pay' | 'extra_hours'; required: boolean; allow_none: boolean; availability_error?: string; inline_save_error?: string; source_revision?: number; status: 'filled' | 'missing' | 'none' | 'excluded'; value: string; note?: string }[];
-  missing_regulars: { employee_id: number; label: string; resolved: boolean; excluded?: boolean; awaiting_hours?: boolean; note?: string }[];
+  /** salaried: paid a salary on the period's end date. usual_pay: "Add their usual pay" is offered (fixed salary, nothing blocking). can_enter_pay: false when they weren't on payroll for these dates. */
+  missing_regulars: { employee_id: number; label: string; resolved: boolean; excluded?: boolean; awaiting_hours?: boolean; note?: string; salaried?: boolean; usual_pay?: boolean; can_enter_pay?: boolean; pay_note?: string | null }[];
   outstanding: string[];
+  /** "23 of 25 people are in this payroll": people with hours or pay, against them plus everyone still missing or owed an entry. */
+  people?: { in_run: number; expected: number; owed?: string[]; no_hours_or_pay?: string[] } | null;
   /** Recent add-backs and what came back, kept until hours are in and nothing is left to enter. */
   added_back?: (AddBackResult & { hours_entered: boolean; no_hours?: boolean })[];
 }
@@ -1927,6 +1960,29 @@ export interface PayRunWorksheetDraftState {
   worksheet_revision: number;
   worksheet_draft_enabled: boolean;
   worksheet_draft: PayRunWorksheetDraft | null;
+}
+
+/** PayrollRunTotals on the server. Money is a string with two decimals. */
+export interface ClientPayrollTotals {
+  paycheck_count: number;
+  gross_pay: string;
+  non_taxable_pay: string;
+  employee_taxes: string;
+  other_employee_deductions: string;
+  loan_repayments: string;
+  tips_paid_out: string;
+  net_pay: string;
+  check_count: number;
+  check_disbursement_total: string;
+  direct_deposit_count: number;
+  direct_deposit_disbursement_total: string;
+  non_disbursed_adjustment: string;
+  employer_taxes: string;
+  employer_contributions: string;
+  total_payroll_cost: string;
+  no_pay_count: number;
+  reported_tips: string;
+  tips_in_checks: string;
 }
 
 export interface PayPeriod {
@@ -2015,7 +2071,12 @@ export interface PayPeriod {
   can_override_client_approval?: boolean;
   payroll_review?: PayrollReviewPackage | null;
   can_decide_payroll_review?: boolean;
+  can_take_back_change_request?: boolean;
   payroll_review_history?: PayrollReviewPackage[];
+  /** Client pay period page: the run's totals from the server (the commit receipt's numbers). */
+  totals?: ClientPayrollTotals | null;
+  /** Client pay period page: a finished payroll offers its official payroll register. */
+  can_download_payroll?: boolean;
   last_preview_download?: { revision: number; downloaded_at: string } | null;
   time_tracking?: {
     connected_payroll?: { mode: 'enabled' | 'paused'; enabled: boolean; message: string | null };
@@ -2085,6 +2146,10 @@ export interface PayrollReviewPackage {
   changes_requested_at?: string | null;
   changes_requested_by_name?: string | null;
   change_request_note?: string | null;
+  /** The client asked and nobody took it back (PayrollReviewPackage#change_request_open?). */
+  change_request_open?: boolean;
+  change_request_withdrawn_at?: string | null;
+  change_request_withdrawn_by_name?: string | null;
   source_manifest?: Record<string, unknown>;
   generated_at: string;
   generated_by_name?: string | null;
@@ -2404,6 +2469,17 @@ export interface PayrollItem {
   check_date?: string | null;
   /** The date the check and its stub print: check_date, else the run's pay date. */
   effective_check_date?: string | null;
+  /** Client pay period page: how this person is paid this time ("none" when net pay is $0). */
+  payment_method?: 'paper_check' | 'direct_deposit' | 'none' | 'correction';
+  /** Client pay lines: a paper check that was voided, or replaced by a new check. */
+  check_state?: 'voided' | 'replaced' | null;
+  /** Client pay period page: tips already paid in cash, and the part paid in this check. */
+  tips_paid_in_cash?: number | string;
+  tips_in_check?: number | string;
+  /** Client pay period page: income tax, Social Security and Medicare taken out, added up by the server. */
+  taxes_total?: number | string;
+  /** Client pay period page: retirement taken out (traditional and Roth), added up by the server. */
+  retirement_total?: number | string;
   check_memo?: string | null;
   check_printed_at?: string | null;
   check_prepared_at?: string | null;

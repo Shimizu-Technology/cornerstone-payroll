@@ -88,7 +88,7 @@ describe('employee API contracts', () => {
       other_pay: [],
       ytd: { gross: '13000.00', net: '11000.00' },
     });
-    expect(detail?.earnings).toEqual([{ label: 'Regular', hours: '38.50', rate: '15.00', amount: '577.50', ytd: '12000.00', kind: 'regular' }]);
+    expect(detail?.earnings).toEqual([{ label: 'Regular', hours: '38.50', rate: '15.00', amount: '577.50', ytd: '12000.00', kind: 'regular', payBasis: null }]);
     expect(detail?.ytdNet).toBe('11000.00');
     expect(detail?.taxes).toEqual([{ label: 'Federal/Guam Income Tax', amount: '20.00', ytd: '400.00', kind: null, displayLabel: null }]);
     expect(detail?.earlierVersions).toEqual([]);
@@ -316,15 +316,15 @@ describe('parseContext terms', () => {
 
 describe('break options and lunch reports (W-B2)', () => {
   it('falls back to the built-in Short break and Lunch when no break_options came', () => {
-    const options = parseClockBreakOptions(undefined, ['unpaid_meal', 'paid_rest'], { restBreakMinutes: 10, minimumUnpaidMealMinutes: 30 });
+    const options = parseClockBreakOptions(undefined, ['unpaid_meal', 'paid_rest'], { restBreakMinutes: 10 });
     expect(options.map((o) => [o.name, o.kind, o.companyBreakTypeId])).toEqual([['Short break', 'paid_rest', null], ['Lunch', 'unpaid_meal', null]]);
   });
 
   it('keeps the server order and ids of company break types, dropping unknown kinds', () => {
     const options = parseClockBreakOptions([
-      { id: '7', company_break_type_id: '7', built_in_key: null, name: 'Smoke break', kind: 'paid_rest', paid: true, expected_minutes: 10, minimum_unpaid_minutes: null },
+      { id: '7', company_break_type_id: '7', built_in_key: null, name: 'Smoke break', kind: 'paid_rest', paid: true, expected_minutes: 10 },
       { id: 'x', company_break_type_id: 'x', name: 'Odd', kind: 'nap' },
-      { id: 'built_in:unpaid_meal', company_break_type_id: null, built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false, minimum_unpaid_minutes: 30 },
+      { id: 'built_in:unpaid_meal', company_break_type_id: null, built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false },
     ], ['paid_rest']);
     expect(options.map((o) => [o.id, o.companyBreakTypeId, o.name])).toEqual([['7', '7', 'Smoke break'], ['built_in:unpaid_meal', null, 'Lunch']]);
   });

@@ -195,7 +195,7 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Short break, 15 min · Paid' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Lunch, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Lunch, Unpaid if off duty the whole time' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 
@@ -247,20 +247,44 @@ describe('worker screen (4.5 to 4.7)', () => {
 });
 
 describe('immediate tap-time save and audited Undo (Item 5)', () => {
-  it('saves immediately at tap time without pre-save delay, keeps session open for 10 s Undo, and closes on timeout', async () => {
+  it('saves immediately at tap time without pre-save delay, keeps session open for the 12 s Undo, and closes on timeout', async () => {
     await boot();
     await signIn(session({ allowed_work_categories: [] }));
     await tap('Clock in');
     expect(api.clockIn).toHaveBeenCalledTimes(1);
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
+    // Open as long as Undo is offered: 12 s from the saved punch (round 1, N2).
+    expect(screen.getByText('This screen closes in 12 seconds')).toBeTruthy();
     expect(api.end).not.toHaveBeenCalled();
-    await flush(9_900);
+    await flush(11_900);
     expect(heading("You're clocked in")).toBeTruthy();
     await flush(100);
     expect(heading('Enter your PIN')).toBeTruthy();
     expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+  });
+
+  it('ends the server session when Undo closes, even while taps keep the success screen up (review 1, 4)', async () => {
+    await boot();
+    await signIn(session({ allowed_work_categories: [] }));
+    await tap('Clock in');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    // A tap on the screen restarts its window, so it outlasts the Undo offer.
+    await flush(11_000);
+    fireEvent.pointerDown(screen.getByText("You're clocked in"));
+    await flush(999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked in")).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    // Done (or the auto-return) has nothing left to end.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
   });
 
   it('tapping Undo reverses the just-saved punch via undoAction and restores the worker screen', async () => {
@@ -430,6 +454,615 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(heading("You're clocked out")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy();
+  });
+});
+
+describe('Undo counted from the saved punch (round 1, N2)', () => {
+  const undone = () => vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
+    undone: true, undone_action: 'clock_out', original_action_key: 'k', server_now: NOW,
+    worker: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: null, assignment_version: 3, allowed_work_categories: CATS },
+  });
+  const recordedAt = (iso: string) => clockOutResult({
+    punch: { id: '102', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: iso, work_date: '2026-12-07', timezone: TZ },
+    shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: iso, worked_seconds: 14_400 }),
+  });
+
+  it('keeps the success screen up while Undo shows, and an Undo tapped at the last visible moment is sent', async () => {
+    await boot();
+    const undoSpy = undone();
+    // Recorded the moment it arrived, as the server does for a normal save: 1 s after sign-in, when Clock out is tapped.
+    api.clockOut.mockResolvedValue(recordedAt('2026-12-07T09:00:01+10:00'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    // No taps: the screen outlasts its usual 10 s because Undo is still offered.
+    await flush(11_999);
+    expect(heading("You're clocked out")).toBeTruthy();
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    fireEvent.click(undo);
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
+  });
+
+  it('ends Undo 12 s after the server recorded the punch, not 12 s after the answer came back', async () => {
+    await boot();
+    // A punch the server dated 4 s before its answer (a delivery that waited): 8 s of Undo are left.
+    api.clockOut.mockResolvedValue(recordedAt('2026-12-07T08:59:57+10:00'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    await flush(7_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
+  });
+
+  // Review 1, point 3: on a slow network the tablet's idea of the server's time is anchored where each
+  // request left, so it is never behind the server and Undo never outlasts the server's 15 s.
+  const at = (msAfterNow: number) => new Date(Date.parse(NOW) + msAfterNow).toISOString();
+  const slow = <T,>(value: T, ms: number) => () => new Promise<T>((resolve) => { setTimeout(() => resolve(value), ms); });
+
+  it('closes Undo inside the server limit after a slow sign-in and a slow punch', async () => {
+    await boot();
+    // The server read server_now (09:00:00) when the sign-in arrived; the answer took 5 s to come back.
+    api.start.mockImplementationOnce(slow(session(working()), 5_000));
+    typeSpaced('246813');
+    await tap('Continue');
+    await flush(5_000);
+    expect(greeting()).toBeTruthy();
+    // Clock out reaches the server at once and is recorded then; its answer takes 4 s.
+    const recorded = 5_000 + INPUT_LOCK_MS;
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(recorded)), 4_000));
+    await tap('Clock out');
+    await flush(4_000);
+    expect(heading("You're clocked out")).toBeTruthy();
+    // The server takes Undo until 15 s after it recorded the punch: 11 s from this answer.
+    // The tablet stops at 12 s from the record, 8 s from now, not 13 s as a reply-time anchor would give.
+    await flush(7_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it.each([
+    ['two hours behind', -2 * 3_600_000],
+    ['a day ahead', 24 * 3_600_000],
+  ])('ignores a tablet clock %s', async (_label, skew) => {
+    // Only the wall clock is wrong; the server's time and the monotonic clock are what count.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew);
+    await boot();
+    const undoSpy = undone();
+    api.clockOut.mockResolvedValue(recordedAt(at(INPUT_LOCK_MS)));
+    await signIn(session(working()));
+    await tap('Clock out');
+    await flush(11_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(undoSpy).not.toHaveBeenCalled();
+  });
+
+  it('counts from the recorded time when the punch was dated at the tap but answered late', async () => {
+    await boot();
+    await signIn(session(working()));
+    // The server dates the punch at the tap, and the answer comes 6 s later: 6 s of Undo are left.
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(INPUT_LOCK_MS)), 6_000));
+    await tap('Clock out');
+    await flush(6_000);
+    expect(heading("You're clocked out")).toBeTruthy();
+    await flush(5_999);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('never offers Undo past the end of the session that has to take it', async () => {
+    await boot();
+    // The session ends 30 s after sign-in and can't be extended; the punch is recorded and answered 20 s after the tap.
+    const ends = { expires_at: at(30_000), session_max_expires_at: at(30_000) };
+    await signIn(session(working(), ends));
+    const answered = INPUT_LOCK_MS + 20_000;
+    api.clockOut.mockImplementationOnce(slow(recordedAt(at(answered)), 20_000));
+    await tap('Clock out');
+    await flush(20_000);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(30_000 - answered - INPUT_LOCK_MS - 1);
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(INPUT_LOCK_MS + 1);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
+  });
+});
+
+// Review 2, point 3: a failed Undo that leaves nothing to undo ends the tablet's server session once,
+// unless the server already ended it. Point 4: a success screen that slept offers no Undo after.
+describe('the session after a failed Undo, and a sleep on the success screen (review 2, final review)', () => {
+  it('ends the session once when Undo is refused as too late', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    expect(api.end).toHaveBeenCalledTimes(1);
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    await tap('Done');
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the session once when Undo gets no answer', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new TypeError('Network request failed'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('alert').textContent).toBe("We don't know if the undo went through. Sign in again to check your status.");
+    expect(api.end).toHaveBeenCalledTimes(1);
+    await flush(10_000);
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call again when the server already ended the session', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('gone', 401, 'kiosk_session_expired'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    await tap('Done');
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+  });
+
+  it('keeps Undo after a failure it can still retry, and ends the session when Undo closes', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('nope', 422, 'something_else'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(12_000);
+    expect(api.end).toHaveBeenCalledTimes(1);
+  });
+
+  const setVisibility = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  // Final review, item 1: a success screen that slept closes when the tablet wakes, so the next person
+  // never sees the last worker or acts as them. The punch was saved; queued deliveries carry on.
+  const sleepAndWake = () => { setVisibility('hidden'); setVisibility('visible'); };
+  const statusText = () => screen.getAllByRole('status').map((el) => el.textContent).join(' | ');
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const undoneAnswer = {
+    undone: true as const, undone_action: 'clock_out' as const, original_action_key: 'k', server_now: NOW,
+    worker: { status: 'working' as const, active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: null, assignment_version: 3, allowed_work_categories: CATS },
+  };
+
+  it('a worker screen that slept 15 s signs out, even on a tablet whose own clock stopped; a short cover does not', async () => {
+    await boot();
+    const wall = vi.spyOn(Date, 'now');
+    try {
+      await signIn(session(working()));
+      const start = 1_800_000_000_000;
+      wall.mockReturnValue(start);
+      setVisibility('hidden');
+      wall.mockReturnValue(start + 14_000);
+      setVisibility('visible');
+      await flush();
+      expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+      expect(api.end).not.toHaveBeenCalled();
+
+      setVisibility('hidden');
+      wall.mockReturnValue(start + 14_000 + 15_000);
+      setVisibility('visible');
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+      expect(api.clockOut).not.toHaveBeenCalled();
+    } finally {
+      wall.mockRestore();
+      setVisibility('visible');
+    }
+  });
+
+  // The tablet sleeps for `ms` with its own clock stopped; `during` is what lands while it's hidden.
+  const sleepFor = async (ms: number, during: () => void = () => undefined) => {
+    const start = 1_800_000_000_000;
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      setVisibility('hidden');
+      await act(async () => { during(); });
+      wall.mockReturnValue(start + ms - 1);
+      // Some browsers report hidden twice; the sleep still counts from the first.
+      setVisibility('hidden');
+      wall.mockReturnValue(start + ms);
+      setVisibility('visible');
+      await flush();
+    } finally {
+      wall.mockRestore();
+    }
+  };
+
+  it('a punch saved while the tablet slept never shows its result to the next person', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000, () => answer.resolve(clockOutResult()));
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.clockOut).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch saved during a short cover still tells its own worker', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(3_000, () => answer.resolve(clockOutResult()));
+      expect(heading("You're clocked out")).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a retry saved while the tablet slept on "we don\'t know" closes too', async () => {
+    await boot();
+    const retry = deferred<KioskClockActionResponse>();
+    api.clockOut.mockRejectedValueOnce(new TypeError('Network request failed')).mockReturnValue(retry.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await flush(5_000);
+      expect(api.clockOut).toHaveBeenCalledTimes(2);
+      await sleepFor(15_000, () => retry.resolve(clockOutResult()));
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(api.end).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch still sending after a sleep is left to finish by itself, on the same key', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValueOnce(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(statusText()).toContain('The time clock keeps trying.');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      answer.reject(new TypeError('Network request failed'));
+      await flush(5_000);
+      expect(api.clockOut).toHaveBeenCalledTimes(2);
+      const [first, second] = api.clockOut.mock.calls;
+      expect(second[2]).toMatchObject({ actionKey: first[2].actionKey, commitGrant: 'grant-luis', attended: false });
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it.each([['while it slept', true], ['just after it woke', false]])('a sign-in answered %s never opens for the next person', async (_when, during) => {
+    await boot();
+    const answer = deferred<KioskSessionResponse>();
+    api.start.mockReturnValueOnce(answer.promise);
+    try {
+      typeSpaced('123456');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      await sleepFor(15_000, () => { if (during) answer.resolve(session()); });
+      if (!during) {
+        expect(document.body.textContent).toContain('Please sign in again.');
+        answer.resolve(session());
+        await flush();
+      }
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(greeting()).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch refused after a long sleep stops saying the time clock keeps trying', async () => {
+    await boot();
+    const answer = deferred<KioskClockActionResponse>();
+    api.clockOut.mockReturnValueOnce(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      await sleepFor(15_000);
+      expect(statusText()).toContain('The time clock keeps trying.');
+      answer.reject(new KioskApiError('no', 409, 'not_clocked_in'));
+      await flush();
+      expect(statusText()).not.toContain('keeps trying');
+      expect(statusText()).toContain('Sign in again to check.');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch whose time ran out during the sleep never says the time clock keeps trying', async () => {
+    await boot();
+    api.clockOut.mockRejectedValue(new TypeError('Network request failed'));
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      // Hidden past the grant's 20 minutes with every timer held back, then awake.
+      const fakeNow = performance.now.bind(performance);
+      const mono = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + 25 * 60_000);
+      await sleepFor(25 * 60_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('keeps trying');
+      mono.mockRestore();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo with no answer closes after a long sleep, is not sent again, and a late answer changes nothing', async () => {
+    await boot();
+    const answer = deferred<typeof undoneAnswer>();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockReturnValue(answer.promise as ReturnType<typeof kioskApi.undoAction>);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      await sleepFor(15_000);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(statusText()).toContain("We don't know if the undo went through. Sign in again to check your status.");
+      answer.reject(new TypeError('Network request failed'));
+      await flush();
+      expect(undoSpy).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(greeting()).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a sign-in that never answered before a sleep does not hold up the next person', async () => {
+    await boot();
+    api.start.mockReturnValueOnce(new Promise<KioskSessionResponse>(() => undefined));
+    try {
+      typeSpaced('123456');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      await flush();
+      await sleepFor(15_000);
+      await signIn(session({ display_name: 'Mia T.' }));
+      expect(heading('Hi, Mia T.')).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('(c) a success screen that slept goes to idle: no name, no Undo, the session ended once', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction');
+    try {
+      await signIn();
+      await tap('Line cook, Clock in');
+      expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
+      // The tablet sleeps with its clock stopped: on waking it still reads 2 s after the punch.
+      await flush(2_000);
+      sleepAndWake();
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+      await flush(60_000);
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(undoSpy).not.toHaveBeenCalled();
+      expect(api.clockIn).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('(a) a forgotten clock-out\'s "Clock in for a new shift" is gone after a sleep, and its fresh session is ended', async () => {
+    await boot();
+    api.clockOut.mockResolvedValue(clockOutResult({
+      next_session: {
+        token: 'ses-new', expires_at: '2026-12-07T09:02:07+10:00', session_max_expires_at: '2026-12-07T09:15:07+10:00',
+        commit_grant: { token: 'grant-new', expires_at: '2026-12-07T09:20:07+10:00' },
+      },
+    }));
+    try {
+      await signIn(session(working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } })));
+      await tap('No, I forgot to clock out');
+      expect(screen.getByRole('button', { name: 'Clock in for a new shift' })).toBeTruthy();
+      sleepAndWake();
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Clock in for a new shift' })).toBeNull();
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-new');
+      expect(api.clockIn).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo refusal on screen is said again on idle after a short flip, and the session isn\'t ended twice', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      sleepAndWake();
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(statusText()).toContain('Too late to undo here. Tell your manager so they can fix it in Payroll.');
+      expect(api.end).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo sent before a sleep settles, then idle says it was undone', async () => {
+    await boot();
+    const answer = deferred<typeof undoneAnswer>();
+    vi.spyOn(kioskApi, 'undoAction').mockReturnValue(answer.promise as ReturnType<typeof kioskApi.undoAction>);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      sleepAndWake();
+      await flush();
+      answer.resolve(undoneAnswer);
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(greeting()).toBeNull();
+      expect(statusText()).toContain('Undone. Your clock-out was taken back.');
+      expect(api.end).toHaveBeenCalledTimes(1);
+      expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo refused after a sleep never comes back: idle says it is too late', async () => {
+    await boot();
+    const answer = deferred<never>();
+    // A refusal that would normally keep Undo up for another try.
+    vi.spyOn(kioskApi, 'undoAction').mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      sleepAndWake();
+      answer.reject(new KioskApiError('nope', 422, 'something_else'));
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      expect(statusText()).toContain('Too late to undo here.');
+      expect(api.end).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo with no answer after a sleep says so on idle', async () => {
+    await boot();
+    const first = deferred<never>();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction')
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValue(new TypeError('Network request failed'));
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      sleepAndWake();
+      first.reject(new TypeError('Network request failed'));
+      await flush();
+      expect(undoSpy).toHaveBeenCalledTimes(3);
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(statusText()).toContain("We don't know if the undo went through. Sign in again to check your status.");
+      expect(api.end).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('an Undo the server refused because it had ended the session goes to idle without ending it again', async () => {
+    await boot();
+    const answer = deferred<never>();
+    vi.spyOn(kioskApi, 'undoAction').mockReturnValue(answer.promise);
+    try {
+      await signIn(session(working()));
+      await tap('Clock out');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await flush();
+      sleepAndWake();
+      answer.reject(new KioskApiError('gone', 401, 'kiosk_session_expired'));
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(api.end).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a punch still waiting to send goes out when the tablet wakes on the next worker\'s success screen', async () => {
+    await boot();
+    api.clockIn.mockRejectedValueOnce(new TypeError('Network request failed'));
+    try {
+      await signIn();
+      await tap('Line cook, Clock in');
+      fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+      await flush();
+      expect(api.clockIn).toHaveBeenCalledTimes(1);
+      await signIn(session(working()));
+      await tap('Clock out');
+      expect(heading("You're clocked out")).toBeTruthy();
+      // The tablet sleeps for 10 s with every timer frozen, then wakes.
+      const fakeNow = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + 10_000);
+      sleepAndWake();
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(api.clockIn).toHaveBeenCalledTimes(2);
+      expect(api.clockIn.mock.calls[1][2]).toMatchObject({ commitGrant: 'grant-luis', attended: false });
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('a wake on another screen leaves the next success screen\'s Undo alone', async () => {
+    await boot();
+    try {
+      await signIn(session(working()));
+      setVisibility('hidden');
+      setVisibility('visible');
+      await tap('Clock out');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
   });
 });
 
@@ -751,14 +1384,15 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
 });
 
 describe('success (4.12)', () => {
-  it('shows Saved, the server\'s time, and Undo; a tap restarts the 10 s with "More time added"; auto-returns to idle', async () => {
+  it('shows Saved, the server\'s time, and Undo; a tap restarts the 12 s with "More time added"; auto-returns to idle', async () => {
     await boot();
     await signIn();
     await tap('Line cook, Clock in');
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
-    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
+    // As long as Undo shows: 12 s from the saved punch (round 1, N2).
+    expect(screen.getByText('This screen closes in 12 seconds')).toBeTruthy();
     // A touch in the first second doesn't add time.
     fireEvent.pointerDown(document.querySelector('main') as Element);
     expect(screen.queryByText('More time added')).toBeNull();
@@ -767,8 +1401,8 @@ describe('success (4.12)', () => {
     await flush();
     expect(screen.getByText('More time added')).toBeTruthy();
     await flush(1_200);
-    expect(screen.getByText('This screen closes in 9 seconds')).toBeTruthy();
-    await flush(8_800);
+    expect(screen.getByText('This screen closes in 11 seconds')).toBeTruthy();
+    await flush(10_800);
     expect(heading('Enter your PIN')).toBeTruthy();
   });
 });

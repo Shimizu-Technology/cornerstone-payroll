@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { createMemoryRouter, Link, RouterProvider } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { confirmPayrollScopeChange } from '@/lib/payroll-scope-change';
-import { UnsavedPayrollChangesGuard } from './UnsavedPayrollChangesGuard';
+import { UnsavedPayrollChangesGuard, type AddressMove } from './UnsavedPayrollChangesGuard';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 function Worksheet() {
@@ -79,4 +79,32 @@ it('asks with a page-specific message when one is provided', async () => {
   fireEvent.click(screen.getByText('Employees'));
   expect(confirm).toHaveBeenCalledWith('Your history edits aren’t saved yet. Leave anyway?');
   expect(router.state.location.pathname).toBe('/history');
+});
+
+it('lets the page move to its permanent address without asking, but never a link or Back to that address', async () => {
+  const move: { current: AddressMove | null } = { current: null };
+  function Period() {
+    return <UnsavedPayrollChangesGuard dirty addressMove={move} />;
+  }
+  const router = createMemoryRouter([{ path: '*', element: <Period /> }], { initialEntries: ['/periods/9', '/periods/draft'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  move.current = { from: '/periods/draft', to: '/periods/9' };
+
+  await router.navigate(-1);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  await router.navigate('/periods/9');
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(router.state.location.pathname).toBe('/periods/draft');
+
+  // Once the page has dropped its move, even a replace asks.
+  const permanent = move.current;
+  move.current = null;
+  await router.navigate('/periods/9', { replace: true });
+  expect(confirm).toHaveBeenCalledTimes(3);
+
+  move.current = permanent;
+  await router.navigate('/periods/9', { replace: true });
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(router.state.location.pathname).toBe('/periods/9');
 });
