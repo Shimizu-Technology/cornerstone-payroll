@@ -711,7 +711,7 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(within(expanded).getByRole('button', { name: 'Download' }));
 
     expect(await screen.findByText('Printing is paused for this payroll.')).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: 'Inspect package #42' }) !== null).toBe(stays);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Inspect package #42' }) !== null).toBe(stays));
     expect(apiMocks.printQueue.mock.calls.length - loads).toBe(stays ? 0 : 1);
   });
 
