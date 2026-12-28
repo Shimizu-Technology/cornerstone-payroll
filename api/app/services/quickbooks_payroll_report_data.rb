@@ -213,7 +213,14 @@ class QuickbooksPayrollReportData
   end
 
   def total_payroll_cost(item)
-    item.gross_pay.to_d + employer_tax_total(item) + employer_contribution_total(item)
+    PayrollCost.for_item(item).total
+  rescue PayrollComponentMirrors::AmbiguousHistoryError
+    raise unless @for_reporting
+
+    # Keep the saved reporting amount for legacy contributions the payday
+    # page cannot confirm. The report resolver still rejects structurally
+    # ambiguous rows, and the existing review warnings remain visible.
+    PayrollCost.for_item(item, employer_contributions: employer_contribution_total(item)).total
   end
 
   def total_summary
@@ -309,7 +316,7 @@ class QuickbooksPayrollReportData
         status: @client_view && !item.payroll_included? ? "voided" : (item.check_status || "—"),
         taxes: employee_tax_total(item),
         deductions: item.total_deductions.to_f,
-        employer_cost: total_payroll_cost(item)
+        employer_cost: item.gross_pay.to_d + employer_tax_total(item) + employer_contribution_total(item)
       }
     end
   end
