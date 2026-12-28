@@ -476,6 +476,7 @@ RSpec.describe "Staff module switches", type: :request do
 
       # W-F PR 4: a deactivated AIRE source still blocks until converted
       # history is kept apart from clock time (W-F PR 5).
+      allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(false)
       source.update!(active: false)
       get path, headers: token_headers
       expect(module_status).to include("activation_blocker" => Timekeeping::GoLiveGuard::AIRE_MESSAGE, "activation_blocker_runs" => [])

@@ -105,6 +105,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       expect(described_class.phone_clock_single_clock_blocker(company)).to be_nil
       # W-F PR 4: a deactivated AIRE source still holds Phone clock off until
       # converted history is kept apart from clock time (W-F PR 5).
+      allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(false)
       expect { turn_on }.to raise_error(described_class::Invalid, Timekeeping::GoLiveGuard::AIRE_MESSAGE)
       allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(true)
       expect(turn_on).to be_open
@@ -135,6 +136,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
         expect(described_class.phone_clock_single_clock_blocker(company)).to be_nil
         # W-F PR 4: AIRE's clock also waits for W-F PR 5.
+        allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(false)
         expect { turn_on }.to raise_error(described_class::Invalid, Timekeeping::GoLiveGuard::AIRE_MESSAGE)
         allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(true)
         expect(turn_on).to be_open

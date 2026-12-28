@@ -96,14 +96,6 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
     end
   end
 
-  # Stands in for W-F PR 5 defining the method.
-  def with_converted_history_excluded(value)
-    PayrollSourceFreshness.define_singleton_method(:excludes_converted_history?) { value }
-    yield
-  ensure
-    PayrollSourceFreshness.singleton_class.send(:remove_method, :excludes_converted_history?)
-  end
-
   def readiness_blocking(target = company)
     result = TaxCutover::ReadinessChecker.new(organization_id: organization.id.to_s, practice_company_id: target.id.to_s,
       mode: :pre_cutover, env: {}).call
@@ -278,6 +270,7 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
       approve_wording!
       with_rule("on") { turn_on }
       snapshot!
+      allow(described_class).to receive(:converted_history_excluded?).and_return(false)
 
       %w[off on].each do |mode|
         with_rule(mode) do
@@ -292,6 +285,10 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
   end
 
   describe "the AIRE blocker" do
+    before do
+      allow(described_class).to receive(:converted_history_excluded?).and_return(false)
+    end
+
     it "uses the design's text" do
       expect(described_class::AIRE_MESSAGE).to eq("Time tracking can't start for this company yet. Its earlier time records " \
         "come from AIRE, and the update that keeps them apart from new clock time hasn't shipped.")
@@ -314,11 +311,9 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
           end
         end
 
-        with_converted_history_excluded(false) { expect(described_class.blocker(company)).to eq(described_class::AIRE_MESSAGE) }
-        with_converted_history_excluded(true) do
-          expect(described_class.aire_history_blocker(company)).to be_nil
-          expect(readiness_blocking).not_to include(described_class::AIRE_CODE)
-        end
+        allow(described_class).to receive(:converted_history_excluded?).and_return(true)
+        expect(described_class.aire_history_blocker(company)).to be_nil
+        expect(readiness_blocking).not_to include(described_class::AIRE_CODE)
       end
     end
 
@@ -336,6 +331,9 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
     it "is not lifted by the evidence version alone" do
       snapshot!
       stub_const("PayrollSourceFreshness::EVIDENCE_VERSION", 4)
+      allow(described_class).to receive(:converted_history_excluded?).and_call_original
+      allow(PayrollSourceFreshness).to receive(:respond_to?).and_call_original
+      allow(PayrollSourceFreshness).to receive(:respond_to?).with(:excludes_converted_history?).and_return(false)
       expect(described_class.blocker(company)).to eq(described_class::AIRE_MESSAGE)
     end
 
@@ -386,6 +384,7 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
       with_rule("on") { turn_on }
       create(:employee, company: company, first_name: "Ben", last_name: "Santos")
       snapshot!
+      allow(described_class).to receive(:converted_history_excluded?).and_return(false)
 
       result = with_rule("on") { give_pins }
       expect(result).to include(created_count: 0, skipped_for_unsealed_payroll_count: 1)

@@ -102,6 +102,7 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
 
     # W-F PR 4: a real company with an AIRE snapshot is refused first because
     # converted history isn't kept apart from clock time yet (W-F PR 5).
+    allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(false)
     expect { convert_ready! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
       expect(error.code).to eq(Timekeeping::GoLiveGuard::AIRE_CODE)
       expect(error.status).to eq(:conflict)
