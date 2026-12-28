@@ -28,7 +28,7 @@ it('shows both hours sources and resolves the staff choice', async () => {
   act(() => { pending = requestHoursSourceChoice(conflict); });
   const dialog = within(screen.getByRole('dialog', { name: 'Choose hours for Example Worker' }));
   expect(dialog.getByText(/Manual entry.*Revel hours/)).toBeTruthy();
-  expect(dialog.getByText(/26.0 regular and 3.0 overtime/)).toBeTruthy();
+  expect(dialog.getByText('26 regular, 3 overtime')).toBeTruthy();
   expect(dialog.getByText(/skips this employee’s import row/)).toBeTruthy();
   await userEvent.click(dialog.getByRole('button', { name: 'Use Revel hours' }));
   await expect(pending).resolves.toBe('replace');
@@ -47,4 +47,16 @@ it('allows Keep when retained evidence holds Replace, and resolves cancellation'
   expect(screen.queryByRole('button', { name: 'Keep saved hours' })).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await expect(pending).resolves.toBeNull();
+});
+
+it('shows the proposed Manual entry hours next to the saved hours for the named person', async () => {
+  render(<MemoryRouter><HoursSourceConflictDialog /></MemoryRouter>);
+  let pending: ReturnType<typeof requestHoursSourceChoice>;
+  act(() => { pending = requestHoursSourceChoice({ ...conflict, employee_name: 'Theo Sample', saved_source: 'Revel hours', incoming_source: 'Manual entry',
+    saved_regular_hours: '80.0', saved_overtime_hours: '6.0', incoming_regular_hours: '81.0', incoming_overtime_hours: '6.0', keep_skips_row: false }); });
+  const dialog = within(screen.getByRole('dialog', { name: 'Choose hours for Theo Sample' }));
+  expect(dialog.getByText('Saved · Revel hours').nextElementSibling?.textContent).toBe('80 regular, 6 overtime');
+  expect(dialog.getByText('New · Manual entry').nextElementSibling?.textContent).toBe('81 regular, 6 overtime');
+  await userEvent.click(dialog.getByRole('button', { name: 'Use Manual entry' }));
+  await expect(pending).resolves.toBe('replace');
 });

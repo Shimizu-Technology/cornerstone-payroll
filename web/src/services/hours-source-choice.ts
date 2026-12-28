@@ -17,6 +17,9 @@ export interface HoursSourceConflict {
   incoming_source: string;
   saved_regular_hours: string | number;
   saved_overtime_hours: string | number;
+  /** The hours this change would use, when the change knows them (Manual entry does). */
+  incoming_regular_hours?: string | number;
+  incoming_overtime_hours?: string | number;
   can_keep: boolean;
   keep_skips_row: boolean;
   can_replace: boolean;

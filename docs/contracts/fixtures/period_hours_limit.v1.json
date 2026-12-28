@@ -82,6 +82,48 @@
       "message": "2,080.5 PTO hours is too many for one paycheck. Check the PTO hours."
     },
     {
+      "name": "refuses 400 typed into regular hours in two weeks",
+      "hours": {
+        "hours_worked": 400,
+        "overtime_hours": 6
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "406 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "refuses regular and overtime that are each possible but add up to too many",
+      "hours": {
+        "hours_worked": 200,
+        "overtime_hours": 140
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": "340 hours is too many for one paycheck. Check the regular, overtime and holiday hours."
+    },
+    {
+      "name": "allows 200 regular and 6 overtime in two weeks: high, but possible",
+      "hours": {
+        "hours_worked": 200,
+        "overtime_hours": 6
+      },
+      "already": {
+        "hours_worked": 80,
+        "overtime_hours": 6
+      },
+      "start_date": "2026-12-14",
+      "end_date": "2026-12-27",
+      "message": null
+    },
+    {
       "name": "allows every real amount",
       "hours": {
         "hours_worked": 80,

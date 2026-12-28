@@ -126,7 +126,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         type="text"
         inputMode={inputMode}
         value={displayValue}
-        className={controlClassName(className)}
+        className={controlClassName(className, { invalid: props['aria-invalid'] === true || props['aria-invalid'] === 'true' })}
         onFocus={(event) => {
           setFocused(true);
           valueAtFocus.current = normalizeNumericValue(value);

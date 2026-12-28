@@ -628,8 +628,11 @@ module Api
 
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
-                use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
-                refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) if use_manual_hours && !payroll_item.correction_entry?
+                # Hours no paycheck could hold are refused before anyone is asked which hours to use.
+                refuse_too_many_hours!(payroll_item, hours_data, wage_rate_hours) unless payroll_item.correction_entry?
+                use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual",
+                  incoming: HoursSources::Write.incoming_hours(payroll_item, regular: hours_data[:regular],
+                    overtime: hours_data[:overtime], allocations: wage_rate_hours))
                 if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
                 elsif use_manual_hours && Timekeeping::NativeExactPay.requires_buckets?(payroll_item)

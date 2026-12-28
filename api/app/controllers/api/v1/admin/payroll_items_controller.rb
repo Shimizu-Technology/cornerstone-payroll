@@ -149,7 +149,9 @@ module Api
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
           kept_saved_hours = false
           if manual_change
-            unless hours_source_write.accept?(@payroll_item, source: "manual")
+            incoming = HoursSources::Write.incoming_hours(@payroll_item, regular: attrs[:hours_worked],
+              overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+            unless hours_source_write.accept?(@payroll_item, source: "manual", incoming: incoming)
               kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil

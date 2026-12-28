@@ -1,5 +1,6 @@
 import type { Employee, PayrollItem, PayrollItemWageRateHours } from '@/types';
 import { formatDate } from '@/lib/utils';
+import { highHoursMessage, hoursAcrossEntries, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
 
 interface WorksheetHours {
   regular: number;
@@ -40,7 +41,8 @@ function comparableRate(rate: PayrollItemWageRateHours) {
   };
 }
 
-export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem | undefined, limit: number): boolean {
+/** A typed box that isn't a number, or hours below zero outside an unchanged captured correction. */
+export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem | undefined): boolean {
   const savedRates = item?.wage_rate_hours;
   // A signed exception belongs only to the unchanged captured import. The server
   // still verifies its allocation, line versions, rates and final earnings.
@@ -50,11 +52,40 @@ export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem |
     && Number(item.overtime_hours) === Number(entry.overtime)
     && savedRates.every((rate, index) => rate.source_bucket_key && rate.source_lines?.length
       && JSON.stringify(comparableRate(rate)) === JSON.stringify(comparableRate(entry.wage_rates![index]))));
-  const validTotal = (value: number) => Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= limit;
+  const validTotal = (value: number) => Number.isFinite(Number(value)) && Number(value) >= 0;
   if (!validTotal(entry.regular) || !validTotal(entry.overtime)) return true;
   return (entry.wage_rates || []).some(rate => [rate.regular_hours, rate.overtime_hours].some(value => (
-    !Number.isFinite(Number(value)) || Number(value) > limit || Number(value) < (unchangedCapture ? -limit : 0)
+    !Number.isFinite(Number(value)) || (!unchangedCapture && Number(value) < 0)
   )));
+}
+
+/**
+ * The hours a worksheet row would pay, read as the server reads them: its job
+ * hours added up when it has them, otherwise the typed regular and overtime
+ * beside the paycheck's saved holiday and PTO.
+ */
+function worksheetPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): PaidHours {
+  if (entry.wage_rates?.length) return hoursAcrossEntries(entry.wage_rates);
+  return { hours_worked: entry.regular, overtime_hours: entry.overtime, holiday_hours: item?.holiday_hours, pto_hours: item?.pto_hours };
+}
+
+function savedPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): PaidHours | null {
+  if (!item) return null;
+  if (entry.wage_rates?.length && item.wage_rate_hours?.length) return hoursAcrossEntries(item.wage_rate_hours);
+  return { hours_worked: item.hours_worked, overtime_hours: item.overtime_hours, holiday_hours: item.holiday_hours, pto_hours: item.pto_hours };
+}
+
+/**
+ * What is wrong with a worksheet row's hours, checked by the rule the server
+ * uses (PayrollHoursLimit): `problem` stops Recalculate, `warning` asks the
+ * person to confirm. Correction paychecks keep their own signed hours.
+ */
+export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | undefined, startDate?: string | null, endDate?: string | null): { problem: string | null; warning: string | null } {
+  if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
+  if (item?.correction_for_payroll_item_id) return { problem: null, warning: null };
+  const hours = worksheetPaidHours(entry, item);
+  const already = savedPaidHours(entry, item);
+  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning: highHoursMessage(hours, already, startDate, endDate) };
 }
 
 export function capturedSourceContext(rate: PayrollItemWageRateHours): string | null {

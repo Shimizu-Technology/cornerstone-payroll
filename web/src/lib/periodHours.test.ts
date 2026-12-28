@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { tooManyHoursMessage, type PaidHours } from './periodHours';
+import { highHoursMessage, tooManyHoursMessage, type PaidHours } from './periodHours';
 
 const dates = ['2026-12-14', '2026-12-27'] as const;
 
@@ -44,5 +44,30 @@ describe('the hours limit matches the server (docs/contracts/fixtures/period_hou
 
   it.each(contract.cases.map(row => [row.name, row] as const))('%s', (_name, row) => {
     expect(tooManyHoursMessage(row.hours, row.already, row.start_date, row.end_date)).toBe(row.message);
+  });
+});
+
+describe('high but possible hours ask for a second look, scaled to the period', () => {
+  it.each([
+    ['a week', '2026-12-21', '2026-12-27', 84, '84.5 hours in 7 days is more than 12 hours a day.'],
+    ['two weeks', '2026-12-14', '2026-12-27', 168, '168.5 hours in 14 days is more than 12 hours a day.'],
+    ['half a month', '2026-12-16', '2026-12-31', 192, '192.5 hours in 16 days is more than 12 hours a day.'],
+    ['a one-day bonus run', '2026-12-24', '2026-12-24', 12, '12.5 hours in one day is more than 12 hours a day.'],
+  ])('%s: up to the most is quiet, more asks', (_period, start, end, most, message) => {
+    expect(highHoursMessage({ hours_worked: most }, null, start, end)).toBeNull();
+    expect(highHoursMessage({ hours_worked: most - 0.5, overtime_hours: 1 }, null, start, end)).toBe(message);
+    expect(tooManyHoursMessage({ hours_worked: most + 0.5 }, null, start, end)).toBeNull();
+  });
+
+  it('asks about the practice payroll\'s 200 + 6, refuses its 400 instead of asking', () => {
+    expect(highHoursMessage({ hours_worked: 200, overtime_hours: 6 }, { hours_worked: 80, overtime_hours: 6 }, ...dates)).toBe('206 hours in 14 days is more than 12 hours a day.');
+    expect(highHoursMessage({ hours_worked: 400, overtime_hours: 6 }, { hours_worked: 80, overtime_hours: 6 }, ...dates)).toBeNull();
+    expect(tooManyHoursMessage({ hours_worked: 400, overtime_hours: 6 }, { hours_worked: 80, overtime_hours: 6 }, ...dates)).toContain('406 hours');
+  });
+
+  it('never asks again about hours the paycheck already has, or when the dates are missing', () => {
+    expect(highHoursMessage({ hours_worked: 200 }, { hours_worked: 200 }, ...dates)).toBeNull();
+    expect(highHoursMessage({ hours_worked: 200 }, null)).toBeNull();
+    expect(highHoursMessage({ pto_hours: 400 }, null, ...dates)).toBeNull();
   });
 });

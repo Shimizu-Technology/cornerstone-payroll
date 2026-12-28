@@ -26,8 +26,6 @@ export interface PayrollFieldDraftEntry {
 
 export const TABLE_STICKY_TOP_CLASS = 'top-0';
 
-export const MAX_HOURS_PER_PERIOD = 200;
-
 export const runPurposeLabels: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
   off_cycle_tips: 'Off-cycle tips',
