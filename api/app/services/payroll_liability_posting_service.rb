@@ -79,8 +79,13 @@ class PayrollLiabilityPostingService
     )
   end
 
+  # link_old_fit_check: a payroll from before tax tracking links its existing
+  # federal income tax check to the new posting, or isn't posted
+  # (PayrollLiabilityOldFitCheckLink). The backfill asks for it; a corrected
+  # pay date always does it for the replacement posting.
   def initialize(pay_period:, actor: nil, posting_type: "commit", idempotency_key: nil,
-                 liability_date: nil, reason: nil, metadata: {})
+                 liability_date: nil, reason: nil, metadata: {}, link_old_fit_check: false)
+    @link_old_fit_check = link_old_fit_check
     @pay_period = pay_period
     @actor = actor
     @posting_type = posting_type
@@ -103,7 +108,7 @@ class PayrollLiabilityPostingService
       existing = PayrollLiabilityPosting.find_by(idempotency_key: key)
       return existing if existing
 
-      create_posting!(
+      posting = create_posting!(
         locked,
         posting_type: posting_type,
         key: key,
@@ -111,6 +116,8 @@ class PayrollLiabilityPostingService
         reason: reason,
         metadata: metadata
       )
+      PayrollLiabilityOldFitCheckLink.call!(posting: posting) if @link_old_fit_check
+      posting
     end
   rescue PayrollComponentMirrors::AmbiguousHistoryError => e
     raise InvalidStateError, e.message
@@ -190,7 +197,9 @@ class PayrollLiabilityPostingService
       end
 
       existing = PayrollLiabilityPosting.find_by(idempotency_key: "#{base_key}:replacement")
-      existing || create_posting!(
+      next existing if existing
+
+      replacement = create_posting!(
         locked,
         posting_type: "replacement",
         key: "#{base_key}:replacement",
@@ -198,6 +207,8 @@ class PayrollLiabilityPostingService
         reason: reason.presence || "Pay-date correction replacement",
         metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
       )
+      PayrollLiabilityOldFitCheckLink.call!(posting: replacement)
+      replacement
     end
   end
 
