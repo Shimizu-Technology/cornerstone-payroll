@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SupportAccessLogs } from './SupportAccessLogs';
@@ -14,6 +15,8 @@ vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
 }));
 
+const render = (ui: ReactNode) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
+
 afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; });
 
 it('tells a view-only person to ask their company’s manager, since they can’t send messages', async () => {
@@ -21,8 +24,9 @@ it('tells a view-only person to ask their company’s manager, since they can’
   api.get.mockResolvedValue({ events: [] });
   render(<SupportAccessLogs />);
 
-  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone: to give a coworker access, ask your company’s manager to contact Example Payroll Firm.')).toBeTruthy();
+  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone. To give a coworker access, ask your company’s manager to contact Example Payroll Firm.')).toBeTruthy();
   expect(screen.queryByText(/in Messages/)).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Give a coworker access' })).toBeNull();
   await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");
 });
 
@@ -31,7 +35,8 @@ it('explains what the page is for when nobody has opened the portal', async () =
   render(<SupportAccessLogs />);
 
   expect(screen.getByRole('heading', { name: 'Visits from Example Payroll Firm' })).toBeTruthy();
-  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone: to give a coworker access, ask Example Payroll Firm in Messages.')).toBeTruthy();
+  expect(screen.getByText('When Example Payroll Firm opens your portal to help you, each visit is listed here. This page doesn\'t add anyone.')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Give a coworker access' }).getAttribute('href')).toBe('/give-coworker-access');
   expect(screen.queryByText('Example Bakery')).toBeNull();
   expect(await screen.findByText("Example Payroll Firm hasn't opened your portal yet.")).toBeTruthy();
   expect(screen.getByText(/appears here with who opened it and when\. These visits are view-only/)).toBeTruthy();

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -13,11 +14,12 @@ export function SupportAccessLogs() {
   const firm = useFirmName();
   // View-only people can't send messages, so they go through their company's manager.
   const howToAdd = isClientViewer
-    ? `ask your company’s manager to contact ${firm}`
-    : `ask ${firm} in Messages`;
+    ? `To give a coworker access, ask your company’s manager to contact ${firm}.`
+    : null;
   return (
     <>
-      <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone: to give a coworker access, ${howToAdd}.`} />
+      <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone.${howToAdd ? ` ${howToAdd}` : ''}`} />
+      {!isClientViewer && <p className="px-4 pt-4 text-sm text-neutral-700 sm:px-6 lg:px-8">To add someone at your company, use <Link className="font-semibold text-primary-800 underline" to="/give-coworker-access">Give a coworker access</Link>.</p>}
       {activeCompanyId && <SupportEvents key={activeCompanyId} companyId={activeCompanyId} firm={firm} />}
     </>
   );

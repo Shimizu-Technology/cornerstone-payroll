@@ -96,6 +96,8 @@ import {
   WalletCards,
   FileCheck2,
   type LucideIcon,
+  UserPlus,
+  UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
@@ -263,6 +265,11 @@ export interface NavigationEntry {
    * the other entry, so a firm-wide shortcut never relabels a client's page.
    */
   shortcutTo?: string;
+}
+
+/** Only the firm makes logins; a client manager asks for one (view-only people can't). */
+function canAskForCoworkerAccess(ctx: NavigationContext): boolean {
+  return ctx.isClient && ctx.user?.client_access_level === 'manager' && !ctx.activeCompany?.practice_portal;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
@@ -806,6 +813,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: showsEmployeeAppNav,
     icon: UserCheck,
     keywords: ['employee app', 'employee app status', 'status', 'activation', 'sign-ups', 'signed up', 'who has signed up'],
+  },
+  {
+    id: 'people-give-coworker-access',
+    label: 'Give a coworker access',
+    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
+    group: 'people',
+    scope: 'client',
+    href: () => '/give-coworker-access',
+    visible: canAskForCoworkerAccess,
+    icon: UserPlus,
+    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
   },
 
   // ── Time & shifts (selected client) ──────────────────────────────────
@@ -1352,6 +1370,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isClient,
     icon: ShieldCheck,
     keywords: ['support access', 'firm visits', 'who opened my portal', 'view as', 'audit', 'logs'],
+  },
+  {
+    id: 'settings-give-coworker-access',
+    label: 'Give a coworker access',
+    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/give-coworker-access',
+    visible: canAskForCoworkerAccess,
+    icon: UserRoundPlus,
+    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
   },
 
   // ── Your firm (all clients; folded) ──────────────────────────────────

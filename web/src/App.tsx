@@ -92,6 +92,7 @@ const ChecksPayments = lazyPage(() => import('@/pages/ChecksPayments').then((mod
 import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
+import { GiveCoworkerAccess } from '@/pages/client/GiveCoworkerAccess';
 import { supportToken } from '@/support/grant';
 import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
 
@@ -467,6 +468,7 @@ function AppRoutes() {
         <Route path="/app/remittance-queue" element={<StaffOnlyRoute><RemittanceQueue /></StaffOnlyRoute>} />
         <Route path="/app/sign-in-as" element={<CapabilityRoute capability="start_view_as"><StartSupportView /></CapabilityRoute>} />
         <Route path="/support-access" element={<ClientOnlyRoute><SupportAccessLogs /></ClientOnlyRoute>} />
+        <Route path="/give-coworker-access" element={<ClientOnlyRoute><GiveCoworkerAccess /></ClientOnlyRoute>} />
         <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
