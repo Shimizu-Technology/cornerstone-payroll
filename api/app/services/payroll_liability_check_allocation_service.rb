@@ -5,6 +5,8 @@
 # explicitly marked paid; voiding or deleting a draft payment releases it.
 class PayrollLiabilityCheckAllocationService
   class Error < StandardError; end
+  # The selected tax has less left to pay than the payment.
+  class InsufficientBalanceError < Error; end
 
   def self.allocate!(**options, &block)
     new(**options).allocate!(&block)
@@ -52,9 +54,9 @@ class PayrollLiabilityCheckAllocationService
       end
 
       available = available_amount(entries, payment.company_id)
-      raise Error, "Selected liabilities have no unreserved balance" unless available.positive?
+      raise InsufficientBalanceError, "Selected liabilities have no unreserved balance" unless available.positive?
       if amount > available
-        raise Error, "Payment exceeds the selected unreserved liability of #{format('%.2f', available)}"
+        raise InsufficientBalanceError, "Payment exceeds the selected unreserved liability of #{format('%.2f', available)}"
       end
 
       if @exact_amounts

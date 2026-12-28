@@ -263,6 +263,30 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
       expect(payment.reload).not_to be_voided
     end
 
+    it "changes nothing when the payroll's posted taxes have no income tax to pay" do
+      item.update!(withholding_tax: 0, social_security_tax: 62, employer_social_security_tax: 62)
+      PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      expect(PayrollLiabilityEntry.where(company:).pluck(:category)).to be_present.and(satisfy { |found| found.exclude?("guam_income_tax_withheld") })
+      payment.update!(auto_generated_type: "fit_deposit")
+
+      expect { lose_payment(payment) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("the payroll owes less than this check", "choose Void")
+      expect(payment.reload).not_to be_voided
+    end
+
+    it "says so when the check isn't made out to the tax office, and changes nothing" do
+      item.update!(withholding_tax: 150)
+      PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      payment.update!(auto_generated_type: "fit_deposit", payable_to: "Guam DRT")
+
+      expect { lose_payment(payment) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Payment recipient must be Treasurer of Guam", "choose Void")
+      expect(response.parsed_body["error"]).not_to include("another payment")
+      expect(payment.reload).not_to be_voided
+    end
+
     it "makes no new check for a payment that isn't a payroll tax check" do
       vendor = NonEmployeeCheck.create!(company:, pay_period:, created_by: admin, check_number: "4060", amount: 40,
         payable_to: "Harbor Supply Demo", check_type: "vendor", payment_method: "check")
