@@ -63,6 +63,11 @@ describe('hours round to hundredths, half up, as the server saves them', () => {
   });
 });
 
+it('keeps an absurdly large number as typed, so the limit refuses it', () => {
+  expect(roundHours(1e19)).toBe(1e19);
+  expect(tooManyHoursMessage({ hours_worked: roundHours(1e19) }, null, ...dates)).toContain('too many for one paycheck');
+});
+
 describe('high but possible hours ask for a second look, scaled to the period', () => {
   it.each([
     ['a week', '2026-12-21', '2026-12-27', 84, '84.5 hours in 7 days is more than 12 hours a day.'],

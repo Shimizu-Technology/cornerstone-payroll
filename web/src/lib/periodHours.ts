@@ -94,7 +94,8 @@ export function hoursTextMessage(value: unknown): string {
 
 /** Hours rounded to hundredths, half up, as the server saves and pays them. */
 export function roundHours(value: number): number {
-  if (!Number.isFinite(value)) return value;
+  // Numbers this large have no hundredths, and are kept as typed for the limit to refuse.
+  if (!Number.isFinite(value) || Math.abs(value) >= 1e15) return value;
   // Shifting the decimal point in text keeps 1.005 from becoming 1.00 (1.005 * 100 is 100.4999…).
   const shifted = Number(`${Math.abs(value)}e2`);
   const rounded = Number.isFinite(shifted) ? Number(`${Math.round(shifted)}e-2`) : Math.round(Math.abs(value) * 100) / 100;

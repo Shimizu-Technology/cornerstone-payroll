@@ -3037,7 +3037,7 @@ describe('worksheet hours a two-week period cannot hold', () => {
     const request = apiMocks.runPayroll.mock.calls[0][1];
     expect(request.hours['30']).toEqual(expect.objectContaining({ regular: 200, overtime: 6 }));
     // The server pays high hours only with a confirmation of exactly the hours sent.
-    expect(request.high_hours_confirmations).toEqual({ '30': request.hours['30'] });
+    expect(request.high_hours_confirmations).toEqual({ '30': { ...request.hours['30'], holiday: 0 } });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull());
   });
 
@@ -3076,6 +3076,16 @@ describe('worksheet hours a two-week period cannot hold', () => {
     }
     await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalledTimes(1));
   }
+
+  it('names the saved holiday hours, which are paid beside the typed ones, in the confirmation', async () => {
+    await renderTheo(theo, { ...savedRow, holiday_hours: 8 });
+    type('Regular hours for Theo Sample', '200');
+    fireEvent.click(payRunButton('Calculate Payroll'));
+    await confirmAndCalculate();
+    const request = apiMocks.runPayroll.mock.calls[0][1];
+    expect(request.hours['30']).not.toHaveProperty('holiday');
+    expect(request.high_hours_confirmations).toEqual({ '30': { regular: 200, overtime: 6, holiday: 8 } });
+  });
 
   it('asks again after Calculate succeeds, even for the same hours as before', async () => {
     await renderTheo();

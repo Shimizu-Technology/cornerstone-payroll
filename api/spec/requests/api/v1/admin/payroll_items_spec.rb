@@ -1151,6 +1151,19 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(response.parsed_body["code"]).to eq("hours_source_conflict")
     end
 
+    it "checks the hours that will be saved after someone keeps the saved hours" do
+      payroll_item.update_columns(hours_worked: 80, overtime_hours: 0, holiday_hours: 0, import_source: "mosa_revel")
+      typed = { hours_worked: 0, holiday_hours: 300 }
+      patch path, params: { payroll_item: typed }, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      token = response.parsed_body.dig("hours_source_conflict", "token")
+
+      patch path, params: { payroll_item: typed, hours_source_choices: { employee.id.to_s => { choice: "keep", token: token } } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["errors"]).to eq([ "380 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+      expect(payroll_item.reload).to have_attributes(hours_worked: 80, holiday_hours: 0)
+    end
+
     it "refuses text on a correction paycheck too, and lets it take hours back" do
       original = create(:payroll_item, employee: employee, company: company, pay_period: create(:pay_period, :committed, company: company,
         start_date: Date.new(2023, 12, 18), end_date: Date.new(2023, 12, 31), pay_date: Date.new(2024, 1, 5)))
@@ -1189,6 +1202,16 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       payroll_item.update_columns(correction_for_payroll_item_id: original.id, hours_worked: 80)
       patch path, params: { payroll_item: { hours_worked: 9080 } }, as: :json
       expect(response.body).not_to include("too many for one paycheck")
+    end
+
+    it "refuses text hours when a person is added to the payroll, which the calculator would have paid as 9,080" do
+      payroll_item.destroy!
+      expect do
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items",
+          params: { employee_id: employee.id, payroll_item: { employment_type: employee.employment_type, hours_worked: "9080 hours" } }, as: :json
+      end.not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "\u201C9080 hours\u201D isn't a number of hours. Type only the number, like 40." ])
     end
 
     it "refuses 9,080 hours when a person is added to the payroll" do

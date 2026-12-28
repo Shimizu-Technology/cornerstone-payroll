@@ -829,7 +829,9 @@ export function usePayRunController({
       const item = payrollItems.find(candidate => candidate.employee_id === Number(employeeId));
       const employee = employees.find(candidate => candidate.id === Number(employeeId));
       const name = employee ? `${employee.first_name} ${employee.last_name}` : item?.employee_name || 'This employee';
-      return { employeeId: Number(employeeId), name, key: worksheetHoursKey(hoursEntry), ...worksheetHoursCheck(hoursEntry, item, payPeriod.start_date, payPeriod.end_date) };
+      return { employeeId: Number(employeeId), name,
+        // The saved holiday hours are paid too, so new ones ask again.
+        key: worksheetHoursKey({ ...hoursEntry, holiday: Number(item?.holiday_hours) || 0 }), ...worksheetHoursCheck(hoursEntry, item, payPeriod.start_date, payPeriod.end_date) };
     });
     const refusedHours = hoursChecks.filter(check => check.problem);
     if (refusedHours.length) {
@@ -932,7 +934,10 @@ export function usePayRunController({
             }
           : { regular: entry.regular, overtime: entry.overtime };
       });
-      const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)));
+      // Without job hours, the paycheck's saved holiday hours are paid beside the typed ones, so the confirmation names them.
+      const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)).map(([empId, sent]) => (
+        [empId, sent.wage_rates ? sent : { ...sent, holiday: Number(payrollItemByEmployeeId.get(Number(empId))?.holiday_hours) || 0 }]
+      )));
 
       // Build salary overrides payload for variable salary employees.
       // Send zeroes too so clearing a variable salary amount removes stale overrides.

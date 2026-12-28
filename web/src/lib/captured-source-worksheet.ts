@@ -5,7 +5,7 @@ import { highHoursMessage, hoursAcrossEntries, hoursTextMessage, isHoursNumber, 
 interface WorksheetHours {
   regular: number;
   overtime: number;
-  /** Sent only by other callers of the server; the worksheet keeps the paycheck's saved holiday hours. */
+  /** The worksheet never edits it: a confirmation names the paycheck's saved holiday hours, which are paid beside the typed ones. */
   holiday?: number;
   wage_rates?: PayrollItemWageRateHours[];
 }
@@ -117,7 +117,7 @@ export function priorPeriodHours(item: PayrollItem): number {
 export function worksheetHoursKey(entry: WorksheetHours): string {
   const hours = (value: unknown) => roundHours(Number(value) || 0);
   const jobs = (entry.wage_rates || []).map(rate => JSON.stringify([
-    String(rate.employee_wage_rate_id ?? rate.label ?? ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
+    String(rate.employee_wage_rate_id || rate.label || ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
   ])).sort();
   return JSON.stringify([hours(entry.regular), hours(entry.overtime), hours(entry.holiday), jobs]);
 }

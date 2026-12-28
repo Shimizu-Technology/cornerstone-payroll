@@ -157,6 +157,18 @@ RSpec.describe "Worksheet hours limit on Recalculate", type: :request do
       expect(item.reload).to have_attributes(holiday_hours: 120, gross_pay: BigDecimal("3135.00"))
     end
 
+    it "covers the saved holiday hours paid beside the typed ones, so 200 confirmed never pays 300" do
+      create(:tax_table, tax_year: 2026)
+      item = imported_item(import_source: nil, holiday_hours: 100)
+      recalculate({ regular: 200, overtime: 0 }, confirmed: { regular: 200, overtime: 0, holiday: 0 })
+      expect(refusal).to include("error" => "300 hours in 14 days is more than 12 hours a day. #{reload_words}")
+      expect(item.reload.hours_worked).to eq(80)
+
+      recalculate({ regular: 200, overtime: 0 }, confirmed: { regular: 200, overtime: 0, holiday: 100 })
+      expect(response.parsed_body.dig("results", "errors")).to be_empty, response.body
+      expect(item.reload).to have_attributes(hours_worked: 200, holiday_hours: 100)
+    end
+
     it "asks about holiday hours added to one job, with its regular and overtime unchanged" do
       kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 15, is_primary: true)
       job = ->(holiday) { { employee_wage_rate_id: kitchen.id, label: "Kitchen", rate: 15, regular_hours: 80, overtime_hours: 6, holiday_hours: holiday, pto_hours: 0, is_primary: true, active: true } }

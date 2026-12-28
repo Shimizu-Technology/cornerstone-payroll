@@ -95,6 +95,7 @@ module Api
           end
           fit_reason = fit_override_reason!(attrs)
           wage_rate_hours = attrs.delete(:wage_rate_hours)
+          refuse_hours_text!(attrs, wage_rate_hours)
           refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
 
@@ -159,6 +160,8 @@ module Api
               kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
+              # The saved hours stay beside any new holiday or PTO hours: check what will be saved.
+              refuse_too_many_hours!(attrs, nil, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
             end
           end
           touched_fields = worksheet_touched_fields

@@ -2308,13 +2308,15 @@ module Api
         end
 
         # High but possible hours (PayrollHoursLimit.question) are paid only
-        # when the request confirms exactly these hours for this person. A page
+        # when the request confirms exactly the hours that will be paid for this
+        # person, with the paycheck's saved hours for any it doesn't send. A page
         # opened before this check sends no confirmation, so it is told to
         # reload: it may have cut what was typed down (400 became 200).
         def refuse_unconfirmed_high_hours!(payroll_item, hours_data, wage_rate_hours, confirmation)
           entered, already = worksheet_hours_for_limit(payroll_item, hours_data, wage_rate_hours)
           question = PayrollHoursLimit.question(entered, already, @pay_period.start_date, @pay_period.end_date)
-          return if question.nil? || PayrollHoursLimit.confirmed?(confirmation, hours_data)
+          paid = wage_rate_hours.present? ? hours_data : { "regular" => entered["hours_worked"], "overtime" => entered["overtime_hours"], "holiday" => entered["holiday_hours"] }
+          return if question.nil? || PayrollHoursLimit.confirmed?(confirmation, paid)
 
           raise ArgumentError, "#{question} Reload this page, then check the hours. Nothing was calculated for this person."
         end
