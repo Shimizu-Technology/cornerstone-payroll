@@ -1071,7 +1071,7 @@ module Api
             net_pay: item.net_pay,
             gross_pay: item.gross_pay,
             check_status: item.check_status,
-              check_exposure_recorded: CheckExposureHistory.paycheck_recorded?(item, packaged_numbers:),
+            check_exposure_recorded: CheckExposureHistory.paycheck_recorded?(item, packaged_numbers:),
             source_payment_blocker: source_payment_hold(item).first,
             source_payment_hold_code: source_payment_hold(item).last,
             reconciliation_status: CheckReconciliationStatus.for(item),
