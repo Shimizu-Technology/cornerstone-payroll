@@ -20,6 +20,7 @@ import { applySavedPayPeriodMetadata } from './pay-periods/pay-run/payRunSupport
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { payRunNextStep } from './pay-periods/pay-run/payRunWorkflow';
 import { SourceCoverageDialog } from './pay-periods/pay-run/SourceCoverageDialog';
+import { HighHoursDialog } from './pay-periods/pay-run/HighHoursDialog';
 import { PayRunReviewDialogs } from './pay-periods/pay-run/PayRunReviewDialogs';
 import { PayRunSummary } from './pay-periods/pay-run/PayRunSummary';
 import { PayRunProcessingActions } from './pay-periods/pay-run/PayRunProcessingActions';
@@ -180,6 +181,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasUnsavedWorksheetChanges} />
     <WorksheetDraftGuardDialog {...sections.worksheetDraftGuard} />
     <SourceCoverageDialog {...sections.coverage} />
+    <HighHoursDialog {...sections.highHours} />
     <PayRunReviewDialogs {...sections.reviewDialogs} />
     <RefreshSetupDialog {...sections.refreshDialog} />
     <PayRunRecordHeader payRun={payPeriod} client={activeCompany?.name} returnTo={returnTo}

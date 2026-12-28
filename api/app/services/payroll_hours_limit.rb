@@ -20,6 +20,15 @@ module PayrollHoursLimit
   ENTRY_FIELDS = { "hours_worked" => "regular_hours", "overtime_hours" => "overtime_hours",
                    "holiday_hours" => "holiday_hours", "pto_hours" => "pto_hours" }.freeze
   NUMBER = /\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\z/
+  # Twelve hours on every day of the period is far past full time (84 a week),
+  # but people do work it. More than that asks for a confirmation, never refuses.
+  HIGH_HOURS_PER_DAY = 12
+  # The hours a worksheet row sends, and each job's, in the order a
+  # confirmation names them.
+  TYPED_FIELDS = %w[regular overtime holiday pto].freeze
+  JOB_FIELDS = %w[regular_hours overtime_hours holiday_hours pto_hours].freeze
+  CONFIRMED_FIELDS = %w[regular overtime holiday].freeze
+  CONFIRMED_JOB_FIELDS = %w[regular_hours overtime_hours holiday_hours].freeze
 
   module_function
 
@@ -37,6 +46,71 @@ module PayrollHoursLimit
     nil
   end
 
+  # High but possible hours the person must confirm, or nil: more than 24
+  # hours for each day of the period (only the 336-hour floor lets them
+  # through, for missed hours from before), or more than 12 a day. Hours no
+  # higher than the paycheck already has never ask again, and hours too many
+  # to pay get the refusal from message instead. The same rule as
+  # highHoursMessage in web/src/lib/periodHours.ts.
+  def question(hours, already, start_date, end_date)
+    days = period_days(start_date, end_date)
+    return nil if days.nil? || message(hours, already, start_date, end_date)
+
+    worked = total(hours, WORKED_FIELDS)
+    return nil if worked <= total(already, WORKED_FIELDS)
+
+    if worked > days * 24
+      "#{shown(worked)} hours is more than the #{shown(BigDecimal(days * 24))} hours in #{days_words(days)}. " \
+        "Only continue if this pays missed hours from before."
+    elsif worked > days * HIGH_HOURS_PER_DAY
+      "#{shown(worked)} hours in #{days == 1 ? "one day" : "#{days} days"} is more than #{HIGH_HOURS_PER_DAY} hours a day."
+    end
+  end
+
+  # Typed hours that aren't a number ("400 hours"), which the limit would read
+  # as 0 and the calculator as 400. hours_data is a worksheet row (regular,
+  # overtime, holiday, pto and wage_rates); blank boxes are 0, as before.
+  def not_a_number_message(hours_data)
+    data = plain(hours_data)
+    values = TYPED_FIELDS.map { |field| data[field] } +
+      Array(data["wage_rates"]).flat_map { |entry| plain(entry).values_at(*JOB_FIELDS) }
+    index = values.index { |value| !number?(value) }
+    index && text_message(values[index])
+  end
+
+  def text_message(value)
+    "\u201C#{value.to_s.strip.truncate(40)}\u201D isn't a number of hours. Type only the number, like 40."
+  end
+
+  # Blank, a number, or text that reads as one.
+  def number?(value)
+    case value
+    when nil then true
+    when true, false then false
+    when Numeric then value.finite?
+    else
+      text = value.to_s.strip
+      text.empty? || text.match?(NUMBER)
+    end
+  end
+
+  # The exact hours a confirmation covers, to the hundredth as they are paid:
+  # regular, overtime and holiday, and each job's, so 200 + 6 confirmed never
+  # covers 199 + 7. Jobs are compared by job, in any order. The same key as
+  # worksheetHoursKey in web/src/lib/captured-source-worksheet.ts.
+  def confirmation_key(hours_data)
+    data = plain(hours_data)
+    jobs = Array(data["wage_rates"]).map do |entry|
+      row = plain(entry)
+      [ (row["employee_wage_rate_id"].presence || row["label"]).to_s, *CONFIRMED_JOB_FIELDS.map { |field| number(row[field]).round(2) } ]
+    end
+    [ *CONFIRMED_FIELDS.map { |field| number(data[field]).round(2) }, jobs.sort ]
+  end
+
+  def confirmed?(confirmation, hours_data)
+    confirmation.present? && confirmation_key(confirmation) == confirmation_key(hours_data)
+  end
+
   # A paycheck's hours added up across its rate entries.
   def across_entries(entries)
     rows = Array(entries).map { |entry| plain(entry) }
@@ -50,11 +124,22 @@ module PayrollHoursLimit
   end
 
   def period_limit(start_date, end_date)
+    days = period_days(start_date, end_date)
+    days ? [ LEAST_LIMIT, days * 24 ].max : LEAST_LIMIT
+  end
+
+  # Days in the pay period, counting both ends; nil when the dates are missing or backwards.
+  def period_days(start_date, end_date)
     from = day(start_date)
     to = day(end_date)
-    return LEAST_LIMIT unless from && to
+    return nil unless from && to
 
-    [ LEAST_LIMIT, ((to - from).to_i + 1) * 24 ].max
+    days = (to - from).to_i + 1
+    days.positive? ? days : nil
+  end
+
+  def days_words(days)
+    days == 1 ? "this one day" : "these #{days} days"
   end
 
   # Rounded, so 335.8 + 0.1 + 0.1 is 336, not a hair more.

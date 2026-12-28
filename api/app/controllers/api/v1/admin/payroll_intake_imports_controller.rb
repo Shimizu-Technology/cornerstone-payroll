@@ -114,11 +114,14 @@ module Api
             actor: current_user,
             force_overwrite: ActiveModel::Type::Boolean.new.cast(apply_params[:force_overwrite]),
             acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(apply_params[:acknowledge_warnings]),
-            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params)
+            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params),
+            high_hours_confirmations: params[:high_hours_confirmations] || {}
           ).call
 
           status = results[:errors].any? ? :unprocessable_entity : :ok
           render json: {
+            # Each refused row, named, for the page's error message.
+            **(results[:errors].any? ? { details: { row_errors: results[:errors] } } : {}),
             results: results,
             import: session_json(@session.reload),
             pay_period: pay_period_json(@pay_period.reload)

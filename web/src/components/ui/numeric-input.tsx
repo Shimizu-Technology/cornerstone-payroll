@@ -13,6 +13,8 @@ export interface NumericInputProps extends BaseProps {
   min?: number;
   max?: number;
   fixedDecimalsOnBlur?: number;
+  /** On blur, the value is rounded with this (hours to hundredths), so the box shows what is saved. */
+  roundOnBlur?: (value: number) => number;
 }
 
 const PARTIAL_NUMBER_PATTERN = /^-?\d*(?:\.\d*)?$/;
@@ -50,6 +52,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
       min,
       max,
       fixedDecimalsOnBlur,
+      roundOnBlur,
       onFocus,
       onBlur,
       onMouseDown,
@@ -89,7 +92,8 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         return;
       }
 
-      commitValue(clampValue(parsed, min, max));
+      const clamped = clampValue(parsed, min, max);
+      commitValue(roundOnBlur ? roundOnBlur(clamped) : clamped);
     };
 
     const handleWheel = (event: WheelEvent<HTMLInputElement>) => {
@@ -126,7 +130,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         type="text"
         inputMode={inputMode}
         value={displayValue}
-        className={controlClassName(className)}
+        className={controlClassName(className, { invalid: props['aria-invalid'] === true || props['aria-invalid'] === 'true' })}
         onFocus={(event) => {
           setFocused(true);
           valueAtFocus.current = normalizeNumericValue(value);

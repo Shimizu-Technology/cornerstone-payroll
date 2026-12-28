@@ -9,6 +9,9 @@ interface Prompt {
   finish: (choice: HoursSourceChoice | null) => void;
 }
 
+const hours = (value: string | number | undefined) => (Number(value) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const hoursText = (regular: string | number | undefined, overtime: string | number | undefined) => `${hours(regular)} regular, ${hours(overtime)} overtime`;
+
 export function HoursSourceConflictDialog() {
   const { pathname } = useLocation();
   const [prompts, setPrompts] = useState<Prompt[]>([]);
@@ -48,7 +51,14 @@ export function HoursSourceConflictDialog() {
         </DialogDescription>
       </DialogHeader>
       <div className="space-y-2 text-sm text-neutral-700">
-        <p>Saved hours · {conflict.saved_regular_hours} regular and {conflict.saved_overtime_hours} overtime</p>
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+          <dt className="font-medium text-neutral-600">Saved · {conflict.saved_source}</dt>
+          <dd className="whitespace-nowrap text-right tabular-nums text-neutral-950">{hoursText(conflict.saved_regular_hours, conflict.saved_overtime_hours)}</dd>
+          {conflict.incoming_regular_hours != null && <>
+            <dt className="font-medium text-neutral-600">New · {conflict.incoming_source}</dt>
+            <dd className="whitespace-nowrap text-right font-semibold tabular-nums text-neutral-950">{hoursText(conflict.incoming_regular_hours, conflict.incoming_overtime_hours)}</dd>
+          </>}
+        </dl>
         {conflict.can_keep && <p>{conflict.keep_skips_row
           ? 'Keeping the saved hours skips this employee’s import row, including any pay adjustments in it.'
           : 'Keeping the saved hours discards the changes to this employee’s worked hours.'}</p>}

@@ -38,6 +38,19 @@ module HoursSources
         (allocations.present? && worked_allocations(allocations) != worked_allocations(item.wage_rate_hours))
     end
 
+    # The regular and overtime hours a manual change would pay, for the
+    # question that asks which hours to use: job hours added up when they are
+    # sent, otherwise the typed hours beside whatever was not typed.
+    def self.incoming_hours(item, regular: nil, overtime: nil, allocations: nil)
+      if allocations.present?
+        rows = Array(allocations).map { |entry| (entry.respond_to?(:to_unsafe_h) ? entry.to_unsafe_h : entry.to_h).stringify_keys }
+        return { regular: rows.sum(BigDecimal("0")) { |row| row["regular_hours"].to_d },
+                 overtime: rows.sum(BigDecimal("0")) { |row| row["overtime_hours"].to_d } }
+      end
+
+      { regular: (regular.presence || item.hours_worked).to_d, overtime: (overtime.presence || item.overtime_hours).to_d }
+    end
+
     def self.worked_allocations(allocations)
       Array(allocations).filter_map do |entry|
         entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
@@ -95,7 +108,9 @@ module HoursSources
 
     # Draft hours must have a single owner. A rejected choice raises outside
     # the transaction so an earlier employee write can never survive a retry.
-    def accept?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false)
+    # incoming: the regular and overtime hours this write would use
+    # (incoming_hours), shown beside the saved ones when the person must choose.
+    def accept?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false, incoming: nil)
       if NON_PAYABLE_PREVIEW_SOURCES.include?(source.to_s)
         raise ArgumentError, "Preview-only native clock hours cannot be written to payable payroll items"
       end
@@ -139,6 +154,7 @@ module HoursSources
           incoming_source: choice_label(item, source, saved),
           saved_regular_hours: item.hours_worked,
           saved_overtime_hours: item.overtime_hours,
+          **(incoming ? { incoming_regular_hours: incoming[:regular], incoming_overtime_hours: incoming[:overtime] } : {}),
           can_keep: can_keep,
           keep_skips_row: !source.in?(%w[manual schedule_allocation]),
           can_replace: can_replace,

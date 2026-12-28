@@ -38,8 +38,14 @@ module PayrollIntake
     # `worksheet_expectation` carries the B-06 worksheet draft versions staff
     # confirmed against (PayPeriodWorksheetDrafts.expectation).
     def initialize(session:, row_overrides: [], actor: nil, force_overwrite: false, acknowledge_warnings: false,
-                   overwrite_employee_ids: nil, hours_write: nil, worksheet_expectation: nil)
+                   overwrite_employee_ids: nil, hours_write: nil, worksheet_expectation: nil, high_hours_confirmations: {})
       @session = session
+      # Row id => the exact regular, overtime and holiday hours staff confirmed (PayrollHoursLimit.question).
+      @high_hours_confirmations = if high_hours_confirmations.respond_to?(:to_unsafe_h)
+        high_hours_confirmations.to_unsafe_h
+      else
+        high_hours_confirmations.is_a?(Hash) ? high_hours_confirmations : {}
+      end
       @worksheet_expectation = worksheet_expectation
       @pay_period = session.pay_period
       @company = session.company
@@ -168,6 +174,11 @@ module PayrollIntake
               next
             end
 
+            if (hours_error = hours_limit_error(row, override, employee, payroll_item, values))
+              results[:errors] << hours_error
+              next
+            end
+
             unless @hours_write.accept?(payroll_item, source: session.source_type,
                 reviewed_replace: reviewed_replace?(payroll_item))
               disposition_plan.apply!(decision, status: "skipped")
@@ -276,6 +287,7 @@ module PayrollIntake
         selection&.save! if selection&.new_record?
         selection&.update!(applied_at: Time.current)
         client_changes&.apply_period_decisions!(actor: actor)
+        hours_before = pay_period.payroll_items.to_h { |item| [ item.employee_id, PayrollHoursLimit.hours_of(item) ] }
 
         if universal_workbook?
           validate_workweek_snapshot!
@@ -286,6 +298,7 @@ module PayrollIntake
             tips_paid_out_from_tips: tips_paid_out_from_tips,
             results: results
           )
+          refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
 
           import_record.update!(
@@ -329,6 +342,7 @@ module PayrollIntake
               overwrite_employee_ids: overwrite_employee_ids&.to_a
             )
           end
+          refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
 
           import_record.update!(
@@ -668,6 +682,60 @@ module PayrollIntake
       week1 = decimal_override(override, :week1_hours, row.week1_hours)
       week2 = decimal_override(override, :week2_hours, row.week2_hours)
       reconciles?(week1 + week2, row.total_hours)
+    end
+
+    HOURS_KEYS = %i[regular_hours overtime_hours week1_hours week2_hours pto_hours holiday_hours].freeze
+
+    # The worksheet's hours rules, for one intake row about to be written
+    # (PayrollHoursLimit): hours no paycheck in the period could hold are
+    # refused, naming the person; high but possible hours typed over the row
+    # need staff to confirm exactly those hours. Hours from the file that no
+    # one changed are never asked about, and hours no higher than the
+    # paycheck already has are left alone.
+    def hours_limit_error(row, override, employee, payroll_item, values)
+      hours = { "hours_worked" => values[:regular_hours], "overtime_hours" => values[:overtime_hours],
+                "holiday_hours" => values[:holiday_hours], "pto_hours" => values[:pto_hours] }
+      already = payroll_item.persisted? ? PayrollHoursLimit.hours_of(payroll_item) : nil
+      base = { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, name: employee.full_name }
+      if (message = PayrollHoursLimit.message(hours, already, pay_period.start_date, pay_period.end_date))
+        return base.merge(error: "#{employee.full_name}: #{message}", code: "too_many_hours")
+      end
+      return nil unless typed_over?(row, override)
+
+      question = PayrollHoursLimit.question(hours, already, pay_period.start_date, pay_period.end_date)
+      # The confirmation must name the hours that will be paid: what was typed,
+      # the file's hours for anything left out, rounded to the hundredth.
+      paid = { "regular" => values[:regular_hours], "overtime" => values[:overtime_hours], "holiday" => values[:holiday_hours] }
+      return nil if question.nil? || PayrollHoursLimit.confirmed?(@high_hours_confirmations[row.id.to_s], paid)
+
+      base.merge(error: "#{employee.full_name}: #{question} Confirm these hours to apply them.", code: "high_hours", question: question,
+        hours: paid.transform_values { |value| PayrollHoursLimit.number(value).round(2).to_s("F") })
+    end
+
+    # A reviewed import refuses hours no paycheck in the period could hold,
+    # naming each person, once its rows are written (and rolled back with
+    # them). Hours no higher than the paycheck had before are left alone.
+    def refuse_impossible_hours!(results, hours_before)
+      return if results[:errors].any?
+
+      ids = results[:success].map { |row| row[:employee_id].to_i }.uniq
+      pay_period.payroll_items.where(employee_id: ids).includes(:employee).find_each do |item|
+        message = PayrollHoursLimit.message(PayrollHoursLimit.hours_of(item), hours_before[item.employee_id],
+          pay_period.start_date, pay_period.end_date)
+        next unless message
+
+        name = item.employee.full_name
+        results[:errors] << { employee_id: item.employee_id, name: name, error: "#{name}: #{message}", code: "too_many_hours" }
+      end
+    end
+
+    # Staff typed hours over this row: an hours box no longer matches the file.
+    def typed_over?(row, override)
+      from_file = values_for(row, {})
+      typed = values_for(row, override)
+      HOURS_KEYS.any? { |key| typed[key] != from_file[key] }
+    rescue ArgumentError
+      true
     end
 
     def decimal_override(override, key, fallback)

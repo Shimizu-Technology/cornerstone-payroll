@@ -95,6 +95,7 @@ module Api
           end
           fit_reason = fit_override_reason!(attrs)
           wage_rate_hours = attrs.delete(:wage_rate_hours)
+          refuse_hours_text!(attrs, wage_rate_hours)
           refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
 
@@ -145,14 +146,22 @@ module Api
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           attrs[:employment_type] = @payroll_item.employee.payroll_compensation_on(@pay_period.end_date).employment_type
           attrs.delete(:pay_rate)
+          # Text and hours no paycheck could hold are refused before anyone is
+          # asked which hours to use; text on a correction paycheck too, as Recalculate does.
+          refuse_hours_text!(attrs, wage_rate_hours)
+          refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
           manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
           kept_saved_hours = false
           if manual_change
-            unless hours_source_write.accept?(@payroll_item, source: "manual")
+            incoming = HoursSources::Write.incoming_hours(@payroll_item, regular: attrs[:hours_worked],
+              overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+            unless hours_source_write.accept?(@payroll_item, source: "manual", incoming: incoming)
               kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
+              # The saved hours stay beside any new holiday or PTO hours: check what will be saved.
+              refuse_too_many_hours!(attrs, nil, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
             end
           end
           touched_fields = worksheet_touched_fields
@@ -167,7 +176,6 @@ module Api
               allocations: wage_rate_hours, requested: requested_leave))
             raise ArgumentError, leave_problem
           end
-          refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
           if kept_saved_hours && !holiday_or_pto_changed
             touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
           end
@@ -624,6 +632,14 @@ module Api
           already = wage_rate_hours.present? && saved_allocations.any? ? PayrollHoursLimit.across_entries(saved_allocations) : saved_hours
           message = PayrollHoursLimit.message(entered, already, @pay_period.start_date, @pay_period.end_date)
           raise ArgumentError, message if message
+        end
+
+        # "400 hours" would be 0 to the limit and 400 to the calculator: refuse it.
+        def refuse_hours_text!(attrs, wage_rate_hours)
+          typed = { "regular" => attrs[:hours_worked], "overtime" => attrs[:overtime_hours], "holiday" => attrs[:holiday_hours],
+                    "pto" => attrs[:pto_hours], "wage_rates" => wage_rate_hours }
+          text_problem = PayrollHoursLimit.not_a_number_message(typed)
+          raise ArgumentError, text_problem if text_problem
         end
 
         def payroll_item_params

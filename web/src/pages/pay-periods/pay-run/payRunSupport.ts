@@ -26,8 +26,6 @@ export interface PayrollFieldDraftEntry {
 
 export const TABLE_STICKY_TOP_CLASS = 'top-0';
 
-export const MAX_HOURS_PER_PERIOD = 200;
-
 export const runPurposeLabels: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
   off_cycle_tips: 'Off-cycle tips',
@@ -336,6 +334,18 @@ export type EmploymentGroup = 'w2' | 'contractor';
 // Keep explicit job attribution even when only one of several saved jobs has hours.
 export function preservesWorksheetJobHours(employee: Employee | undefined, rows: PayrollItemWageRateHours[]) {
   return rows.length > 1 || (employee?.wage_rates || []).filter(rate => rate.active !== false).length > 1;
+}
+
+/**
+ * The hours Calculate sends for one person. Job rows go along only when they
+ * say which job was worked; otherwise the server pays the typed regular and
+ * overtime beside the paycheck's saved holiday and PTO. The hours check, the
+ * confirmation and the request all read this, so they can't disagree.
+ */
+export function sentWorksheetHours(entry: HoursEntry, employee: Employee | undefined, item: PayrollItem | undefined, enteredJob = false): Pick<HoursEntry, 'regular' | 'overtime' | 'wage_rates'> {
+  const keepsJobs = Boolean(entry.wage_rates?.length) && (enteredJob || preservesWorksheetJobHours(employee, entry.wage_rates!)
+    || item?.timekeeping_source === 'correction_reference' || Boolean(item?.import_source?.startsWith('time_tracking:')));
+  return { regular: entry.regular, overtime: entry.overtime, ...(keepsJobs ? { wage_rates: entry.wage_rates } : {}) };
 }
 
 // A pay-period response from a settings change (such as a run-method change)

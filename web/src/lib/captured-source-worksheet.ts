@@ -1,9 +1,12 @@
 import type { Employee, PayrollItem, PayrollItemWageRateHours } from '@/types';
 import { formatDate } from '@/lib/utils';
+import { highHoursMessage, hoursAcrossEntries, hoursTextMessage, isHoursNumber, roundHours, tooManyHoursMessage, type PaidHours } from '@/lib/periodHours';
 
 interface WorksheetHours {
   regular: number;
   overtime: number;
+  /** The worksheet never edits it: a confirmation names the paycheck's saved holiday hours, which are paid beside the typed ones. */
+  holiday?: number;
   wage_rates?: PayrollItemWageRateHours[];
 }
 
@@ -40,7 +43,8 @@ function comparableRate(rate: PayrollItemWageRateHours) {
   };
 }
 
-export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem | undefined, limit: number): boolean {
+/** A typed box that isn't a number, or hours below zero outside an unchanged captured correction. */
+export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem | undefined): boolean {
   const savedRates = item?.wage_rate_hours;
   // A signed exception belongs only to the unchanged captured import. The server
   // still verifies its allocation, line versions, rates and final earnings.
@@ -50,11 +54,45 @@ export function worksheetHoursInvalid(entry: WorksheetHours, item: PayrollItem |
     && Number(item.overtime_hours) === Number(entry.overtime)
     && savedRates.every((rate, index) => rate.source_bucket_key && rate.source_lines?.length
       && JSON.stringify(comparableRate(rate)) === JSON.stringify(comparableRate(entry.wage_rates![index]))));
-  const validTotal = (value: number) => Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= limit;
+  const validTotal = (value: number) => Number.isFinite(Number(value)) && Number(value) >= 0;
   if (!validTotal(entry.regular) || !validTotal(entry.overtime)) return true;
   return (entry.wage_rates || []).some(rate => [rate.regular_hours, rate.overtime_hours].some(value => (
-    !Number.isFinite(Number(value)) || Number(value) > limit || Number(value) < (unchangedCapture ? -limit : 0)
+    !Number.isFinite(Number(value)) || (!unchangedCapture && Number(value) < 0)
   )));
+}
+
+/**
+ * The hours a worksheet row would pay, read as the server reads them: its job
+ * hours added up when it has them, otherwise the typed regular and overtime
+ * beside the paycheck's saved holiday and PTO.
+ */
+function worksheetPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): PaidHours {
+  if (entry.wage_rates?.length) return hoursAcrossEntries(entry.wage_rates);
+  return { hours_worked: entry.regular, overtime_hours: entry.overtime, holiday_hours: item?.holiday_hours, pto_hours: item?.pto_hours };
+}
+
+function savedPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): PaidHours | null {
+  if (!item) return null;
+  if (entry.wage_rates?.length && item.wage_rate_hours?.length) return hoursAcrossEntries(item.wage_rate_hours);
+  return { hours_worked: item.hours_worked, overtime_hours: item.overtime_hours, holiday_hours: item.holiday_hours, pto_hours: item.pto_hours };
+}
+
+/**
+ * What is wrong with a worksheet row's hours, checked by the rule the server
+ * uses (PayrollHoursLimit): `problem` stops Recalculate, `warning` asks the
+ * person to confirm. Correction paychecks keep their own signed hours.
+ */
+export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | undefined, startDate?: string | null, endDate?: string | null): { problem: string | null; warning: string | null } {
+  // Text that isn't a number ("400 hours") is refused, never read as 0 or as 400.
+  const values: unknown[] = [entry.regular, entry.overtime, ...(entry.wage_rates || []).flatMap(rate => [rate.regular_hours, rate.overtime_hours, rate.holiday_hours, rate.pto_hours])];
+  const text = values.find(value => !isHoursNumber(value));
+  if (text !== undefined) return { problem: hoursTextMessage(text), warning: null };
+  // A correction paycheck may take hours back (-8), as the server allows.
+  if (item?.correction_for_payroll_item_id) return { problem: null, warning: null };
+  if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
+  const hours = worksheetPaidHours(entry, item);
+  const already = savedPaidHours(entry, item);
+  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning: highHoursMessage(hours, already, startDate, endDate) };
 }
 
 export function capturedSourceContext(rate: PayrollItemWageRateHours): string | null {
@@ -68,4 +106,18 @@ export function priorPeriodHours(item: PayrollItem): number {
   const lines = item.wage_rate_hours?.flatMap(rate => rate.source_lines || []);
   return lines?.length ? lines.filter(line => line.source_kind === 'carryover').reduce((sum, line) => sum + Number(line.total_hours), 0)
     : Number(item.time_tracking_provenance?.carryover_hours || 0);
+}
+
+/**
+ * The exact hours a confirmation covers, to the hundredth as they are paid:
+ * regular, overtime, holiday and each job's regular, overtime and holiday
+ * hours, so 200 + 6 confirmed never covers 199 + 7. Jobs are compared by job,
+ * in any order. The same key as PayrollHoursLimit.confirmation_key on the server.
+ */
+export function worksheetHoursKey(entry: WorksheetHours): string {
+  const hours = (value: unknown) => roundHours(Number(value) || 0);
+  const jobs = (entry.wage_rates || []).map(rate => JSON.stringify([
+    String(rate.employee_wage_rate_id || rate.label || ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
+  ])).sort();
+  return JSON.stringify([hours(entry.regular), hours(entry.overtime), hours(entry.holiday), jobs]);
 }

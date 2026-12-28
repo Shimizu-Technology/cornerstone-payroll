@@ -4,10 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NumericInput } from './numeric-input';
+import { roundHours } from '@/lib/periodHours';
 
 afterEach(cleanup);
 
-function Controlled({ initial, onValueChange, ...props }: { initial: number; onValueChange: (value: number | null) => void; restoreOnEmpty?: boolean; readOnly?: boolean }) {
+function Controlled({ initial, onValueChange, ...props }: { initial: number; onValueChange: (value: number | null) => void; restoreOnEmpty?: boolean; readOnly?: boolean; min?: number; roundOnBlur?: (value: number) => number }) {
   const [value, setValue] = useState<number | null>(initial);
   return <NumericInput aria-label="Amount" value={value} onValueChange={(next) => { setValue(next); onValueChange(next); }} {...props} />;
 }
@@ -105,4 +106,38 @@ it('a right click does not use up the first click', () => {
   fireEvent.mouseDown(input);
   fireEvent.mouseUp(input);
   expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+});
+
+it('keeps a typed minus sign when the box has no minimum, as hours boxes do', async () => {
+  const onValueChange = vi.fn();
+  render(<Controlled initial={80} onValueChange={onValueChange} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await userEvent.click(input);
+  await userEvent.keyboard('-5');
+  await userEvent.tab();
+  expect(input.value).toBe('-5');
+  expect(onValueChange).toHaveBeenLastCalledWith(-5);
+});
+
+it('still drops a minus sign in a box with a zero minimum (other screens are unchanged)', async () => {
+  const onValueChange = vi.fn();
+  render(<Controlled initial={80} onValueChange={onValueChange} min={0} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await userEvent.click(input);
+  await userEvent.keyboard('-5');
+  await userEvent.tab();
+  // The refused minus also drops the selection, so the 5 lands after the 80.
+  expect(input.value).toBe('805');
+});
+
+it('rounds on leaving the box when asked, and shows the rounded value', async () => {
+  const onValueChange = vi.fn();
+  render(<Controlled initial={80} onValueChange={onValueChange} roundOnBlur={roundHours} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await userEvent.click(input);
+  await userEvent.keyboard('80.125');
+  expect(input.value).toBe('80.125');
+  await userEvent.tab();
+  expect(input.value).toBe('80.13');
+  expect(onValueChange).toHaveBeenLastCalledWith(80.13);
 });

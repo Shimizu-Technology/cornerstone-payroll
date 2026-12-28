@@ -1,0 +1,26 @@
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+
+import type { PayRunSectionProps } from './usePayRunController';
+
+/** High but possible hours: the person confirms them before Recalculate uses them. */
+export function HighHoursDialog({ prompt, processing, onConfirm, onCancel }: PayRunSectionProps<'highHours'>) {
+  return <Dialog open={Boolean(prompt)} onOpenChange={open => { if (!open) onCancel(); }}>
+    <DialogContent className="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Check these hours</DialogTitle>
+        <DialogDescription>These hours are possible but much higher than usual. Recalculate only if they are right.</DialogDescription>
+      </DialogHeader>
+      <ul className="space-y-2 text-sm text-neutral-800">
+        {prompt?.map(row => <li key={row.employeeId} className="rounded-lg border border-warning-200 bg-warning-50 p-3">
+          <span className="font-semibold">{row.name}</span>
+          <span className="mt-1 block text-warning-950">{row.message}</span>
+        </li>)}
+      </ul>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel}>Go back and fix</Button>
+        <Button type="button" disabled={processing} onClick={onConfirm}>These hours are right</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}

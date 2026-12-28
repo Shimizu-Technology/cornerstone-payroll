@@ -17,8 +17,9 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { employeesApi, payrollIntakeImportsApi } from '@/services/api';
+import { ApiError, employeesApi, payrollIntakeImportsApi } from '@/services/api';
 import type {
+  PayrollIntakeApplyResponse,
   PayrollIntakeApplyRowPayload,
   PayrollIntakeDescriptor,
   PayrollIntakeDispositionTarget,
@@ -27,6 +28,7 @@ import type {
 } from '@/services/api';
 import type { ContractorPayType, ContractorType, Employee, EmployeeFormData, EmploymentType, PayFrequency, PayPeriod, PayrollItem } from '@/types';
 import { formatCurrency } from '@/lib/utils';
+import { roundHours } from '@/lib/periodHours';
 import { acceptStringForSlot, templateFormatsForSlot } from '@/lib/importSources';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 
@@ -157,6 +159,8 @@ export function PayrollIntakeImportModal({
   const [rows, setRows] = useState<EditableRow[]>([]);
   const [acknowledgeWarnings, setAcknowledgeWarnings] = useState(false);
   const [forceOverwrite, setForceOverwrite] = useState(false);
+  // Rows whose hours were typed over and are high but possible: staff confirm exactly those hours.
+  const [highHoursQuestion, setHighHoursQuestion] = useState<{ rowId: number; name: string; question: string; hours: { regular: number; overtime: number; holiday?: number } }[] | null>(null);
   const [doneSummary, setDoneSummary] = useState<{
     applied: number;
     skipped: number;
@@ -177,6 +181,11 @@ export function PayrollIntakeImportModal({
   useEffect(() => {
     setLocalEmployees(employees);
   }, [employees]);
+
+  // A closed window keeps no open hours question.
+  useEffect(() => {
+    if (!open) setHighHoursQuestion(null);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -258,6 +267,7 @@ export function PayrollIntakeImportModal({
     setDispositionTargets([]);
     setReplacementConfirmed(false);
     setReplacementReason('');
+    setHighHoursQuestion(null);
   };
 
   const handleClose = () => {
@@ -556,16 +566,18 @@ export function PayrollIntakeImportModal({
     acknowledge_warnings: acknowledgeWarnings,
   }));
 
-  const handleApply = async () => {
+  const handleApply = async (highHoursConfirmations?: Record<string, { regular: number; overtime: number; holiday?: number }>) => {
     if (!importData || !canApply) return;
 
+    const applyRows = buildApplyRows();
     try {
       setStep('applying');
       setError(null);
       const response = await payrollIntakeImportsApi.apply(payPeriodId, importData.id, {
-        rows: buildApplyRows(),
+        rows: applyRows,
         acknowledge_warnings: acknowledgeWarnings,
         force_overwrite: forceOverwrite,
+        ...(highHoursConfirmations ? { high_hours_confirmations: highHoursConfirmations } : {}),
       });
       setDoneSummary({
         applied: response.results.applied.length,
@@ -585,9 +597,26 @@ export function PayrollIntakeImportModal({
       setStep('done');
       onImportComplete(response.pay_period);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply payroll intake');
+      // Only high hours typed over a row are left: ask about exactly those hours.
+      const rowErrors = err instanceof ApiError ? (err.data as PayrollIntakeApplyResponse | undefined)?.results?.errors : undefined;
+      const questions = rowErrors?.length && rowErrors.every(entry => entry.code === 'high_hours') ? rowErrors.flatMap(entry => {
+        const row = applyRows.find(candidate => candidate.id === entry.row_id);
+        const fileRow = rows.find(candidate => candidate.id === entry.row_id);
+        // The hours that will be paid, to the hundredth: what was typed, with the file's holiday hours when none were sent.
+        return row && entry.question ? [{ rowId: row.id, name: entry.name || entry.source_employee_name || 'This employee', question: entry.question,
+          hours: { regular: roundHours(row.regular_hours), overtime: roundHours(row.overtime_hours),
+            holiday: roundHours(toNumber(row.holiday_hours ?? fileRow?.source_payload?.holiday_hours)) } }] : [];
+      }) : [];
+      if (questions.length && questions.length === rowErrors?.length) setHighHoursQuestion(questions);
+      else setError(err instanceof Error ? err.message : 'Failed to apply payroll intake');
       setStep('preview');
     }
+  };
+
+  const confirmHighHours = () => {
+    const confirmed = Object.fromEntries((highHoursQuestion || []).map(row => [String(row.rowId), row.hours]));
+    setHighHoursQuestion(null);
+    void handleApply(confirmed);
   };
 
   return (
@@ -824,8 +853,8 @@ export function PayrollIntakeImportModal({
                   </label><Button type="button" variant="outline" size="sm" onClick={() => openCreateEmployee(row)}><UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />New employee</Button></div>}
                   {['excluded', 'deferred', 'informational'].includes(row.disposition) && <div className="space-y-2"><Input aria-label={`Reason for ${row.source_employee_name}`} value={row.disposition_reason || ''} onChange={(event) => updateRow(row.id, { disposition_reason: event.target.value })} placeholder="Required reason" />{row.disposition === 'deferred' && <Select className="w-full" aria-label={`Future payroll for ${row.source_employee_name}`} value={row.target_pay_period_id ? String(row.target_pay_period_id) : ''} onChange={(event) => updateRow(row.id, { target_pay_period_id: event.target.value ? Number(event.target.value) : null })}><option value="">Choose future payroll</option>{dispositionTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}</Select>}</div>}
                   <div className="grid grid-cols-2 gap-3">
-                    <label className="text-xs font-medium text-neutral-600">Week 1 hours<NumericInput className="mt-1 w-full" value={row.week1_hours} onValueChange={(value) => updateWeekHours(row.id, 'week1_hours', value ?? 0)} min={0} /></label>
-                    <label className="text-xs font-medium text-neutral-600">Week 2 hours<NumericInput className="mt-1 w-full" value={row.week2_hours} onValueChange={(value) => updateWeekHours(row.id, 'week2_hours', value ?? 0)} min={0} /></label>
+                    <label className="text-xs font-medium text-neutral-600">Week 1 hours<NumericInput className="mt-1 w-full" value={row.week1_hours} onValueChange={(value) => updateWeekHours(row.id, 'week1_hours', value ?? 0)} min={0} roundOnBlur={roundHours} /></label>
+                    <label className="text-xs font-medium text-neutral-600">Week 2 hours<NumericInput className="mt-1 w-full" value={row.week2_hours} onValueChange={(value) => updateWeekHours(row.id, 'week2_hours', value ?? 0)} min={0} roundOnBlur={roundHours} /></label>
                     {sourceType === 'cornerstone_workbook' ? (
                       <>
                         <label className="text-xs font-medium text-neutral-600">Reported tips<NumericInput className="mt-1 w-full" value={row.reported_tips} onValueChange={(value) => updateReportedTips(row.id, value ?? 0)} onBlur={() => commitReportedTips(row.id)} min={0} fixedDecimalsOnBlur={2} /></label>
@@ -973,8 +1002,8 @@ export function PayrollIntakeImportModal({
                           ))}
                         </div>
                       </TableCell>
-                      <NumericCell value={row.week1_hours} onChange={(value) => updateWeekHours(row.id, 'week1_hours', value ?? 0)} />
-                      <NumericCell value={row.week2_hours} onChange={(value) => updateWeekHours(row.id, 'week2_hours', value ?? 0)} />
+                      <NumericCell value={row.week1_hours} onChange={(value) => updateWeekHours(row.id, 'week1_hours', value ?? 0)} hours />
+                      <NumericCell value={row.week2_hours} onChange={(value) => updateWeekHours(row.id, 'week2_hours', value ?? 0)} hours />
                       <TableCell className="text-right font-mono">{toNumber(row.regular_hours).toFixed(2)}</TableCell>
                       <TableCell className="text-right font-mono">{toNumber(row.overtime_hours).toFixed(2)}</TableCell>
                       {showExtendedWorkbookColumns && (
@@ -1096,12 +1125,31 @@ export function PayrollIntakeImportModal({
                       : 'Resolve all blocked row errors before applying.'}
                 </span>
               )}
-              <Button onClick={handleApply} disabled={!canApply}>Apply Reviewed Rows</Button>
+              <Button onClick={() => void handleApply()} disabled={!canApply}>Apply Reviewed Rows</Button>
             </>
           )}
           {step === 'done' && <Button onClick={handleClose}>Close</Button>}
         </DialogFooter>
       </DialogContent>
+      </Dialog>
+
+      <Dialog open={open && Boolean(highHoursQuestion)} onOpenChange={(nextOpen) => { if (!nextOpen) setHighHoursQuestion(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Check these hours</DialogTitle>
+            <DialogDescription>These hours were typed over the file. They are possible but much higher than usual. Apply them only if they are right.</DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-2 text-sm text-neutral-800">
+            {highHoursQuestion?.map(row => <li key={row.rowId} className="rounded-lg border border-warning-200 bg-warning-50 p-3">
+              <span className="font-semibold">{row.name}</span>
+              <span className="mt-1 block text-warning-950">{row.question}</span>
+            </li>)}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setHighHoursQuestion(null)}>Go back and fix</Button>
+            <Button type="button" onClick={confirmHighHours}>These hours are right</Button>
+          </DialogFooter>
+        </DialogContent>
       </Dialog>
 
       <Dialog
@@ -1297,7 +1345,8 @@ function SummaryCard({ label, value }: { label: string; value: string }) {
   );
 }
 
-function NumericCell({ value, onChange, onBlur, money = false }: { value: number; onChange: (value: number | null) => void; onBlur?: () => void; money?: boolean }) {
+// hours: rounded to the hundredth when you leave the box, as the server pays them.
+function NumericCell({ value, onChange, onBlur, money = false, hours = false }: { value: number; onChange: (value: number | null) => void; onBlur?: () => void; money?: boolean; hours?: boolean }) {
   return (
     <TableCell className="min-w-[124px] text-right">
       <NumericInput
@@ -1305,6 +1354,7 @@ function NumericCell({ value, onChange, onBlur, money = false }: { value: number
         onValueChange={onChange}
         onBlur={onBlur}
         min={0}
+        roundOnBlur={hours ? roundHours : undefined}
         fixedDecimalsOnBlur={money ? 2 : 2}
         className="h-11 min-h-0 rounded-2xl px-3 py-2 text-right text-sm tabular-nums"
       />
