@@ -699,7 +699,7 @@ test('no-account masked copy issuance refuses client manager when client W-4 PDF
   await clientMock.setup();
 
   await page.goto('/companies/10/employees/20/overview');
-  await expect(page.getByText(/Ask Cornerstone staff to fulfill this worker/i)).toBeVisible();
+  await expect(page.getByText(/Ask your payroll firm to fulfill this worker/i)).toBeVisible();
   await expect(page.getByRole('button', { name: /Issue masked W-4 copy/i })).toHaveCount(0);
 
   // Cornerstone staff can issue the masked copy directly for the same terminated worker.

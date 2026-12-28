@@ -22,6 +22,7 @@ export const coralLink = { id: 42, company_name: 'Coral Kitchen', subdomain_slug
 
 export const context = {
   first_name: 'Tala',
+  payroll_firm_name: 'Tasa Bookkeeping',
   status: 'active',
   former_access_until: null,
   next_payday: null as string | null,

@@ -323,14 +323,14 @@ test.describe('employee app on a phone', () => {
     await snap(page, '06b-my-job', true);
   });
 
-  test('legal name and SSN point to Cornerstone, with what to bring', async ({ page }) => {
+  test('legal name and SSN point to the payroll firm, with what to bring', async ({ page }) => {
     await signIn(page);
     await mockEmployeeApi(page);
     await page.goto(`/my-info?${tenantQuery}`);
     const legal = page.getByRole('region', { name: 'Name and Social Security number' });
     await expect(legal).toContainText('Tala Mendiola Reyes');
-    await expect(legal).toContainText('To change these, ask your manager to put you in touch with Cornerstone.');
-    await expect(legal).not.toContainText('Contact Cornerstone');
+    await expect(legal).toContainText('To change these, ask your manager to put you in touch with Tasa Bookkeeping.');
+    await expect(legal).not.toContainText('Cornerstone');
     await expect(legal).toContainText('Your Social Security card');
     await expect(legal.getByRole('button')).toHaveCount(0);
   });
