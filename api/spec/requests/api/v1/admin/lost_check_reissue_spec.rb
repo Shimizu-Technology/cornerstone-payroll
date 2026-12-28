@@ -232,6 +232,37 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
       expect(replacement.payroll_liability_check_allocations).to be_empty
     end
 
+    it "links the new check to the payroll's posted tax, so Taxes owed can't pay it again" do
+      item.update!(withholding_tax: 125)
+      PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      payment.update!(auto_generated_type: "fit_deposit")
+
+      lose_payment(payment)
+      expect(response).to have_http_status(:ok)
+      replacement = NonEmployeeCheck.find(response.parsed_body.dig("replacement_check", "id"))
+      expect(replacement.payroll_liability_check_allocations.sum(:amount)).to eq(125)
+
+      get "/api/v1/admin/payroll_liability_center", headers: { "X-Company-Id" => company.id.to_s }
+      obligation = response.parsed_body.dig("payroll_liability_center", "obligations")
+        .find { |row| row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
+      expect(obligation).to include("unreserved_amount" => 0.0)
+    end
+
+    it "changes nothing when another payment already covers an unlinked check's tax" do
+      item.update!(withholding_tax: 125)
+      posting = PayrollLiabilityPostingService.post!(pay_period:, actor: admin)
+      payment.update!(auto_generated_type: "fit_deposit")
+      combined = NonEmployeeCheck.create!(company:, created_by: admin, amount: 125, payable_to: "Treasurer of Guam",
+        check_type: "tax_deposit", payment_method: "check")
+      PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: combined,
+        entry_ids: posting.entries.where(category: "guam_income_tax_withheld").pluck(:id))
+
+      expect { lose_payment(payment) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("already on another payment", "choose Void")
+      expect(payment.reload).not_to be_voided
+    end
+
     it "makes no new check for a payment that isn't a payroll tax check" do
       vendor = NonEmployeeCheck.create!(company:, pay_period:, created_by: admin, check_number: "4060", amount: 40,
         payable_to: "Harbor Supply Demo", check_type: "vendor", payment_method: "check")

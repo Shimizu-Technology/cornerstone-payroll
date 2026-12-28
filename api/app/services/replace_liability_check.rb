@@ -16,7 +16,7 @@ class ReplaceLiabilityCheck
     end
 
     # Empty for a federal income tax check made before its payroll's taxes were
-    # on Taxes owed: the new check stays unlinked too, for the same amount.
+    # on Taxes owed.
     amounts = original.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount).to_h
 
     replacement = NonEmployeeCheck.new(
@@ -31,8 +31,10 @@ class ReplaceLiabilityCheck
     replacement.save!
     if amounts.any?
       PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: replacement, entry_ids: amounts.keys, exact_amounts: amounts)
+    else
+      link_posted_taxes!(replacement, actor)
     end
-    unless replacement.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount).to_h == amounts
+    if amounts.any? && replacement.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount).to_h != amounts
       raise PayrollLiabilityCheckAllocationService::Error, "The original tax amounts could not be reserved again. Review the amounts on Taxes owed."
     end
 
@@ -41,4 +43,20 @@ class ReplaceLiabilityCheck
       metadata: { original_payment_id: original.id, original_check_number: original.check_number })
     replacement
   end
+
+  # The original reserved nothing, so Taxes owed may still offer this payroll's
+  # tax, or another payment may already cover it. The new check reserves it, or
+  # isn't made. With nothing posted there is nothing to reserve, and nothing for
+  # Taxes owed to offer.
+  def self.link_posted_taxes!(replacement, actor)
+    period = replacement.pay_period
+    reversed = PayrollLiabilityPosting.reversals.select(:source_posting_id)
+    return unless period && period.payroll_liability_postings.source_postings.where.not(id: reversed).exists?
+
+    PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: replacement, pay_period: period, actor:)
+  rescue PayrollLiabilityCheckAllocationService::Error
+    raise ArgumentError, "Nothing was changed. The tax on this check is already on another payment, or its amount no longer matches. " \
+      "Look at this payroll on Taxes owed first. To void this check without making a new one, choose Void."
+  end
+  private_class_method :link_posted_taxes!
 end

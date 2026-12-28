@@ -34,6 +34,12 @@ export function QuickPrinterSetup({ stockType, disabled = false, onCreated, onSa
   const [name, setName] = useState(() => defaultPrinterName(stockType));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(lastError);
+  // A try started before this form was reopened can still fail while it's open.
+  const [shownLastError, setShownLastError] = useState(lastError);
+  if (lastError !== shownLastError) {
+    setShownLastError(lastError);
+    if (lastError) setError(lastError);
+  }
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;

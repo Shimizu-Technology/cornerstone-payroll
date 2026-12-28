@@ -149,3 +149,18 @@ it('stops waiting when neither the save nor the check gets an answer, and says i
     vi.useRealTimers();
   }
 });
+
+it('says a slow save may still finish, rather than that nothing was saved', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.create.mockReturnValue(new Promise(() => undefined));
+    mocks.list.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
+    const outcome = saveQuickPrinter('bottom_check', 'Office printer (bottom check)').catch((err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const message = await outcome;
+    expect(message).toContain('it may still finish');
+    expect(message).not.toContain("isn't saved");
+  } finally {
+    vi.useRealTimers();
+  }
+});
