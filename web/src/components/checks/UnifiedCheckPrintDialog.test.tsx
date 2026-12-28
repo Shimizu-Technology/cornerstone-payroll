@@ -492,6 +492,112 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
     });
 
+    describe('with the W-F hold rule on', () => {
+      const UNCONFIRMED = "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. An Organization Admin needs to check whether those hours were already paid before payment is released.";
+      const MISSING_SEAL = "This payroll was paid from time clock hours, but its saved time record is missing. Contact support with this pay run's pay date. Admins can't clear this one.";
+      const UNCONFIRMED_BODY = /Someone needs to check whether those hours were already paid\. Nothing is wrong with the checks themselves, and no amounts have changed\./;
+      const TITLE = 'Printing is paused for this payroll';
+
+      afterEach(() => { authMocks.capabilities = new Set(); });
+
+      it('shows an Organization Admin the plain words and the review button, with no server note', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source', 'approve_late_time_correction']);
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED), paycheck(8, UNCONFIRMED), vendorCheck(21)]));
+        const onOpenChange = vi.fn();
+        renderDialog({ onOpenChange });
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 3 can print)');
+        expect(within(banner).getByText('Review the hours and mark each worker as already paid or still owed. It takes your second sign-in step.')).toBeTruthy();
+        expect(within(banner).getByText('Other checks on this pay run wait as well, because a print package covers the whole pay run.')).toBeTruthy();
+        expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
+        expect(within(banner).queryByText(/Ask an Organization Admin/)).toBeNull();
+        // The vendor check waits with the pay run and says why.
+        // Every row, the held paychecks too, reads the short note, never the server's sentence.
+        expect(screen.getAllByText("Waiting on this payroll's time review. See the note at the top.").length).toBeGreaterThanOrEqual(3);
+        expect(screen.queryByText(UNCONFIRMED)).toBeNull();
+
+        const review = within(banner).getByRole('link', { name: 'Review time for this payroll' });
+        expect(review.getAttribute('href')).toBe('/pay-periods/9');
+        fireEvent.click(review);
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+      });
+
+      it('tells other staff to ask an Organization Admin, with a button to open the pay run', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED)]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+
+        const banner = screen.getByRole('alert', { name: TITLE });
+        expect(within(banner).getByText("Ask an Organization Admin to open this pay run and choose Review time for this payroll. Don't write replacement checks by hand: the hours could be paid twice.")).toBeTruthy();
+        expect(within(banner).getByRole('link', { name: 'Open the pay run' }).getAttribute('href')).toBe('/pay-periods/9');
+        expect(within(banner).queryByRole('link', { name: 'Review time for this payroll' })).toBeNull();
+      });
+
+      it('shows the missing record hold with no button, for any role', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source']);
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, MISSING_SEAL), paycheck(8, MISSING_SEAL)]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(/saved time record is missing\. Contact support with this pay run's pay date\. Admins can't clear this one\./, TITLE, 'Select all checks (0 of 2 can print)');
+        expect(within(banner).queryByRole('link')).toBeNull();
+        expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
+      });
+
+      it('chooses the words by hold_code, not the sentence', async () => {
+        const reworded = 'Payment waits for an Organization Admin to review this payroll’s time clock hours.';
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+          paycheck(8, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 2 can print)');
+        expect(screen.queryByText(reworded)).toBeNull();
+      });
+
+      it('trusts a null hold_code over matching words', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED, { hold_code: null })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        expect(screen.queryByText(TITLE)).toBeNull();
+        expect(screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' })).toBeTruthy();
+      });
+
+      it('keeps today’s words when the code is payroll_source_unsealed (rule off)', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+          paycheck(8, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+        expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+        expect(screen.queryByText(TITLE)).toBeNull();
+      });
+
+      it('keeps today’s words when the code is payroll_source_changed', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, STALE, { hold_code: 'payroll_source_changed' })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' });
+        expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+      });
+
+      it('keeps today’s words for the unsealed hold, which only exists with the rule off', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source']);
+        apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+        expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+        expect(within(banner).queryByRole('link', { name: 'Review time for this payroll' })).toBeNull();
+        expect(screen.queryByText(TITLE)).toBeNull();
+      });
+    });
+
     it('shows no hold banner and keeps select-all and generate working for a normal pay run', async () => {
       const user = userEvent.setup();
       renderDialog();
@@ -543,17 +649,136 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.printRunPdf).toHaveBeenCalledExactlyOnceWith(generatedRun.id);
   });
 
-  it('prints the original verified file rather than the scaled preview canvas', async () => {
+  it('opens the original PDF only after a fresh server check', async () => {
     const user = userEvent.setup();
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const popup = { opener: window, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
     renderDialog();
     await screen.findByText('Page 1 of 2');
+    const response = deferred<{ blob: Blob; filename: string }>();
+    apiMocks.printRunPdf.mockReturnValueOnce(response.promise);
+
     await user.click(screen.getByRole('button', { name: 'Open saved PDF to print' }));
-    expect(open).toHaveBeenCalledExactlyOnceWith('blob:checks', '_blank', 'noopener,noreferrer');
+    expect(apiMocks.printRunPdf.mock.calls).toEqual([[generatedRun.id], [generatedRun.id]]);
+    expect(popup.location.replace).not.toHaveBeenCalled();
+    response.resolve({ blob: new Blob(['%PDF']), filename: 'checks.pdf' });
+    await waitFor(() => expect(popup.location.replace).toHaveBeenCalledExactlyOnceWith('blob:checks'));
+    expect(popup.opener).toBeNull();
     expect(apiMocks.createPrintGeneration).not.toHaveBeenCalled();
     expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
     open.mockRestore();
+  });
+
+  it('closes the expanded preview when the server refuses to release the saved package', async () => {
+    const user = userEvent.setup();
+    const popup = { opener: window, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    try {
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+      renderDialog();
+      await screen.findByText('Page 1 of 2');
+      await user.click(screen.getByRole('button', { name: 'Enlarge' }));
+      const expanded = await screen.findByRole('dialog', { name: 'Inspect package #42' });
+      apiMocks.printRunPdf.mockRejectedValueOnce(new Error('Printing is paused for this payroll.'));
+
+      await user.click(within(expanded).getByRole('button', { name: 'Open saved PDF to print' }));
+
+      expect(await screen.findByText('Printing is paused for this payroll.')).toBeTruthy();
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(popup.location.replace).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Inspect package #42' })).toBeNull());
+      expect(screen.queryByLabelText('Page 1 preview')).toBeNull();
+      expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it.each([
+    ['closes the open copy and reloads the checks when a download is refused', 422, false],
+    ['keeps the open copy when a download only fails to connect', 0, true],
+  ])('%s', async (_name, status, stays) => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    await user.click(screen.getByRole('button', { name: 'Enlarge' }));
+    const expanded = await screen.findByRole('dialog', { name: 'Inspect package #42' });
+    const loads = apiMocks.printQueue.mock.calls.length;
+    apiMocks.printRunPdf.mockRejectedValueOnce(Object.assign(new Error('Printing is paused for this payroll.'), { status }));
+
+    await user.click(within(expanded).getByRole('button', { name: 'Download' }));
+
+    expect(await screen.findByText('Printing is paused for this payroll.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Inspect package #42' }) !== null).toBe(stays));
+    expect(apiMocks.printQueue.mock.calls.length - loads).toBe(stays ? 0 : 1);
+  });
+
+  it('leaves the package that is open now alone when an earlier download is refused late', async () => {
+    const user = userEvent.setup();
+    const other = { ...savedRun, id: 41 };
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun, other] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+
+    await user.click(screen.getByRole('button', { name: /Package #41/ }));
+    await waitFor(() => expect(apiMocks.printRunPdf).toHaveBeenLastCalledWith(41));
+    await screen.findByText('Page 1 of 2');
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+
+    expect(await screen.findByText("Package #42 wasn't downloaded: Printing is paused.")).toBeTruthy();
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('closes the open copy when its download is refused after the same package was opened again', async () => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await user.click(screen.getByRole('button', { name: /Package #42/ }));
+    await screen.findByText('Page 1 of 2');
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+
+    expect(await screen.findByText('Printing is paused.')).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true));
+    expect(apiMocks.printQueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('never shows a preview that was still loading when the package was refused', async () => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    let preview!: (pdf: { blob: Blob; filename: string }) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+      .mockReturnValueOnce(new Promise((resolve) => { preview = resolve; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await user.click(screen.getByRole('button', { name: /Package #42/ }));
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+    await act(async () => { preview({ blob: new Blob(['%PDF']), filename: 'checks.pdf' }); });
+
+    expect(await screen.findByText('Printing is paused.')).toBeTruthy();
+    expect(screen.queryByText('Page 1 of 2')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry preview' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('reloads the checks when a saved package is refused, so a new hold shows', async () => {
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    apiMocks.printRunPdf.mockRejectedValue(Object.assign(new Error('Printing is paused.'), { status: 409 }));
+    renderDialog();
+
+    expect(await screen.findByText(/its preview could not be loaded: Printing is paused\./)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
   });
 
   it('destroys the renderer and ignores late page responses after closing the workspace', async () => {
@@ -822,6 +1047,67 @@ describe('UnifiedCheckPrintDialog', () => {
     const secondKey = apiMocks.createPrintGeneration.mock.calls[1][1].idempotencyKey;
     expect(firstKey).not.toBe(secondKey);
     expect(apiMocks.createPrintGeneration.mock.calls[1][1].payrollItemIds).toEqual([7]);
+  });
+
+  it.each(['queued', 'failed'] as const)('after a failure (%s first), waits for the current checks and keeps only the ones that were ticked', async (firstStatus) => {
+    const user = userEvent.setup();
+    const failed = { ...queuedGeneration, status: 'failed' as const, phase: 'failed' as const, error_code: 'generation_failed',
+      error_message: 'The package could not be generated. Try again.', failed_at: new Date().toISOString() };
+    const two = { ...queue, items: [queue.items[0], { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Ben Trainer' }] };
+    let refuse!: (reason: Error) => void;
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(two)
+      .mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+      .mockResolvedValue(two);
+    apiMocks.createPrintGeneration.mockResolvedValue({ check_print_generation: firstStatus === 'failed' ? failed : queuedGeneration });
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: failed });
+    renderDialog();
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select check 4102' }));
+    await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
+    await screen.findByText('Package not generated', {}, { timeout: 2500 });
+    await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+    const retry = screen.getByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+
+    await act(async () => { refuse(new Error('Network error')); });
+    expect(await screen.findByText("Couldn't load the current checks. Try again.")).toBeTruthy();
+    expect(retry.disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(retry.disabled).toBe(false));
+    expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('loads the current checks before another try when the package could not be started', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue({ ...queue, items: [{ ...queue.items[0], check_number: '4201' }] });
+    apiMocks.createPrintGeneration.mockRejectedValueOnce(Object.assign(new Error('Printing is busy. Try again.'), { status: 503 }));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+
+    expect(await screen.findByText('Printing is busy. Try again.')).toBeTruthy();
+    expect(await screen.findByText(/#4101 \(Ada Trainer\) was renumbered to #4201/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('after a failure, takes out a check someone renumbered meanwhile and says so', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue({ ...queue, items: [{ ...queue.items[0], check_number: '4201' }] });
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: { ...queuedGeneration, status: 'failed', phase: 'failed',
+      error_code: 'generation_failed', error_message: 'A check changed.', failed_at: new Date().toISOString() } });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+    await screen.findByText('Package not generated', {}, { timeout: 2500 });
+
+    expect(await screen.findByText(/#4101 \(Ada Trainer\) was renumbered to #4201/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Select at least one check first.')).toBeTruthy();
   });
 
   it('blocks a failed-generation retry while visible check numbers are unsaved', async () => {

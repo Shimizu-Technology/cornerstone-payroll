@@ -392,6 +392,9 @@ RSpec.describe "AIRE payroll calendar and finalizer intake under the period owne
       env_gate(" TRUE ")
       expect(TimeTrackingSource.active.where(company_id: company.id).pluck(:id)).to eq([ source.id ])
       expect(company).not_to be_demo
+      # W-F PR 4 keeps an AIRE company's Phone clock off until W-F PR 5 ships
+      # (go_live_guard_hold_rule_spec.rb); this handoff runs as if it had.
+      allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(true)
 
       # Phone clock stays off while AIRE is the one clock and nothing binds it.
       expect(in_company { ModuleSwitch.phone_clock_single_clock_blocker(company) }).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)

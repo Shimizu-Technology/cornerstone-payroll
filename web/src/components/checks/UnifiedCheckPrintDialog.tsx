@@ -6,11 +6,22 @@ import { useOptionalAuth } from '@/contexts/AuthContext';
 import { CheckCircle2, Clock3, Download, FileLock2, ListOrdered, Loader2, Maximize2, Plus, Printer, Settings2, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { controlClassName } from '@/components/ui/field-styles';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { checksApi, printerProfilesApi, type PrinterProfile } from '@/services/api';
 import type { CheckPrintGeneration, CheckPrintQueueItem, CheckPrintQueueResponse, CheckPrintRun } from '@/types';
 import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
+import {
+  OPEN_PAY_RUN_ACTION,
+  REVIEW_TIME_ACTION,
+  SOURCE_HOLD_BODY,
+  SOURCE_HOLD_OTHER_CHECKS,
+  SOURCE_HOLD_ROW_NOTE,
+  SOURCE_HOLD_TITLE,
+  UNCONFIRMED_NEXT_STEP_ADMIN,
+  UNCONFIRMED_NEXT_STEP_OTHERS,
+  payrollSourceHoldCode,
+} from '@/lib/payrollSourceHold';
 import { CheckPrintWorkspaceSkeleton } from './CheckPrintWorkspaceSkeleton';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { OperationStatusPanel } from './OperationStatusPanel';
@@ -86,7 +97,7 @@ const STATUS_WORDS: Record<CheckPrintQueueItem['status'], string> = {
 
 type SourceFilter = 'all' | 'employee' | 'non_employee';
 type StatusFilter = 'all' | 'unprepared' | 'prepared';
-type BusyAction = 'preview' | null;
+type BusyAction = 'preview' | 'print' | null;
 
 function statusBadge(item: CheckPrintQueueItem): ReactElement {
   if (item.status === 'delivered') return <Badge variant="success">Delivered</Badge>;
@@ -127,14 +138,14 @@ const SINGLE_CHECK_REASONS: ReadonlySet<string> = new Set([
 const UNSEALED_HOLD = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
 const STALE_HOLD = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
 const HOLD_RESUMES = 'Printing can resume once the hold is cleared.';
-function periodHoldWords(reason: string, canClear: boolean): string | undefined {
+function periodHoldWords(reason: string, canClear: boolean, checks: 'paychecks' | 'checks'): string | undefined {
   if (reason === UNSEALED_HOLD) {
-    return 'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. '
+    return `This payroll was committed without a saved time record for its hours. To keep pay correct, these ${checks} can't be printed yet. `
       + 'No one can clear this hold in the app, administrators included: contact support and give them this pay run\'s pay date. '
       + HOLD_RESUMES;
   }
   if (reason === STALE_HOLD) {
-    return 'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. '
+    return `Someone changed time after this payroll was committed. To keep pay correct, these ${checks} can't be printed yet. `
       + (canClear
         ? 'You can clear it: open the pay run and record an approved late-correction plan there, which pays the change on one later payroll. '
         : 'An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there, which pays the change on one later payroll. ')
@@ -144,17 +155,29 @@ function periodHoldWords(reason: string, canClear: boolean): string | undefined 
 }
 const PERIOD_HOLD_REASONS: ReadonlySet<string> = new Set([UNSEALED_HOLD, STALE_HOLD]);
 const PERIOD_HOLD_ROW_NOTE = 'Waiting for this pay run\'s payment hold. See the note at the top.';
+// Row notes this dialog writes itself, never a server reason.
+const ROW_NOTES: ReadonlySet<string> = new Set([PERIOD_HOLD_ROW_NOTE, SOURCE_HOLD_ROW_NOTE]);
 
 // A pay-run hold makes every check on the queue unselectable, whatever the
-// filters, so nothing the server would refuse can be chosen.
+// filters, so nothing the server would refuse can be chosen. The W-F holds
+// (time an admin has to review, or a missing time record) only come with the
+// hold rule on, and get their own row note.
+// The W-F hold on one queue item: by its hold_code, or its sentence from an older API.
+const itemHoldCode = (item: CheckPrintQueueItem) => payrollSourceHoldCode(item.disabled_reason, item.hold_code);
+
 function withPeriodHold(data: CheckPrintQueueResponse): CheckPrintQueueResponse {
-  if (!data.items.some((item) => item.disabled_reason && PERIOD_HOLD_REASONS.has(item.disabled_reason))) return data;
+  const sourceHold = data.items.some((item) => itemHoldCode(item));
+  if (!sourceHold && !data.items.some((item) => item.disabled_reason && PERIOD_HOLD_REASONS.has(item.disabled_reason))) return data;
+  const note = sourceHold ? SOURCE_HOLD_ROW_NOTE : PERIOD_HOLD_ROW_NOTE;
   return {
     ...data,
-    items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: PERIOD_HOLD_ROW_NOTE } : item),
+    items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: note } : item),
     meta: { ...data.meta, eligible: 0 },
   };
 }
+
+// A held paycheck's row shows the short W-F row note; the banner explains it.
+const rowReason = (item: CheckPrintQueueItem): string | null => itemHoldCode(item) ? SOURCE_HOLD_ROW_NOTE : item.disabled_reason;
 
 const heldReason = (item: CheckPrintQueueItem): string | null =>
   !item.eligible && item.disabled_reason && !SINGLE_CHECK_REASONS.has(item.disabled_reason) ? item.disabled_reason : null;
@@ -180,8 +203,19 @@ function newIdempotencyKey(): string {
   return `check-package-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/** A reload after a failure keeps the ticked checks and typed numbers that still match. */
+const KEEP_CHOICES: ApplyQueueOptions = { preserveDrafts: true, preserveSelection: true };
+
+/** The server answered and said no, rather than failing or not being reached. */
+function wasRefused(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}
+
 export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
-  const canClearStaleHold = useOptionalAuth()?.hasCapability('approve_late_time_correction') === true;
+  const auth = useOptionalAuth();
+  const canClearStaleHold = auth?.hasCapability('approve_late_time_correction') === true;
+  const canConfirmTime = auth?.hasCapability('confirm_payroll_time_source') === true;
   const [mobileCheckList, setMobileCheckList] = useState(() => typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 767px)').matches);
@@ -268,6 +302,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   // Set when Cancel answers the question, so focus goes back to Save check numbers.
   const restoreSaveFocusRef = useRef(false);
   const previewRequestRef = useRef(0);
+  const pendingPrintWindow = useRef<Window | null>(null);
   const workspaceRequestRef = useRef(0);
   const queueRef = useRef<CheckPrintQueueResponse | null>(null);
   // Bumped by every list load and by applying a save's own list, so an older
@@ -283,6 +318,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printerRetryRef = useRef<HTMLButtonElement>(null);
   const checksStatusRef = useRef<HTMLDivElement>(null);
   const checksReloadRef = useRef(0);
+  const reloadOptionsRef = useRef<ApplyQueueOptions | undefined>(undefined);
+  // The saved package on screen, for answers that arrive after another is opened.
+  const openRunIdRef = useRef<number | null>(null);
   const generationRequestRef = useRef(false);
   const pendingGenerationKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
@@ -321,6 +359,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   }, []);
 
   selectedRef.current = selected;
+  openRunIdRef.current = run?.id ?? null;
 
   const applyQueue = useCallback((response: CheckPrintQueueResponse, options?: ApplyQueueOptions) => {
     const data = withPeriodHold(response);
@@ -386,6 +425,29 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     return { data, applied };
   }, [applyQueue, payPeriodId]);
 
+  // Reloads the checks with the worksheet read-only, so a quick selection isn't
+  // wiped by the fresh list. A failed or stalled reload (time-limited) keeps
+  // it paused with Try again, never unlocking the older list.
+  // The lock clears only when this reload's own list is the one on screen; a
+  // superseded, failed or stalled reload leaves the checks paused with Try again.
+  // Try again after a failed reload keeps the same choices (options) as the first try.
+  const loadCurrentChecks = useCallback(async (options?: ApplyQueueOptions) => {
+    reloadOptionsRef.current = options;
+    const workspaceToken = workspaceRequestRef.current;
+    const reloadToken = ++checksReloadRef.current;
+    const current = (): boolean => workspaceToken === workspaceRequestRef.current && reloadToken === checksReloadRef.current;
+    setQueueLoad('loading');
+    try {
+      const { applied } = await withTimeout(loadQueue(options), printerStepTimeoutMs);
+      if (!current()) return;
+      setQueueLoad(applied ? null : 'failed');
+    } catch {
+      if (!current()) return;
+      queueRequestRef.current += 1; // a late answer must not land after the failure
+      setQueueLoad('failed');
+    }
+  }, [loadQueue, printerStepTimeoutMs]);
+
   // Only the newest printer-list request of this dialog session may update the list.
   const loadPrinterProfiles = useCallback(async () => {
     const workspaceToken = workspaceRequestRef.current;
@@ -416,13 +478,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       setArtifactVerified(true);
     } catch (err) {
       if (requestToken !== previewRequestRef.current) return;
+      // A refusal can mean payment went on hold after the checks were loaded.
+      if (wasRefused(err)) void loadQueue({ preserveDrafts: true }).catch(() => undefined);
       setError(err instanceof Error
         ? `The package was saved, but its preview could not be loaded: ${err.message}`
         : 'The package was saved, but its preview could not be loaded. Retry to view or print it.');
     } finally {
       if (requestToken === previewRequestRef.current) setBusyAction(null);
     }
-  }, [revokePreview, setError]);
+  }, [loadQueue, revokePreview, setError]);
 
   const openSavedRun = useCallback(async (printRun: CheckPrintRun) => {
     setRun(printRun);
@@ -498,6 +562,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setSelectionNotice(null);
     setNumbersSaved(false);
     setArtifactVerified(false);
+    setBusyAction(null);
     setPreviewExpanded(false);
     revokePreview();
 
@@ -545,6 +610,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       workspaceRequestRef.current += 1;
       previewRequestRef.current += 1;
       printerSwitchRef.current += 1;
+      pendingPrintWindow.current?.close();
+      pendingPrintWindow.current = null;
     };
   }, [applyQueue, open, openSavedRun, payPeriodId, revokePreview, setError]);
 
@@ -575,7 +642,12 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             if (workspaceToken === workspaceRequestRef.current) setPackageRefreshing(false);
           }
         }
-        if (next.status === 'failed') return;
+        if (next.status === 'failed') {
+          // It may have failed because payment went on hold or a check changed,
+          // so nothing can be retried until the current list is on screen.
+          void loadCurrentChecks(KEEP_CHOICES);
+          return;
+        }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not refresh package progress.');
       }
@@ -587,7 +659,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [activeGenerationId, loadQueue, onPackageGenerated, open, payPeriodId, refreshRuns, setError]);
+  }, [activeGenerationId, loadCurrentChecks, loadQueue, onPackageGenerated, open, payPeriodId, refreshRuns, setError]);
 
   const visibleItems = useMemo(() => (queue?.items || []).filter((item) => {
     if (sourceFilter !== 'all' && item.kind !== sourceFilter) return false;
@@ -599,14 +671,25 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const allSelectableItems = visibleItems.filter((item) => item.eligible);
   const releaseHolds = useMemo(() => {
     const held = (queue?.items || []).filter((item) => heldReason(item) !== null);
-    const reasons = [...new Set(held.map(heldReason).filter((reason): reason is string => reason !== null && reason !== PERIOD_HOLD_ROW_NOTE))];
+    // A W-F hold has its own words, chosen by code (section 4 of the design).
+    const sourceHold = held.map(itemHoldCode).find((code) => code !== undefined);
+    const reasons = [...new Set(held.filter((item) => !itemHoldCode(item)).map(heldReason)
+      .filter((reason): reason is string => reason !== null && !ROW_NOTES.has(reason)))];
     return {
       paychecks: held.filter((item) => item.source_type === 'payroll_item').length,
-      waiting: held.filter((item) => item.disabled_reason === PERIOD_HOLD_ROW_NOTE).length,
+      waiting: held.filter((item) => item.disabled_reason && (
+        ROW_NOTES.has(item.disabled_reason) || (item.source_type === 'non_employee_check'
+          && (itemHoldCode(item) || PERIOD_HOLD_REASONS.has(item.disabled_reason)))
+      )).length,
       reasons,
+      sourceHold,
     };
   }, [queue]);
-  const releaseHoldWords = releaseHolds.reasons.map((reason) => periodHoldWords(reason, canClearStaleHold) ?? reason).join(' ');
+  const { sourceHold } = releaseHolds;
+  const releaseHoldWords = releaseHolds.reasons.map((reason) =>
+    periodHoldWords(reason, canClearStaleHold, releaseHolds.paychecks ? 'paychecks' : 'checks') ?? reason).join(' ');
+  // Hover text on the disabled buttons: the same words as the hold note.
+  const holdTitleWords = sourceHold ? SOURCE_HOLD_BODY[sourceHold] : releaseHoldWords;
   // The stale hold is cleared on the pay run's page, so the banner links there.
   const staleHoldOnQueue = releaseHolds.reasons.includes(STALE_HOLD);
   const visibleHeldCount = visibleItems.filter((item) => heldReason(item) !== null).length;
@@ -621,7 +704,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   });
 
   const selectedItems = useMemo(() => (queue?.items || []).filter((item) => selected.has(item.key)), [queue, selected]);
-  const generateHeld = releaseHolds.reasons.length > 0 && selectedItems.length === 0 && !(queue?.items || []).some((item) => item.eligible);
+  const generateHeld = (releaseHolds.reasons.length > 0 || !!sourceHold) && selectedItems.length === 0 && !(queue?.items || []).some((item) => item.eligible);
   // While a hold pauses every check, the printer, numbering and slot controls
   // can't be used, so they aren't shown: one line says why instead.
   const printingPaused = !run && generateHeld;
@@ -871,30 +954,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     onOpenChange(false);
   };
 
-  // Reloads the checks with the worksheet read-only, so a quick selection isn't
-  // wiped by the fresh list. A failed or stalled reload (time-limited) keeps
-  // it paused with Try again, never unlocking the older list.
-  // The lock clears only when this reload's own list is the one on screen; a
-  // superseded, failed or stalled reload leaves the checks paused with Try again.
-  const loadCurrentChecks = useCallback(async () => {
-    const workspaceToken = workspaceRequestRef.current;
-    const reloadToken = ++checksReloadRef.current;
-    const current = (): boolean => workspaceToken === workspaceRequestRef.current && reloadToken === checksReloadRef.current;
-    setQueueLoad('loading');
-    try {
-      const { applied } = await withTimeout(loadQueue(), printerStepTimeoutMs);
-      if (!current()) return;
-      setQueueLoad(applied ? null : 'failed');
-    } catch {
-      if (!current()) return;
-      queueRequestRef.current += 1; // a late answer must not land after the failure
-      setQueueLoad('failed');
-    }
-  }, [loadQueue, printerStepTimeoutMs]);
-
   // Not while a package is opening or its preview is loading: their own list
   // loads would race this one.
-  const packageBusy = packageRefreshing || busyAction === 'preview' || queueLoading;
+  const packageBusy = packageRefreshing || busyAction !== null || queueLoading;
   const prepareNewPackage = useCallback(async (replacement: boolean) => {
     previewRequestRef.current += 1;
     setSelected(new Set());
@@ -956,6 +1018,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         } finally {
           if (workspaceToken === workspaceRequestRef.current) setPackageRefreshing(false);
         }
+      } else if (response.check_print_generation.status === 'failed') {
+        void loadCurrentChecks(KEEP_CHOICES);
       }
     } catch (err) {
       if (workspaceToken !== workspaceRequestRef.current) return;
@@ -968,6 +1032,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       } else {
         setGeneration(null);
         setError(err instanceof Error ? err.message : 'Could not start package generation. Your selection is unchanged.');
+        // A check may have changed meanwhile, so the next try starts from the current list.
+        void loadCurrentChecks(KEEP_CHOICES);
       }
     } finally {
       if (workspaceToken === workspaceRequestRef.current) {
@@ -1128,10 +1194,25 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       link.href = url;
       link.download = result.filename || run.filename;
       link.click();
-      setArtifactVerified(true);
+      if (openRunIdRef.current === run.id) setArtifactVerified(true);
       window.setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not download the check package.');
+      const message = err instanceof Error ? err.message : 'Could not download the check package.';
+      // Another package may be open by the time this one answers.
+      if (openRunIdRef.current !== run.id) {
+        setError(`Package #${run.id} wasn't downloaded: ${message}`);
+        return;
+      }
+      if (wasRefused(err)) {
+        // Refused, not just unreachable: the open copy can't be printed either,
+        // nor one that is still loading.
+        previewRequestRef.current += 1;
+        setBusyAction((action) => (action === 'preview' ? null : action));
+        revokePreview();
+        setArtifactVerified(false);
+        void loadQueue({ preserveDrafts: true }).catch(() => undefined);
+      }
+      setError(message);
     } finally {
       setDownloading(false);
     }
@@ -1142,10 +1223,38 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printableState = run?.confirmation_state === 'prepared' || run?.confirmation_state === 'confirmed';
   const canPrint = Boolean(printableState && previewUrl && artifactVerified);
 
-  const print = (): void => {
-    if (!canPrint || !previewUrl) return;
-    // Open the original verified file; the canvas is for inspection, not stock printing.
-    window.open(previewUrl, '_blank', 'noopener,noreferrer');
+  const print = async (): Promise<void> => {
+    if (!run || !canPrint || pendingPrintWindow.current) return;
+    // Reserve a blank window on the click so browsers allow it. Only a fresh
+    // release from the server can put a PDF in that window.
+    const popup = window.open('about:blank', '_blank');
+    if (!popup) {
+      setError('Allow pop-ups for this site to open the saved PDF, or choose Download.');
+      return;
+    }
+    popup.opener = null;
+    pendingPrintWindow.current = popup;
+    const request = previewRequestRef.current;
+    setBusyAction('print');
+    setError(null);
+    try {
+      const { blob } = await checksApi.printRunPdf(run.id);
+      if (request !== previewRequestRef.current) { popup.close(); return; }
+      if (popup.closed) return;
+      const url = URL.createObjectURL(blob);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      popup.location.replace(url);
+    } catch (err) {
+      popup.close();
+      if (request !== previewRequestRef.current) return;
+      revokePreview();
+      setArtifactVerified(false);
+      void loadQueue().catch(() => undefined);
+      setError(err instanceof Error ? err.message : 'Could not open the saved check package.');
+    } finally {
+      if (pendingPrintWindow.current === popup) pendingPrintWindow.current = null;
+      if (request === previewRequestRef.current) setBusyAction(null);
+    }
   };
 
   // The printer switch's progress, and its recovery when it fails: shown
@@ -1196,14 +1305,28 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-clip">
               <div className="grid min-w-0 lg:h-full lg:grid-rows-1 lg:grid-cols-[minmax(0,1fr)_390px]">
                 <section className="min-w-0 border-neutral-200 p-4 sm:p-5 lg:overflow-y-auto lg:border-r lg:p-6">
-                  {releaseHolds.reasons.length > 0 && (
+                  {(releaseHolds.reasons.length > 0 || sourceHold) && (
                     <div role="alert" aria-labelledby="check-print-hold-title" className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
                       <div className="flex items-start gap-3">
                         <TriangleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                         <div className="min-w-0">
-                          <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}</p>
+                          {sourceHold ? <>
+                            <p id="check-print-hold-title" className="text-base font-semibold">{SOURCE_HOLD_TITLE}</p>
+                            <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{SOURCE_HOLD_BODY[sourceHold]}</p>
+                            {releaseHoldWords && <p className="mt-2 text-sm leading-6">{releaseHoldWords}</p>}
+                            {sourceHold === 'payroll_source_unconfirmed' && <p className="mt-2 text-sm leading-6">{canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>}
+                            {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
+                            {sourceHold === 'payroll_source_unconfirmed' && (
+                              <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
+                                variant={canConfirmTime ? 'primary' : 'outline'}>
+                                {canConfirmTime ? REVIEW_TIME_ACTION : OPEN_PAY_RUN_ACTION}
+                              </ButtonLink>
+                            )}
+                          </> : <>
+                          <p id="check-print-hold-title" className="text-base font-semibold">{releaseHolds.paychecks === 0 ? SOURCE_HOLD_TITLE
+                            : `Printing is paused: payment is on hold for ${releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}`}</p>
                           <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{releaseHoldWords}</p>
-                          {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
+                          {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
                           {staleHoldOnQueue && (
                             <p className="mt-2 text-sm">
                               <Link to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">
@@ -1212,6 +1335,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             </p>
                           )}
                           {releaseHolds.reasons.some((reason) => PERIOD_HOLD_REASONS.has(reason)) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => PERIOD_HOLD_REASONS.has(reason)).join(' ')}</p>}
+                          </>}
                         </div>
                       </div>
                     </div>
@@ -1234,7 +1358,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   <div role="group" aria-label="Choose checks" className="mb-4 flex flex-wrap gap-2">
                     {/* Disabled buttons take no pointer events, so the hover reason sits on a wrapper. */}
                     {/* While every check is already packaged, the note below offers the one Select all. */}
-                    {!everythingPreparedNotice && <span className="inline-flex" title={selectAllHeld ? releaseHoldWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>}
+                    {!everythingPreparedNotice && <span className="inline-flex" title={selectAllHeld ? holdTitleWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>}
                     {unpreparedSelectableItems.length > 0 && unpreparedSelectableItems.length < allSelectableItems.length && <Button variant="outline" disabled={worksheetLocked} onClick={() => addToSelection(unpreparedSelectableItems)}>Select not prepared ({unpreparedSelectableItems.length})</Button>}
                     <Button variant="ghost" disabled={worksheetLocked || selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</Button>
                   </div>
@@ -1249,7 +1373,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-950">
                         <p className="font-semibold">Couldn't load the current checks. Try again.</p>
                         <p className="mt-1 text-xs leading-5">The checks stay paused until they load, so nothing is chosen from an old list.</p>
-                        <Button className="mt-3" size="sm" onClick={() => { checksStatusRef.current?.focus(); void loadCurrentChecks(); }}>Try again</Button>
+                        <Button className="mt-3" size="sm" onClick={() => { checksStatusRef.current?.focus(); void loadCurrentChecks(reloadOptionsRef.current); }}>Try again</Button>
                       </div>
                     )}
                   </div>
@@ -1343,7 +1467,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             <div><p className="mb-1 text-xs font-medium text-neutral-600">Check number</p><InlineCheckNumberField value={draftNumbers[item.key] ?? item.check_number ?? ''} ariaLabel={`Check number for ${item.payee}`} disabled={worksheetLocked || item.status === 'voided' || savingNumbers} allowBlank={item.source_type === 'non_employee_check'} dirty={numberChanges.some((changed) => changed.key === item.key)} error={fieldError(item.key)} onChange={(value) => setDraftNumbers((current) => ({ ...current, [item.key]: value }))} onReset={() => setDraftNumbers((current) => ({ ...current, [item.key]: item.check_number || '' }))} /></div>
                             {statusBadge(item)}
                           </div>
-                          {item.disabled_reason && <p className="pl-8 text-xs text-red-600">{item.disabled_reason}</p>}
+                          {item.disabled_reason && <p className="pl-8 text-xs text-red-600">{rowReason(item)}</p>}
                         </div>
                       ))}
                     </div>}
@@ -1355,7 +1479,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           <tr key={item.key} className={selected.has(item.key) ? 'bg-blue-50/70' : 'bg-white'}>
                             <td className="p-3"><input type="checkbox" checked={selected.has(item.key)} disabled={!item.eligible || worksheetLocked} onChange={() => toggle(item)} aria-label={`Select check ${item.check_number}`} /></td>
                             <td className="p-3 text-neutral-900"><InlineCheckNumberField value={draftNumbers[item.key] ?? item.check_number ?? ''} ariaLabel={`Check number for ${item.payee}`} disabled={worksheetLocked || item.status === 'voided' || savingNumbers} allowBlank={item.source_type === 'non_employee_check'} dirty={numberChanges.some((changed) => changed.key === item.key)} error={fieldError(item.key)} onChange={(value) => setDraftNumbers((current) => ({ ...current, [item.key]: value }))} onReset={() => setDraftNumbers((current) => ({ ...current, [item.key]: item.check_number || '' }))} /></td>
-                            <td className="p-3"><div className="font-medium text-neutral-900">{item.payee}</div>{item.disabled_reason && <div className="text-xs text-danger-700">{item.disabled_reason}</div>}</td>
+                            <td className="p-3"><div className="font-medium text-neutral-900">{item.payee}</div>{item.disabled_reason && <div className="text-xs text-danger-700">{rowReason(item)}</div>}</td>
                             <td className="p-3 text-neutral-600">{item.kind_label}</td><td className="p-3">{statusBadge(item)}</td><td className="p-3 text-right font-mono font-semibold">{formatCurrency(item.amount)}</td>
                           </tr>
                         ))}
@@ -1448,11 +1572,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
             {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">{noPrinterYet ? 'Set up a printer first' : 'Choose a printer first'}</span>}</p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
-            {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? releaseHoldWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
+            {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? holdTitleWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
             {run && run.confirmation_state !== 'outdated' && <Button variant={run.confirmation_state === 'legacy' ? 'primary' : 'outline'} onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
             {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}
-            {run && <Button variant={printableState ? 'primary' : 'outline'} onClick={print} disabled={!canPrint}>Open saved PDF to print</Button>}
+            {run && <Button variant={printableState ? 'primary' : 'outline'} onClick={() => void print()} disabled={!canPrint || busyAction === 'print'}>Open saved PDF to print</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1464,7 +1588,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">
           <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-6 py-4 text-white"><div className="flex items-center justify-between gap-6 pr-8"><div className="min-w-0"><DialogTitle className="text-lg text-white">Inspect package #{run?.id}</DialogTitle><DialogDescription className="mt-1 flex items-center gap-1.5 text-neutral-300"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />Saved package verified · Print this PDF when ready.</DialogDescription></div><div className="hidden shrink-0 items-center gap-2 text-xs text-neutral-400 sm:flex"><CheckCircle2 className="h-4 w-4 text-emerald-400" />{run?.selected_count} CHECK{run?.selected_count === 1 ? '' : 'S'}</div></div></DialogHeader>
           {open && previewBlob && <PdfDocumentView blob={previewBlob} />}
-          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!canPrint} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
+          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={() => void print()} disabled={!canPrint || busyAction === 'print'} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </>

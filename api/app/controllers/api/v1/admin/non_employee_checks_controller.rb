@@ -582,7 +582,7 @@ module Api
             filename = generator.filename
           end
 
-          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: @check.caught_up?)
+          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: @check.caught_up?, release: !@check.caught_up?)
           send_data pdf_data,
             type: "application/pdf",
             disposition: "inline",
@@ -602,7 +602,7 @@ module Api
           @check = reviewed_check!(reviewed)
           rendered = rendered_faces([ @check ])
           pdf_data = (generator = NonEmployeeCheckVoucherGenerator.new(@check)).generate
-          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: true)
+          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: true, release: false)
           send_data pdf_data,
             type: "application/pdf",
             disposition: "inline",
@@ -633,10 +633,15 @@ module Api
         # (whose copy of the rows, their line items and their supersession is
         # from before the render), and refuse (409) unless each one still is
         # what was reviewed and exactly what was drawn.
-        def verify_live_checks!(rendered, reviewed:, catch_up_allowed: false)
+        #
+        # release: a check's PDF is payment, so it also waits for the pay run's
+        # time-record hold, as print packages and paychecks do. A voucher, a
+        # voided check and a historical copy pay nobody.
+        def verify_live_checks!(rendered, reviewed:, catch_up_allowed: false, release: true)
           NonEmployeeCheck.transaction do
             ActiveRecord::Base.uncached do
               CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: rendered.values.map(&:pay_period_id))
+              require_pay_runs_released!(rendered) if release
               # A catch-up recorded while rendering is named as such first.
               if !catch_up_allowed && CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: rendered.keys)
                 raise ArgumentError, "A check became historical. Refresh the preview."
@@ -658,6 +663,17 @@ module Api
               raise ChangedWhilePreparing.new(changed) if changed.any?
             end
           end
+        end
+
+        # After the check write lock and before any check row lock, the order
+        # every release fence takes.
+        def require_pay_runs_released!(rendered)
+          period_ids = rendered.values.reject(&:voided).filter_map(&:pay_period_id).uniq
+          PayPeriod.where(company_id: current_company_id, id: period_ids).order(:id).each do |period|
+            PayrollSourceFreshness.fence_release!(period)
+          end
+        rescue PayrollSourceFreshness::Error => e
+          raise ArgumentError, e.message
         end
 
         # The check a member route acts on, read again under the check write

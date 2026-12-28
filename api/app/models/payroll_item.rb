@@ -301,14 +301,15 @@ class PayrollItem < ApplicationRecord
   # each paycheck, so without it a download could hold paychecks while bulk
   # printing holds the company. Rows go in payroll item id order like every
   # other check writer, whatever order the PDF uses. Payment readiness is
-  # verified once under the native-time release fence (p2.10).
+  # verified once under the native-time release fence (p2.10). Voided checks
+  # carry a VOID watermark and pay nobody, so a batch of only those isn't fenced.
   def self.record_batch_download!(pay_period, items, user:, ip_address: nil)
     items = items.sort_by(&:id)
     return 0 if items.empty?
 
     ApplicationRecord.transaction do
       CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
-      PayrollSourceFreshness.fence_release!(pay_period) do
+      record = lambda do
         policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
         policy.preloading_retirements(pay_period.company, items.map(&:id)) do
           items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
@@ -323,6 +324,7 @@ class PayrollItem < ApplicationRecord
         end)
         items.size
       end
+      items.all?(&:voided?) ? record.call : PayrollSourceFreshness.fence_release!(pay_period, &record)
     end
   end
 

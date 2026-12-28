@@ -36,6 +36,10 @@ class StaffRolePolicy
     # lock native time for a company (Timekeeping::LockGrants). Deliberately
     # narrower than client configuration: platform and organization admins only.
     manage_time_tracking_lock: %w[super_admin org_admin],
+    # Say whether native time recorded on a committed payroll's dates was
+    # already paid or is still owed (W-F). Organization admins and above
+    # only; never delegated, never a client user.
+    confirm_payroll_time_source: %w[super_admin org_admin],
     manage_client_administration: %w[super_admin org_admin admin manager],
     # Mark a worker inactive or bring an inactive or terminated worker back.
     # Termination stays on client configuration.
@@ -92,6 +96,7 @@ class StaffRolePolicy
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
     approve_late_time_correction: "Admin access required to approve a late-correction plan",
+    confirm_payroll_time_source: "Organization Admin access is required to confirm payroll time.",
     override_employee_readiness: "Organization or platform admin access required",
     manage_source_delegations: "Manager or admin access required",
     manage_payroll_go_live_setup: "Manager or admin access required",

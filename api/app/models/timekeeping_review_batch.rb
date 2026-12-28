@@ -4,6 +4,9 @@ class TimekeepingReviewBatch < ApplicationRecord
   STATUSES = %w[active undone].freeze
   REVIEW_STATUSES = %w[approved needs_correction].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
+  # AIRE's record of its own approvals, written by history conversion. Never
+  # undone in Payroll (W-F design 2.5).
+  CONVERTED_ACTOR_ROLE = "converted_external_history"
 
   belongs_to :company
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
@@ -34,8 +37,12 @@ class TimekeepingReviewBatch < ApplicationRecord
     status == "undone"
   end
 
+  def converted_history?
+    actor_role == CONVERTED_ACTOR_ROLE
+  end
+
   def reversible?
-    active? && finalized_at.present? && review_status == "approved" && saved_count.positive?
+    active? && finalized_at.present? && review_status == "approved" && saved_count.positive? && !converted_history?
   end
 
   private

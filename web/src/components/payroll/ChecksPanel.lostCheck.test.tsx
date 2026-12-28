@@ -126,6 +126,16 @@ describe('Lost check on the pay period check list', () => {
     expect(await screen.findByText('This check was already replaced by #8150.')).toBeTruthy();
   });
 
+  it('offers no new check while payment is on hold, and says what can be done now', async () => {
+    renderPanel([{ ...base, check_status: 'printed', source_payment_blocker: 'Time changed after this payroll was committed.', source_payment_hold_code: 'payroll_source_changed' }]);
+    fireEvent.click((await lostButtons())[0]);
+
+    const dialog = screen.getByRole('dialog', { name: 'Check #8101 can’t be replaced yet' });
+    expect(within(dialog).getByText(/Payment for this payroll is on hold. Time changed after this payroll was committed./)).toBeTruthy();
+    expect(within(dialog).getByText(/ask the bank to stop payment on it now/).textContent).toMatch(/choose Void on this check.*choose Reissue/);
+    expect(within(dialog).queryByRole('button', { name: 'Make the new check' })).toBeNull();
+  });
+
   it('explains a cleared check and points to the register, without reissuing', async () => {
     renderPanel([{ ...base, check_status: 'delivered', reconciliation_status: 'cleared' }]);
     fireEvent.click((await lostButtons())[0]);

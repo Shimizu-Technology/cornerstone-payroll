@@ -72,7 +72,8 @@ module Api
             checks: loaded_items.map { |item| check_item_json(item, packaged_numbers:) },
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
-                source_payment_blocker: source_payment_blocker(item),
+                source_payment_blocker: source_payment_hold(item).first,
+                source_payment_hold_code: source_payment_hold(item).last,
                 payment_cancellation_sync: PaymentCancellationSyncState.for(item),
                 payment_confirmation: item.direct_deposit_payment_confirmation && {
                   settled_on: item.direct_deposit_payment_confirmation.settled_on.iso8601,
@@ -330,9 +331,7 @@ module Api
         # Download a single check PDF.
         # -----------------------------------------------------------------------
         def show
-          unless @payroll_item.voided?
-            PayrollItem.transaction { @payroll_item.with_source_release_fence { @payroll_item.ensure_financial_source_payment_ready! } }
-          end
+          require_payment_released!
           unless @payroll_item.pay_period.committed?
             return render json: { error: "Check PDF is only available for committed pay periods" }, status: :unprocessable_entity
           end
@@ -360,6 +359,8 @@ module Api
             end
           end
 
+          # Time recorded while the PDF was drawn can put the payroll on hold.
+          require_payment_released!
           send_data pdf_data,
             type: "application/pdf",
             disposition: "attachment",
@@ -895,6 +896,16 @@ module Api
 
         private
 
+        # Refuses this paycheck's PDF while its payroll is on hold. A voided
+        # check pays nobody. Uncached, so a second call reads the time again.
+        def require_payment_released!
+          return if @payroll_item.voided?
+
+          ActiveRecord::Base.uncached do
+            PayrollItem.transaction { @payroll_item.with_source_release_fence { @payroll_item.ensure_financial_source_payment_ready! } }
+          end
+        end
+
         def reserve_requested_reissue_check_number!(company, requested_check_number, original_check_number)
           normalized = requested_check_number.to_s.strip
           raise ArgumentError, "Replacement check number must be numeric" unless normalized.match?(/\A\d+\z/)
@@ -1033,15 +1044,28 @@ module Api
 
         # A connected time-tracking blocker, else the pay run's native-time
         # release hold (p2.10), so the list matches what release enforces.
-        def source_payment_blocker(item)
-          blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
-          return blocker if blocker || item.voided?
-
-          @source_freshness_blockers ||= {}
-          unless @source_freshness_blockers.key?(item.pay_period_id)
-            @source_freshness_blockers[item.pay_period_id] = PayrollSourceFreshness.release_blocker(item.pay_period)
+        # [sentence, hold_code] from one decision: payment_blocker is read
+        # once per paycheck, and the code is the native-time hold's (W-F 4),
+        # nil when the sentence isn't from it. As CheckPrintQueueService.
+        def source_payment_hold(item)
+          @source_payment_holds ||= {}
+          @source_payment_holds[item.id] ||= begin
+            blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
+            if blocker || item.voided?
+              [ blocker, nil ]
+            else
+              hold = source_freshness_hold(item)
+              [ hold&.fetch(:message), hold&.fetch(:code) ]
+            end
           end
-          @source_freshness_blockers[item.pay_period_id]
+        end
+
+        def source_freshness_hold(item)
+          @source_freshness_holds ||= {}
+          unless @source_freshness_holds.key?(item.pay_period_id)
+            @source_freshness_holds[item.pay_period_id] = PayrollSourceFreshness.release_hold(item.pay_period)
+          end
+          @source_freshness_holds[item.pay_period_id]
         end
 
         def check_item_json(item, packaged_numbers: nil)
@@ -1058,7 +1082,8 @@ module Api
             gross_pay: item.gross_pay,
             check_status: item.check_status,
             check_exposure_recorded: CheckExposureHistory.paycheck_recorded?(item, packaged_numbers:),
-            source_payment_blocker: source_payment_blocker(item),
+            source_payment_blocker: source_payment_hold(item).first,
+            source_payment_hold_code: source_payment_hold(item).last,
             reconciliation_status: CheckReconciliationStatus.for(item),
             payment_cancellation_sync: PaymentCancellationSyncState.for(item),
             aire_linked: item.time_tracking_entry_allocations.any?,
