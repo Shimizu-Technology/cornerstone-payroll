@@ -1001,4 +1001,13 @@ RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
       expect(original_period.reload.supplemental_pay_periods.count).to eq(0)
     end
   end
+  # Issue #1407: "500abc" paid 500.00 as a custom earning (PayrollAmountText).
+  it "refuses a custom earning typed as text, naming the person" do
+    employee.update!(first_name: "Theo", last_name: "Sample")
+    expect do
+      described_class.preview(original_pay_period: original_period, employee: employee,
+        corrected_inputs: { custom_earnings: [ { label: "Bonus", amount: "500abc" } ] })
+    end.to raise_error(described_class::InvalidInputError,
+      "Theo Sample's Bonus: \u201C500abc\u201D isn't an amount of money. Type only the number, like 1000.00.")
+  end
 end

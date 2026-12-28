@@ -89,6 +89,7 @@ module Api
         end
 
         def create
+          return if default_amount_text_refusal
           return unless ensure_scheduled_lifecycle_mode_attempted!
 
           employee = Employee.new
@@ -158,6 +159,7 @@ module Api
         end
 
         def update
+          return if default_amount_text_refusal(@employee)
           blocked = W9IntakeContractors.engage_only_fields(@employee, employee_params.to_h.keys,
             extra: ClientEmployeeUpdateService::APPROVAL_FIELDS)
           return render json: W9IntakeContractors.engage_first_payload(blocked), status: :unprocessable_entity if blocked.any?
@@ -1075,6 +1077,16 @@ module Api
           else
             value
           end
+        end
+
+        # Usual-pay lines whose amount isn't a number ("500abc", "1,000") were
+        # dropped without a word: refuse them, naming the person and the text.
+        def default_amount_text_refusal(employee = nil)
+          typed = params[:employee]
+          person = employee&.full_name || [ typed.try(:[], :first_name), typed.try(:[], :last_name) ].compact.join(" ")
+          message = PayrollAmountText.first_message(typed, PayrollAmountText::DEFAULT_LISTS, person: person)
+          render json: { error: message, errors: [ message ] }, status: :unprocessable_entity if message
+          message
         end
 
         def normalize_custom_earnings(entries)

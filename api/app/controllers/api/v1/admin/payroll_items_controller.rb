@@ -96,6 +96,7 @@ module Api
           fit_reason = fit_override_reason!(attrs)
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           refuse_hours_text!(attrs, wage_rate_hours)
+          refuse_amount_text!(employee)
           refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: nil, saved_allocations: [])
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
 
@@ -149,6 +150,7 @@ module Api
           # Text and hours no paycheck could hold are refused before anyone is
           # asked which hours to use; text on a correction paycheck too, as Recalculate does.
           refuse_hours_text!(attrs, wage_rate_hours)
+          refuse_amount_text!(@payroll_item.employee)
           refuse_too_many_hours!(attrs, wage_rate_hours, saved_hours: saved_hours, saved_allocations: saved_allocations) unless @payroll_item.correction_entry?
           manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
@@ -640,6 +642,13 @@ module Api
                     "pto" => attrs[:pto_hours], "wage_rates" => wage_rate_hours }
           text_problem = PayrollHoursLimit.not_a_number_message(typed)
           raise ArgumentError, text_problem if text_problem
+        end
+
+        # "500abc" would pay 500.00 as a custom earning, and a deduction or
+        # add or subtract line would be dropped without a word: refuse it.
+        def refuse_amount_text!(employee)
+          message = PayrollAmountText.first_message(params[:payroll_item], PayrollAmountText::PAYCHECK_LISTS, person: employee&.full_name)
+          raise ArgumentError, message if message
         end
 
         def payroll_item_params
