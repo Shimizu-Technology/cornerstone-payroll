@@ -1,0 +1,21 @@
+import { describe, expect, it } from 'vitest';
+import { hasOpenChangeRequest, payrollClientCommitReason } from './payrollClientCommitReason';
+import type { PayrollReviewPackage } from '@/types';
+
+const review = { id: 1, revision: 1, schema_version: 'v1', calculation_checksum: 'a', checksum_short: 'a', generated_at: '2026-11-17T00:00:00Z',
+  acknowledgement: 'I approve.', published_at: '2026-11-17T00:00:00Z' } as PayrollReviewPackage;
+
+describe('payrollClientCommitReason', () => {
+  it('blocks commit on an open change request', () => {
+    const asked = { ...review, status: 'changes_requested' as const, change_request_open: true, changes_requested_by_name: 'Pat', change_request_note: 'Add hours' };
+    expect(hasOpenChangeRequest(asked)).toBe(true);
+    expect(payrollClientCommitReason({ payroll_review: asked, client_payroll_approval_required: true })).toBe('Pat requested changes: Add hours. Unapprove to make changes.');
+  });
+
+  it('treats a taken-back request as closed, but still needs the client to approve', () => {
+    const takenBack = { ...review, status: 'pending' as const, change_request_open: false, change_request_note: 'Add hours', changes_requested_at: '2026-11-17T01:00:00Z' };
+    expect(hasOpenChangeRequest(takenBack)).toBe(false);
+    expect(payrollClientCommitReason({ payroll_review: takenBack, client_payroll_approval_required: true })).toBe('Client approval is required for this revision before commit.');
+    expect(payrollClientCommitReason({ payroll_review: { ...takenBack, status: 'approved' }, client_payroll_approval_required: true })).toBeUndefined();
+  });
+});

@@ -151,3 +151,17 @@ it('shows Mid-period pay change warnings on hours and approval steps without dup
   );
   expect(screen.queryByText(/Mid-period pay change\./)).toBeNull();
 });
+it('tells the firm the client took back their change request, and keeps it in the earlier requests', () => {
+  const takenBack = { id: 90, revision: 1, status: 'superseded', published_at: '2026-11-17', superseded_at: '2026-11-18T02:00:00Z', checksum_short: 'abc',
+    change_request_note: 'Correct the hours', changes_requested_by_name: 'Pat Manager', changes_requested_at: '2026-11-18T01:00:00Z',
+    change_request_open: false, change_request_withdrawn_at: '2026-11-18T02:00:00Z', change_request_withdrawn_by_name: 'Pat Manager' };
+  const current = { id: 91, revision: 2, status: 'pending', published_at: '2026-11-17', checksum_short: 'abc', change_request_open: false };
+  const props = { part: 'approval', payPeriod: { id: 12, status: 'approved', client_payroll_approval_required: true,
+    payroll_review: current, payroll_review_history: [ current, takenBack ] },
+  } as unknown as ComponentProps<typeof PayRunBlockers>;
+  render(<MemoryRouter><PayRunBlockers {...props} /></MemoryRouter>);
+  expect(screen.getByText('Pat Manager took back their change request')).toBeTruthy();
+  expect(screen.getByText(/The same payroll is waiting for the client’s approval again\./)).toBeTruthy();
+  expect(screen.queryByText("Resolve the client's change request before committing (unapprove to make changes).")).toBeNull();
+  expect(screen.getByText(/Taken back by Pat Manager/)).toBeTruthy();
+});

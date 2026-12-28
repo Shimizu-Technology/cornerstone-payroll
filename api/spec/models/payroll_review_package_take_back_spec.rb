@@ -10,12 +10,12 @@ RSpec.describe PayrollReviewPackage, "taken-back change requests" do
   let!(:other_client) { create(:user, company: company, role: "client") }
   let!(:period) { create(:pay_period, :calculated, company: company) }
   let!(:item) { create(:payroll_item, company: company, employee: create(:employee, company: company), pay_period: period) }
-  let(:package) { PayrollReview::RevisionService.new(pay_period: period).issue! }
+  let!(:package) { ensure_verified_test_tax_years(2024); PayrollReview::RevisionService.new(pay_period: period).issue! }
 
   before { ensure_verified_test_tax_years(2024) }
 
   def ask!
-    package.update!(changes_requested_at: 1.minute.ago, changes_requested_by: client, change_request_note: "Add two hours")
+    package.reload.update!(changes_requested_at: 1.minute.ago, changes_requested_by: client, change_request_note: "Add two hours")
   end
 
   def take_back_attributes(at: Time.current, by: client)

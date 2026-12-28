@@ -236,6 +236,24 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
       end
     end
 
+    it "tells the account team when the client takes back a change request, without the note" do
+      with_portal_email do
+        service = PayrollReview::RevisionService.new(pay_period: pay_period, actor: client_manager)
+        service.request_changes!(revision_id: package.id, note: "Jordan Reyes worked 45 hours")
+        PayrollReview::RevisionService.new(pay_period: pay_period.reload, actor: client_manager)
+          .take_back_change_request!(revision_id: package.id)
+
+        dispatch_at(3.minutes.from_now)
+
+        taken_back = captured_portal_emails.select { |mail| mail[:subject].start_with?("Change request taken back") }
+        expect(taken_back.map { |mail| mail[:to] }).to contain_exactly("dana.lead@example.test", "morgan.backup@example.test")
+        mail = taken_back.first
+        expect(mail[:subject]).to eq("Change request taken back — Pacific Harbor Grill (Nov 1 – Nov 14, 2026)")
+        expect(mail[:html]).to include("Client took back their change request", "waiting for their approval again", ">Open pay run</a>")
+        expect([ mail[:subject], mail[:text], mail[:html] ].join("\n")).not_to include("Jordan", "45 hours")
+      end
+    end
+
     it "emails only the designated account team when the client requests changes, never including the reason text" do
       with_portal_email do
         PayrollReview::RevisionService.new(pay_period: pay_period, actor: client_manager).request_changes!(

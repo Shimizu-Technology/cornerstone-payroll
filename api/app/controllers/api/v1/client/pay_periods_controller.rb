@@ -10,7 +10,8 @@ module Api
         REVIEW_DETAILS_UNAVAILABLE = "Some pay lines can't be shown yet, so this review can't be approved. Contact Cornerstone."
 
         audit_actions :approve_review
-        before_action :set_pay_period, only: %i[show approve_review request_changes take_back_change_request preview_pdf]
+        before_action :set_pay_period, only: %i[show approve_review request_changes preview_pdf]
+        before_action :set_take_back_pay_period, only: :take_back_change_request
 
         def index
           result = PayrollHistoryQuery.new(
@@ -162,6 +163,22 @@ module Api
           @pay_period = scope.find_by(id: params[:id])
           @pay_period = nil unless client_visible_period?(@pay_period)
           return if @pay_period
+
+          render json: { error: "Pay period not found" }, status: :not_found
+        end
+
+        # Like set_pay_period, but once the firm has taken a payroll back to
+        # make the change the client asked for, it is hidden from the client,
+        # and the answer says that instead of "not found".
+        def set_take_back_pay_period
+          period = PayPeriod.reportable_periods.where(company_id: current_company_id).find_by(id: params[:id])
+          @pay_period = period if client_visible_period?(period)
+          return if @pay_period
+
+          if period && period.payroll_review_packages.where.not(published_at: nil).where.not(changes_requested_at: nil).exists?
+            return render json: { error: PayrollReview::RevisionService::ChangeAlreadyStartedError::STARTED,
+              code: PayrollReview::RevisionService::ChangeAlreadyStartedError::CODE }, status: :conflict
+          end
 
           render json: { error: "Pay period not found" }, status: :not_found
         end

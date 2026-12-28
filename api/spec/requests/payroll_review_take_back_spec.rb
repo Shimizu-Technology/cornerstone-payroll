@@ -90,6 +90,11 @@ RSpec.describe "Taking back a payroll change request", type: :request do
     expect(told.deliveries.pluck(:user_id)).to include(staff.id)
     expect(PayRunActivityPhrase.call(audit, run_label: "this run")).to include("took back the change request on")
 
+    # The firm's inbox row for the request now says it was taken back.
+    row = ClientInboxQuery.new(user: staff, params: { kind: "payroll_review" }).page.fetch(:data).find { |entry| entry[:id] == asked.id }
+    expect(row).to include(state: "change_request_withdrawn", state_label: "Request taken back", sender_name: "Pat Manager")
+    expect(row[:title]).to start_with("Payroll change request taken back")
+
     # The client managers aren't told again that the same payroll is ready.
     @actor = staff
     expect { get admin }.not_to change { PortalNotificationEvent.where(event_type: "payroll_review_published").count }
@@ -289,7 +294,8 @@ RSpec.describe "Taking back a payroll change request", type: :request do
 
       take_back(asked.id)
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body.fetch("code")).to eq("change_already_started")
+      expect(response.parsed_body).to eq("error" => PayrollReview::RevisionService::ChangeAlreadyStartedError::STARTED,
+        "code" => "change_already_started")
       expect(newer.reload).to have_attributes(status: "pending", superseded_at: nil)
       expect(asked.reload.change_request_withdrawn_at).to be_nil
     end
