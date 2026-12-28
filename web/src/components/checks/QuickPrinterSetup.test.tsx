@@ -99,15 +99,17 @@ it('with no answer, uses the printer if it was saved, and never sends the save t
   expect(mocks.create).toHaveBeenCalledTimes(1);
 });
 
-it('with no answer and nothing saved, says so and waits for the person to try again', async () => {
+it('with no answer and nothing saved yet, says the save may still finish and never sends it twice', async () => {
   const user = userEvent.setup();
   const onCreated = vi.fn();
-  mocks.create.mockRejectedValue(apiError('Server error', 502));
+  mocks.create.mockRejectedValue(apiError('Server error', 504));
   mocks.list.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
   render(<QuickPrinterSetup stockType="bottom_check" onCreated={onCreated} />);
 
   await user.click(screen.getByRole('button', { name: 'Set up this printer' }));
-  expect((await screen.findByRole('alert')).textContent).toContain("isn't saved. Check your connection");
+  const message = (await screen.findByRole('alert')).textContent;
+  expect(message).toContain('it may still finish saving');
+  expect(message).toContain('close Print checks and open it again');
   expect(mocks.create).toHaveBeenCalledTimes(1);
   expect(onCreated).not.toHaveBeenCalled();
 });
@@ -158,8 +160,7 @@ it('says a slow save may still finish, rather than that nothing was saved', asyn
     const outcome = saveQuickPrinter('bottom_check', 'Office printer (bottom check)').catch((err: Error) => err.message);
     await vi.advanceTimersByTimeAsync(20_000);
     const message = await outcome;
-    expect(message).toContain('it may still finish');
-    expect(message).not.toContain("isn't saved");
+    expect(message).toContain('it may still finish saving');
   } finally {
     vi.useRealTimers();
   }

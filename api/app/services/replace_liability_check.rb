@@ -55,7 +55,7 @@ class ReplaceLiabilityCheck
 
     PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: replacement, pay_period: period, actor:)
   rescue PayrollLiabilityCheckAllocationService::Error
-    raise ArgumentError, "Nothing was changed. The tax on this check is already on another payment, or its amount no longer matches. " \
+    raise ArgumentError, "Nothing was changed. The tax on this check is already on another payment, or the payroll owes less than this check. " \
       "Look at this payroll on Taxes owed first. To void this check without making a new one, choose Void."
   end
   private_class_method :link_posted_taxes!
