@@ -185,8 +185,7 @@ it.each([
 ])('never offers the client’s files in the Revel window when %s', async (_name, overrides) => {
   openRevelImport(overrides);
   fireEvent.click(await screen.findByLabelText('More payroll actions'));
-  const action = screen.queryByRole('button', { name: 'Import Revel hours' });
-  if (action) fireEvent.click(action);
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
   expect(screen.queryByRole('dialog', { name: 'Import Revel hours' })).toBeNull();
 });
 

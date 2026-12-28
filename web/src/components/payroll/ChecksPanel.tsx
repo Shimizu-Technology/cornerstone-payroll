@@ -275,7 +275,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     if (loading || refocusCheckId.current === null) return;
     const row = visibleCheckRow(refocusCheckId.current);
     refocusCheckId.current = null;
-    row?.focus();
+    // Someone who moved on to another field while the list loaded keeps their place.
+    if (!document.activeElement || document.activeElement === document.body) row?.focus();
   }, [checks, loading]);
 
   const isActionLoading = (id: number, action: CheckAction) =>
@@ -515,7 +516,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   // ---- Reprint complete callback ----
   const handleReprintComplete = async () => {
     if (currentRunScope.current !== runScope) return;
-    if (lostTarget && lostReturnFocus.current) refocusCheckId.current = lostTarget.id;
+    if (lostTarget) refocusCheckId.current = lostTarget.id;
     setReprintTarget(null);
     setLostTarget(null);
     await Promise.all([load(), onChecksChanged?.()]);

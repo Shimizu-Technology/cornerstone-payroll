@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollSourceFreshness, PayrollTimeConfirmationWorker } from '@/types';
 import { PayRunSourceFreshness } from './PayRunSourceFreshness';
@@ -80,6 +80,8 @@ it('reports when another admin clears the hold while Checks and payments stays o
   expect(onReleaseChanged).not.toHaveBeenCalled();
   apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: confirmed });
 
+  // The text can show before the focus listener is attached; let the effects run first.
+  await act(async () => {});
   fireEvent(window, new Event('focus'));
 
   await screen.findByText(/Time confirmed by Orla Admin/);

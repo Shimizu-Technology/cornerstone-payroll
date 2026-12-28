@@ -503,6 +503,7 @@ export function usePayRunController({
     setWorksheetRefreshWarning(null);
     savedImportReloadRequiredRef.current = false;
     setSavedImportReloadRequired(false);
+    setRevelSourceChoice(null);
     setTimeTrackingImportOpen(false);
     setTimeTrackingAutoPreview(false);
     setAireRecordsOpen(false);
@@ -1557,6 +1558,11 @@ export function usePayRunController({
     : Boolean(worksheetPayBasisHold(item, employees.find((employee): boolean => employee.id === item.employee_id))));
   const correctionCalculationHeld = !isCommitted && hasCorrectionPayBasisHold;
   const financialActionsHeld = correctionCalculationHeld || savedImportReloadRequired;
+  const revelSourceChoiceOpen = revelSourceChoice?.run === `${companyId}:${payRunId}`
+    && (revelSourceChoice.applied || (canUsePayRunClientFiles(payPeriod) && !financialActionsHeld));
+  // Once a hold or an approval closes the window it stays closed, rather than
+  // coming back by itself when the payroll opens up again.
+  if (revelSourceChoice && !revelSourceChoiceOpen) setRevelSourceChoice(null);
   const hasLinkedAireRecord = linkedAireRecords.length > 0;
   const payrollItemByEmployeeId = new Map(reportablePayrollItems.map((item) => [item.employee_id, item]));
   const contractorItems = reportablePayrollItems.filter(i => i.employment_type === 'contractor');
@@ -2033,7 +2039,7 @@ export function usePayRunController({
     reports: { companyId, finalRecordRefreshToken, isCommitted, isDraft, payPeriod, payRunId, payrollItems },
     timecardHistory: { isDraft, payPeriod },
     corrections: { commitRouteGenerationRef, correctionRouteGeneration, isCommitted, isCorrection, isVoided, loadPayPeriod, payPeriod, payRunId, returnTo, setCheckPrintRefreshToken, setPayPeriod, setPayrollItems },
-    dialogs: { revelSourceChoiceOpen: revelSourceChoice?.run === `${companyId}:${payRunId}` && (revelSourceChoice.applied || (canUsePayRunClientFiles(payPeriod) && !financialActionsHeld)),
+    dialogs: { revelSourceChoiceOpen,
       revelSourceApplied: revelSourceChoice?.applied ?? false, markRevelSourceApplied: () => setRevelSourceChoice(choice => choice && { ...choice, applied: true }),
       closeRevelSourceChoice: () => setRevelSourceChoice(null), sourceFreshness, activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
   } };
