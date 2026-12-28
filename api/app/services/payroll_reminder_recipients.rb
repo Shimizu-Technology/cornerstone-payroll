@@ -57,6 +57,16 @@ module PayrollReminderRecipients
     NOTES.fetch("viewer") if recipient.kind == "viewer" && firm_ops
   end
 
+  # Said at the top of the reminder settings page when nobody on the list
+  # gets reminders (or, with firm tools, Files due and Approve by), or nil.
+  def reach_warning(recipients, firm_ops:)
+    sendable = recipients.select(&:sendable?)
+    return if recipients.empty?
+    return "Nobody on this list can get reminders, so none are sent. Add the address of someone who can open this company." if sendable.empty?
+
+    "Only view-only logins can get reminders here, so no Files due or Approve by reminders are sent." if firm_ops && sendable.all? { |recipient| recipient.kind == "viewer" }
+  end
+
   def classify(company, email, users)
     return Recipient.new(email: email, kind: "no_login") if users.empty?
 

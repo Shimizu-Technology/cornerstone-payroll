@@ -332,6 +332,38 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
     end
   end
 
+  describe "a shared run whose clock time changed after staff approved" do
+    include PayrollSourceFreshnessFixture
+
+    def stage(key)
+      board.fetch("data").find { |row| row.fetch("key") == key }&.values_at("stage", "next_owner")
+    end
+
+    it "is staff's turn, read from the real time, not the client's" do
+      ensure_verified_test_tax_years(2026)
+      company = native_company!(organization: org, name: "Clock Change Cafe", client_payroll_approval_required: true)
+      scheduled_board_company!(company)
+      actor = create(:user, company: company, organization: org, role: "admin")
+      activation = native_activation!(company, actor)
+      employee = native_employee!(company)
+      subject_row = clock_subject!(company, employee)
+      native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 12, 1))
+      period = TenantScope.with_company(company.id) do
+        create(:pay_period, company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12),
+          pay_date: Date.new(2026, 12, 18), status: "draft").tap do |run|
+          run.payroll_items.create!(company: company, employee: employee, employment_type: employee.employment_type,
+            pay_rate: employee.pay_rate, hours_worked: 8, payment_delivery_method: "paper_check").calculate!
+          run.update!(status: "calculated", calculated_at: Time.current, calculated_by_id: actor.id)
+          lifecycle(run, actor).approve!
+        end
+      end
+      expect(stage("pay_period:#{period.id}")).to eq(%w[awaiting_approval approver])
+
+      native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 12, 2))
+      expect(stage("pay_period:#{period.id}")).to eq(%w[awaiting_approval cornerstone])
+    end
+  end
+
   describe "Account contact" do
     let(:lead) { create(:user, company: company_a, organization: org, role: "accountant", platform_owner: false, name: "Lead Staffer") }
     let(:backup) { create(:user, company: company_a, organization: org, role: "manager", platform_owner: false, name: "Backup Staffer") }
@@ -595,6 +627,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       create(:company_assignment, user: staff, company: company)
       PortalNotificationRecipient.create!(company: company, user: staff, team_role: "lead")
       approved = create(:pay_period, :approved, company: company, start_date: Date.new(2026, 12, 20), end_date: Date.new(2026, 12, 21), pay_date: Date.new(2026, 12, 28))
+      2.times { create(:payroll_item, company: company, pay_period: approved, employee: create(:employee, company: company)) }
       package!(approved)
       PayrollSubmissionPeriod.create!(source: "schedule", company: company, status: "submitted", status_changed_at: 3.days.ago,
         start_date: Date.new(2026, 12, 22), end_date: Date.new(2026, 12, 23), pay_date: Date.new(2026, 12, 29))
@@ -606,18 +639,41 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
 
     # Checking that a waiting run's client approval would still be accepted
     # reads that run's payroll, as approving it does (ClientDecisionStage
-    # .staff_step), so it is left out here; everything else stays flat.
-    it "uses the same number of queries for one company as for several" do
-      allow(PayrollReview::ClientDecisionStage).to receive(:staff_step).and_return(nil)
+    # .staff_step). It runs for real, once per waiting run, with real pay
+    # lines; everything outside it stays flat.
+    it "checks each waiting run for real, and uses the same number of other queries for one company as for several" do
+      checks = 0
+      inside = false
+      allow(PayrollReview::ClientDecisionStage).to receive(:staff_step).and_wrap_original do |original, *args, **kwargs|
+        checks += 1
+        inside = true
+        original.call(*args, **kwargs)
+      ensure
+        inside = false
+      end
+      other_queries = lambda do
+        count = 0
+        counter = lambda do |*, payload|
+          next if inside || payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name])
+
+          count += 1 unless payload[:sql].match?(/\A\s*(SAVEPOINT|RELEASE|ROLLBACK|BEGIN|COMMIT|SET)/i)
+        end
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { board }
+        count
+      end
+
       busy_company!("Query One Foods")
       board # warm schema and type caches
-      one = board_queries
+      one = other_queries.call
       busy_company!("Query Two Foods")
       busy_company!("Query Three Foods")
+      three = other_queries.call
+      checks = 0
       payload = board
-      three = board_queries
       expect(payload.dig("summary", "total_active_runs")).to eq(9)
       expect(payload.fetch("data")).to all(satisfy { |row| row.fetch("blockers").any? { |b| b["kind"] == "overdue_agency_notices" } })
+      expect(checks).to eq(3)
+      expect(payload.fetch("data").count { |row| row.values_at("stage", "next_owner") == %w[awaiting_approval approver] }).to eq(3)
       expect(three).to eq(one)
     end
 

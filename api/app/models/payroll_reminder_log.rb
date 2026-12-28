@@ -46,11 +46,11 @@ class PayrollReminderLog < ApplicationRecord
     pay_period_id || delivery&.dig("pay_period_id")
   end
 
-  # pay_period_not_ready, files_due and client_approval_due rows record each
-  # recipient's single send in recipients_snapshot (PayrollReminderService):
-  # attempted, then one outcome per recipient. Older types, and files_due and
-  # approval_due rows from before, keep the plain list of recipients sent to.
-  OUTCOMES = %w[delivered not_delivered unknown skipped_not_needed skipped_removed].freeze
+  # Every reminder records each person's single send in recipients_snapshot
+  # (PayrollReminderService#deliver_reminder): the people it is for
+  # (recipients), attempted, then one outcome per person. Rows from before
+  # keep the plain list of recipients sent to, and count as finished.
+  OUTCOMES = %w[delivered not_delivered unknown skipped_not_needed skipped_removed skipped_no_access].freeze
   # A local production copy's capture (DEPLOYMENT_ENV=local): an outcome,
   # never a delivery. Hosted deployments never record it.
   LOCAL_CAPTURED = "captured"
@@ -77,9 +77,9 @@ class PayrollReminderLog < ApplicationRecord
     Array(delivery["unknown"]) | (sent_at && sent_at <= OUTCOME_GRACE.ago ? unrecorded : [])
   end
 
-  # Not sent because the period became ready, or the address was removed,
-  # before its turn.
+  # Not sent because, before its turn, the reminder was no longer needed,
+  # the address was removed, or its login could no longer open the company.
   def skipped_recipients
-    { "not_needed" => Array(delivery&.dig("skipped_not_needed")), "removed" => Array(delivery&.dig("skipped_removed")) }
+    %w[not_needed removed no_access].index_with { |reason| Array(delivery&.dig("skipped_#{reason}")) }
   end
 end

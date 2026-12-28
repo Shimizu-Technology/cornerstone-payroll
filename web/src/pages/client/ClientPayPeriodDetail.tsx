@@ -174,12 +174,15 @@ export function ClientPayPeriodDetail(): ReactElement {
           <div className="py-12 text-center text-sm text-gray-500">Loading pay period...</div>
         ) : resolvedPayPeriod ? (() => {
           const showReviewAboveTable = resolvedPayPeriod.status === 'approved' && Boolean(resolvedPayPeriod.payroll_review?.published_at);
+          // While the firm must act before the client can approve, it isn't ready for their review.
+          const status = clientPayRunStatus({ ...resolvedPayPeriod,
+            client_review_status: resolvedPayPeriod.waiting_on_firm ? 'preparing' : resolvedPayPeriod.payroll_review?.status });
           return (
           <>
             {resolvedPayPeriod.totals ? (
               <>
                 <p className="text-sm text-neutral-700">
-                  <span className="font-semibold text-neutral-950">{clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })}</span>
+                  <span className="font-semibold text-neutral-950">{status}</span>
                   {' · '}{resolvedPayPeriod.totals.paycheck_count} {resolvedPayPeriod.totals.paycheck_count === 1 ? 'person' : 'people'} in this payroll
                 </p>
                 <ClientPayrollTotalsCard
@@ -197,7 +200,7 @@ export function ClientPayPeriodDetail(): ReactElement {
                 <SummaryCard label="Employees" value={String(resolvedPayPeriod.employee_count ?? resolvedPayPeriod.payroll_items?.length ?? 0)} />
                 <SummaryCard label="Pay before taxes" value={formatCurrency(resolvedPayPeriod.total_gross ?? 0)} />
                 <SummaryCard label="Take-home pay" value={formatCurrency(resolvedPayPeriod.total_net ?? 0)} />
-                <SummaryCard label="Status" value={clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })} />
+                <SummaryCard label="Status" value={status} />
               </div>
             )}
 

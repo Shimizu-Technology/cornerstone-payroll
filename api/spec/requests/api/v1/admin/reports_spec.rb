@@ -443,6 +443,8 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     # Firm tools retest: after the client asked for a change, the overview
     # still said "Next: Commit approved payroll" while Commit was blocked.
     describe "next step for an approved run follows the client's answer" do
+      include UnreadablePayLineFixture
+
       let(:client) { create(:user, company: company, role: "client", email: "approver-#{company.id}@example.com") }
       let(:period) do
         create(:pay_period, company: company, status: "approved", start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-31")
@@ -488,6 +490,12 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         allow_any_instance_of(PayrollSourceFreshness).to receive(:client_approval_problem)
           .and_return(PayrollSourceFreshness::StaleError.new("payroll_source_changed", "Time changed"))
         expect(next_action).to eq("Recheck the changed time before the client approves")
+      end
+
+      it "asks staff to fix the pay lines the client can't see" do
+        unreadable_pay_line!(period)
+        review!
+        expect(next_action).to eq("Fix the pay lines the client can't see before they approve")
       end
 
       it "asks for the client's approval when it was never shared" do

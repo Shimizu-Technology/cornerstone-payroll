@@ -2415,6 +2415,7 @@ module Api
             case PayrollReview::ClientDecisionStage.staff_step(period, package)
             when :time_changed then "Recheck the changed time before the client approves"
             when :payroll_changed then "Unapprove and recalculate before the client approves"
+            when :details_unavailable then "Fix the pay lines the client can't see before they approve"
             when :portal_off then "Record the client's approval"
             else "Get client approval before commit"
             end

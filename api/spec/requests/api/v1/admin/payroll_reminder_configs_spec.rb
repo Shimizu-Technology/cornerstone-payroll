@@ -71,6 +71,47 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
         .to eq([ { "email" => "expired@client.test", "note" => "This login's access has ended, so it gets no reminders.", "gets_nothing" => true } ])
     end
 
+    it "says at the top when nobody on the list gets reminders, and nothing when someone does" do
+      client_login!("off@client.test", active: false)
+      config = create(:payroll_reminder_config, company: company, enabled: true, recipients: [ "off@client.test" ])
+      get "/api/v1/admin/payroll_reminder_config"
+      expect(response.parsed_body.dig("payroll_reminder_config", "reach_warning"))
+        .to eq("Nobody on this list can get reminders, so none are sent. Add the address of someone who can open this company.")
+
+      config.update!(recipients: [ "off@client.test", accountant.email ])
+      get "/api/v1/admin/payroll_reminder_config"
+      expect(response.parsed_body.dig("payroll_reminder_config", "reach_warning")).to be_nil
+    end
+
+    it "notes a second address for the same mailbox for a client without firm tools too" do
+      create(:payroll_reminder_config, company: company, enabled: true, recipients: [ "kaiowner@gmail.com", "Kai.Owner+pay@gmail.com" ])
+      get "/api/v1/admin/payroll_reminder_config"
+      expect(response.parsed_body.dig("payroll_reminder_config", "recipient_notes")).to include(
+        { "email" => "Kai.Owner+pay@gmail.com", "note" => "Same mailbox as kaiowner@gmail.com, so only one email goes there.", "gets_nothing" => true }
+      )
+    end
+
+    it "sends an address with no login a test without the company name" do
+      accountant.update!(role: "admin")
+      create(:payroll_reminder_config, company: company, enabled: true, recipients: [ accountant.email, "bookkeeper@outside.test" ])
+      allow(StagingMailTransport).to receive(:available?).and_return(true)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("RESEND_FROM_EMAIL").and_return("payroll@test.com")
+      sent = []
+      allow(Resend::Emails).to receive(:send) do |payload, **|
+        sent << payload
+        { "id" => "x" }
+      end
+
+      post "/api/v1/admin/payroll_reminder_config/test"
+      expect(response).to have_http_status(:ok)
+      plain = sent.find { |mail| mail[:to] == "bookkeeper@outside.test" }
+      expect(plain[:subject]).to eq("Test: Payroll Reminder")
+      expect(plain[:html]).to include("payroll reminders reach this address")
+      expect(plain[:html]).not_to include(company.name)
+      expect(sent.find { |mail| mail[:to] == accountant.email }[:subject]).to eq("Test: Payroll Reminder for #{company.name}")
+    end
+
     it "sends no test email to a login that may not see this company" do
       client_login!("off@client.test", active: false)
       accountant.update!(role: "admin")
@@ -117,7 +158,7 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
       expect(logs.second["pay_period"]).to be_nil
     end
 
-    it "always serializes both skipped recipient lists for standard Array-snapshot logs" do
+    it "always serializes every skipped recipient list for standard Array-snapshot logs" do
       PayrollReminderLog.create!(company: company, reminder_type: "upcoming", sent_at: 2.days.ago,
                                  expected_pay_date: Date.current + 5, recipients_snapshot: [ "payroll@example.test" ])
       PayrollReminderLog.create!(company: company, reminder_type: "overdue", sent_at: 1.day.ago,
@@ -128,7 +169,7 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
       expect(response).to have_http_status(:ok)
       logs = response.parsed_body["logs"]
       expect(logs.map { |l| l["reminder_type"] }).to contain_exactly("upcoming", "overdue")
-      expect(logs.map { |l| l["skipped_recipients"] }).to all(eq("not_needed" => [], "removed" => []))
+      expect(logs.map { |l| l["skipped_recipients"] }).to all(eq("not_needed" => [], "removed" => [], "no_access" => []))
       expect(logs.map { |l| l["recipients_snapshot"] }).to all(eq([ "payroll@example.test" ]))
     end
   end

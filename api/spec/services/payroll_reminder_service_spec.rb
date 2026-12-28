@@ -85,7 +85,7 @@ RSpec.describe PayrollReminderService do
         expect(log).to be_present
         expect(log.reminder_type).to eq("upcoming")
         expect(log.pay_period_id).to eq(pay_period.id)
-        expect(log.recipients_snapshot).to eq([ "boss@test.com" ])
+        expect(log.delivered_recipients).to eq([ "boss@test.com" ])
       end
 
       it "does not send duplicate reminders" do

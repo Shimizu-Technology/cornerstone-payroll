@@ -193,6 +193,10 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       </div>}
       {takeBackOpen && supportSession && <SupportSessionNote className="max-w-3xl" />}
       {viewOnly && openRequest && <ViewOnlyNotice className="max-w-3xl" does="can take back this request" />}
+      {canReview && review?.status === 'pending' && !openRequest && payPeriod.waiting_on_firm === true && <div role="status" className="max-w-3xl space-y-1 rounded-lg bg-warning-50 p-4 text-warning-950">
+        <p className="font-semibold">{Firm} needs to check this payroll again before you can approve it.</p>
+        <p className="text-sm">{Firm} is on it. You don’t need to do anything yet.</p>
+      </div>}
       {canDecide && <div className="max-w-3xl space-y-4">
         <label className="block text-sm font-medium" htmlFor="review-note">Note for {firm} (needed to request changes)</label>
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />

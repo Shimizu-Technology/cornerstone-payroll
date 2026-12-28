@@ -65,6 +65,67 @@ for (const width of [390, 1280]) {
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-reminder-settings.png` });
   });
 
+  test(`the reminder settings say at the top when nobody gets reminders at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const warning = 'Nobody on this list can get reminders, so none are sent. Add the address of someone who can open this company.';
+    await mockApi(page, {
+      '/admin/payroll_reminder_config': { payroll_reminder_config: {
+        id: 1, enabled: true, recipients: ['off.manager@coral-lantern.example', 'elsewhere@harbor-cafe.example'], days_before_due: 2,
+        send_overdue_alerts: true, firm_ops_enabled: false, created_at: null, updated_at: null,
+        // 149bf98 already noted each address; the warning at the top is new.
+        recipient_notes: [
+          { email: 'off.manager@coral-lantern.example', note: 'This login is turned off, so it gets no reminders.', gets_nothing: true },
+          { email: 'elsewhere@harbor-cafe.example', note: "This login can't open this company, so it gets no reminders.", gets_nothing: true },
+        ],
+        ...(before ? {} : { reach_warning: warning }),
+      } },
+    });
+    await page.goto('/payroll-reminders');
+    await expect(page.getByText('off.manager@coral-lantern.example')).toBeVisible();
+    if (!before) await expect(page.getByRole('status').filter({ hasText: warning })).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-reminder-settings-nobody.png` });
+  });
+
+  test(`the client's pay run page says the firm is on it, with no Approve, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/v1/**', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      let body: unknown = { data: [] };
+      if (path.endsWith('/auth/me')) {
+        body = { user: { id: 7, email: 'owner@coral-lantern.example', name: 'Sample Owner', role: 'client', organization_id: 1,
+          organization_name: 'Tasa Bookkeeping', company_id: companyId, company_name: company.name, home_company_id: companyId, assigned_company_ids: [companyId] } };
+      } else if (path.endsWith('/companies')) {
+        body = { companies: [{ ...company, client_payroll_approval_required: true }], current_company_id: companyId, can_switch_company: false };
+      } else if (path.endsWith('/client/pay_periods/702')) {
+        body = { pay_period: {
+          id: 702, company_id: companyId, start_date: '2026-11-29', end_date: '2026-12-12', pay_date: '2026-12-18', status: 'approved',
+          run_purpose: 'regular', employee_count: 2, total_gross: '2400.00', total_net: '1920.00', client_payroll_approval_required: true,
+          payroll_review: { id: 91, revision: 1, schema_version: 'v1', status: 'pending', published_at: '2026-12-14T01:30:00Z',
+            checksum_short: 'aaaaaaaaaaaa', generated_at: '2026-12-14T01:00:00Z', acknowledgement: 'I approve this exact payroll review revision for processing.' },
+          // 149bf98 offered Approve for a run whose clock time changed after staff approved; this change says the firm is on it.
+          can_decide_payroll_review: before, waiting_on_firm: !before,
+          payroll_items: [1, 2].map((index) => ({ id: 800 + index, employee_id: index, employee_name: `Sample Worker ${index}`, employment_type: 'hourly',
+            total_hours: '80.0', hours_worked: '80.0', pay_rate: '15.00', gross_pay: '1200.00', withholding_tax: '120.00', social_security_tax: '74.40',
+            medicare_tax: '17.40', additional_medicare_tax: '0.00', state_withheld: '0.00', total_deductions: '280.00', net_pay: '960.00' })),
+        } };
+      }
+      await route.fulfill({ json: body });
+    });
+    await page.goto(`/companies/${companyId}/pay-runs/702/overview`);
+    await expect(page.getByRole('heading', { name: 'Draft payroll' })).toBeVisible();
+    if (before) await expect(page.getByRole('button', { name: 'Approve this payroll' })).toBeVisible();
+    else {
+      await expect(page.getByText('Tasa Bookkeeping needs to check this payroll again before you can approve it.')).toBeVisible();
+      await expect(page.getByText('Tasa Bookkeeping is on it. You don’t need to do anything yet.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Approve this payroll' })).toHaveCount(0);
+      await expect(page.getByText('Ready for your review')).toHaveCount(0);
+    }
+    await expectNoSidewaysScroll(page);
+    await page.getByRole('heading', { name: 'Draft payroll' }).scrollIntoViewIfNeeded();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-client-pay-run.png` });
+  });
+
   test(`the Client overview's next step follows the client's change request at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await mockApi(page, {

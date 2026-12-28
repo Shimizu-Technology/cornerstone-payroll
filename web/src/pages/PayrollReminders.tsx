@@ -215,6 +215,14 @@ export default function PayrollReminders() {
           <ActionFeedback tone="success" message={success} />
         )}
 
+        {/* Nobody on the saved list gets reminders: said first, not only beside each address */}
+        {config?.enabled && config.reach_warning && (
+          <div role="status" className="flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <p>{config.reach_warning}</p>
+          </div>
+        )}
+
         {/* Enable/Disable card */}
         <Card>
           <CardContent className="p-6">
@@ -387,7 +395,7 @@ export default function PayrollReminders() {
                     <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
                     <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
                     <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming, the set number of days before that deadline. Files due goes once per pay period while files are still needed, including a file you asked for again. Approve by goes once per pay run and date while the payroll waits on the client. Each person gets one try, and view-only client logins get neither.</li>
-                    <li>Reminders go only to people who can open this company. A login that is off, whose access ended, or that belongs elsewhere gets nothing. An address with no login gets a short version without company names or details.</li>
+                    <li>Reminders go only to people who can open this company. A login that is off, whose access ended, or that belongs elsewhere gets nothing. An address with no login gets a short version without company names or details. Two addresses for the same mailbox (like name@gmail.com and na.me+pay@gmail.com) get one email between them.</li>
                     <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, its cutoff isn't published to AIRE or AIRE hasn't confirmed it. It doesn't use the number of days above. Each recipient gets one try: an email that fails shows here as not delivered (or delivery unknown) and isn't sent again. The warning in Payroll stays up either way.</li>
                   </ul>
                 </div>
@@ -456,6 +464,7 @@ export default function PayrollReminders() {
                         {!!log.delivery_unknown_recipients?.length && <p className="mt-1 break-all text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</p>}
                         {!!log.skipped_recipients?.not_needed?.length && <p className="mt-1 break-all text-xs text-neutral-500">Skipped — no longer needed: {log.skipped_recipients?.not_needed?.join(', ')}</p>}
                         {!!log.skipped_recipients?.removed?.length && <p className="mt-1 break-all text-xs text-neutral-500">Skipped — removed: {log.skipped_recipients?.removed?.join(', ')}</p>}
+                        {!!log.skipped_recipients?.no_access?.length && <p className="mt-1 break-all text-xs text-neutral-500">Skipped — can't open this company: {log.skipped_recipients?.no_access?.join(', ')}</p>}
                       </div>
                     );
                   })}
@@ -505,6 +514,7 @@ export default function PayrollReminders() {
                               {!!log.delivery_unknown_recipients?.length && <span className="block text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</span>}
                               {!!log.skipped_recipients?.not_needed?.length && <span className="block text-xs text-neutral-500">Skipped — no longer needed: {log.skipped_recipients?.not_needed?.join(', ')}</span>}
                               {!!log.skipped_recipients?.removed?.length && <span className="block text-xs text-neutral-500">Skipped — removed: {log.skipped_recipients?.removed?.join(', ')}</span>}
+                              {!!log.skipped_recipients?.no_access?.length && <span className="block text-xs text-neutral-500">Skipped — can't open this company: {log.skipped_recipients?.no_access?.join(', ')}</span>}
                             </TableCell>
                           </TableRow>
                         );

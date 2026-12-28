@@ -155,6 +155,18 @@ describe('payroll reminder log', () => {
     expect(within(off).getByRole('button', { name: 'Remove off@example.test' }).getAttribute('aria-describedby')).toBe('recipient-note-1');
   });
 
+  it('says at the top of the page when nobody on the list gets reminders', async () => {
+    const warning = 'Nobody on this list can get reminders, so none are sent. Add the address of someone who can open this company.';
+    mocks.getConfig.mockResolvedValue({ payroll_reminder_config: { ...config, recipients: ['off@example.test'], reach_warning: warning,
+      recipient_notes: [{ email: 'off@example.test', note: 'This login is turned off, so it gets no reminders.', gets_nothing: true }] } });
+    render(<PayrollReminders />);
+    const status = await screen.findByText(warning);
+    const list = screen.getByRole('list', { name: 'Reminder recipients' });
+    // Before the switch and the list, not only beside the address.
+    expect(status.compareDocumentPosition(screen.getByRole('switch', { name: 'Email reminders' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();

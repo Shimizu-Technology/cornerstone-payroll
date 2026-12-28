@@ -9,6 +9,7 @@ require "rails_helper"
 # files reminder opens Dec 13 and the approval reminder Dec 15, Guam time.
 RSpec.describe PayrollReminderService do
   include ActiveSupport::Testing::TimeHelpers
+  include UnreadablePayLineFixture
 
   let(:guam) { Time.find_zone!("Pacific/Guam") }
   let(:org) { create(:organization, name: "Harbor Light Bookkeeping") }
@@ -260,6 +261,34 @@ RSpec.describe PayrollReminderService do
       expect(sent).to be_empty
     end
 
+    it "goes once per pay run and date, even when the run's dates change in between" do
+      period = run!
+      package!(period)
+      run_on(Date.new(2026, 12, 15))
+      expect(sent_of("approval_due").size).to eq(2)
+
+      # Staff move the run's start date and share it again; the Approve by date stays Dec 16.
+      period.update_columns(start_date: cycle_start + 1.day)
+      share_again!(period.reload)
+      expect(PayrollReview::ClientDecisionStage.waiting_on_client?(period)).to be(true)
+      run_at(2026, 12, 15, 15)
+      run_on(Date.new(2026, 12, 16))
+      expect(sent_of("approval_due").size).to eq(2)
+      expect(logs("approval_due").count).to eq(1)
+    end
+
+    it "is not sent, and every page says staff must act, when a pay line's details can't be shown to the client" do
+      period = run!
+      unreadable_pay_line!(period)
+      package = package!(period)
+
+      expect(PayrollReview::ClientDecisionStage.staff_step(period, package)).to eq(:details_unavailable)
+      expect(PayrollReview::ClientDecisionStage.call(period, package)).to eq(%w[awaiting_approval cornerstone])
+      run_on(Date.new(2026, 12, 15))
+      expect(logs("approval_due")).to be_empty
+      expect(ClientDashboardSummary.new(company: company, user: client).send(:pending_approvals)).to be_empty
+    end
+
     it "is not sent when the client doesn't approve payroll" do
       company.update!(client_payroll_approval_required: false)
       run!
@@ -422,13 +451,93 @@ RSpec.describe PayrollReminderService do
       run!(status: "calculated")
       run_on(Date.new(2026, 12, 17))
 
-      expect(PayrollReminderLog.where(company: company, reminder_type: "upcoming").sole.recipients_snapshot)
-        .to eq([ "Owner@Client.test", "staff@firm.test", "bookkeeper@outside.test" ])
-      expect(sent_to).to contain_exactly("Owner@Client.test", "staff@firm.test", "bookkeeper@outside.test")
+      expect(PayrollReminderLog.where(company: company, reminder_type: "upcoming").sole.delivered_recipients)
+        .to eq([ "owner@client.test", "staff@firm.test", "bookkeeper@outside.test" ])
+      expect(sent_to).to contain_exactly("owner@client.test", "staff@firm.test", "bookkeeper@outside.test")
       expect(sent.find { |mail| mail[:to] == "staff@firm.test" }[:subject]).to start_with("📋 Reminder: Payroll due for Test Corp")
       plain = sent.find { |mail| mail[:to] == "bookkeeper@outside.test" }
       expect(plain[:subject]).to eq("Payroll reminder: pay date Dec 18")
       expect(plain[:html]).not_to include("Test Corp")
+    end
+
+    {
+      "upcoming" => [ Date.new(2026, 12, 17), "calculated" ],
+      "overdue" => [ Date.new(2026, 12, 19), "calculated" ],
+      "create_payroll" => [ Date.new(2026, 12, 17), nil ]
+    }.each do |type, (day, status)|
+      it "keeps sending the #{type} reminder to everyone else when one send fails, and never sends it twice" do
+        config.update!(recipients: [ "owner@client.test", staff.email, "bookkeeper@outside.test" ], send_overdue_alerts: true)
+        run!(status: status) if status
+        allow(Resend::Emails).to receive(:send) do |payload, **options|
+          raise Resend::Error, "mailbox refused" if payload[:to] == "owner@client.test"
+
+          sent << payload.merge(options)
+        end
+        run_on(day)
+        run_at(day.year, day.month, day.day, 15)
+
+        log = PayrollReminderLog.where(company: company, reminder_type: type).sole
+        expect(sent_to).to eq([ "staff@firm.test", "bookkeeper@outside.test" ])
+        expect(log.delivered_recipients).to eq([ "staff@firm.test", "bookkeeper@outside.test" ])
+        expect(log.not_delivered_recipients).to eq([ "owner@client.test" ])
+      end
+    end
+
+    it "after a restart, reaches only the people not tried yet, and never resends one that may have gone out" do
+      config.update!(recipients: [ "owner@client.test", staff.email, "bookkeeper@outside.test" ])
+      run!(status: "calculated")
+      calls = 0
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        calls += 1
+        raise Interrupt if calls == 2
+
+        sent << payload.merge(options)
+      end
+      expect { run_on(Date.new(2026, 12, 17)) }.to raise_error(Interrupt)
+
+      allow(Resend::Emails).to receive(:send) { |payload, **options| sent << payload.merge(options) }
+      run_at(2026, 12, 17, 15)
+      expect(sent_to).to eq([ "owner@client.test", "bookkeeper@outside.test" ])
+      expect(PayrollReminderLog.where(company: company, reminder_type: "upcoming").sole.delivery["attempted"])
+        .to eq([ "owner@client.test", "staff@firm.test", "bookkeeper@outside.test" ])
+    end
+
+    it "reads each person's access again right before their send" do
+      config.update!(recipients: [ "owner@client.test", staff.email ])
+      run!(status: "calculated")
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        staff.update!(active: false) # turned off while the first email goes out
+        sent << payload.merge(options)
+      end
+      run_on(Date.new(2026, 12, 17))
+
+      expect(sent_to).to eq([ "owner@client.test" ])
+      expect(PayrollReminderLog.where(company: company, reminder_type: "upcoming").sole.skipped_recipients["no_access"]).to eq([ "staff@firm.test" ])
+    end
+
+    it "sends one email to a mailbox listed twice" do
+      client_login!("kai.owner@gmail.com")
+      config.update!(recipients: [ "kaiowner@gmail.com", "Kai.Owner+payroll@gmail.com" ])
+      run!(status: "calculated")
+      run_on(Date.new(2026, 12, 17))
+      expect(sent_to).to eq([ "kaiowner@gmail.com" ])
+    end
+
+    it "sends nothing, and keeps nothing, when nobody on the list may be emailed" do
+      client_login!("off@client.test", active: false)
+      config.update!(recipients: [ "off@client.test" ])
+      run!(status: "calculated")
+      run_on(Date.new(2026, 12, 17))
+      expect(sent).to be_empty
+      expect(PayrollReminderLog.where(company: company)).to be_empty
+    end
+
+    it "counts an upcoming reminder sent before per-person sends as finished" do
+      period = run!(status: "calculated")
+      PayrollReminderLog.create!(company: company, pay_period: period, reminder_type: "upcoming", recipients_snapshot: [ "owner@client.test" ],
+        sent_at: 1.day.ago)
+      run_on(Date.new(2026, 12, 17))
+      expect(sent).to be_empty
     end
 
     it "still get no upcoming reminder for a payroll waiting on the client, as before" do

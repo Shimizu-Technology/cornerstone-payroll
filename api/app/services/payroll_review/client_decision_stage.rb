@@ -38,6 +38,8 @@ module PayrollReview
     # or nil when the client can approve:
     #   :payroll_changed  the payroll no longer matches what was shared
     #   :time_changed     employee time changed after staff approved
+    #   :details_unavailable  a pay line's details can't be shown to the client
+    #                     (the client pay run endpoint refuses the approval)
     #   :portal_off       the client portal is off for this company
     # Who is approving (a manager, not a viewer, not the preparer) is not a
     # reason here: that depends on the person, not the payroll.
@@ -50,9 +52,25 @@ module PayrollReview
         return :payroll_changed
       end
       return :time_changed if PayrollSourceFreshness.new(pay_period).client_approval_problem
+      return :details_unavailable if pay_line_details_unavailable?(pay_period)
       return :portal_off unless PlatformEntitlements.for_company(company).permits?(PlatformEntitlements::CLIENT_PORTAL_MODULE)
 
       nil
+    end
+
+    # True when the client pay run page can't show a pay line's details, so
+    # its approval is refused (Client::PayPeriodsController#pay_item_summary
+    # reads the same entries, one pay line at a time).
+    def self.pay_line_details_unavailable?(pay_period)
+      report = QuickbooksPayrollReportData.new(pay_period)
+      pay_period.payroll_items.reportable.includes(:employee, :payroll_item_earnings, { payroll_item_field_entries: :payroll_field_definition },
+        { payroll_item_deductions: :deduction_type }).select(&:payroll_included?).each do |item|
+        report.deduction_contribution_entries_for_item(item)
+        report.other_pay_lines_for(item)
+      end
+      false
+    rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError
+      true
     end
 
     # The newest review revision that is not retired, as the board loads it.

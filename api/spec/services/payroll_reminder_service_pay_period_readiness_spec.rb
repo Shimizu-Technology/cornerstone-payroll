@@ -197,7 +197,7 @@ RSpec.describe PayrollReminderService do
       run_at(guam.local(2026, 12, 3, 8))
 
       expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
-      expect(logs.sole.skipped_recipients).to eq("not_needed" => [ "backup@example.com" ], "removed" => [])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [ "backup@example.com" ], "removed" => [], "no_access" => [])
     end
 
     it "skips a recipient removed from the settings mid-sweep" do
@@ -209,7 +209,7 @@ RSpec.describe PayrollReminderService do
       run_at(guam.local(2026, 12, 3, 8))
 
       expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
-      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ], "no_access" => [])
     end
 
     # Round 7: reminders turned off mid-sweep stop the remaining sends.
@@ -222,7 +222,7 @@ RSpec.describe PayrollReminderService do
       run_at(guam.local(2026, 12, 3, 8))
 
       expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
-      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ], "no_access" => [])
     end
 
     # Round 7: each email is rendered from the period's alert at send time.

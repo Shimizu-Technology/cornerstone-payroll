@@ -220,7 +220,11 @@ module Api
               .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc).first
           end
           json[:payroll_review] = PayrollReview::PackagePresenter.call(review, include_notification_status: true)
-          json[:can_decide_payroll_review] = pay_period.approved? &&
+          # Staff must act before the client's approval is accepted (the run
+          # board and reminders read the same answer): no Approve, and the
+          # page says the firm is on it. approve_review keeps its own refusals.
+          json[:waiting_on_firm] = pay_period.approved? && PayrollReview::ClientDecisionStage.staff_step(pay_period, review).present?
+          json[:can_decide_payroll_review] = pay_period.approved? && !json[:waiting_on_firm] &&
             PayrollReview::RevisionService.client_can_decide?(review, current_user) == true
           json[:can_take_back_change_request] = pay_period.approved? &&
             PayrollReview::RevisionService.client_can_take_back?(review, current_user) == true

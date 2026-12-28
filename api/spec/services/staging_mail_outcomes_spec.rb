@@ -66,14 +66,15 @@ RSpec.describe "Staging mail outcomes" do
     period
     expect(Resend::Emails).not_to receive(:send)
     SendPayrollRemindersJob.perform_now
-    expect(PayrollReminderLog.where(company: company)).to be_empty
+    expect(PayrollReminderLog.where(company: company).flat_map(&:delivered_recipients)).to be_empty
     expect(@output.string).to include("captured", "company=#{company.id}")
   end
 
+  # Each person gets one try, on staging too: a capture is recorded as not delivered, not as sent.
   it "records captured period reminders without a false sent log" do
     expect(Resend::Emails).not_to receive(:send)
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
-    expect(PayrollReminderLog.where(company: company)).to be_empty
+    expect(PayrollReminderLog.where(company: company).sole).to have_attributes(delivered_recipients: [], not_delivered_recipients: [ user.email.downcase ])
     expect(@output.string).to include("captured", "company=#{company.id}", "pay_period=#{period.id}")
     expect(@output.string).not_to include(user.email, "Sent upcoming")
   end
@@ -82,7 +83,7 @@ RSpec.describe "Staging mail outcomes" do
     expect(Resend::Emails).not_to receive(:send)
     expected = { start_date: Date.current, end_date: Date.current + 13, pay_date: Date.current + 14 }
     PayrollReminderService.send(:send_create_reminder, config, company, expected)
-    expect(PayrollReminderLog.where(company: company)).to be_empty
+    expect(PayrollReminderLog.where(company: company).sole.delivered_recipients).to be_empty
     expect(@output.string).to include("captured", "company=#{company.id}")
     expect(@output.string).not_to include(user.email, "Sent create_payroll")
   end
@@ -95,15 +96,15 @@ RSpec.describe "Staging mail outcomes" do
       options: hash_including(idempotency_key: a_string_starting_with(PayrollReminderService::IDEMPOTENCY_KEY_PREFIX))
     ).and_return({ "id" => "synthetic" })
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
-    expect(PayrollReminderLog.last.recipients_snapshot).to eq([ "leon@example.test" ])
+    expect(PayrollReminderLog.last.delivered_recipients).to eq([ "leon@example.test" ])
     expect(@output.string).to include("captured=1", "sent=1")
     expect(@output.string).not_to include(user.email)
   end
 
-  it "retains redacted reminder error evidence and removes the failed send lock" do
+  it "retains redacted reminder error evidence and records the failed send as not delivered" do
     allow(StagingMailTransport).to receive(:deliver).and_raise(RuntimeError, "PRIVATE_ERROR #{user.email}")
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
-    expect(PayrollReminderLog.where(company: company)).to be_empty
+    expect(PayrollReminderLog.where(company: company).sole).to have_attributes(delivered_recipients: [], not_delivered_recipients: [ user.email.downcase ])
     expect(@output.string).to include("RuntimeError", "company=#{company.id}", "pay_period=#{period.id}")
     expect(@output.string).not_to include("PRIVATE_ERROR", user.email)
   end
@@ -121,7 +122,7 @@ RSpec.describe "Staging mail outcomes" do
       options: hash_including(idempotency_key: a_string_starting_with(PayrollReminderService::IDEMPOTENCY_KEY_PREFIX))
     ).and_raise(RuntimeError, "PRIVATE_ERROR")
     PayrollReminderService.send(:send_period_reminder, config, period, "upcoming")
-    expect(PayrollReminderLog.last&.recipients_snapshot).to eq([ "leon@example.test" ])
+    expect(PayrollReminderLog.last&.delivered_recipients).to eq([ "leon@example.test" ])
     expect(@output.string).to include("RuntimeError", "company=#{company.id}", "pay_period=#{period.id}", "captured=1", "sent=1", "failed=1")
     expect(@output.string).not_to include("PRIVATE_ERROR", user.email, "other@example.test")
   end
@@ -138,7 +139,7 @@ RSpec.describe "Staging mail outcomes" do
     allow(StagingMailTransport).to receive(:deliver).and_raise(RuntimeError, "PRIVATE_ERROR")
     expected = { start_date: Date.current, end_date: Date.current + 13, pay_date: Date.current + 14 }
     PayrollReminderService.send(:send_create_reminder, config, company, expected)
-    expect(PayrollReminderLog.where(company: company)).to be_empty
+    expect(PayrollReminderLog.where(company: company).sole.delivered_recipients).to be_empty
     expect(@output.string).to include("RuntimeError", "company=#{company.id}")
     expect(@output.string).not_to include("PRIVATE_ERROR", user.email)
   end
