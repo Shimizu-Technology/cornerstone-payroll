@@ -1083,4 +1083,74 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(pay_period.payroll_items.where(employee_id: employee.id)).to exist
     end
   end
+
+  # The server's half of the Edit paycheck window's hours limit (PayrollHoursLimit).
+  describe "hours no paycheck could hold" do
+    let(:path) { "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{payroll_item.id}" }
+
+    it "refuses 9,080 typed hours and saves nothing" do
+      payroll_item.update!(hours_worked: 80)
+      patch path, params: { payroll_item: { hours_worked: 9080 } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+      expect(payroll_item.reload.hours_worked).to eq(80)
+    end
+
+    it "adds up regular, overtime and holiday hours, and refuses PTO past a year" do
+      patch path, params: { payroll_item: { hours_worked: 300, overtime_hours: 30, holiday_hours: 7 } }, as: :json
+      expect(response.parsed_body["errors"]).to eq([ "337 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+
+      patch path, params: { payroll_item: { pto_hours: 9080 } }, as: :json
+      expect(response.parsed_body["errors"]).to eq([ "9,080 PTO hours is too many for one paycheck. Check the PTO hours." ])
+    end
+
+    it "refuses too many hours split across rate entries" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 16.50)
+      joint = create(:employee_wage_rate, employee: employee, label: "Joint", rate: 15.50)
+      patch path, params: { payroll_item: { wage_rate_hours: [
+        { employee_wage_rate_id: kitchen.id, label: kitchen.label, rate: kitchen.rate, regular_hours: 9000 },
+        { employee_wage_rate_id: joint.id, label: joint.label, rate: joint.rate, regular_hours: 80 }
+      ] } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+      expect(payroll_item.reload.wage_rate_hours).to be_empty
+    end
+
+    it "grows the limit with the days in the period" do
+      pay_period.update_columns(start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 31), pay_date: Date.new(2024, 2, 5))
+      patch path, params: { payroll_item: { hours_worked: 744 } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      patch path, params: { payroll_item: { hours_worked: 745 } }, as: :json
+      expect(response.parsed_body["errors"]).to eq([ "745 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+    end
+
+    it "never refuses hours the paycheck already has, so its other amounts can still change" do
+      payroll_item.update_columns(hours_worked: 500)
+      patch path, params: { payroll_item: { hours_worked: 500, bonus: 25 } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      patch path, params: { payroll_item: { hours_worked: 400 } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "skips correction entries" do
+      original = create(:payroll_item, employee: employee, company: company, pay_period: create(:pay_period, :committed, company: company,
+        start_date: Date.new(2023, 12, 18), end_date: Date.new(2023, 12, 31), pay_date: Date.new(2024, 1, 5)))
+      payroll_item.update_columns(correction_for_payroll_item_id: original.id, hours_worked: 80)
+      patch path, params: { payroll_item: { hours_worked: 9080 } }, as: :json
+      expect(response.body).not_to include("too many for one paycheck")
+    end
+
+    it "refuses 9,080 hours when a person is added to the payroll" do
+      payroll_item.destroy!
+      expect do
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items",
+          params: { employee_id: employee.id, payroll_item: { employment_type: employee.employment_type, hours_worked: 9080 } }, as: :json
+      end.not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"]).to eq([ "9,080 hours is too many for one paycheck. Check the regular, overtime and holiday hours." ])
+    end
+  end
 end

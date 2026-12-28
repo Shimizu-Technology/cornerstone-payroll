@@ -249,6 +249,24 @@ class ReplaceCheckService
     end
     CertifiedPayroll::CorrectionInputs.refuse_changed!(@payroll_item, @corrected_inputs, InvalidInputError)
     @corrected_inputs = CertifiedPayroll::CorrectionInputs.without_bucket_echo(@payroll_item, @corrected_inputs)
+    refuse_too_many_hours!
+  end
+
+  # More hours than the pay period could hold (PayrollHoursLimit, the same
+  # rule the Replace check window uses). Hours no higher than the check
+  # already has are never refused.
+  def refuse_too_many_hours!
+    recorded = PayrollHoursLimit.hours_of(@payroll_item)
+    buckets = @corrected_inputs[:wage_rate_hours]
+    entered = if buckets.present?
+      PayrollHoursLimit.across_entries(buckets)
+    else
+      recorded.merge(@corrected_inputs.slice(*PayrollHoursLimit::FIELDS.map(&:to_sym)).stringify_keys)
+    end
+    already = buckets.present? && @payroll_item.wage_rate_hours.any? ? PayrollHoursLimit.across_entries(@payroll_item.wage_rate_hours) : recorded
+    period = @payroll_item.pay_period
+    message = PayrollHoursLimit.message(entered, already, period&.start_date, period&.end_date)
+    raise InvalidInputError, message if message
   end
 
   def validate_for_replace!
