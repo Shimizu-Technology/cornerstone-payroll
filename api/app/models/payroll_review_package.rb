@@ -21,6 +21,7 @@ class PayrollReviewPackage < ApplicationRecord
   belongs_to :pay_period
   belongs_to :generated_by, class_name: "User", optional: true
   belongs_to :changes_requested_by, class_name: "User", optional: true
+  belongs_to :change_request_withdrawn_by, class_name: "User", optional: true
   belongs_to :approved_by, class_name: "User", optional: true
   belongs_to :approval_recorded_by, class_name: "User", optional: true
 
@@ -31,6 +32,7 @@ class PayrollReviewPackage < ApplicationRecord
   validates :approval_method, inclusion: { in: APPROVAL_METHODS }, allow_nil: true
   validates :change_request_note, length: { maximum: 2_000 }, allow_blank: true
   validate :change_request_evidence
+  validate :change_request_take_back_evidence
   validates :approval_notes, length: { maximum: 2_000 }, allow_blank: true
   validates :approval_evidence_reference, length: { maximum: 500 }, allow_blank: true
   validate :company_matches_pay_period
@@ -47,6 +49,39 @@ class PayrollReviewPackage < ApplicationRecord
   scope :current, -> { where(superseded_at: nil) }
   scope :summary, -> { select(column_names - [ "calculation_snapshot" ]) }
   scope :shared_history, -> { where.not(sent_for_client_approval_at: nil).or(where.not(changes_requested_at: nil)) }
+
+  # The one answer to "is there an open change request?": the client asked,
+  # nobody took it back, and the firm hasn't already handled it by retiring
+  # the draft. Every reader (Ruby or SQL) uses this rule; history still lists
+  # every request from changes_requested_at.
+  CHANGE_REQUEST_TAKE_BACK_FIELDS = %w[change_request_withdrawn_at change_request_withdrawn_by_id].freeze
+  TAKE_BACK_SUPERSESSION_REASON = "The change request was taken back. The same payroll was shared again for approval."
+
+  def self.open_change_request_sql(table = table_name)
+    "(#{table}.changes_requested_at IS NOT NULL AND #{table}.change_request_withdrawn_at IS NULL AND #{table}.superseded_at IS NULL)"
+  end
+
+  def change_request_open?
+    changes_requested_at.present? && change_request_withdrawn_at.nil? && superseded_at.nil?
+  end
+
+  def change_request_withdrawn?
+    change_request_withdrawn_at.present?
+  end
+
+  # This row is the same payroll shared again right after the client took
+  # back their request on the row before it (RevisionService#take_back_change_request!).
+  def shared_again_after_take_back?
+    previous = shared_again_from
+    previous.present? && previous.calculation_checksum == calculation_checksum
+  end
+
+  def shared_again_from
+    return @shared_again_from if defined?(@shared_again_from)
+
+    @shared_again_from = self.class.where(pay_period_id: pay_period_id, revision: revision.to_i - 1)
+      .where.not(change_request_withdrawn_at: nil).first
+  end
 
   def cornerstone_override?
     approval_method == "cornerstone_override"
@@ -81,6 +116,24 @@ class PayrollReviewPackage < ApplicationRecord
     end
     if changes_requested_at_in_database && (changes_to_save.keys & %w[changes_requested_at changes_requested_by_id change_request_note]).any?
       errors.add(:base, "Change request evidence cannot be changed")
+    end
+  end
+
+  # Who took a request back and when: set once, with the request still on
+  # the row, as the row is retired. Like the request, never changed after.
+  def change_request_take_back_evidence
+    if change_request_withdrawn_at.present? != change_request_withdrawn_by_id.present?
+      errors.add(:base, "A taken-back request needs who took it back and when")
+    end
+    if change_request_withdrawn_at.present?
+      errors.add(:base, "Only a change request can be taken back") if changes_requested_at.blank?
+      errors.add(:base, "A taken-back request must be retired") unless superseded?
+      if changes_requested_at.present? && change_request_withdrawn_at < changes_requested_at
+        errors.add(:base, "A request can't be taken back before it was made")
+      end
+    end
+    if change_request_withdrawn_at_in_database && (changes_to_save.keys & CHANGE_REQUEST_TAKE_BACK_FIELDS).any?
+      errors.add(:base, "A taken-back request cannot be changed")
     end
   end
 

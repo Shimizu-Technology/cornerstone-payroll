@@ -239,6 +239,8 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
         { revision_id: 1, acknowledgement: "I approve." } ],
       "api/v1/client/pay_periods#request_changes" => [ :post, "/api/v1/client/pay_periods/#{@client_period.id}/request_changes", :source_client,
         { revision_id: 1, note: "Add two hours" } ],
+      "api/v1/client/pay_periods#take_back_change_request" => [ :post,
+        "/api/v1/client/pay_periods/#{@client_period.id}/take_back_change_request", :source_client, { revision_id: 1 } ],
       "api/v1/admin/organizations/config_defaults#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/config_defaults",
         :source_staff, { effective_on: Date.current.iso8601, reason: "Example", options: { "client_portal.sensitive_documents_visible" => true } } ],
       "api/v1/admin/organizations/portal_host#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/portal_host",

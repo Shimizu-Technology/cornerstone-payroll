@@ -88,7 +88,7 @@ refused:
     actions: [sign_technical, sign_operations]
   api/v1/client/pay_periods:
     message: signing
-    actions: [approve_review, request_changes]
+    actions: [approve_review, request_changes, take_back_change_request]
   api/v1/admin/employee_w9:
     message: employee_request
     actions: [create_invite, paper_upload]
