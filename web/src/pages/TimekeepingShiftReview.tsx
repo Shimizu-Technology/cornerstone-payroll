@@ -133,6 +133,8 @@ function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): 
 }
 
 const SHIFT_REVIEW_POLL_MS = 30_000;
+// Approval refusals the server words with what to do next (Timekeeping::ShiftReview#refuse_unsettled_approval!).
+const UNSETTLED_REFUSAL_CODES = new Set(['unsettled_long_break', 'uncorrected_auto_closure']);
 
 type ReviewStatusFilter = 'all' | 'needs_review' | ShiftReviewStatus;
 
@@ -1281,10 +1283,15 @@ function TimekeepingShiftReviewContent({
         setDecisionStatus(submittedStatus);
         setOtStatus(resolvedOtStatus);
         setDecisionReason(trimmedReason);
+        // A refusal that says what to do (a long break still unsettled, say) is shown as the server
+        // wrote it: trying Approve again would only be refused again.
+        const refusal = err instanceof ApiError && err.status === 409 && UNSETTLED_REFUSAL_CODES.has(reviewErrorCode(err) ?? '');
         setError(
-          submittedStatus === 'approved'
-            ? "Times saved; approval didn't go through — try Approve again"
-            : "Times saved; review decision didn't go through — try saving again",
+          refusal
+            ? `Times saved. ${err.message}`
+            : submittedStatus === 'approved'
+              ? "Times saved; approval didn't go through — try Approve again"
+              : "Times saved; review decision didn't go through — try saving again",
         );
       } else if (isExportAcknowledgementRequired(err)) {
         // Nothing was saved: keep the form as it is and ask for the confirmation.

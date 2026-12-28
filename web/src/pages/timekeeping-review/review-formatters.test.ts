@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
 import {
@@ -293,5 +295,16 @@ describe('"Worked during lunch" badge (WG-Fix-2)', () => {
     }) as unknown as TimekeepingShiftReviewItem;
     expect(shiftExceptionBadgeLabels(legacy([]))).toEqual(['Worked during lunch (2)']);
     expect(shiftExceptionBadgeLabels(legacy(['b1']))).toEqual([]);
+  });
+});
+
+// The server refuses to approve the same shifts (Timekeeping::ShiftReview.unsettled_long_break_ids).
+describe('unsettled long breaks match the server (docs/contracts/fixtures/unsettled_long_break.v1.json)', () => {
+  const contract = JSON.parse(readFileSync(path.resolve(__dirname, '../../../../docs/contracts/fixtures/unsettled_long_break.v1.json'), 'utf8')) as {
+    cases: { name: string; shift: unknown; unsettled_break_ids: string[] }[];
+  };
+
+  it.each(contract.cases.map((row) => [row.name, row] as const))('%s', (_name, row) => {
+    expect(hasUnsettledLongBreak(row.shift as TimekeepingShiftReviewItem)).toBe(row.unsettled_break_ids.length > 0);
   });
 });

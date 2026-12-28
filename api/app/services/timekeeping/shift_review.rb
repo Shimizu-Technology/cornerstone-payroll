@@ -366,6 +366,49 @@ module Timekeeping
         zoned = time.in_time_zone(timezone)
         zoned.nsec.zero? ? zoned.iso8601 : zoned.iso8601(6)
       end
+
+      # The flagged long breaks nobody has settled, as break ids, read from a
+      # shift's review payload ("long_break_corrections", "corrections",
+      # "effective", "exceptions"). The same rule as hasUnsettledLongBreak in
+      # web/src/pages/timekeeping-review/review-formatters.ts; both run
+      # docs/contracts/fixtures/unsettled_long_break.v1.json.
+      #
+      # A flagged break is settled by a real lunch time saved inside it, by
+      # the latest correction marking it paid, or, when it is the shift's only
+      # flagged break, by a correction saved since the flag that marks no new
+      # lunch paid (it keeps the break paid). Times compare to the
+      # millisecond, as the page's Date.parse does.
+      def unsettled_long_break_ids(review)
+        sources = Array(review["long_break_corrections"])
+        return [] if sources.empty?
+
+        corrections = Array(review["corrections"]).sort_by { |row| row["revision_number"].to_i }
+        marked_paid = ->(index) { index.negative? ? [] : Array(corrections[index]&.dig("worked_meal_break_ids")) }
+        settled = Array(review.dig("effective", "unpaid_meal_intervals")).map { |row| row["source_break_id"].to_s }
+        settled += marked_paid.call(corrections.length - 1).map(&:to_s)
+        kept_paid_at = corrections.each_with_index
+          .select { |_row, index| marked_paid.call(index).length <= marked_paid.call(index - 1).length }
+          .filter_map { |row, _index| review_millis(row["recorded_at"]) }
+        exceptions = Array(review["exceptions"])
+
+        sources.filter_map do |source|
+          id = source["source_break_id"].to_s
+          next if settled.include?(id)
+
+          flag_ids = Array(source["exception_ids"]).map(&:to_s)
+          flagged_at = exceptions.select { |exc| flag_ids.include?(exc["id"].to_s) }.filter_map { |exc| review_millis(exc["recorded_at"]) }
+          # No flag time to compare with: leave it for a person.
+          next id if sources.length > 1 || flagged_at.empty?
+
+          id unless kept_paid_at.any? { |at| at >= flagged_at.max }
+        end
+      end
+
+      def review_millis(value)
+        (Time.iso8601(value.to_s).to_r * 1000).floor
+      rescue ArgumentError
+        nil
+      end
     end
 
     def workspace_payload(company:, actor:, filters: {})
@@ -810,13 +853,13 @@ module Timekeeping
               details: { "current_review_status" => current_status }
             )
           end
-          if TimekeepingShiftAutoClosure.exists?(company_id: locked_company.id, shift_id: shift.id) && latest_correction.nil?
-            raise ConflictError.new(
-              "uncorrected_auto_closure",
-              "Correct this auto-closed shift before approving it in bulk."
-            )
-          end
         end
+
+        # Every approval, whichever path sent it (one shift, bulk, the older
+        # bulk, or a batch resumed), waits for these to be settled. Sending a
+        # shift back or denying it stays allowed.
+        refuse_unsettled_approval!(company: locked_company, shift: shift, latest_correction: latest_correction,
+          breaks: breaks, exceptions: exceptions) if normalized_status == "approved"
 
         override_lock, override_basis = enforce_period_lock!(
           company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
@@ -5371,6 +5414,47 @@ module Timekeeping
           }
         }
       end
+    end
+
+    # Approving needs a real clock-out on a shift the system closed, and every
+    # flagged long break settled (ShiftReview.unsettled_long_break_ids). It
+    # refuses before anything is written, and changes no hours or punch.
+    def refuse_unsettled_approval!(company:, shift:, latest_correction:, breaks:, exceptions:)
+      if latest_correction.nil? && (closure = TimekeepingShiftAutoClosure.find_by(company_id: company.id, shift_id: shift.id))
+        hours = (closure.threshold_seconds / 3600.0).round(2).to_s.delete_suffix(".0")
+        raise ConflictError.new(
+          "uncorrected_auto_closure",
+          "Nobody clocked this shift out, so the system closed it at the #{hours}-hour mark. " \
+          "Open the shift, enter the real clock-out time, then approve it."
+        )
+      end
+
+      sources = long_break_correction_sources(breaks: breaks, exceptions: exceptions)
+      return if sources.empty?
+
+      corrections = shift.corrections.where(company_id: company.id).order(:revision_number, :id).to_a
+      unsettled = self.class.unsettled_long_break_ids(
+        "long_break_corrections" => sources,
+        "corrections" => corrections.map do |correction|
+          {
+            "revision_number" => correction.revision_number,
+            "worked_meal_break_ids" => self.class.worked_meal_break_ids_from(correction).map(&:to_s),
+            "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone)
+          }
+        end,
+        "effective" => { "unpaid_meal_intervals" => serialize_meal_intervals(self.class.meal_intervals_from(latest_correction)) },
+        "exceptions" => exceptions.map { |exc| { "id" => exc.id.to_s, "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone) } }
+      )
+      return if unsettled.empty?
+
+      message = if sources.length == 1
+        "This shift has a long break nobody has settled. Open the shift and enter the real lunch time, " \
+          "or save its times with a note to keep the break paid, then approve it."
+      else
+        "This shift has #{sources.length} long breaks nobody has settled. Open the shift and enter the real lunch time " \
+          "in each break that had one, then approve it."
+      end
+      raise ConflictError.new("unsettled_long_break", message, details: { "unsettled_break_ids" => unsettled })
     end
 
     def long_break_correction_sources(breaks:, exceptions:)

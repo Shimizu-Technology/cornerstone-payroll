@@ -1526,6 +1526,42 @@ describe('TimekeepingShiftReview', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('shows the server\'s words when it refuses an approval because a long break is still unsettled, after the times saved', async () => {
+    const LONG = 'This shift has a long break nobody has settled. Open the shift and enter the real lunch time, or save its times with a note to keep the break paid, then approve it.';
+    const initial = buildCleanWaitingShift();
+    const corrected = buildCleanWaitingShift({
+      effective: { ...initial.effective, corrected: true, clocked_out_at: '2026-12-05T17:00:00+10:00', worked_seconds: 30600 },
+      source_revision: { ...initial.source_revision, correction_revision: 1, latest_correction_id: '701', revision_token: 's101:c1:d0' },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([initial]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: initial });
+    vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+      action: 'correct_shift',
+      correction: {
+        id: '701', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3, actor_user_id: 7,
+        actor_name: 'Marco Manager', corrected_clocked_in_at: initial.effective.clocked_in_at,
+        corrected_clocked_out_at: '2026-12-05T17:00:00+10:00', corrected_clock_in_work_date: '2026-12-05',
+        corrected_clock_out_work_date: '2026-12-05', corrected_workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam',
+        corrected_paid_break_seconds: 600, corrected_unpaid_break_seconds: 1800, corrected_worked_seconds: 30600,
+        reason: 'Confirmed 5 PM clock-out', recorded_at: '2026-12-05T18:00:00+10:00', metadata: {},
+      },
+      shift: corrected,
+    });
+    vi.mocked(timekeepingReviewsApi.createDecision).mockRejectedValueOnce(
+      new ApiError(LONG, 409, undefined, { code: 'unsettled_long_break', error: LONG }),
+    );
+
+    render(<TimekeepingShiftReview />);
+    const dialog = await openDrawerFor('Ana Cruz', 'Fix');
+    fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T17:00:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'Confirmed 5 PM clock-out' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
+
+    expect(await within(dialog).findByText(`Times saved. ${LONG}`)).toBeTruthy();
+    expect(within(dialog).queryByText(/try Approve again/)).toBeNull();
+    expect(within(dialog).queryByText(/updated while you were reviewing it/i)).toBeNull();
+  });
+
   it('combined save handles partial commit (decision failure after correction succeeds) safely with updated revision token on retry', async () => {
     const initial = buildCleanWaitingShift();
     const corrected = buildCleanWaitingShift({
