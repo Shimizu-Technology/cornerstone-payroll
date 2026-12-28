@@ -331,9 +331,7 @@ module Api
         # Download a single check PDF.
         # -----------------------------------------------------------------------
         def show
-          unless @payroll_item.voided?
-            PayrollItem.transaction { @payroll_item.with_source_release_fence { @payroll_item.ensure_financial_source_payment_ready! } }
-          end
+          require_payment_released!
           unless @payroll_item.pay_period.committed?
             return render json: { error: "Check PDF is only available for committed pay periods" }, status: :unprocessable_entity
           end
@@ -361,6 +359,8 @@ module Api
             end
           end
 
+          # Time recorded while the PDF was drawn can put the payroll on hold.
+          require_payment_released!
           send_data pdf_data,
             type: "application/pdf",
             disposition: "attachment",
@@ -895,6 +895,16 @@ module Api
         end
 
         private
+
+        # Refuses this paycheck's PDF while its payroll is on hold. A voided
+        # check pays nobody. Uncached, so a second call reads the time again.
+        def require_payment_released!
+          return if @payroll_item.voided?
+
+          ActiveRecord::Base.uncached do
+            PayrollItem.transaction { @payroll_item.with_source_release_fence { @payroll_item.ensure_financial_source_payment_ready! } }
+          end
+        end
 
         def reserve_requested_reissue_check_number!(company, requested_check_number, original_check_number)
           normalized = requested_check_number.to_s.strip

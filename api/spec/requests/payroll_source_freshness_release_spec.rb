@@ -99,6 +99,30 @@ RSpec.describe "Native time release holds on checks and print runs", type: :requ
     expect(response.parsed_body["error"]).to include(stale_message)
   end
 
+  it "holds a single check PDF when time is recorded while it is being drawn" do
+    allow_any_instance_of(CheckGenerator).to receive(:generate).and_wrap_original do |original|
+      original.call.tap { change_time! }
+    end
+
+    get "/api/v1/admin/payroll_items/#{item.id}/check"
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include(stale_message)
+  end
+
+  it "still gives a batch of only voided checks, but not one with a payable check in it" do
+    TenantScope.with_company(company.id) { item.void!(user: admin, reason: "Printed on the wrong paper") }
+    change_time!
+
+    post "/api/v1/admin/pay_periods/#{period.id}/checks/batch_pdf"
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    TenantScope.with_company(company.id) { items.second.reload.void!(user: admin, reason: "Printed on the wrong paper") }
+    post "/api/v1/admin/pay_periods/#{period.id}/checks/batch_pdf"
+    expect(response).to have_http_status(:ok)
+    expect(events("batch_downloaded").count).to eq(2)
+  end
+
   it "holds the PDF of a tax check on the run, alone and in a batch, but not its voucher or a voided copy" do
     payment = TenantScope.with_company(company.id) do
       NonEmployeeCheck.create!(company:, pay_period: period, created_by: admin, check_number: "9050", amount: 125,

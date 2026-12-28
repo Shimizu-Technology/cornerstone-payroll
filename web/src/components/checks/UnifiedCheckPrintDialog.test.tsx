@@ -715,6 +715,35 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.printQueue.mock.calls.length - loads).toBe(stays ? 0 : 1);
   });
 
+  it('leaves the package that is open now alone when an earlier download is refused late', async () => {
+    const user = userEvent.setup();
+    const other = { ...savedRun, id: 41 };
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun, other] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+
+    await user.click(screen.getByRole('button', { name: /Package #41/ }));
+    await waitFor(() => expect(apiMocks.printRunPdf).toHaveBeenLastCalledWith(41));
+    await screen.findByText('Page 1 of 2');
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+
+    expect(await screen.findByText("Package #42 wasn't downloaded: Printing is paused.")).toBeTruthy();
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('reloads the checks when a saved package is refused, so a new hold shows', async () => {
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    apiMocks.printRunPdf.mockRejectedValue(Object.assign(new Error('Printing is paused.'), { status: 409 }));
+    renderDialog();
+
+    expect(await screen.findByText(/its preview could not be loaded: Printing is paused\./)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+  });
+
   it('destroys the renderer and ignores late page responses after closing the workspace', async () => {
     let resolvePage!: (page: { getViewport: () => { width: number; height: number }; render: () => { promise: Promise<void>; cancel: () => void } }) => void;
     pdfMocks.getPage.mockReturnValue(new Promise((resolve) => { resolvePage = resolve; }));
@@ -981,6 +1010,32 @@ describe('UnifiedCheckPrintDialog', () => {
     const secondKey = apiMocks.createPrintGeneration.mock.calls[1][1].idempotencyKey;
     expect(firstKey).not.toBe(secondKey);
     expect(apiMocks.createPrintGeneration.mock.calls[1][1].payrollItemIds).toEqual([7]);
+  });
+
+  it.each(['queued', 'failed'] as const)('after a failure (%s first), keeps only the checks that were ticked and a number typed while the list reloads', async (firstStatus) => {
+    const user = userEvent.setup();
+    const failed = { ...queuedGeneration, status: 'failed' as const, phase: 'failed' as const, error_code: 'generation_failed',
+      error_message: 'The package could not be generated. Try again.', failed_at: new Date().toISOString() };
+    const two = { ...queue, items: [queue.items[0], { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Ben Trainer' }] };
+    let reload!: (response: CheckPrintQueueResponse) => void;
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(two).mockReturnValueOnce(new Promise((resolve) => { reload = resolve; }));
+    apiMocks.createPrintGeneration.mockResolvedValue({ check_print_generation: firstStatus === 'failed' ? failed : queuedGeneration });
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: failed });
+    renderDialog();
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select check 4102' }));
+    await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
+    await screen.findByText('Package not generated', {}, { timeout: 2500 });
+    await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+    const number = screen.getByRole('textbox', { name: 'Check number for Ben Trainer' }) as HTMLInputElement;
+    await user.clear(number);
+    await user.type(number, '4200');
+    await act(async () => { reload(two); });
+
+    expect(number.value).toBe('4200');
+    expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
   });
 
   it('blocks a failed-generation retry while visible check numbers are unsaved', async () => {

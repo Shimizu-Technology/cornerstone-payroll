@@ -203,6 +203,12 @@ function newIdempotencyKey(): string {
   return `check-package-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/** The server answered and said no, rather than failing or not being reached. */
+function wasRefused(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}
+
 export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
   const auth = useOptionalAuth();
   const canClearStaleHold = auth?.hasCapability('approve_late_time_correction') === true;
@@ -442,13 +448,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       setArtifactVerified(true);
     } catch (err) {
       if (requestToken !== previewRequestRef.current) return;
+      // A refusal can mean payment went on hold after the checks were loaded.
+      if (wasRefused(err)) void loadQueue({ preserveDrafts: true }).catch(() => undefined);
       setError(err instanceof Error
         ? `The package was saved, but its preview could not be loaded: ${err.message}`
         : 'The package was saved, but its preview could not be loaded. Retry to view or print it.');
     } finally {
       if (requestToken === previewRequestRef.current) setBusyAction(null);
     }
-  }, [revokePreview, setError]);
+  }, [loadQueue, revokePreview, setError]);
 
   const openSavedRun = useCallback(async (printRun: CheckPrintRun) => {
     setRun(printRun);
@@ -606,7 +614,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         }
         if (next.status === 'failed') {
           // It may have failed because payment went on hold or a check changed.
-          await loadQueue();
+          await loadQueue({ preserveDrafts: true, preserveSelection: true });
           return;
         }
       } catch (err) {
@@ -1000,6 +1008,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         } finally {
           if (workspaceToken === workspaceRequestRef.current) setPackageRefreshing(false);
         }
+      } else if (response.check_print_generation.status === 'failed') {
+        void loadQueue({ preserveDrafts: true, preserveSelection: true }).catch(() => undefined);
       }
     } catch (err) {
       if (workspaceToken !== workspaceRequestRef.current) return;
@@ -1163,6 +1173,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   const download = async (): Promise<void> => {
     if (!run || downloading) return;
+    // Another package may be open by the time this one answers.
+    const opened = previewRequestRef.current;
     setDownloading(true);
     setError(null);
     try {
@@ -1172,17 +1184,21 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       link.href = url;
       link.download = result.filename || run.filename;
       link.click();
-      setArtifactVerified(true);
+      if (opened === previewRequestRef.current) setArtifactVerified(true);
       window.setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      const status = (err as { status?: unknown } | null)?.status;
-      if (typeof status === 'number' && status >= 400 && status < 500) {
+      const message = err instanceof Error ? err.message : 'Could not download the check package.';
+      if (opened !== previewRequestRef.current) {
+        setError(`Package #${run.id} wasn't downloaded: ${message}`);
+        return;
+      }
+      if (wasRefused(err)) {
         // Refused, not just unreachable: the open copy can't be printed either.
         revokePreview();
         setArtifactVerified(false);
-        void loadQueue().catch(() => undefined);
+        void loadQueue({ preserveDrafts: true }).catch(() => undefined);
       }
-      setError(err instanceof Error ? err.message : 'Could not download the check package.');
+      setError(message);
     } finally {
       setDownloading(false);
     }
