@@ -839,6 +839,7 @@ class PayrollSourceFreshness
     # applied, blocks commit with the same decision the locked commit makes.
     applied_problem = (applied_time_problem(current: applied_current) if pay_period.approved? && !pay_period.committed?)
     state, code, message = [ "stale", applied_problem[0], applied_problem[1] ] if applied_problem
+    payable_items = confirmation_payable_items(current) if code == "payroll_source_unconfirmed"
     {
       "applies" => true,
       "state" => state,
@@ -857,7 +858,7 @@ class PayrollSourceFreshness
       "spanning_started_on" => current.spanning_started_on.iso8601,
       "spanning_ended_on" => current.spanning_ended_on.iso8601,
       "material_ended_on" => current.material_ended_on.iso8601,
-      "expected_source_digest" => current.source_digest,
+      "expected_source_digest" => payable_items ? confirmation_digest(current, payable_items) : current.source_digest,
       "today" => PayrollBusinessClock.today.iso8601,
       "latest_deliver_by" => deadline.latest.iso8601,
       "original_payday_passed" => deadline.original_payday_passed?,
@@ -867,7 +868,7 @@ class PayrollSourceFreshness
       "eligible_target_pay_periods" => eligible_target_pay_periods(current).map { |target| present_target(target) },
       "changes" => seal ? present_changes(uncovered_changes(seal, current)) : [],
       "dispositions" => dispositions.map { |row| present_disposition(row) },
-      "confirmation_workers" => (code == "payroll_source_unconfirmed" ? confirmation_workers(current) : []),
+      "confirmation_workers" => payable_items ? confirmation_workers(current, payable_items) : [],
       "confirmation" => (present_confirmation(seal) if seal&.stage == CONFIRMATION_STAGE)
     }.merge(awaiting_fields)
   end
@@ -1007,9 +1008,11 @@ class PayrollSourceFreshness
       end
 
       current = view(evidence(lock: true, subjects: release_scope), nil)
-      unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected)
+      payable_items = confirmation_payable_items(current, lock: true)
+      unless ActiveSupport::SecurityUtils.secure_compare(confirmation_digest(current, payable_items), expected)
         raise StaleError.new("payroll_source_changed_again",
-          "Time changed while you were reviewing. Reload the hours and review them again.", state_details(nil, current))
+          "Time or paychecks changed while you were reviewing. Reload and review the updated hours and paychecks.",
+          state_details(nil, current))
       end
       listed = confirmation_worker_ids(current)
       missing = listed - chosen.keys
@@ -1157,18 +1160,30 @@ class PayrollSourceFreshness
     end
   end
 
+  # Read the same payable rows for the displayed paid hours and the token the
+  # administrator submits. An instrument-only void retains the payroll.
+  def confirmation_payable_items(current, lock: false)
+    items = pay_period.payroll_items.financially_reportable.where(employee_id: confirmation_worker_ids(current)).order(:id)
+    items = items.lock("FOR SHARE") if lock
+    items.select(:id, :employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours,
+      :custom_columns_data, :gross_pay, :net_pay, :check_number, :voided, :payment_delivery_method, :updated_at).to_a
+  end
+
+  def confirmation_digest(current, payable_items)
+    rows = payable_items.map { |item| item.attributes.merge("updated_at" => iso(item.updated_at)) }
+    digest([ "payroll_time_review_v1", current.source_digest, rows ])
+  end
+
   # One row per worker with native time in the evidence the confirm screen
   # shows: dates, clocked hours, review state, and the hours this payroll
   # paid them.
-  def confirmation_workers(current)
+  def confirmation_workers(current, payable_items)
     ids = confirmation_worker_ids(current)
     return [] if ids.empty?
 
     shift_ids = current.entries.filter_map { |row| row["key"].delete_prefix("shift:").to_i if row["kind"] == "shift" }
     shifts = confirmation_shift_rows(shift_ids)
-    paid = PayrollItem.where(pay_period_id: pay_period.id, employee_id: ids)
-      .pluck(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours, :custom_columns_data)
-      .group_by(&:first)
+    paid = payable_items.group_by(&:employee_id)
     ids.map do |employee_id|
       rows = current.entries.select { |row| row["employee_id"] == employee_id }
       own = shifts.select { |row| row[:employee_id] == employee_id }
@@ -1180,7 +1195,7 @@ class PayrollSourceFreshness
         "clocked_hours" => (counted.sum { |row| row[:worked_seconds].to_i } / 3600r).round(2).to_d.to_s("F"),
         "shift_statuses" => counted.map { |row| row[:review_status] }.tally.sort.to_h,
         "on_this_payroll" => paid.key?(employee_id),
-        "paid_hours" => paid.fetch(employee_id, []).sum(BigDecimal("0")) { |row| paid_item_hours(row) }.to_s("F"),
+        "paid_hours" => paid.fetch(employee_id, []).sum(BigDecimal("0")) { |item| paid_item_hours(item) }.to_s("F"),
         "entry_count" => rows.size
       }
     end
@@ -1213,9 +1228,9 @@ class PayrollSourceFreshness
   # A paycheck's hours: its regular, overtime, holiday and PTO totals, or its
   # rate buckets' hours when those are larger (2.3). The buckets normally
   # repeat the totals, so taking the larger never counts hours twice.
-  def paid_item_hours(row)
-    totals = row[1..4].sum(BigDecimal("0")) { |hours| hours.to_d }
-    data = row[5].is_a?(Hash) ? row[5] : {}
+  def paid_item_hours(item)
+    totals = [ item.hours_worked, item.overtime_hours, item.holiday_hours, item.pto_hours ].sum(BigDecimal("0"), &:to_d)
+    data = item.custom_columns_data.is_a?(Hash) ? item.custom_columns_data : {}
     buckets = Array(data["wage_rate_hours"]).sum(BigDecimal("0")) do |bucket|
       next BigDecimal("0") unless bucket.is_a?(Hash)
 

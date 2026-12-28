@@ -92,7 +92,7 @@ class CheckPrintQueueService
   end
 
   def queue_item_for_non_employee_check(check)
-    eligible = !check.voided? && check.check_number.present?
+    disabled_reason = non_employee_check_disabled_reason(check)
     {
       key: "non_employee_check:#{check.id}",
       source_type: "non_employee_check",
@@ -106,8 +106,9 @@ class CheckPrintQueueService
       print_count: check.print_count.to_i,
       printed_at: check.printed_at&.iso8601,
       prepared_at: check.prepared_at&.iso8601,
-      eligible: eligible,
-      disabled_reason: non_employee_check_disabled_reason(check),
+      eligible: disabled_reason.nil?,
+      disabled_reason: disabled_reason,
+      hold_code: (source_freshness_hold&.fetch(:code) unless check.voided?),
       # The saved version the worksheet shows it at, sent back with a
       # check-number save (ReviewedCheckState).
       version: check.review_version
@@ -128,6 +129,7 @@ class CheckPrintQueueService
 
   def non_employee_check_disabled_reason(check)
     return "Voided checks cannot be printed" if check.voided?
+    return source_freshness_blocker if source_freshness_blocker
     return "Assign a check number before printing" if check.check_number.blank?
 
     nil
