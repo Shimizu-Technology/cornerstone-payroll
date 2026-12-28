@@ -18,6 +18,8 @@ class PayrollSourceSeal < ApplicationRecord
   belongs_to :sealed_by, class_name: "User", optional: true
   has_many :late_correction_dispositions, class_name: "PayrollLateCorrectionDisposition", dependent: :restrict_with_error
 
+  scope :pre_v4_commit, -> { where(stage: "commit").where("evidence ->> 'version' IN (?)", %w[1 2 3]) }
+
   validates :stage, inclusion: { in: STAGES }
   validates :payable_revision_digest, :source_digest, format: { with: DIGEST_PATTERN }
   validates :native_manifest_digest, format: { with: DIGEST_PATTERN }, allow_nil: true
