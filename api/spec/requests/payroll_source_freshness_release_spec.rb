@@ -99,6 +99,41 @@ RSpec.describe "Native time release holds on checks and print runs", type: :requ
     expect(response.parsed_body["error"]).to include(stale_message)
   end
 
+  it "holds the PDF of a tax check on the run, alone and in a batch, but not its voucher or a voided copy" do
+    payment = TenantScope.with_company(company.id) do
+      NonEmployeeCheck.create!(company:, pay_period: period, created_by: admin, check_number: "9050", amount: 125,
+        payable_to: "Treasurer of Guam", check_type: "tax_deposit", payment_method: "check")
+    end
+    shown = -> { payment.reload; { expected_check_number: payment.check_number, expected_version: payment.review_version } }
+    batch = lambda do
+      post "/api/v1/admin/non_employee_checks/batch_pdf", as: :json,
+        params: { ids: [ payment.id ], reviewed: [ { id: payment.id, check_number: payment.check_number, version: payment.reload.review_version } ] }
+    end
+
+    get "/api/v1/admin/non_employee_checks/#{payment.id}/check_pdf", params: shown.call
+    expect(response).to have_http_status(:ok)
+
+    change_time!
+    get "/api/v1/admin/non_employee_checks/#{payment.id}/check_pdf", params: shown.call
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include(stale_message)
+    batch.call
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include(stale_message)
+
+    get "/api/v1/admin/non_employee_checks/#{payment.id}/voucher_pdf", params: shown.call
+    expect(response).to have_http_status(:ok)
+
+    record_plan!
+    batch.call
+    expect(response).to have_http_status(:ok)
+
+    native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 11))
+    TenantScope.with_company(company.id) { payment.reload.void!(reason: "Lost") }
+    get "/api/v1/admin/non_employee_checks/#{payment.id}/check_pdf", params: shown.call
+    expect(response).to have_http_status(:ok)
+  end
+
   it "holds mark-all-printed and verifies once for the whole run when allowed" do
     change_time!
 

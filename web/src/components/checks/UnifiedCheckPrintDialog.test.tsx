@@ -695,6 +695,26 @@ describe('UnifiedCheckPrintDialog', () => {
     }
   });
 
+  it.each([
+    ['closes the open copy and reloads the checks when a download is refused', 422, false],
+    ['keeps the open copy when a download only fails to connect', 0, true],
+  ])('%s', async (_name, status, stays) => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    await user.click(screen.getByRole('button', { name: 'Enlarge' }));
+    const expanded = await screen.findByRole('dialog', { name: 'Inspect package #42' });
+    const loads = apiMocks.printQueue.mock.calls.length;
+    apiMocks.printRunPdf.mockRejectedValueOnce(Object.assign(new Error('Printing is paused for this payroll.'), { status }));
+
+    await user.click(within(expanded).getByRole('button', { name: 'Download' }));
+
+    expect(await screen.findByText('Printing is paused for this payroll.')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Inspect package #42' }) !== null).toBe(stays);
+    expect(apiMocks.printQueue.mock.calls.length - loads).toBe(stays ? 0 : 1);
+  });
+
   it('destroys the renderer and ignores late page responses after closing the workspace', async () => {
     let resolvePage!: (page: { getViewport: () => { width: number; height: number }; render: () => { promise: Promise<void>; cancel: () => void } }) => void;
     pdfMocks.getPage.mockReturnValue(new Promise((resolve) => { resolvePage = resolve; }));

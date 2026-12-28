@@ -604,7 +604,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             if (workspaceToken === workspaceRequestRef.current) setPackageRefreshing(false);
           }
         }
-        if (next.status === 'failed') return;
+        if (next.status === 'failed') {
+          // It may have failed because payment went on hold or a check changed.
+          await loadQueue();
+          return;
+        }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not refresh package progress.');
       }
@@ -1171,6 +1175,13 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       setArtifactVerified(true);
       window.setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
+      const status = (err as { status?: unknown } | null)?.status;
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        // Refused, not just unreachable: the open copy can't be printed either.
+        revokePreview();
+        setArtifactVerified(false);
+        void loadQueue().catch(() => undefined);
+      }
       setError(err instanceof Error ? err.message : 'Could not download the check package.');
     } finally {
       setDownloading(false);
@@ -1208,6 +1219,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       if (request !== previewRequestRef.current) return;
       revokePreview();
       setArtifactVerified(false);
+      void loadQueue().catch(() => undefined);
       setError(err instanceof Error ? err.message : 'Could not open the saved check package.');
     } finally {
       if (pendingPrintWindow.current === popup) pendingPrintWindow.current = null;

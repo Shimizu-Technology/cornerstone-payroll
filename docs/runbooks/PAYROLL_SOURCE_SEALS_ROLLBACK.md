@@ -9,7 +9,7 @@ Approving or committing a payroll whose employees use the time clock saves a **s
 The API before #1500 can't read version 4. It treats every version 4 seal as changed time:
 
 - an approved payroll won't commit until someone withdraws the approval and approves it again,
-- a committed payroll won't print or download checks or confirm bank payment, and shows "Time changed after commit" with no changes listed,
+- a committed payroll won't print or download checks or confirm bank payment, and shows "Time changed after commit", usually with no changes listed (after a history conversion, the converted time can be listed as added),
 - Last Legacy Close and First Native Close fail.
 
 Payrolls with no time clock employees have no seals and aren't affected.
@@ -39,3 +39,5 @@ Run the same query for that company. If it has any seal older than version 4, st
 - it doesn't check payrolls that are approved but not committed. Converting under an older approval seal would show that history as added time.
 
 Both cases need version 3 or older seals, so a company that starts using the time clock after this release can't reach them.
+
+One rule holds for every version: **convert history before approving the company's first payroll paid from the clock.** That payroll counts converted shifts in its first workweek, because they decide overtime. Converted later, they show as time added after approval.
