@@ -60,7 +60,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   expect(Number(item.overtime_hours)).toBe(0);
 
   // Generate the saved check package through the real printing controls.
-  await showPayrollTab(page, 'Checks & payments');
+  await showPayrollTab(page, 'Paychecks');
   await page.getByRole('button', { name: 'Print checks', exact: true }).click();
   const printDialog = page.getByRole('dialog');
   const generate = printDialog.getByRole('button', { name: 'Generate and save package', exact: true });
@@ -109,7 +109,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   try {
     const phone = await mobile.newPage();
     await phone.goto(new URL(path, page.url()).href);
-    await showPayrollTab(phone, 'Checks & payments');
+    await showPayrollTab(phone, 'Paychecks');
     const mobileReview = phone.getByLabel('Manual time tracking payroll reconciliation');
     await expect(mobileReview.getByText('Linked; payment evidence pending')).toBeVisible();
     await mobileReview.scrollIntoViewIfNeeded();

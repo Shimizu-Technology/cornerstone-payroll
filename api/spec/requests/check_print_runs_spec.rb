@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "Check print runs", :check_write_guard, type: :request do
+  include PayrollSourceFreshnessFixture
+
   let(:company) { create(:company) }
   let(:admin_user) { create(:user, company: company, organization: company.organization) }
   let(:pay_period) { create(:pay_period, :committed, company: company) }
@@ -101,6 +103,43 @@ RSpec.describe "Check print runs", :check_write_guard, type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to include("no longer match")
     expect(R2StorageService).not_to have_received(:new)
+  end
+
+  context "with the payment hold rule on" do
+    let(:company) { native_company!(organization: create(:organization)) }
+
+    around do |example|
+      setting = PayrollSourceFreshness::HOLD_RULE_ENV
+      previous = ENV[setting]
+      ENV[setting] = "on"
+      example.run
+    ensure
+      ENV[setting] = previous
+    end
+
+    it "refuses an employee-only package when time starts during the storage download" do
+      allow(Timekeeping::Retirement::DetachedCheckCorrectionGate).to receive(:eligible_scope?).and_return(false)
+      employee = native_employee!(company)
+      activation = native_activation!(company, admin_user)
+      item = create(:payroll_item, :with_check, company: company, pay_period: pay_period, employee: employee)
+      bytes = "%PDF-1.4 saved package"
+      print_run.update_columns(
+        manifest: [ { "source_type" => "payroll_item", "source_id" => item.id } ],
+        sha256: Digest::SHA256.hexdigest(bytes), byte_size: bytes.bytesize)
+      print_run.update!(status: "confirmed", confirmed_at: Time.current, confirmed_by: admin_user)
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(storage).to receive(:download).with(print_run.storage_key) do
+        native_shift!(company: company, subject: clock_subject!(company, employee), activation: activation,
+          work_date: pay_period.start_date)
+        bytes
+      end
+
+      get "/api/v1/admin/check_print_runs/#{print_run.id}/pdf"
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to eq(PayrollSourceFreshness::UNCONFIRMED_RELEASE_MESSAGE)
+    end
   end
 
   [ 0, 20 ].each do |non_taxable_pay|
@@ -342,6 +381,19 @@ RSpec.describe "Check print runs", :check_write_guard, type: :request do
       "[check_print_runs#create]",
       "R2StorageService::UploadError: private storage detail"
     ))
+  end
+
+  it "answers a PDF download whose organization changed under the lock with the organization-changed conflict" do
+    print_run.update!(status: "confirmed", confirmed_at: Time.current, confirmed_by: admin_user)
+    allow_any_instance_of(Api::V1::Admin::CheckPrintRunsController)
+      .to receive(:release_ready!).and_raise(CheckWriteLock::OrganizationChanged, "moved")
+    allow(R2StorageService).to receive(:new).and_call_original
+
+    get "/api/v1/admin/check_print_runs/#{print_run.id}/pdf"
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "organization_changed")
+    expect(R2StorageService).not_to have_received(:new)
   end
 
   it "does not expose storage details when a generated package download fails" do

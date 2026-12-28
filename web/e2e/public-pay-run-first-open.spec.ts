@@ -56,8 +56,8 @@ test('first open fetches only the Payroll tab, and other tabs load when opened',
   // Results still checks a committed run's FIT deposit for an override.
   expect(firstOpen.filter(path => path.endsWith('/non_employee_checks')).length).toBeLessThanOrEqual(1);
 
-  await tabs.getByRole('link', { name: /Checks/ }).click();
-  await expect(page.getByRole('region', { name: 'Checks and payments workspace' })).toBeVisible();
+  await tabs.getByRole('link', { name: /Paychecks/ }).click();
+  await expect(page.getByRole('region', { name: 'Paychecks workspace' })).toBeVisible();
   await expect.poll(() => reads.filter(checksTabReads).length).toBeGreaterThan(0);
 
   await tabs.getByRole('link', { name: /Reports/ }).click();

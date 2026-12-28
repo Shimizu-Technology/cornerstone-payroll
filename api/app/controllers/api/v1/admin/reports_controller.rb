@@ -3118,6 +3118,7 @@ module Api
           )
           w2_items = items.reject { |i| i.employment_type == "contractor" }
           contractor_items = items.select { |i| i.employment_type == "contractor" }
+          employees = w2_items.map { |item| payroll_item_detail(item) }
           adjustment_disclosure = PayrollAdjustmentDisclosure.new(items)
           {
             type: "payroll_summary_by_employee",
@@ -3159,14 +3160,15 @@ module Api
               total_employer_roth_retirement: w2_items.sum(&:employer_roth_retirement_match),
               total_employer_retirement: w2_items.sum(&:employer_retirement_match).to_f + w2_items.sum(&:employer_roth_retirement_match).to_f,
               total_deductions: w2_items.sum(&:total_deductions),
-              total_net: w2_items.sum(&:net_pay)
+              total_net: w2_items.sum(&:net_pay),
+              total_employer_payroll_cost: employees.sum(0.to_d) { |emp| emp.fetch(:employer_payroll_cost).to_d }
             },
             payroll_adjustments: {
               totals: adjustment_disclosure.totals,
               entries: adjustment_disclosure.rows,
               treatment_totals: adjustment_disclosure.treatment_totals
             },
-            employees: w2_items.map { |item| payroll_item_detail(item) },
+            employees: employees,
             contractors: contractor_items.map { |item| payroll_item_detail(item) }
           }
         end
@@ -3603,7 +3605,7 @@ module Api
           "Stored calculated FIT", "Stored additional withholding", "Stored calculated Social Security", "Stored calculated Medicare",
           "Employee pre-tax and Roth retirement, including saved deduction rows", "One-time loan deduction", "Recurring installment loan deduction",
           "Employer-paid retirement and payroll-field contributions", "Stored total deductions", "Stored net pay",
-          "Gross pay + employer taxes + employer contributions", "", "Non-taxable pay and reimbursements, including saved fields and adjustments"
+          "Gross pay + untaxed reimbursements + employer taxes + employer contributions", "", "Non-taxable pay and reimbursements, including saved fields and adjustments"
         ].freeze
         CEO_PAYROLL_REGISTER_HEADERS = [
           "#", "Employee", "Type", "Rate", "Regular Hours", "OT Hours", "Hourly Pay", "Salary",
@@ -4268,7 +4270,8 @@ module Api
           employer_labels.each do |label|
             add_qb_matrix_row(rows, "Company contributions - #{label}", items.sum { |item| qb.employer_contribution_lines_for(item).select { |line| line.label == label }.sum { |line| line.amount.to_f } }, items.map { |item| qb.employer_contribution_lines_for(item).select { |line| line.label == label }.sum { |line| line.amount.to_f } })
           end
-          add_qb_matrix_row(rows, "Total payroll cost", items.sum { |item| qb.total_payroll_cost(item) }, items.map { |item| qb.total_payroll_cost(item) })
+          costs = items.map { |item| qb.total_payroll_cost(item) }
+          add_qb_matrix_row(rows, "Total payroll cost", costs.sum(0.to_d), costs)
 
           { name: "QB Summary Matrix", rows: rows }
         end
@@ -4278,13 +4281,6 @@ module Api
         end
 
         def payroll_summary_by_employee_row(emp)
-          total_payroll_cost = emp[:gross_pay].to_f +
-            emp[:employer_social_security_tax].to_f +
-            emp[:employer_medicare_tax].to_f +
-            emp[:employer_retirement_match].to_f +
-            emp[:employer_roth_retirement_match].to_f +
-            emp[:payroll_field_employer_contributions_total].to_f
-
           [
             emp[:employee_last_name], emp[:employee_first_name], emp[:employee_name],
             employment_type_label(emp[:employment_type]), emp[:gross_pay], emp[:reported_tips], emp[:tips_paid_out],
@@ -4293,7 +4289,7 @@ module Api
             PayrollRegisterReconciliation.roth_retirement(emp), emp[:loan_deduction], emp[:insurance_payment],
             emp[:custom_deductions_total], emp[:total_deductions], emp[:net_pay], emp[:employer_social_security_tax],
             emp[:employer_medicare_tax], emp[:employer_retirement_match],
-            emp[:employer_roth_retirement_match], total_payroll_cost, emp[:additional_withholding],
+            emp[:employer_roth_retirement_match], emp.fetch(:employer_payroll_cost), emp[:additional_withholding],
             money(emp[:withholding_tax].to_d + emp[:additional_withholding].to_d),
             PayrollRegisterReconciliation.non_taxable_additions(emp)
           ]
@@ -4325,7 +4321,8 @@ module Api
             [ "Employer Match", summary[:total_employer_traditional_retirement] ],
             [ "Employer Roth Match", summary[:total_employer_roth_retirement] ],
             [ "Total Deductions", summary[:total_deductions] ],
-            [ "Net Pay", summary[:total_net] ]
+            [ "Net Pay", summary[:total_net] ],
+            [ "Total Payroll Cost", summary[:total_employer_payroll_cost] ]
           ]
           { name: name, rows: rows }
         end
@@ -4354,7 +4351,8 @@ module Api
             total_employer_traditional_retirement: items.sum { |item| item[:employer_retirement_match].to_f },
             total_employer_roth_retirement: items.sum { |item| item[:employer_roth_retirement_match].to_f },
             total_deductions: items.sum { |item| item[:total_deductions].to_f },
-            total_net: items.sum { |item| item[:net_pay].to_f }
+            total_net: items.sum { |item| item[:net_pay].to_f },
+            total_employer_payroll_cost: items.sum(0.to_d) { |item| item.fetch(:employer_payroll_cost).to_d }
           }
         end
 

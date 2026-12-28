@@ -213,7 +213,15 @@ class QuickbooksPayrollReportData
   end
 
   def total_payroll_cost(item)
-    item.gross_pay.to_d + employer_tax_total(item) + employer_contribution_total(item)
+    PayrollCost.for_item(item).total
+  rescue PayrollComponentMirrors::AmbiguousHistoryError
+    raise unless @for_reporting
+
+    # The payday page leaves the total blank when it can't confirm an old
+    # contribution's history. Reports keep adding up the parts they list. A
+    # payroll field in doubt also gets a review warning; an old built-in match
+    # row doesn't.
+    PayrollCost.for_item(item, employer_contributions: employer_contribution_total(item)).total
   end
 
   def total_summary

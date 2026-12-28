@@ -15,7 +15,7 @@ module ActivityPresence
       "employee_detail" => "Employee profile",
       "contact_details" => "Contact details",
       "departments" => "Departments",
-      "checks_payments" => "Checks & payments",
+      "checks_payments" => "Payments & check register",
       "reports" => "Reports",
       "client_profitability" => "Client profitability",
       "year_end" => "Year-end filing",

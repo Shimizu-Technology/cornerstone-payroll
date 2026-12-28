@@ -23,7 +23,7 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
       post_proof("reissue", stop_payment_params(check))
       expect(response).to have_http_status(:not_found)
 
-      post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { reason: "Lost in the mail" }, as: :json
+      post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { expected_check_number: item.check_number, reason: "Lost in the mail" }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq("The connected time source must verify payment cancellation support before retiring this check.")
       expect(CheckNonClearingProof.count).to eq(0)
@@ -60,10 +60,10 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
     end
 
     it "refuses a reprint, standalone void, replacement, payment-method change and renumbering of the detached check" do
-      post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { reason: "Lost in the mail" }, as: :json
+      post "/api/v1/admin/payroll_items/#{item.id}/reprint", params: { expected_check_number: item.check_number, reason: "Lost in the mail" }, as: :json
       expect(response.parsed_body["error"]).to eq(policy::LOCKED_OUT[:reprint])
 
-      post "/api/v1/admin/payroll_items/#{item.id}/void", params: { reason: "Employee lost this check" }, as: :json
+      post "/api/v1/admin/payroll_items/#{item.id}/void", params: { expected_check_number: item.check_number, reason: "Employee lost this check" }, as: :json
       expect(response.parsed_body["error"]).to eq(policy::VOID_NEEDS_PROOF)
 
       prepared = build_legacy_check!(company: check.company, check_number: "9060", delivered: false, fence: false)
@@ -86,12 +86,12 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
     it "voids the check only with active whole-payroll proof, and never through an absent-activity early return" do
       # Never delivered, only prepared: the bridge's absent-delivery path is never taken as proof.
       quiet = build_legacy_check!(company: check.company, check_number: "9050", delivered: false, fence: false)
-      post "/api/v1/admin/payroll_items/#{quiet.item.id}/void", params: { reason: "Employee lost this check" }, as: :json
+      post "/api/v1/admin/payroll_items/#{quiet.item.id}/void", params: { expected_check_number: quiet.item.check_number, reason: "Employee lost this check" }, as: :json
       expect(response.parsed_body["error"]).to eq(policy::VOID_NEEDS_PROOF)
 
       post_proof("whole_payroll_void_proof", stop_payment_params(check))
       expect(response).to have_http_status(:created), response.body
-      post "/api/v1/admin/payroll_items/#{item.id}/void", params: { reason: "Employee lost this check" }, as: :json
+      post "/api/v1/admin/payroll_items/#{item.id}/void", params: { expected_check_number: item.check_number, reason: "Employee lost this check" }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(item.reload).to be_voided
     end

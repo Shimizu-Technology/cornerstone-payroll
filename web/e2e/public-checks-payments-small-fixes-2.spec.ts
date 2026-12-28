@@ -21,11 +21,16 @@ const liabilities = {
   totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, unreserved_amount: 0, overdue_count: 0 },
 };
 
-async function mockApi(page: Page, state: { voided: boolean; slowLookup?: Promise<void>; onlyLinked?: boolean }) {
+async function mockApi(page: Page, state: { voided: boolean; slowLookup?: Promise<void>; onlyLinked?: boolean; review?: boolean }) {
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
+    if (request.method() === 'POST' && state.review && path.endsWith('/non_employee_checks/81/void_check')) {
+      const replacement = { ...printed, id: 83, check_number: null, printed_at: null, check_status: 'pending', list_status: 'draft', liability_payment: true, liability_allocated_amount: 318.4 };
+      state.voided = true;
+      return route.fulfill({ json: { non_employee_check: { ...printed, voided: true, list_status: 'voided' }, replacement_check: replacement } });
+    }
     if (request.method() === 'POST' && path.endsWith('/non_employee_checks/82/void_check')) {
       state.voided = true;
       return route.fulfill({ json: { non_employee_check: voidedPaid } });
@@ -41,10 +46,16 @@ async function mockApi(page: Page, state: { voided: boolean; slowLookup?: Promis
       if (state.voided && state.slowLookup) await state.slowLookup;
       return route.fulfill({ json: { non_employee_check: state.voided ? voidedPaid : paid } });
     }
+    if (state.review && path.endsWith('/non_employee_checks/83')) return route.fulfill({ json: { non_employee_check: {
+      ...printed, id: 83, check_number: null, printed_at: null, check_status: 'pending', list_status: 'draft', liability_payment: true, liability_allocated_amount: 318.4,
+    } } });
     if (path.endsWith('/non_employee_checks')) {
       // Under the Active filter a voided payment leaves the list.
-      const before = state.onlyLinked ? [paid] : [printed, paid];
-      const rows = state.voided ? before.filter((row) => row.id !== paid.id) : before;
+      const before = state.review ? [
+        { ...printed, printed_at: null, check_status: 'prepared', list_status: 'prepared', liability_payment: true },
+        { ...paid, list_status: 'cleared' },
+      ] : state.onlyLinked ? [paid] : [printed, paid];
+      const rows = state.voided ? before.filter((row) => row.id !== (state.review ? printed.id : paid.id)) : before;
       return route.fulfill({ json: { non_employee_checks: rows,
         summary: { count: rows.length, active_count: rows.length, active_amount: rows.reduce((sum, row) => sum + row.amount, 0) },
         pagination: { page: 1, per_page: 25, total_count: rows.length, total_pages: 1, next_page: null } } });
@@ -81,6 +92,33 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
       await expect(trigger).toBeFocused();
+    });
+
+    test('reviews a prepared tax check and opens its reserved replacement', async ({ page }) => {
+      await mockApi(page, { voided: false, review: true });
+      await page.goto('/checks-payments');
+      const cleared = page.locator('[data-payment-id="82"]');
+      await expect(cleared.getByText('Cleared', { exact: true })).toBeVisible();
+      await expect(cleared.getByRole('button', { name: /Lost check|Void/ })).toHaveCount(0);
+      const card = page.locator('[data-payment-id="81"]');
+      await expect(card.getByRole('button', { name: 'Clone' })).toHaveCount(0);
+      await card.getByRole('button', { name: /Lost check #1041/ }).click();
+      await expect(card.getByText(/may already be on paper/)).toBeVisible();
+      const confirm = card.getByRole('button', { name: 'Confirm', exact: true });
+      await expect(confirm).toBeDisabled();
+      await confirm.scrollIntoViewIfNeeded();
+      await shot(page, 'tax-check-stop-payment');
+      await card.getByRole('radio', { name: /^No, because/ }).check();
+      const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/81/void_check'));
+      await confirm.click();
+      expect((await sent).postDataJSON()).toEqual({
+        expected_check_number: '1041', purpose: 'lost_check', bank_stop_payment: 'destroyed_or_never_left',
+      });
+      await expect(page.getByText('Draft · no check number yet')).toBeVisible();
+      await expect(page.getByText('Reserves taxes owed')).toBeVisible();
+      await expect(page.getByText('Pays $318.40 of taxes owed')).toBeVisible();
+      await page.getByRole('button', { name: /Dismiss|Close notification/ }).first().click().catch(() => undefined);
+      await shot(page, 'tax-check-replacement');
     });
 
     test('voiding a payment opened from a link shows it voided on its card at once', async ({ page }) => {

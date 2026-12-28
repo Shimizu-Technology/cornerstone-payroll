@@ -65,7 +65,9 @@ class CheckPrintQueueService
 
   def queue_item_for_payroll_item(item)
     if !item.voided? && item.net_pay.to_d.positive?
-      blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item) || source_freshness_blocker
+      connected = TimeTracking::FinancialCorrectionService.payment_blocker(item)
+      blocker = connected || source_freshness_blocker
+      hold_code = source_freshness_hold&.fetch(:code) unless connected
     end
     eligible = !item.voided? && item.net_pay.to_d.positive? && blocker.nil?
     {
@@ -82,12 +84,15 @@ class CheckPrintQueueService
       printed_at: item.check_printed_at&.iso8601,
       prepared_at: item.check_prepared_at&.iso8601,
       eligible: eligible,
-      disabled_reason: payroll_item_disabled_reason(item, blocker)
+      disabled_reason: payroll_item_disabled_reason(item, blocker),
+      # Why the run's native-time hold applies (W-F 4), next to its sentence;
+      # nil when this paycheck isn't held by it.
+      hold_code: (hold_code unless item.voided?)
     }
   end
 
   def queue_item_for_non_employee_check(check)
-    eligible = !check.voided? && check.check_number.present?
+    disabled_reason = non_employee_check_disabled_reason(check)
     {
       key: "non_employee_check:#{check.id}",
       source_type: "non_employee_check",
@@ -101,8 +106,9 @@ class CheckPrintQueueService
       print_count: check.print_count.to_i,
       printed_at: check.printed_at&.iso8601,
       prepared_at: check.prepared_at&.iso8601,
-      eligible: eligible,
-      disabled_reason: non_employee_check_disabled_reason(check),
+      eligible: disabled_reason.nil?,
+      disabled_reason: disabled_reason,
+      hold_code: (source_freshness_hold&.fetch(:code) unless check.voided?),
       # The saved version the worksheet shows it at, sent back with a
       # check-number save (ReviewedCheckState).
       version: check.review_version
@@ -112,13 +118,18 @@ class CheckPrintQueueService
   # Native time that changed after commit holds every paycheck on the run
   # until an approved plan covers it, as package generation enforces (p2.10).
   def source_freshness_blocker
-    return @source_freshness_blocker if defined?(@source_freshness_blocker)
+    source_freshness_hold&.fetch(:message)
+  end
 
-    @source_freshness_blocker = PayrollSourceFreshness.release_blocker(pay_period)
+  def source_freshness_hold
+    return @source_freshness_hold if defined?(@source_freshness_hold)
+
+    @source_freshness_hold = PayrollSourceFreshness.release_hold(pay_period)
   end
 
   def non_employee_check_disabled_reason(check)
     return "Voided checks cannot be printed" if check.voided?
+    return source_freshness_blocker if source_freshness_blocker
     return "Assign a check number before printing" if check.check_number.blank?
 
     nil

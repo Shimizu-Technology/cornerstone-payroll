@@ -66,7 +66,7 @@ const HISTORICAL_REPORTS: Array<{ value: HistoricalReportType; label: string }> 
   { value: 'employee_summary', label: 'Employee summary' },
   { value: 'taxes', label: 'Tax detail' },
   { value: 'deductions', label: 'Deductions & contributions' },
-  { value: 'checks', label: 'Checks & payments' },
+  { value: 'checks', label: 'Paychecks' },
 ];
 
 function dollars(value?: string | number | null): string {

@@ -21,6 +21,32 @@ RSpec.describe QuickbooksPayrollReportData do
     expect(entries).to include(have_attributes(description: "Loan - Devon Holbrook", employee_amount: BigDecimal("250")))
   end
 
+  describe "an old employer match saved both on the paycheck and as its own row" do
+    let(:company) { create(:company) }
+    let(:pay_period) { create(:pay_period, :committed, company: company) }
+    let(:match_type) { company.deduction_types.create!(name: "401(k) Employer Match", category: "employer_contribution", sub_category: "retirement") }
+    let(:item) do
+      create(:payroll_item, pay_period: pay_period, employee: create(:employee, company: company), company: company,
+        gross_pay: 1_000, employer_social_security_tax: 62, employer_medicare_tax: 14.50, employer_retirement_match: 50).tap do |saved|
+        saved.payroll_item_deductions.create!(deduction_type: match_type, label: match_type.name, category: match_type.category, amount: 50)
+      end
+    end
+
+    def listed_contributions(data)
+      data.deduction_contribution_entries_for_item(item).sum(0.to_d) { |entry| entry.company_amount.to_d }
+    end
+
+    it "adds up the listed parts when an old match row's history is unclear, and stops outside reports" do
+      item.reload
+      data = described_class.new(pay_period)
+
+      expect(listed_contributions(data)).to eq(50)
+      expect(data.total_payroll_cost(item)).to eq(BigDecimal("1126.50"))
+      expect { described_class.new(pay_period, for_reporting: false).total_payroll_cost(item) }
+        .to raise_error(PayrollComponentMirrors::AmbiguousHistoryError)
+    end
+  end
+
   it "uses explicit payroll field reporting groups for 401(k) retirement sections" do
     company = create(:company)
     employee = create(:employee, company: company)

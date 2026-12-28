@@ -2,6 +2,8 @@
 
 Applies to the release of Checks & payments Phase B (PR #1411) and anything after it.
 
+Time-record seals have their own rollback rule: [PAYROLL_SOURCE_SEALS_ROLLBACK.md](PAYROLL_SOURCE_SEALS_ROLLBACK.md).
+
 ## Why this matters
 
 From this release on, saving a paper check with no number makes a **draft**: it has no check number and can't be previewed, printed or marked printed until someone confirms a number. FIT tax deposit checks also start as drafts.

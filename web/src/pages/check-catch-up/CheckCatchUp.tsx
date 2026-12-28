@@ -107,7 +107,7 @@ function Workflow({ companyId }: { companyId: number }) {
     <div className="min-h-full bg-neutral-50">
       <Header title="Catch up past payments" description="Mark existing paper checks as paid after confirming they were issued. No new payment is sent."
         actions={<Link className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary-800 hover:underline" to="/checks-payments">
-          <ArrowLeft className="size-4" aria-hidden />Checks &amp; payments
+          <ArrowLeft className="size-4" aria-hidden />Payments &amp; check register
         </Link>} />
       <div className="space-y-4 p-4 sm:p-6 lg:p-8">
         {saved ? (

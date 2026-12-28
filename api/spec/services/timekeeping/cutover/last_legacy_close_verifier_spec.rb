@@ -38,6 +38,7 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
   let(:seal) { PayrollSourceFreshness.new(period) }
   let(:deliver) { true }
   let(:clock_subject) { true }
+  let(:approved_before_evidence_v4) { false }
 
   around do |example|
     travel_to(PayrollBusinessClock.zone.local(2026, 10, 21, 10)) do
@@ -50,7 +51,18 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
     TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee") if clock_subject
     TimeTracking::EntryAllocationRecorder.new(time_tracking_import: batch, payroll_item: item,
       source_employee: raw.fetch("employees").first).call
-    seal.seal!(stage: "staff_approval", actor: actor, at: period.approved_at)
+    if approved_before_evidence_v4
+      evidence = seal.evidence.as_of(3)
+      PayrollSourceSeal.create!(company: company, pay_period: period, stage: "staff_approval",
+        sealed_by: actor, sealed_at: period.approved_at, source_digest: evidence.source_digest,
+        payable_revision_digest: evidence.payable_revision_digest, native_manifest_digest: evidence.native_manifest_digest,
+        source_watermark_at: evidence.source_watermark_at, spanning_started_on: evidence.spanning_started_on,
+        spanning_ended_on: evidence.spanning_ended_on, material_ended_on: evidence.material_ended_on,
+        evidence: { "version" => 3, "entries" => evidence.entries,
+          "version_2_source_digest" => evidence.legacy.source_digest, "version_1_source_digest" => evidence.version_1_source_digest })
+    else
+      seal.seal!(stage: "staff_approval", actor: actor, at: period.approved_at)
+    end
     seal.seal!(stage: "commit", actor: actor, at: period.committed_at)
     audit("approve", period.approved_at)
     audit("commit", period.committed_at)
@@ -98,6 +110,19 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
     expect(report[:report_sha256]).to eq(Digest::SHA256.hexdigest(JSON.generate(report.except(:report_sha256))))
     [ raw["employees"].first["display_name"], employee.full_name, actor.email ].each do |value|
       expect(report.to_json).not_to include(value)
+    end
+  end
+
+  context "when AIRE payroll was approved before evidence version 4 shipped" do
+    let(:approved_before_evidence_v4) { true }
+
+    it "passes the last legacy close after committing on the new release" do
+      report = verify
+      expect(report[:blockers]).to be_empty
+      expect(report[:passed]).to be(true)
+      staff, commit = PayrollSourceSeal.where(pay_period: period).order(:id).to_a
+      expect(commit.evidence).to eq(staff.evidence)
+      expect(commit.source_digest).to eq(staff.source_digest)
     end
   end
 

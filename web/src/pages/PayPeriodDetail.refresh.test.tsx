@@ -27,7 +27,7 @@ function payRunButton(name: string | RegExp): HTMLElement {
   const buttons = screen.getAllByRole('button', { name, hidden: true });
   const button = buttons.find(element => element.closest('details[id^="payroll-"]')) || buttons[0];
   const panel = button.closest('section[hidden][aria-label]');
-  const tab = ({ 'Checks and payments workspace': 'checks', 'Reports workspace': 'reports', 'Activity workspace': 'activity', 'Payroll workspace': 'work' } as Record<string, string>)[panel?.getAttribute('aria-label') || ''];
+  const tab = ({ 'Paychecks workspace': 'checks', 'Reports workspace': 'reports', 'Activity workspace': 'activity', 'Payroll workspace': 'work' } as Record<string, string>)[panel?.getAttribute('aria-label') || ''];
   if (tab) fireEvent.click(screen.getByRole('button', { name: `Tab ${tab}` }));
   const disclosure = button.closest('details');
   if (disclosure && !disclosure.open) fireEvent.click(disclosure.querySelector('summary')!);
@@ -294,9 +294,12 @@ it('lets only an admin on the writable active client approve a late-correction p
     expect(release.dataset.canApprove).toBe('true');
     expect(release.dataset.refreshKey).toBe('1');
 
+    const checks = await screen.findByTestId('processing-check-list-refresh-token');
+    const previousToken = checks.textContent;
     await user.click(within(release).getByRole('button', { name: 'Record plan from release' }));
     await waitFor(() => expect(screen.getByTestId('source-freshness-work').dataset.refreshKey).toBe('2'));
     expect(screen.getByTestId('source-freshness-release').dataset.refreshKey).toBe('2');
+    expect(checks.textContent).not.toBe(previousToken);
 
     cleanup();
     sessionMocks.auth = { hasCapability: capability => capability === 'payroll_operations' };

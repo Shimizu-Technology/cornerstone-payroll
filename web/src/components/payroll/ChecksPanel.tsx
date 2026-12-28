@@ -29,6 +29,10 @@ import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from 
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
 import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
 import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
+import { payrollSourceHoldCode, SOURCE_HOLD_ROW_NOTE } from '@/lib/payrollSourceHold';
+import { LostCheckDialog } from './LostCheckDialog';
+import { InAppLink } from '@/components/checks/InAppLink';
+import { LOST_CHECK_LABEL, offersLostCheck } from '@/components/checks/lostCheck';
 
 interface ChecksPanelProps {
   payPeriod: PayPeriod;
@@ -37,6 +41,13 @@ interface ChecksPanelProps {
   onChecksChanged?: () => Promise<void>;
   onChangePaymentMethod?: (payrollItemId: number) => void;
   timeTrackingReviewHref?: string;
+  /** Opens Print checks, offered when Payroll has no record of printing or issue. */
+  onPrintChecks?: () => void;
+  /** A check a link points at (the register, the employee's page): shown and, with openLost, its Lost check opened. */
+  linkedCheckId?: number | null;
+  openLost?: boolean;
+  /** Called once the linked check's Lost check has opened, so the link can drop its request. */
+  onLinkedLostOpened?: () => void;
 }
 
 type CheckAction = 'preview' | 'stub';
@@ -98,14 +109,23 @@ function CancellationSyncNotice({ state, reviewHref }: { state?: PaymentCancella
   </div>;
 }
 
+// A W-F hold (time an admin has to review, or a missing time record) reads
+// as one short line; the pay run note above the list explains it. Any other
+// blocker shows the server's words, as before.
+function blockerWords(item: { source_payment_blocker?: string | null; source_payment_hold_code?: string | null }): string | undefined {
+  const blocker = item.source_payment_blocker;
+  if (!blocker) return undefined;
+  return payrollSourceHoldCode(blocker, item.source_payment_hold_code) ? SOURCE_HOLD_ROW_NOTE : blocker;
+}
+
 function BankPaymentEvidence({ item, readOnly, onConfirm }: { item?: DirectDepositItem; readOnly: boolean; onConfirm: (item: DirectDepositItem) => void }): ReactElement | null {
   if (!item) return null;
   if (item.payment_confirmation) return <span className="col-span-2 min-w-0 break-words text-sm text-emerald-700">Bank paid {formatDate(item.payment_confirmation.settled_on)} · {item.payment_confirmation.bank_reference}</span>;
   if (readOnly) return <span className="text-sm text-neutral-500">Bank payment not recorded</span>;
-  return <Button size="sm" variant="outline" className="max-sm:min-h-[44px]" disabled={Boolean(item.source_payment_blocker)} title={item.source_payment_blocker || undefined} onClick={() => onConfirm(item)}>Confirm bank payment</Button>;
+  return <Button size="sm" variant="outline" className="max-sm:min-h-[44px]" disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)} onClick={() => onConfirm(item)}>Confirm bank payment</Button>;
 }
 
-export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onChecksChanged, onChangePaymentMethod, timeTrackingReviewHref }: ChecksPanelProps) {
+export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onChecksChanged, onChangePaymentMethod, timeTrackingReviewHref, onPrintChecks, linkedCheckId = null, openLost = false, onLinkedLostOpened }: ChecksPanelProps) {
   const { notify } = useFeedback();
   const { activeCompany } = useCompany();
   const readOnly = !canWriteCompany(activeCompany);
@@ -164,6 +184,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [reverseTarget, setReverseTarget] = useState<CheckItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<CheckItem | null>(null);
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
+  const [lostTarget, setLostTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<CheckItem | null>(null);
   const [batchIssueOpen, setBatchIssueOpen] = useState(false);
@@ -201,7 +222,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const depositsById = useMemo(() => new Map(directDepositItems.map(item => [item.id, item])), [directDepositItems]);
 
   useEffect(() => {
-    setDepositTarget(null); setDeliveryTarget(null); setVoidTarget(null); setReverseTarget(null); setReprintTarget(null);
+    setDepositTarget(null); setDeliveryTarget(null); setVoidTarget(null); setReverseTarget(null); setReprintTarget(null); setLostTarget(null);
     setBatchIssueOpen(false);
     listStaleAfterIssue.current = false;
     previewRequest.current++;
@@ -221,6 +242,24 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     void load();
     return invalidateLoad;
   }, [load, refreshToken, invalidateLoad]);
+
+  // A link to one check lands on it once the list has loaded, and opens its
+  // Lost check when asked (never for view-only people).
+  const landedLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading || !linkedCheckId) return;
+    const key = `${runScope}:${linkedCheckId}:${openLost ? 'lost' : 'show'}`;
+    if (landedLink.current === key) return;
+    const item = checks.find((check) => check.id === linkedCheckId);
+    if (!item) return;
+    landedLink.current = key;
+    const visible = Array.from(document.querySelectorAll<HTMLElement>(`[data-check-row="${item.id}"]`)).find((element) => element.getClientRects().length > 0);
+    if (visible && typeof visible.scrollIntoView === 'function') visible.scrollIntoView({ block: 'center' });
+    if (openLost && !readOnly && offersLostCheck(item)) {
+      setLostTarget(item);
+      onLinkedLostOpened?.();
+    }
+  }, [checks, linkedCheckId, loading, onLinkedLostOpened, openLost, readOnly, runScope]);
 
   const isActionLoading = (id: number, action: CheckAction) =>
     actionLoading?.id === id && actionLoading.action === action;
@@ -460,6 +499,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const handleReprintComplete = async () => {
     if (currentRunScope.current !== runScope) return;
     setReprintTarget(null);
+    setLostTarget(null);
     await Promise.all([load(), onChecksChanged?.()]);
   };
 
@@ -637,7 +677,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {issuableChecks.length > MAX_CHECKS_PER_ISSUE && <p className="text-xs text-blue-900">Up to {MAX_CHECKS_PER_ISSUE} are recorded at a time; record the rest after.</p>}
               {heldChecks.length > 0 && (
                 <p className="text-xs text-amber-900">
-                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${item.source_payment_blocker})`).join('; ')}.
+                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${blockerWords(item)})`).join('; ')}.
                 </p>
               )}
             </div>
@@ -746,7 +786,10 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {/* Checks table */}
       {filteredChecks.length === 0 ? (
         <div className="py-8 text-center text-gray-500 text-sm">
-          {normalizedSearch ? 'No checks match this search.' : 'No paper checks were issued for this pay period.'}
+          {normalizedSearch ? 'No checks match this search.' : <>
+            No paper checks were issued for this pay period.
+            <span className="mt-1 block">Tax payments, other checks and every check written so far are on <InAppLink className="font-semibold text-primary-700 underline" to="/checks-payments">Payments &amp; check register</InAppLink>.</span>
+          </>}
         </div>
       ) : (
         <>
@@ -758,7 +801,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               );
 
               return (
-                <MobileRecordCard key={item.id} tone={item.voided ? 'muted' : 'default'}>
+                <div key={item.id} data-check-row={item.id}>
+                <MobileRecordCard tone={item.voided ? 'muted' : 'default'} className={linkedCheckId === item.id ? 'ring-2 ring-primary-300' : undefined}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-neutral-950">{item.employee_name}</p>
@@ -821,11 +865,16 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                       </Button>
                     )}
                     {!readOnly && !item.voided && (item.check_status === 'prepared' || item.check_status === 'printed') && (
-                      <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={item.source_payment_blocker || undefined}>
+                      <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)}>
                         Record Issued
                       </Button>
                     )}
-                    {!readOnly && item.payroll_included !== false && item.check_number && (
+                    {!readOnly && offersLostCheck(item) && (
+                      <Button size="sm" variant="outline" onClick={() => setLostTarget(item)} disabled={actionLoading?.id === item.id} aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`} className="border-orange-300 text-orange-700 hover:bg-orange-50">
+                        {LOST_CHECK_LABEL}
+                      </Button>
+                    )}
+                    {!readOnly && !offersLostCheck(item) && item.payroll_included !== false && item.check_number && (
                       <Button size="sm" variant="outline" onClick={() => setReprintTarget(item)} disabled={actionLoading?.id === item.id} className="border-orange-300 text-orange-700 hover:bg-orange-50">
                         Reissue
                       </Button>
@@ -839,6 +888,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                     {item.voided && <span className="text-xs italic text-red-600" title={item.void_reason ?? undefined}>Voided</span>}
                   </MobileCardActions>
                 </MobileRecordCard>
+                </div>
               );
             })}
           </div>
@@ -858,7 +908,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {filteredChecks.map((item) => (
                 <tr
                   key={item.id}
-                  className={`border-b border-gray-100 hover:bg-gray-50 ${item.voided ? 'opacity-60' : ''}`}
+                  data-check-row={item.id}
+                  className={`border-b border-gray-100 hover:bg-gray-50 ${item.voided ? 'opacity-60' : ''} ${linkedCheckId === item.id ? 'bg-primary-50 ring-2 ring-inset ring-primary-300' : ''}`}
                 >
                   <td className="px-3 py-2 text-gray-800">
                     <div className="flex items-center gap-2">
@@ -949,15 +1000,29 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                           size="sm"
                           onClick={() => setDeliveryTarget(item)}
                           disabled={Boolean(item.source_payment_blocker)}
-                          title={item.source_payment_blocker || undefined}
+                          title={blockerWords(item)}
                           className="text-xs px-2 py-2"
                         >
                           Record Issued
                         </Button>
                       )}
 
-                      {/* Reissue physical check */}
-                      {!readOnly && item.payroll_included !== false && item.check_number && (
+                      {/* A lost, stolen or damaged check: one action, the reissue flow behind it */}
+                      {!readOnly && offersLostCheck(item) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setLostTarget(item)}
+                          disabled={actionLoading?.id === item.id}
+                          aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`}
+                          className="text-xs px-2 py-1 text-orange-700 border-orange-300 hover:bg-orange-50"
+                        >
+                          {LOST_CHECK_LABEL}
+                        </Button>
+                      )}
+
+                      {/* Reissue a voided check (its wages are still owed) */}
+                      {!readOnly && !offersLostCheck(item) && item.payroll_included !== false && item.check_number && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1017,6 +1082,15 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           item={reprintTarget}
           onClose={() => setReprintTarget(null)}
           onComplete={handleReprintComplete}
+        />
+      )}
+      {lostTarget && (
+        <LostCheckDialog
+          readOnly={readOnly}
+          item={lostTarget}
+          onClose={() => setLostTarget(null)}
+          onComplete={handleReprintComplete}
+          onPrintChecks={onPrintChecks}
         />
       )}
       {depositTarget && (

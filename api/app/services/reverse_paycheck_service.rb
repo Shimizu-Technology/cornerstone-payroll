@@ -13,12 +13,13 @@ class ReversePaycheckService
   ].freeze
   ADDITION_TREATMENTS = %w[taxable_addition non_taxable_addition].freeze
 
-  def self.call(payroll_item:, actor:, reason:)
-    new(payroll_item, actor, reason).call
+  def self.call(payroll_item:, actor:, reason:, expected_check_number: CheckActionReview::UNSPECIFIED)
+    new(payroll_item, actor, reason, expected_check_number).call
   end
 
-  def initialize(item, actor, reason)
+  def initialize(item, actor, reason, expected_check_number)
     @item, @actor, @reason = item, actor, reason.to_s.strip
+    @expected_check_number = expected_check_number
   end
 
   def call
@@ -33,6 +34,7 @@ class ReversePaycheckService
           lock_organization: unlocked.organization_id.present?) { |locked| locked.fetch(:company) }
         period = PayPeriod.lock.find(item.pay_period_id)
         item.lock!
+        CheckActionReview.verify!(item, @expected_check_number)
         raise ArgumentError, "This paycheck has already been reversed" unless item.payroll_included?
         raise ArgumentError, "Only a committed paycheck can be reversed" unless period.committed?
         CertifiedPayroll::FinalGate.new(pay_period: period, error_class: ArgumentError).require_switch_for_certified_pay!(

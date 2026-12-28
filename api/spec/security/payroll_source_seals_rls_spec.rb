@@ -78,4 +78,56 @@ RSpec.describe "Payroll source seal RLS isolation (p2.10)", :rls, type: :model d
       end
     }.to raise_error(ActiveRecord::StatementInvalid, /fk_payroll_source_seals_pay_period|row-level security/)
   end
+
+  # W-F PR 2: a release confirmation lives in the same table, so it inherits
+  # company isolation, the append-only trigger and the composite foreign key.
+  it "isolates a release confirmation, keeps it append-only, and refuses it for another company's payroll" do
+    expect(DatabaseIntegrity.snapshot_sql).to include("payroll_source_seals_confirmation_guard",
+      "guard_payroll_source_release_confirmation")
+    period = calculated_native_period!(company: company_a, employee: employee_a, actor: admin_a)
+    TenantScope.with_company(company_a.id) do
+      lifecycle(period, admin_a).approve!
+      lifecycle(period.reload, admin_a).commit!
+    end
+    activation = native_activation!(company_a, admin_a)
+    native_shift!(company: company_a, subject: clock_subject!(company_a, employee_a), activation: activation,
+      work_date: Date.new(2026, 11, 10))
+
+    previous = ENV.fetch("PAYROLL_SOURCE_HOLD_RULE", nil)
+    ENV["PAYROLL_SOURCE_HOLD_RULE"] = "on"
+    seal = begin
+      TenantScope.with_company(company_a.id) do
+        service = PayrollSourceFreshness.new(period.reload)
+        service.confirm_release!(actor: create(:user, role: :org_admin, organization: org_a, company: company_a, name: "Org Admin A"),
+          expected_source_digest: service.status_payload.fetch("expected_source_digest"),
+          decisions: [ { "employee_id" => employee_a.id, "decision" => "already_paid" } ],
+          reason: "Checked the timesheets against the paid hours", idempotency_key: "rls-confirm-1").first
+      end
+    ensure
+      previous.nil? ? ENV.delete("PAYROLL_SOURCE_HOLD_RULE") : ENV["PAYROLL_SOURCE_HOLD_RULE"] = previous
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(PayrollSourceSeal.where(stage: "release_confirmation").count).to eq(0)
+      expect(PayrollSourceSeal.find_by(id: seal.id)).to be_nil
+    end
+    TenantScope.with_company(company_a.id) do
+      expect(PayrollSourceSeal.find(seal.id)).to be_release_confirmation
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute("UPDATE payroll_source_seals SET confirmation_reason = 'tampered with this' WHERE id = #{seal.id}")
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    row = TenantScope.with_company(company_a.id) { PayrollSourceSeal.find(seal.id) }
+    expect {
+      TenantScope.with_company(company_b.id) do
+        PayrollSourceSeal.transaction(requires_new: true) do
+          PayrollSourceSeal.insert_all!([ row.attributes.except("id").merge("company_id" => company_b.id,
+            "idempotency_key" => "rls-confirm-2") ])
+        end
+      end
+    }.to raise_error(ActiveRecord::StatementInvalid, /fk_payroll_source_seals_pay_period|row-level security|committed payroll/)
+  end
 end

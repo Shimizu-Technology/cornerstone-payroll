@@ -335,6 +335,12 @@ class NonEmployeeCheck < ApplicationRecord
     payroll_liability_check_allocations.exists?
   end
 
+  # Includes a pay run's own federal income tax check from before its taxes
+  # were on Taxes owed, which reserves nothing.
+  def payroll_tax_payment?
+    auto_generated_type == AUTO_GENERATED_TYPES[:fit_deposit] || liability_payment?
+  end
+
   def standalone?
     pay_period_id.nil?
   end

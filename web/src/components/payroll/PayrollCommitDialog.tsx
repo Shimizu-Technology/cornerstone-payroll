@@ -8,6 +8,7 @@ import { BusyStatus } from '@/components/ui/busy-status';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatCurrency } from '@/lib/utils';
 import { payrollTimeRecovery } from '@/lib/payrollTimeHold';
+import { TIME_AFTER_APPROVAL, TIME_AFTER_APPROVAL_CODE } from '@/lib/payrollSourceHold';
 import type { PayPeriod, PayrollSourceFreshness } from '@/types';
 
 type Props = {
@@ -88,8 +89,11 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
   const clientCommitReason = payPeriod.client_file_link_error || payrollClientCommitReason(payPeriod);
   const hasPaperChecks = items.some(item => (item.effective_payment_delivery_method ?? item.payment_delivery_method ?? 'paper_check') === 'paper_check');
   const numbering = payPeriod.check_number_summary;
+  // W-F: with the hold rule on, time that came in after approval has its own
+  // code and words. With it off the code stays payroll_source_unsealed.
   const timeHold = sourceFreshness?.commit_allowed === false
-    ? payrollTimeRecovery(sourceFreshness) ?? 'Commit is on hold. Close this dialog and review the time notice on the Payroll tab.'
+    ? (sourceFreshness.code === TIME_AFTER_APPROVAL_CODE ? TIME_AFTER_APPROVAL : undefined)
+      ?? payrollTimeRecovery(sourceFreshness) ?? 'Commit is on hold. Close this dialog and review the time notice on the Payroll tab.'
     : conflict?.kind === 'time' ? conflict.message : undefined;
   const canConfirm = ready && !timeHold && (!requests.length || acknowledged) && allUnverifiedAcknowledged && !clientCommitReason && !busy && payPeriod.status === 'approved' &&
     payPeriod.correction_status !== 'voided' && (!hasPaperChecks || !!numbering);
@@ -112,6 +116,10 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
         code?: string; disposition_allowed?: boolean; details?: { disposition_allowed?: boolean };
       } | undefined : undefined;
       const code = data?.code;
+      if (err instanceof ApiError && err.status === 409 && code === TIME_AFTER_APPROVAL_CODE) {
+        setConflict({ kind: 'time', message: TIME_AFTER_APPROVAL });
+        return;
+      }
       if (err instanceof ApiError && err.status === 409 &&
           (code === 'payroll_source_changed' || code === 'payroll_time_stale' || code === 'payroll_time_not_authorized')) {
         // Commit can return only the code. The time check refreshes on a 409

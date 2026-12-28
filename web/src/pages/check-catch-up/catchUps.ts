@@ -79,7 +79,7 @@ export function confirmedByLabel(confirmedBy: Confirmation) {
   return confirmedBy === 'client' ? 'Client' : 'Staff';
 }
 
-// A link to one payment on Checks & payments.
+// A link to one payment on Payments & check register.
 export function paymentLink(paymentId: number) {
   return '/checks-payments?tab=payments&payment=' + paymentId;
 }
