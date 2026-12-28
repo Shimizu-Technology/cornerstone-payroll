@@ -3,7 +3,13 @@
 # Expected obligations come from authoritative saved sources, independently of
 # the report's display/suppression logic. Preserve source keys as well as money.
 class PayrollEmployerContributions
-  def self.sources(item)
+  # employer_fields_only: settle only employer contribution fields' copies
+  # (PayrollComponentMirrors.resolution's treatments), so a pre-tax or
+  # post-tax field the history can't settle doesn't stop the employer total.
+  # The same answer as the default whenever the default doesn't raise. The
+  # annual summary uses it; posting, the receipt and the payday page keep the
+  # default, which settles the whole paycheck.
+  def self.sources(item, employer_fields_only: false)
     sources = {}
     %w[employer_retirement_match employer_roth_retirement_match].each do |field|
       amount = item.public_send(field).to_d.round(2)
@@ -13,7 +19,8 @@ class PayrollEmployerContributions
     fields.each do |entry|
       sources["payroll_field:#{entry.payroll_field_definition_id || 'snapshot'}:#{entry.id || "unsaved:#{entry.object_id}"}"] = entry.amount.to_d.round(2) if entry.amount.to_d.nonzero?
     end
-    mirror_ids = PayrollComponentMirrors.resolution(item).keys.to_set
+    treatments = employer_fields_only ? %w[employer_contribution] : PayrollComponentMirrors::TREATMENTS.values
+    mirror_ids = PayrollComponentMirrors.resolution(item, treatments: treatments).keys.to_set
     independent = PayrollComponentMirrors.independent_type_ids(item)
     item.payroll_item_deductions.each do |row|
       next unless row.employer_contribution? && row.amount.to_d.nonzero?
@@ -37,7 +44,7 @@ class PayrollEmployerContributions
     sources
   end
 
-  def self.total(item)
-    sources(item).values.sum(0.to_d)
+  def self.total(item, employer_fields_only: false)
+    sources(item, employer_fields_only: employer_fields_only).values.sum(0.to_d)
   end
 end

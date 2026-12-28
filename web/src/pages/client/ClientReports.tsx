@@ -15,13 +15,13 @@ import { PayrollSourceNotice } from '@/components/reports/PayrollSourceNotice';
 import { clientPayPeriodsApi, clientReportsApi, clientEmployeesApi, type PayrollHistoryRecord } from '@/services/api';
 import { comparePayPeriodsByPeriod, formatCurrency } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
+import { useFirmName } from '@/hooks/useFirmName';
+import { clientUnconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
+import { ANNUAL_TOTALS_ANCHOR, ClientYearPayrollCost } from './ClientYearPayrollCost';
 
-const CLIENT_QUICKBOOKS_SOURCE_STATEMENT =
-  'Payroll from before Cornerstone is shown exactly as it was in QuickBooks. Any corrections are listed separately.';
-
-function clientSourceStatement(statement?: string | null): string {
+function clientSourceStatement(firm: string, statement?: string | null): string {
   if (!statement || statement.includes('QuickBooks source values remain authoritative')) {
-    return CLIENT_QUICKBOOKS_SOURCE_STATEMENT;
+    return `Payroll from before ${firm} ran your payroll is shown exactly as it was in QuickBooks. Any corrections are listed separately.`;
   }
   return statement;
 }
@@ -32,6 +32,7 @@ function finiteAmount(value: number | string | null | undefined): number {
 }
 
 export function ClientReports() {
+  const firm = useFirmName();
   const [employees, setEmployees] = useState<{ id: number; first_name: string; last_name: string }[]>([]);
   const [employeeError, setEmployeeError] = useState<string | null>(null);
   const [employeesLoading, setEmployeesLoading] = useState(true);
@@ -49,6 +50,8 @@ export function ClientReports() {
   const [payrollRegister, setPayrollRegister] = useState<Awaited<ReturnType<typeof clientReportsApi.payrollRegister>>['report'] | null>(null);
   const [ytdSummary, setYtdSummary] = useState<Awaited<ReturnType<typeof clientReportsApi.ytdSummary>>['report'] | null>(null);
   const [annualSummary, setAnnualSummary] = useState<Awaited<ReturnType<typeof clientReportsApi.annualPayrollSummary>>['report'] | null>(null);
+  const [annualYear, setAnnualYear] = useState<number | null>(null);
+  const [annualFailed, setAnnualFailed] = useState(false);
   const [startDate, setStartDate] = useState(`${currentYear}-01-01`);
   const [endDate, setEndDate] = useState(today);
   const [includeZeroPay, setIncludeZeroPay] = useState(true);
@@ -132,7 +135,9 @@ export function ClientReports() {
     try {
       const response = await clientReportsApi.annualPayrollSummary();
       setAnnualSummary(response.report);
+      setAnnualYear(response.current_year ?? null);
     } catch (err) {
+      setAnnualFailed(true);
       setError(err instanceof Error ? err.message : 'Failed to load annual payroll totals');
     }
   }, [setError]);
@@ -304,7 +309,7 @@ export function ClientReports() {
 
   const annualSourceLabel = (row: NonNullable<typeof annualSummary>['years'][number]) => [
     row.cornerstone_payroll_count > 0
-      ? `${row.cornerstone_payroll_count} Cornerstone payroll${row.cornerstone_payroll_count === 1 ? '' : 's'}`
+      ? `${row.cornerstone_payroll_count} payroll${row.cornerstone_payroll_count === 1 ? '' : 's'} run by ${firm}`
       : null,
     row.quickbooks_payroll_count > 0
       ? `${row.quickbooks_payroll_count} QuickBooks payroll${row.quickbooks_payroll_count === 1 ? '' : 's'}`
@@ -317,6 +322,97 @@ export function ClientReports() {
       : null,
   ].filter(Boolean).join(' · ');
 
+  // Outside the loading gate, so "See every year" always has somewhere to go.
+  const annualTotalsCard = (
+    <Card id={ANNUAL_TOTALS_ANCHOR} className="scroll-mt-24">
+      <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <CardTitle>Annual payroll totals</CardTitle>
+          <p className="mt-2 text-sm leading-6 text-gray-500">Year-by-year totals across QuickBooks records and finished payrolls {firm} ran.</p>
+        </div>
+        <ReportDownloadMenu formats={annualSummaryFormats} disabled={!annualSummary || exporting !== null} ariaLabel="Export annual payroll totals" />
+      </CardHeader>
+      <CardContent className="space-y-4 p-4">
+        {annualSummary && (
+          <>
+            <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-4 text-sm leading-6 text-blue-900">
+              <p className="font-semibold">Payroll from before {firm}</p>
+              <p className="mt-2">{clientSourceStatement(firm, annualSummary.source_statement)}</p>
+            </div>
+            <div className="grid gap-4 md:grid-cols-4">
+              <Metric label="All-Year Gross Pay" value={formatCurrency(annualSummary.totals.gross_pay)} />
+              <Metric label="All-Year Net Pay" value={formatCurrency(annualSummary.totals.net_pay)} />
+              <Metric label="Employer Costs" value={formatCurrency(finiteAmount(annualSummary.totals.employer_taxes) + finiteAmount(annualSummary.totals.employer_contributions))} />
+              <Metric label="Total Payroll Cost" value={formatCurrency(annualSummary.totals.total_payroll_cost)} />
+            </div>
+            <div className="space-y-3 lg:hidden">
+              {annualSummary.years.map((row) => (
+                <MobileRecordCard key={row.year}>
+                  <p className="text-lg font-semibold text-neutral-950">{row.year}</p>
+                  <p className="mt-1 text-xs leading-5 text-neutral-600">{annualSourceLabel(row)}</p>
+                  {row.excluded_unlinked_paycheck_count > 0 && <p className="mt-2 text-xs text-amber-800">{row.excluded_unlinked_paycheck_count} unlinked imported paychecks excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)</p>}
+                  {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && <p className="mt-2 text-xs font-medium text-amber-800">{clientUnconfirmedEmployerNote(row.unconfirmed_employer_paycheck_count ?? 0, firm)}</p>}
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <MobileField label="Gross pay" value={formatCurrency(row.gross_pay)} />
+                    <MobileField label="Employee taxes" value={formatCurrency(row.employee_taxes)} />
+                    <MobileField label="Deductions" value={formatCurrency(finiteAmount(row.pretax_deductions) + finiteAmount(row.after_tax_deductions))} />
+                    <MobileField label="Net pay" value={formatCurrency(row.net_pay)} />
+                    <MobileField label="Total cost" value={formatCurrency(row.total_payroll_cost)} />
+                  </div>
+                </MobileRecordCard>
+              ))}
+              {annualSummary.years.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No committed or locked payroll history is available yet.</p>}
+            </div>
+            <div className="hidden lg:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Year &amp; source</TableHead>
+                  <TableHead className="text-right">Gross pay</TableHead>
+                  <TableHead className="text-right">Employee taxes</TableHead>
+                  <TableHead className="text-right">Deductions</TableHead>
+                  <TableHead className="text-right">Net pay</TableHead>
+                  <TableHead className="text-right">Total cost</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody striped>
+                {annualSummary.years.map((row) => (
+                  <TableRow key={row.year}>
+                    <TableCell>
+                      <p className="font-semibold text-gray-900">{row.year}</p>
+                      <p className="mt-2 text-xs text-gray-500">{annualSourceLabel(row)}</p>
+                      {row.excluded_unlinked_paycheck_count > 0 && (
+                        <p className="mt-2 text-xs font-semibold text-amber-700">
+                          {row.excluded_unlinked_paycheck_count} unlinked imported paycheck{row.excluded_unlinked_paycheck_count === 1 ? '' : 's'} excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)
+                        </p>
+                      )}
+                      {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && (
+                        <p className="mt-2 max-w-xs whitespace-normal text-xs font-semibold text-amber-700">{clientUnconfirmedEmployerNote(row.unconfirmed_employer_paycheck_count ?? 0, firm)}</p>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{formatCurrency(row.gross_pay)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatCurrency(row.employee_taxes)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatCurrency(finiteAmount(row.pretax_deductions) + finiteAmount(row.after_tax_deductions))}</TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">{formatCurrency(row.net_pay)}</TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">{formatCurrency(row.total_payroll_cost)}</TableCell>
+                  </TableRow>
+                ))}
+                {annualSummary.years.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-10 text-center text-gray-500">
+                      No committed or locked payroll history is available yet.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+
   return (
     <div>
       <Header title="Reports" description="Read-only payroll reports for finalized payroll periods." />
@@ -324,8 +420,13 @@ export function ClientReports() {
       <div className="space-y-8 p-4 sm:p-6 lg:p-8">
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
+        <ClientYearPayrollCost years={annualSummary?.years ?? null} currentYear={annualYear ?? currentYear} failed={annualFailed} />
+
         {loading ? (
-          <div className="py-12 text-center text-sm text-gray-500">Loading reports...</div>
+          <>
+            <div className="py-12 text-center text-sm text-gray-500">Loading reports...</div>
+            {annualTotalsCard}
+          </>
         ) : (
           <>
             <section aria-label="Report catalog" className="space-y-4">
@@ -400,7 +501,7 @@ export function ClientReports() {
                   ? `Selected pay period: ${payPeriodOptions.find((option) => option.value === selectedPayPeriodId)?.label ?? ''}`
                   : 'Select a pay period at the top of the page to view or export the payroll register.'}
               </p>
-              <p className="text-sm leading-6 text-gray-500">The payroll register is available for Cornerstone payrolls. Open an imported payroll from Pay periods to review its locked QuickBooks records.</p>
+              <p className="text-sm leading-6 text-gray-500">The payroll register is available for payrolls {firm} ran. Open an imported payroll from Pay periods to review its locked QuickBooks records.</p>
               <div className="flex flex-wrap gap-3">
                 <Button variant="outline" disabled={!selectedPayPeriodId} onClick={() => void loadPayrollRegister()}>
                   <Eye className="mr-2 h-4 w-4" />
@@ -428,89 +529,7 @@ export function ClientReports() {
             </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <CardTitle>Annual payroll totals</CardTitle>
-                  <p className="mt-2 text-sm leading-6 text-gray-500">Year-by-year totals across QuickBooks records and committed Cornerstone payroll.</p>
-                </div>
-                <ReportDownloadMenu formats={annualSummaryFormats} disabled={!annualSummary || exporting !== null} ariaLabel="Export annual payroll totals" />
-              </CardHeader>
-              <CardContent className="space-y-4 p-4">
-                {annualSummary && (
-                  <>
-                    <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-4 text-sm leading-6 text-blue-900">
-                      <p className="font-semibold">Payroll from before Cornerstone</p>
-                      <p className="mt-2">{clientSourceStatement(annualSummary.source_statement)}</p>
-                    </div>
-                    <div className="grid gap-4 md:grid-cols-4">
-                      <Metric label="All-Year Gross Pay" value={formatCurrency(annualSummary.totals.gross_pay)} />
-                      <Metric label="All-Year Net Pay" value={formatCurrency(annualSummary.totals.net_pay)} />
-                      <Metric label="Employer Costs" value={formatCurrency(finiteAmount(annualSummary.totals.employer_taxes) + finiteAmount(annualSummary.totals.employer_contributions))} />
-                      <Metric label="Total Payroll Cost" value={formatCurrency(annualSummary.totals.total_payroll_cost)} />
-                    </div>
-                    <div className="space-y-3 lg:hidden">
-                      {annualSummary.years.map((row) => (
-                        <MobileRecordCard key={row.year}>
-                          <p className="text-lg font-semibold text-neutral-950">{row.year}</p>
-                          <p className="mt-1 text-xs leading-5 text-neutral-600">{annualSourceLabel(row)}</p>
-                          {row.excluded_unlinked_paycheck_count > 0 && <p className="mt-2 text-xs text-amber-800">{row.excluded_unlinked_paycheck_count} unlinked imported paychecks excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)</p>}
-                          <div className="mt-4 grid grid-cols-2 gap-3">
-                            <MobileField label="Gross pay" value={formatCurrency(row.gross_pay)} />
-                            <MobileField label="Employee taxes" value={formatCurrency(row.employee_taxes)} />
-                            <MobileField label="Deductions" value={formatCurrency(finiteAmount(row.pretax_deductions) + finiteAmount(row.after_tax_deductions))} />
-                            <MobileField label="Net pay" value={formatCurrency(row.net_pay)} />
-                            <MobileField label="Total cost" value={formatCurrency(row.total_payroll_cost)} />
-                          </div>
-                        </MobileRecordCard>
-                      ))}
-                      {annualSummary.years.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No committed or locked payroll history is available yet.</p>}
-                    </div>
-                    <div className="hidden lg:block">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Year &amp; source</TableHead>
-                          <TableHead className="text-right">Gross pay</TableHead>
-                          <TableHead className="text-right">Employee taxes</TableHead>
-                          <TableHead className="text-right">Deductions</TableHead>
-                          <TableHead className="text-right">Net pay</TableHead>
-                          <TableHead className="text-right">Total cost</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody striped>
-                        {annualSummary.years.map((row) => (
-                          <TableRow key={row.year}>
-                            <TableCell>
-                              <p className="font-semibold text-gray-900">{row.year}</p>
-                              <p className="mt-2 text-xs text-gray-500">{annualSourceLabel(row)}</p>
-                              {row.excluded_unlinked_paycheck_count > 0 && (
-                                <p className="mt-2 text-xs font-semibold text-amber-700">
-                                  {row.excluded_unlinked_paycheck_count} unlinked imported paycheck{row.excluded_unlinked_paycheck_count === 1 ? '' : 's'} excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)
-                                </p>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-right tabular-nums">{formatCurrency(row.gross_pay)}</TableCell>
-                            <TableCell className="text-right tabular-nums">{formatCurrency(row.employee_taxes)}</TableCell>
-                            <TableCell className="text-right tabular-nums">{formatCurrency(finiteAmount(row.pretax_deductions) + finiteAmount(row.after_tax_deductions))}</TableCell>
-                            <TableCell className="text-right font-semibold tabular-nums">{formatCurrency(row.net_pay)}</TableCell>
-                            <TableCell className="text-right font-semibold tabular-nums">{formatCurrency(row.total_payroll_cost)}</TableCell>
-                          </TableRow>
-                        ))}
-                        {annualSummary.years.length === 0 && (
-                          <TableRow>
-                            <TableCell colSpan={6} className="py-10 text-center text-gray-500">
-                              No committed or locked payroll history is available yet.
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </TableBody>
-                    </Table>
-                    </div>
-                  </>
-                )}
-              </CardContent>
-            </Card>
+            {annualTotalsCard}
 
             <Card>
             <CardHeader>
@@ -534,8 +553,9 @@ export function ClientReports() {
                 />
               </div>
               <PayrollSourceNotice
-                summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(ytdSummary.source_summary.source_statement) } : null}
+                summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(firm, ytdSummary.source_summary.source_statement) } : null}
                 mentionFieldScope
+                firm={firm}
               />
               {ytdSummary?.historical_deductions?.source_bucket_totals.length ? (
                 <p role="note" className="text-sm text-amber-900">{ytdSummary.historical_deductions.classification_note}</p>
@@ -625,7 +645,7 @@ export function ClientReports() {
                 <div className="space-y-4 rounded-xl border border-gray-200 p-4">
                   <div>
                     <p className="font-semibold text-gray-900">Payroll field reconciliation</p>
-                    <p className="text-sm text-gray-500">Field values from finalized Cornerstone payroll snapshots in this period. Imported QuickBooks totals are included above but do not have Cornerstone payroll-field detail.</p>
+                    <p className="text-sm text-gray-500">Field values from finished payrolls {firm} ran in this period. Imported QuickBooks totals are included above but don&apos;t have this field detail.</p>
                   </div>
                     <div className="overflow-hidden rounded-lg border border-gray-200">
                       <div className="divide-y">{ytdSummary!.payroll_fields.totals.map((field, index) => <div key={`${field.label}-${index}`} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm"><span className="min-w-0"><span className="block font-medium text-gray-900">{field.label}</span><span className="mt-1 block text-gray-500">{field.tax_treatment.replaceAll('_', ' ')} · {field.employer_paid ? 'employer' : 'employee'} · {field.employee_count ?? 0} employee{field.employee_count === 1 ? '' : 's'}</span></span><span className="font-semibold tabular-nums">{formatCurrency(field.amount)}</span></div>)}</div>

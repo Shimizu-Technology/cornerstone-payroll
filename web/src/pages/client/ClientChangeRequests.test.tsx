@@ -14,7 +14,10 @@ vi.mock('@/services/api', async (importOriginal) => ({
   clientEmployeeChangeRequestsApi: api,
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 2 }, isClientViewer: false }) }));
+const auth = vi.hoisted(() => ({ user: { id: 2 }, isClientViewer: false }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
+const company = vi.hoisted(() => ({ organization_name: 'Tasa Practice' as string | undefined }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.organization_name }) }));
 vi.mock('@/services/onboarding-requests', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/onboarding-requests')>()),
   loadOnboardingPermissions: async () => ({ request_w9_first: true }),
@@ -30,12 +33,13 @@ const meta = { profile_requests_enabled: true, current_page: 1, total_pages: 1, 
 
 beforeEach(() => {
   vi.resetAllMocks();
+  company.organization_name = 'Tasa Practice';
   api.list.mockResolvedValue({ data: [request], meta });
   api.get.mockImplementation((id: number) => Promise.resolve({
     data: [request, approved, deepLinked].find((item) => item.id === id),
   }));
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); auth.isClientViewer = false; });
 
 function open(path: string) {
   render(<MemoryRouter initialEntries={[path]}><ClientChangeRequests /></MemoryRouter>);
@@ -127,10 +131,23 @@ it('explains what change requests are and how to ask for one when there are none
   open('/change-requests');
 
   expect(await screen.findByText('No change requests yet.')).toBeTruthy();
-  expect(screen.getByText(/Cornerstone reviews the change before payroll uses it/)).toBeTruthy();
+  expect(screen.getByText(/Tasa Practice reviews the change before payroll uses it/)).toBeTruthy();
   expect(screen.queryByText(/Address changes employees ask for/)).toBeNull();
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('href')).toBe('/employees');
   expect(screen.queryByText('No change requests found.')).toBeNull();
+});
+
+it('tells a login that can only look who asks for changes, not how to ask for one', async () => {
+  auth.isClientViewer = true;
+  api.list.mockResolvedValue({ data: [], meta: { ...meta, total_count: 0 } });
+  open('/change-requests');
+
+  expect(await screen.findByText('No change requests yet.')).toBeTruthy();
+  expect(screen.getByText(/When a manager at your company adds an employee, or changes an employee's pay/)).toBeTruthy();
+  expect(screen.queryByText(/To ask for a change/)).toBeNull();
+  expect(screen.queryByText(/When you add an employee/)).toBeNull();
+  expect(screen.getByText('See address requests and applied contact changes.')).toBeTruthy();
+  expect(screen.queryByText(/Review address requests/)).toBeNull();
 });
 
 it('says no requests match when filters hide them', async () => {
@@ -141,4 +158,29 @@ it('says no requests match when filters hide them', async () => {
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Request status' }), { target: { value: 'approved' } });
   expect(await screen.findByText('No change requests match these filters.')).toBeTruthy();
+});
+
+it("shows a raise's start date as staff applied it, next to the one asked for, with the firm's name", async () => {
+  const raise: EmployeeChangeRequest = {
+    ...request, id: 30, status: 'approved', people_request_kind: 'raise', requested_by_name: 'Emma Harbor',
+    reviewed_by_name: 'Pat Staff', reviewed_at: '2026-12-28T02:00:00Z', requested_effective_on: '2026-12-18',
+    applied_effective_on: '2026-12-29', proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 },
+  };
+  api.list.mockResolvedValue({ data: [raise], meta });
+  api.get.mockResolvedValue({ data: raise });
+  open('/change-requests');
+  expect(await screen.findByText('Dec 29, 2026 (you asked for Dec 18, 2026)')).toBeTruthy();
+  expect(screen.getByText(/Done by Pat Staff/)).toBeTruthy();
+});
+
+it('says a pending raise waits for the firm, lowercase mid-sentence when the firm has no name', async () => {
+  company.organization_name = undefined;
+  const raise: EmployeeChangeRequest = {
+    ...request, id: 31, people_request_kind: 'raise', requested_by_name: 'Emma Harbor', requested_effective_on: '2027-01-05',
+  };
+  api.list.mockResolvedValue({ data: [raise], meta });
+  api.get.mockResolvedValue({ data: raise });
+  open('/change-requests');
+  expect(await screen.findByText('Jan 5, 2027')).toBeTruthy();
+  expect(screen.getByText(/Waiting for your payroll firm/)).toBeTruthy();
 });

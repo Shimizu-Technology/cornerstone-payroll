@@ -1,8 +1,8 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { ArrowLeft, CalendarDays, CalendarOff, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router';
 import { EmployeeApiError } from './api';
-import { useReadySession } from './contexts';
+import { useIsContractor, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import type { WorkerLeaveRequest, WorkerLeaveState, WorkerLeaveStatus } from './leave-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -123,6 +123,14 @@ export function LeaveScreen(): ReactElement {
   const [formNotice, setFormNotice] = useState<{ tone: 'bad' | 'good'; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [listNotice, setListNotice] = useState<{ tone: 'bad' | 'good'; text: string } | null>(null);
+  // The answer to Send request shows below the button, where a phone's tab bar can cover it: bring it
+  // into view above the bar (round 1, M2). Only as far as needed, and not at all when it is in view.
+  const formNoticeRef = useRef<HTMLDivElement>(null);
+  // A contractor has no manager: the company decides (round 1, I2).
+  const contractor = useIsContractor();
+  useEffect(() => {
+    if (formNotice) formNoticeRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [formNotice]);
 
   if (!enabled) {
     return (
@@ -274,7 +282,7 @@ export function LeaveScreen(): ReactElement {
                   )}
                 </div>
                 <label className="block text-sm">
-                  <span className="emp-label">Note for your manager (optional)</span>
+                  <span className="emp-label">{contractor ? 'Note for the company (optional)' : 'Note for your manager (optional)'}</span>
                   <textarea
                     rows={2}
                     maxLength={500}
@@ -286,7 +294,7 @@ export function LeaveScreen(): ReactElement {
                 </label>
                 <EmpButton type="submit" block disabled={submitting}>{submitting ? 'Sending…' : 'Send request'}</EmpButton>
                 {/* Reserved, so the message never moves the button above it (UI-07). */}
-                <div className="min-h-12">
+                <div ref={formNoticeRef} className="emp-clear-tabbar min-h-12">
                   {formNotice && <FormMessage tone={formNotice.tone}>{formNotice.text}</FormMessage>}
                 </div>
               </form>
@@ -299,7 +307,7 @@ export function LeaveScreen(): ReactElement {
             </div>
             {data.requests.length === 0 ? (
               <Placeholder icon={CalendarDays} title="No requests yet">
-                <p>Requests you send show here with your manager&apos;s decision.</p>
+                <p>{contractor ? "Requests you send show here with the company's decision." : "Requests you send show here with your manager's decision."}</p>
               </Placeholder>
             ) : (
               <ul className="divide-y divide-[var(--border)]">

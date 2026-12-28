@@ -5,7 +5,7 @@ import { isBillingClient, isTestWorkspaceCompany } from '@/lib/company-write-acc
 import { financeWriteBlockedMessage } from '@/components/finance/FinanceWriteNotice';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   Archive,
   Bot,
@@ -37,7 +37,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookSelector, useFinanceBook } from '@/contexts/FinanceBookContext';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
@@ -486,6 +486,17 @@ export function InvoiceCenter() {
     }
   };
 
+  // The new-invoice page links here with ?invoice=<id> to open what it saved.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedInvoiceId = Number(searchParams.get('invoice'));
+  useEffect(() => {
+    if (loading || !Number.isInteger(linkedInvoiceId) || linkedInvoiceId <= 0) return;
+    setSearchParams((current) => { current.delete('invoice'); return current; }, { replace: true });
+    void openDetails(linkedInvoiceId);
+    // openDetails reads the latest state; run once per linked invoice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, linkedInvoiceId]);
+
   const run = async (action: () => Promise<void>, message: string) => {
     if (financeReadOnly) { setError(financeWriteBlockedMessage); return; }
     setBusy(true);
@@ -500,15 +511,6 @@ export function InvoiceCenter() {
     } finally {
       setBusy(false);
     }
-  };
-
-  const openNewDraft = () => {
-    const defaultProfile = selectedBusiness?.active
-      ? selectedBusiness
-      : activeProfiles.find((profile) => profile.is_default) || activeProfiles[0];
-    setEditingDraftId(null);
-    setDraft({ ...emptyDraft(), ...(defaultProfile?.numbering_style === 'continuing' ? serviceMonth(dateOnly()) : {}), invoice_billing_profile_id: String(defaultProfile?.id || '') });
-    setModal('new');
   };
 
   const editSelectedDraft = () => {
@@ -918,10 +920,11 @@ export function InvoiceCenter() {
         contextValue={invoiceOrganizationName || 'Organization-wide finance'}
         actions={(
           <div className="flex flex-wrap gap-2">
+            {/* New invoice opens the one-page invoice; the assistant is a named second choice. */}
+            <ButtonLink to="/tools/invoices/new" state={{ fresh: true }} disabled={financeReadOnly || loading || scopeLoading}><Plus className="mr-1.5 h-4 w-4" />New invoice</ButtonLink>
             <Link to="/tools/invoices/assistant#billing-profiles" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white/80 px-4 py-2.5 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:bg-primary-50 hover:text-primary-800"><Building2 className="mr-1.5 h-4 w-4" />Senders & logos</Link>
-            <Link to="/tools/invoices/assistant" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white/80 px-4 py-2.5 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:bg-primary-50 hover:text-primary-800"><Bot className="mr-1.5 h-4 w-4" />AI invoice maker</Link>
+            <Link to="/tools/invoices/assistant" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white/80 px-4 py-2.5 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:bg-primary-50 hover:text-primary-800"><Bot className="mr-1.5 h-4 w-4" />Write one with the AI assistant</Link>
             <Button variant="outline" disabled={financeReadOnly} onClick={() => setModal('import')}><Import className="mr-1.5 h-4 w-4" />Import invoice</Button>
-            <Button disabled={financeReadOnly || loading || scopeLoading} onClick={openNewDraft}><Plus className="mr-1.5 h-4 w-4" />New invoice</Button>
           </div>
         )}
       />

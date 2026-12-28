@@ -173,6 +173,8 @@ export function PayRunDialogs({
         onOpenChange={(isOpen) => { if (!isOpen) setEditingItem(null); }}
         payPeriodId={payPeriod.id}
         payDate={payPeriod.pay_date}
+        startDate={payPeriod.start_date}
+        endDate={payPeriod.end_date}
         item={editingItem}
         onSaved={handlePayrollItemSaved}
         onRemoved={(id) => {

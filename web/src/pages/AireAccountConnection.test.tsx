@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { AireAccountConnection } from './AireAccountConnection';
 
 const mocks = vi.hoisted(() => ({
@@ -30,9 +31,18 @@ beforeEach(() => {
   mocks.create.mockResolvedValue({ authorization_url: url, expires_at: '2026-10-04T00:10:00Z' });
   mocks.disconnect.mockResolvedValue({ account_link: { connected: false } });
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.resetModules(); });
+afterEach(() => { cleanup(); setClerkImpersonating(false); vi.unstubAllEnvs(); vi.resetModules(); });
 
 describe('Personal AIRE connection', () => {
+  it('shows the connection during Sign in as but offers no connect or disconnect, and says why once', async () => {
+    setClerkImpersonating(true);
+    mocks.read.mockResolvedValue({ account_link: linked });
+    view();
+    expect(await screen.findByText('Connected as AIRE operator')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Connect my|Disconnect my/ })).toBeNull();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
   it('connects an assigned accountant without configuration controls and preserves the work context', async () => {
     const user = userEvent.setup(); const navigate = vi.fn();
     view('/app/aire-account-connection?source_id=4&return_to=%2Fcompanies%2F7%2Fpay-runs%2F67%2Fwork', navigate);

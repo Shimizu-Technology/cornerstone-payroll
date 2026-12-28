@@ -11,6 +11,7 @@ import { Card, Chip, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, S
 import { keepFormNames } from './formNames';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 import type { W4Entries, W4History, W4PaperCopy, W4SignatureHistory } from './w4-contracts';
+import { PaperW4 } from './w4Paper';
 
 export const WITHHOLDING_PATH = '/taxes/withholding';
 export const W4_FORM_PATH = '/taxes/withholding/form';
@@ -147,7 +148,9 @@ function W4HistoryCards(): ReactElement {
           </div>
           : <EmpButton variant="quiet" onClick={() => setDiscard('confirm')}>Discard draft</EmpButton>)}
         {discard === 'done' && <FormMessage tone="good">Draft discarded.</FormMessage>}
-        {!readOnly && <p className="text-neutral-700">You can give your employer a paper Form <span className="emp-nowrap">W-4</span>.</p>}
+        {!readOnly && (signingOpen
+          ? <p className="text-neutral-700">You can give your employer a paper Form <span className="emp-nowrap">W-4</span>.</p>
+          : <PaperW4 />)}
       </div>
     </Card>
     <Card title="W-4 history">

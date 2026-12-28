@@ -10,7 +10,7 @@ import type {
 import { sameLocalSecond } from '@/lib/long-break-correction';
 import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
-export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
+// A break recorded from Dec 26, 2026 has minimum 0 (a lunch of any length is unpaid); one recorded earlier has 1800.
 
 export const REVIEW_STATUS_LABEL: Record<ShiftReviewStatus, string> = {
   pending: 'Waiting',
@@ -61,6 +61,22 @@ export const BREAK_TYPE_WORDS = BUILT_IN_BREAK_NAMES;
 /** A break's name: the company's configured name when it has one, else the built-in word. */
 export function breakName(shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'break_type_label'>): string {
   return breakDisplayName(shiftBreak.break_type, shiftBreak.break_type_label, humanizeStatus(shiftBreak.break_type));
+}
+
+/** Optional self-approval: "Approved own time" and friends for a reviewer's own shift, or null. */
+const OWN_TIME_LABEL: Record<string, string> = {
+  approved: 'Approved own time',
+  needs_correction: 'Sent back own time',
+  denied: 'Denied own time',
+  pending: 'Undid review of own time',
+};
+
+export function ownTimeLabel(
+  record: { metadata?: Record<string, unknown> | null; review_status?: string },
+): string | null {
+  if (record.metadata?.self_review !== true) return null;
+  if (record.review_status === undefined) return 'Fixed own time';
+  return OWN_TIME_LABEL[record.review_status] ?? 'Reviewed own time';
 }
 
 export function reviewStatusLabel(status: string): string {
@@ -272,7 +288,37 @@ export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean
  * waiting for review.
  */
 export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolean {
-  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
+  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending' && !hasUnsettledLongBreak(shift);
+}
+
+/**
+ * A break flagged as long (it ran past the company's limit, so it was saved paid) that no reviewer has
+ * settled yet. It's settled by a real lunch time saved inside it, by marking that lunch paid, or, when
+ * it's the shift's only flagged break, by a correction saved since the flag that keeps it paid.
+ * "Mark lunch paid" on another lunch says nothing about this one, and with several flagged breaks a
+ * correction doesn't say which it looked at, so those stay unsettled.
+ * Bulk Approve leaves such a shift out; the reviewer opens it and enters the real lunch or keeps it paid.
+ */
+export function hasUnsettledLongBreak(shift: TimekeepingShiftReviewItem): boolean {
+  const sources = shift.long_break_corrections ?? [];
+  if (sources.length === 0) return false;
+  const corrections = [...shift.corrections].sort((a, b) => a.revision_number - b.revision_number);
+  const markedPaid = (index: number) => corrections[index]?.worked_meal_break_ids ?? [];
+  const settledBreakIds = new Set([
+    ...(shift.effective.unpaid_meal_intervals ?? []).map((row) => String(row.source_break_id)),
+    ...markedPaid(corrections.length - 1).map(String),
+  ]);
+  const keptPaidAt = corrections
+    .filter((_, index) => markedPaid(index).length <= markedPaid(index - 1).length)
+    .map((correction) => Date.parse(correction.recorded_at)).filter(Number.isFinite);
+  return sources.some((source) => {
+    if (settledBreakIds.has(String(source.source_break_id))) return false;
+    const flaggedAt = shift.exceptions.filter((exc) => source.exception_ids.includes(exc.id))
+      .map((exc) => Date.parse(exc.recorded_at)).filter(Number.isFinite);
+    // No flag time to compare with: leave it for a person.
+    if (sources.length > 1 || flaggedAt.length === 0) return true;
+    return !keptPaidAt.some((at) => at >= Math.max(...flaggedAt));
+  });
 }
 
 export type PolicyAttentionReason = { key: 'minor_break' | 'missed_meal'; label: string; detail: string };
@@ -329,7 +375,7 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
 export function formatBreakLabel(
   shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds' | 'break_type_label'>,
 ): string {
-  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
+  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? 0;
   const type = shiftBreak.break_type;
   const name = breakName(shiftBreak);
   const isMeal = type === 'unpaid_meal' || type === 'meal';
@@ -340,7 +386,8 @@ export function formatBreakLabel(
       }
       return `${name} · Paid`;
     }
-    if (!shiftBreak.qualifying_unpaid_meal) return `${name} · Unpaid`;
+    // Any lunch is unpaid, but only 30 minutes counts as the full meal the 5-hour rule asks for.
+    if (!shiftBreak.qualifying_unpaid_meal || (shiftBreak.duration_seconds ?? 0) < 1800) return `${name} · Unpaid`;
     // A company that renamed the break (say "Dinner") gets neutral wording.
     return `${name} · Unpaid · ${name === 'Lunch' ? 'Full lunch break' : 'Full meal break'}`;
   }
@@ -363,7 +410,7 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
         return 'Break in progress';
       }
       const seconds = shiftBreak.duration_seconds ?? 0;
-      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
+      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? 0;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
       if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
         return `${breakName(shiftBreak)} · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;

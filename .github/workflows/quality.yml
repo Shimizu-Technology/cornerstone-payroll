@@ -21,7 +21,7 @@ on:
 permissions:
   contents: read
   actions: read
-  # Pulls the CI pgbouncer mirror from this repo's GHCR (backend-checks).
+  # Pulls the CI postgres and pgbouncer mirrors from this repo's GHCR.
   packages: read
 
 concurrency:
@@ -186,7 +186,11 @@ jobs:
     timeout-minutes: 45  # ~2x the usual ~23 min run; successful runs have reached 29.4 min
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -248,7 +252,11 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -262,7 +270,7 @@ jobs:
           --health-retries 5
       # Docker Hub's edoburu/pgbouncer, copied by ci-image-mirror.yml (same digest).
       pgbouncer:
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -682,7 +690,11 @@ jobs:
     timeout-minutes: 18
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

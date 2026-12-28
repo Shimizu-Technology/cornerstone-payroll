@@ -58,9 +58,49 @@ module Efw2Formatting
     validate_widths(company, "Employer", { name: 57, filing_contact_name: 27, establishment_number: 4 }, problems)
     add_problem(problems, :contact_name_missing, "Employer contact name is required") if clean(company.filing_contact_name).blank?
     add_problem(problems, :phone_invalid, "Employer contact phone must contain 10 digits") unless company.phone.to_s.gsub(/\D/, "").match?(/\A\d{10}\z/)
-    add_problem(problems, :email_invalid, "Employer contact email is required and must fit 40 ASCII characters") unless valid_contact_email?(company.email)
+    email_issue = contact_email_issue(company.email)
+    add_problem(problems, :email_invalid, "Employer contact email #{email_issue}", rule: email_issue_rule(company.email)) if email_issue
     add_problem(problems, :filing_codes_invalid, "Invalid employer filing codes") unless %w[N F S T Y].include?(company.kind_of_employer) && %w[R F A M].include?(company.employment_code)
     problems
+  end
+
+  # Which SSA rule a contact email breaks, in words for staff, or nil when
+  # it passes. Never repeats the address, so the message can be logged.
+  def contact_email_issue(value)
+    case email_issue_rule(value)
+    when nil then nil
+    when :missing then "is missing"
+    when :not_plain_text then "has letters or symbols outside plain English text. Use only plain letters, numbers and symbols such as . - _"
+    when :too_long then "is longer than the 40 characters the e-file allows. Use a shorter address"
+    when :at_sign then "needs exactly one @"
+    when :dots then "has a dot in the wrong place: two dots in a row, or a dot right before or after the @"
+    when :characters then "has a space or a symbol the e-file doesn't allow"
+    when :unknown_ending then "doesn't end in a known domain ending such as .com or .net"
+    else "isn't a complete address like name@example.com"
+    end
+  end
+
+  # The first SSA email rule the value breaks (:missing, :not_plain_text,
+  # :too_long, :at_sign, :dots, :characters, :unknown_ending or :malformed),
+  # checked in the same order as valid_contact_email?; nil when it passes.
+  def email_issue_rule(value)
+    email = value.to_s
+    return :missing if email.strip.empty?
+    return :not_plain_text unless email.ascii_only?
+    return :too_long if email.bytesize > 40
+    return :at_sign unless email.count("@") == 1
+    return nil if valid_contact_email?(email)
+
+    local, domain = email.split("@", -1)
+    return :malformed if local.empty? || domain.empty?
+    return :dots if email.include?("..") || local.start_with?(".") || local.end_with?(".") || domain.start_with?(".") || domain.end_with?(".")
+    return :characters unless local.match?(/\A[A-Za-z0-9.~!#$%^&*_+{}|?'=\/`-]+\z/)
+
+    labels = domain.split(".", -1)
+    return :malformed if labels.length < 2
+    return :characters unless labels.all? { |label| label.match?(/\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\z/) }
+
+    :unknown_ending
   end
 
   def valid_contact_email?(value)

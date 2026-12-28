@@ -61,4 +61,25 @@ describe('FirmDeadlineOverrideForm', () => {
     fireEvent.change(screen.getByLabelText('Approve by (this period)'), { target: { value: '2026-12-16' } });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('counts changed dates as unsaved until they save, and again after a failed save', async () => {
+    const onSave = vi.fn().mockRejectedValueOnce(new Error('Those dates did not save. Try again.')).mockResolvedValue(undefined);
+    const onUnsavedChange = vi.fn();
+    render(<FirmDeadlineOverrideForm dates={dates} minDate="2026-12-12" onSave={onSave} onUnsavedChange={onUnsavedChange} />);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+    fireEvent.change(screen.getByLabelText('Approve by (this period)'), { target: { value: '2026-12-17' } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+    fireEvent.change(screen.getByLabelText('Approve by (this period)'), { target: { value: '' } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.change(screen.getByLabelText('Approve by (this period)'), { target: { value: '2026-12-17' } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Save firm dates' }));
+    expect(await screen.findByText('Those dates did not save. Try again.')).toBeTruthy();
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(screen.getByRole('button', { name: 'Save firm dates' }));
+    expect(await screen.findByText('Firm dates saved for this period.')).toBeTruthy();
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+  });
 });

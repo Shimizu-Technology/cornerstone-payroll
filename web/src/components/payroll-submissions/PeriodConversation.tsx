@@ -11,15 +11,20 @@ import type { PayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 
 // Questions and answers about this period. Reuses the portal conversation,
 // so per-person read state and Activity History work as in Messages.
-export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }: {
+export function PeriodConversation({ api, periodRef, threadId, onThreadCreated, onUnsavedChange }: {
   api: PayrollSubmissionsApi; periodRef: string; threadId: number | null; onThreadCreated: () => void;
+  onUnsavedChange?: (unsaved: boolean) => void;
 }): ReactElement {
   const viewOnly = useClientViewOnly();
   const [thread, setThread] = useState<ClientPortalThread | null>(null);
   const [body, setBody] = useState('');
+  // A message being written is not sent yet; a sent one clears the box.
+  useReportUnsaved(body.trim() !== '', onUnsavedChange);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { notify } = useFeedback();
@@ -41,7 +46,8 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }
   const messagesPath = `${staff ? '/settings/client-messages' : '/messages'}?thread_id=${threadId}`;
   const requestStatuses = (thread?.messages ?? []).flatMap(message => (message.kind === 'file_request' && message.file_request ? [message.file_request.status] : []));
   const outstanding = requestStatuses.filter(status => status === 'requested' || status === 'responded').length;
-  // For the client, a file already sent is waiting on Cornerstone, not on them.
+  // For the client, a file already sent is waiting on the firm, not on them.
+  const firm = sentenceStart(useFirmName());
   const awaitingClient = requestStatuses.filter(status => status === 'requested').length;
   const awaitingReview = requestStatuses.filter(status => status === 'responded').length;
 
@@ -74,13 +80,13 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }
       )}
       {!staff && !viewOnly && awaitingClient > 0 && (
         <p role="status" className="mt-2 rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
-          {`Cornerstone asked for ${awaitingClient === 1 ? 'a file' : `${awaitingClient} files`}. `}
+          {`${firm} asked for ${awaitingClient === 1 ? 'a file' : `${awaitingClient} files`}. `}
           <Link className="font-semibold underline" to={messagesPath}>Send it in Messages</Link>
         </p>
       )}
       {!staff && awaitingReview > 0 && (
         <p role="status" className="mt-2 rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-800">
-          {`You sent ${awaitingReview === 1 ? 'the requested file' : `${awaitingReview} requested files`}. Cornerstone is reviewing it; you will see here if anything else is needed. `}
+          {`You sent ${awaitingReview === 1 ? 'the requested file' : `${awaitingReview} requested files`}. ${firm} is reviewing it; you will see here if anything else is needed. `}
           <Link className="font-semibold underline" to={messagesPath}>View in Messages</Link>
         </p>
       )}

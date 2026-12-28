@@ -40,8 +40,11 @@ class ActiveStorage::Service::StagingS3Service < ActiveStorage::Service::S3Servi
     super
   end
 
+  # The bucket also holds certified payroll records: a held key is refused
+  # (CertifiedPayroll::RetentionHold, CP-1.8a).
   %i[delete].each do |operation|
     define_method(operation) do |key|
+      CertifiedPayroll::RetentionHold.refuse_delete!(key)
       validate_staging_storage!
       return unless StagingStoragePolicy.delete_allowed?(key)
       super(key)
@@ -49,12 +52,13 @@ class ActiveStorage::Service::StagingS3Service < ActiveStorage::Service::S3Servi
   end
 
   def delete_prefixed(prefix)
+    CertifiedPayroll::RetentionHold.refuse_delete_prefix!(prefix)
     validate_staging_storage!
-    return unless StagingStoragePolicy.delete_allowed?(prefix)
-    return super unless StagingStoragePolicy.shared?
+    return unless StagingStoragePolicy.delete_allowed?(prefix, allow_trailing_slash: true)
 
-    # Bucket-root bulk deletion cannot prove its keys at the HTTP boundary.
-    # Recheck every listed destination and issue guarded individual deletes.
+    # A bulk delete can't prove its keys at the HTTP boundary or ask the
+    # retention hold about each. Recheck every listed key and issue guarded
+    # individual deletes.
     bucket.objects(prefix: prefix).each { |object| delete(object.key) }
   end
 

@@ -157,7 +157,8 @@ test.describe('employee masked pay amounts at 390x844', () => {
     await expect(stub).toContainText('You worked 3.5 fewer hours than Nov 6.');
     await expect(stub).not.toContainText('$15.00');
     await expect(stub).not.toContainText('$534.18');
-    await expect(stub.getByRole('button', { name: 'Download PDF (shows amounts)' })).toBeVisible();
+    // A phone opens the PDF in the app; the warning stays on the link while amounts are hidden.
+    await expect(stub.getByRole('link', { name: 'Open PDF (shows amounts)' })).toBeVisible();
     await expect(explainer).toHaveCount(0);
     await expectNoHorizontalScroll(page);
 

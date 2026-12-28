@@ -8,6 +8,7 @@ module Api
       # a cleared actor's access in tax_audit_logs only.
       class InvoicesController < BaseController
         include TaxPracticeInvoiceGuard
+        include InvoiceSaveAndSendActions
 
         MEMBER_ACTIONS = %i[
           show update destroy update_status preview_pdf generate_pdf issue download_artifact record_delivery
@@ -371,6 +372,11 @@ module Api
 
           company = Company.find_by(id: company_id, organization_id: current_organization_id)
           raise ArgumentError, "Source company not found" unless company
+          # Only a payroll client this person can open, as everywhere else. One
+          # the draft already has is kept as it is, as for customers
+          # (InvoiceRecipientsController).
+          return company if @invoice&.company_id == company.id
+          raise ArgumentError, "Source company not found" unless current_user.can_access_company?(company.id)
 
           company
         end
@@ -476,8 +482,11 @@ module Api
           company_id = params[:company_id].presence
           return nil unless company_id
 
-          Company.find_by(id: company_id, organization_id: current_organization_id) ||
-            raise(ArgumentError, "Source company not found")
+          company = Company.find_by(id: company_id, organization_id: current_organization_id)
+          # Only a payroll client this person can open, as everywhere else.
+          raise ArgumentError, "Source company not found" unless company && current_user.can_access_company?(company.id)
+
+          company
         end
 
         def import_issued_at

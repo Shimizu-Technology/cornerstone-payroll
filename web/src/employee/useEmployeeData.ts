@@ -16,6 +16,9 @@ export function isSessionError(error: unknown): error is EmployeeApiError {
 
 export type LoadErrorKind = 'offline' | 'network' | 'rate_limited' | 'employee_app_unavailable' | 'server';
 
+/** What `useEmployeeData` gives back, so a page can load once and hand it to its cards. */
+export interface EmployeeData<T> { state: DataState<T>; reload: () => void; update: (data: T) => void }
+
 export type DataState<T> =
   | { status: 'loading' }
   | { status: 'ready'; data: T }
@@ -36,7 +39,7 @@ export function useEmployeeData<T>(
   key: string | null,
   load: (api: EmployeeApi, linkId: string, signal: AbortSignal) => Promise<T>,
   { refreshOnEntry = false, keepCachedWhileRefreshing = false }: { refreshOnEntry?: boolean; keepCachedWhileRefreshing?: boolean } = {},
-): { state: DataState<T>; reload: () => void; update: (data: T) => void } {
+): EmployeeData<T> {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
   const cacheKey = key ? `${linkId}:${key}` : null;

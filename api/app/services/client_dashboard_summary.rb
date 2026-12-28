@@ -22,7 +22,9 @@
 class ClientDashboardSummary
   TIME_ZONE = PayrollSubmissions::Catalog::TIME_ZONE
   TIME_ZONE_LABEL = "ChST"
-  SEND_FILES_STATUSES = %w[waiting_for_files changes_requested].freeze
+  # After the client asks for a change, the firm is working on it: the home
+  # page never asks for files again (payroll usability Lane 5).
+  SEND_FILES_STATUSES = %w[waiting_for_files].freeze
 
   def initialize(company:, user:, catalog: nil)
     @company = company
@@ -40,8 +42,9 @@ class ClientDashboardSummary
   # badge refresh, without walking the pay period catalog.
   def call(counts_only: false)
     return { enabled: false } if !enabled? && counts_only
-    # Without firm_ops the dashboard still shows the next payday.
-    return { enabled: false, next_payday: next_payday } unless enabled?
+    # Without firm_ops the dashboard still shows the next payday, and the
+    # files the firm asked for.
+    return { enabled: false, next_payday: next_payday, open_file_requests: open_file_requests } unless enabled?
 
     items = attention_items
     payload = { enabled: true, can_act: can_act?, pending_changes: items.sum { |item| item[:count] }, attention_items: items }
@@ -49,6 +52,7 @@ class ClientDashboardSummary
 
     payload.merge(
       next_action: next_action,
+      open_file_requests: open_file_requests,
       accepts_files: files_enabled?,
       time_zone: TIME_ZONE,
       time_zone_label: TIME_ZONE_LABEL
@@ -62,6 +66,23 @@ class ClientDashboardSummary
   def next_payday
     result = PaySchedule::NextPayday.for(@company)
     { date: result.pay_date.iso8601, expected: result.expected } if result
+  end
+
+  # Files the firm asked this company for that it hasn't sent yet, with or
+  # without a pay period: what, by when, and the conversation that holds the
+  # request. Soonest due first; no due date last. A sent file is with the firm
+  # (and an "ask again" puts the request back here).
+  OPEN_FILE_REQUESTS_SHOWN = 10
+
+  def open_file_requests
+    PortalFileRequest.where(company_id: @company.id, status: "requested").includes(:employee, :payroll_submission_period)
+      .order(Arel.sql("due_on IS NULL, due_on, created_at, id")).limit(OPEN_FILE_REQUESTS_SHOWN).map do |request|
+      {
+        id: request.id, title: request.title, due_on: request.due_on, thread_id: request.client_portal_thread_id,
+        employee_name: request.employee&.full_name, payroll_submission_period_label: request.payroll_submission_period&.label,
+        requested_at: request.created_at
+      }
+    end
   end
 
   # Matches PayrollReview::RevisionService.client_can_decide?: View As reads only.
@@ -170,7 +191,7 @@ class ClientDashboardSummary
 
     open_pairs, upcoming_pairs = pairs.partition { |_, row| row[:open_for_files] }
     if files_enabled?
-      waiting = open_pairs.find { |_, row| SEND_FILES_STATUSES.include?(row[:status]) && row[:client_payroll_status] != "changes_requested" }
+      waiting = open_pairs.find { |_, row| SEND_FILES_STATUSES.include?(row[:status]) && row[:client_state] != "changes_requested" }
       return send_files(waiting.last) if waiting
     end
     return waiting_on_cornerstone(open_pairs.first.last) if open_pairs.any?
@@ -234,19 +255,19 @@ class ClientDashboardSummary
   end
 
   def send_files(row)
-    updated = row[:status] == "changes_requested"
     {
       kind: "send_files", status: row[:status],
-      status_label: updated ? "Updated files needed" : "Nothing sent yet",
+      status_label: "Nothing sent yet",
       can_act: can_act?,
       **period_fields(row), period_ref: row[:ref]
     }
   end
 
   def waiting_on_cornerstone(row)
-    status, label = case row[:client_payroll_status]
-    when "approved" then [ "approved", "Payroll approved" ]
-    when "changes_requested" then [ "changes_requested", "Changes requested" ]
+    status, label = if row[:client_payroll_status] == "approved"
+      [ "approved", "Payroll approved" ]
+    elsif row[:client_payroll_status] == "changes_requested" || row[:client_state] == "changes_requested"
+      [ "changes_requested", "Changes requested" ]
     else
       row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
     end

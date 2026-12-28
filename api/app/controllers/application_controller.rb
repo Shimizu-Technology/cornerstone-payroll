@@ -18,6 +18,7 @@ class ApplicationController < ActionController::API
   include ClerkAuthenticatable
   include ViewAsEnforcement
   include PdfGenerationFailureHandling
+  include SupportSessionRefusal
 
   around_action :reset_current_context, prepend: true
   before_action :restrict_website_editor

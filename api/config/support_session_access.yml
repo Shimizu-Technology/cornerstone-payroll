@@ -1,0 +1,431 @@
+# What a support session (Clerk "Sign in as", or a View As grant) may change.
+#
+# Under Sign in as, a person acts with someone else's login. Ordinary payroll
+# work still runs, but anything that sends an invite, creates or changes a
+# login, resets sign-in, shows or changes a PIN or key, or gives or takes away
+# access or signing authority must go out under the person's own sign-in.
+# That includes giving a client's or an employee's own approval or signature,
+# and the firm-wide defaults that decide who can see or open something. Staff
+# approvals, reviews and settings inside payroll, time and people work stay.
+#
+# Every POST, PUT, PATCH and DELETE route is in exactly one section below.
+# spec/requests/support_session_access_routes_spec.rb walks the real routes and
+# fails on any route that isn't.
+#
+# refused         SupportSessionRefusal answers these 403 with code
+#                 "impersonated", after sign-in and role checks and before any
+#                 typed-PIN limit or step-up prompt. `message` picks the
+#                 sentence from SupportSessionRefusal::MESSAGES.
+# already_refuses These refuse a support session in their own way, named in
+#                 `how`. A `base` entry covers every controller under that
+#                 base class, which the routes spec checks.
+# allowed         Nothing here sends an invite or changes a sign-in, PIN, key,
+#                 access or signing authority. A whole controller is listed only
+#                 when none of its actions does; a controller with any refused
+#                 or already-refusing action lists the rest by action.
+
+refused:
+  api/v1/admin/users:
+    message: access
+    actions: [create, create_client_invite, update, destroy, activate, deactivate, resend_invitation,
+              lookup_clerk_id, bind_clerk_id, move_practice_copy]
+  api/v1/admin/company_assignments:
+    message: access
+    actions: [create, update, destroy, bulk_update]
+  api/v1/admin/organizations:
+    message: access
+    actions: [create, update, transfer_company]
+  api/v1/admin/organizations/module_switches:
+    message: access
+    actions: [update]
+  api/v1/admin/organizations/config_defaults:
+    message: access
+    actions: [update]
+  api/v1/admin/organizations/portal_host:
+    message: access
+    actions: [update]
+  api/v1/admin/company_module_switches:
+    message: access
+    actions: [update]
+  api/v1/admin/client_operating_profiles:
+    message: access
+    actions: [update, activate_lifecycle_mode]
+  api/v1/admin/companies:
+    message: access
+    actions: [create_test_workspace, retry_test_workspace, archive_test_workspace, restore_test_workspace,
+              create_training_replay, retry_training_replay]
+  api/v1/admin/demo_access:
+    message: access
+    actions: [update, create_email, destroy_email]
+  api/v1/admin/tax_staff_access_grants:
+    message: access
+    actions: [create, invite, update, revoke, update_settings]
+  api/v1/admin/timekeeping_assignments:
+    message: access
+    actions: [assign_reviewer, revoke_reviewer]
+  api/v1/admin/timekeeping_time_only_grants:
+    message: access
+    actions: [create, revoke]
+  api/v1/admin/certified_payroll/certifying_officials:
+    message: access
+    actions: [create, destroy]
+  api/v1/admin/time_tracking_sources:
+    message: api_key
+    actions: [create, update, destroy, save_delegation, destroy_delegation, create_aire_account_link, destroy_aire_account_link]
+  api/v1/admin/finance_api_tokens:
+    message: api_key
+    actions: [create, destroy]
+  api/v1/admin/timekeeping_kiosk_pins:
+    message: kiosk
+    actions: [unlock, reset]
+  api/v1/admin/timekeeping_kiosks:
+    message: kiosk
+    actions: [assign_worker_pin, assign_all_worker_pins, check_worker_pin, configure_worker_credential,
+              disable_worker_credential, unlock_worker_credential, expire_legacy_pins, create, renew, revoke,
+              change_site, update_settings, unlock, unlock_all, lock_all]
+  api/v1/admin/payroll_go_live:
+    message: signing
+    actions: [sign_technical, sign_operations]
+  api/v1/client/pay_periods:
+    message: signing
+    actions: [approve_review, request_changes]
+  api/v1/admin/employee_w9:
+    message: employee_request
+    actions: [create_invite, paper_upload]
+  api/v1/client/team_access:
+    message: access
+    actions: [create_change_request]
+  api/v1/employee_portal/account:
+    message: access
+    actions: [claim]
+  api/v1/employee_portal/reactivations:
+    message: access
+    actions: [create]
+  api/v1/employee_portal/profile:
+    message: access
+    actions: [start_email, confirm_email, update_phone]
+
+already_refuses:
+  api/v1/admin/users:
+    actions: [reset_two_step, sign_out_everywhere, lookup_phone_number]
+    how: Each checks impersonated_session? first and answers 403 "impersonated".
+  api/v1/admin/organizations:
+    actions: [create_admin_user, update_admin_user, resend_admin_invitation, destroy_admin_user]
+    how: require_org_admin_step_up! (require_direct_second_factor_verification!) refuses Sign in as with 403 "impersonated".
+  api/v1/admin/employee_app_rollouts:
+    actions: [bulk_invite, bulk_resend, change]
+    how: EmployeeAppRolloutActions#refuse_support_session! answers 403 "impersonated" before any invite or login change.
+  api/v1/client/employee_app_rollouts:
+    actions: [bulk_invite, bulk_resend, change]
+    how: EmployeeAppRolloutActions#refuse_support_session! answers 403 "impersonated" before any invite or login change.
+  api/v1/admin/timekeeping_lock_grants:
+    actions: [create, revoke]
+    how: require_direct_recent_verification! refuses Sign in as.
+  api/v1/admin/timekeeping_self_approval_grants:
+    actions: [create, revoke]
+    how: require_direct_recent_verification! refuses Sign in as.
+  api/v1/admin/employee_app_switches:
+    actions: [update, set_early_access, end_early_access, demo_stop]
+    how: AdminOverrideService.perform! refuses any Sign in as (403); turning on and early access also ask require_direct_recent_verification!.
+  api/v1/admin/companies:
+    actions: [update]
+    how: Refuses a Sign in as request that turns the client on or off (`active`), 403 "impersonated"; other client details stay editable.
+  api/v1/admin/organizations/entitlements:
+    actions: [update]
+    how: forbid_entitlement_impersonation! refuses Sign in as.
+  api/v1/admin/companies/entitlements:
+    actions: [update]
+    how: forbid_entitlement_impersonation! refuses Sign in as.
+  api/v1/admin/organizations/compliance_clearances:
+    actions: [create, revoke]
+    how: OrganizationComplianceClearanceService#authorize! asks a direct second factor no "act" token has, 403.
+  api/v1/admin/employee_readiness_overrides:
+    actions: [create, destroy, clear_readiness_gate]
+    how: require_direct_recent_verification! refuses Sign in as.
+  api/v1/admin/external_workforce_history:
+    actions: [record_login_link, convert_statements_obligations, preview_statement_obligation_conversion,
+              record_disposition, verify_snapshot]
+    how: forbid_impersonated_sessions! refuses every action.
+  api/v1/admin/onboarding_forms:
+    actions: [preview, start_batch, cancel_batch, w4_invite, paper_search, update_settings]
+    how: refuse_impersonated_session! (OnboardingFormTrackerActions::WRITE_ACTIONS), and OnboardingForms::Guard again in each service.
+  api/v1/client/onboarding_forms:
+    actions: [preview, start_batch, cancel_batch, w4_invite, paper_search, update_settings]
+    how: refuse_impersonated_session! (OnboardingFormTrackerActions::WRITE_ACTIONS), and OnboardingForms::Guard again in each service.
+  api/v1/admin/certified_payroll/reports:
+    actions: [sign, wet_signature]
+    how: CertifiedPayroll::SigningCeremony#verify_factor! takes no "act" token and no View As grant, 403 "impersonated".
+  api/v1/admin/employee_w4_assisted_sessions:
+    actions: [create]
+    how: require_facilitator_step_up! refuses Sign in as before a facilitator session starts.
+  api/v1/client/employee_w4_assisted_sessions:
+    actions: [create, in_person_copy]
+    how: refuse_impersonated_client_form_write! refuses Sign in as.
+  api/v1/client/employee_w9:
+    actions: [create_invite, paper_upload]
+    how: Each starts with refuse_impersonated_client_form_write!, 403 "client_manager_impersonated".
+  api/v1/employee_portal/w4:
+    actions: [save_step, discard, confirm, sign]
+    how: require_active_signer! answers 404 to any impersonated session; only the employee signs.
+  api/v1/employee_portal/w9:
+    actions: [check_tin, preview, sign]
+    how: require_direct_signer! answers 403; only the contractor signs.
+  api/v1/employee_portal/terms_acceptances:
+    actions: [create]
+    how: Answers 404 to any impersonated session; only the employee agrees.
+  api/v1/employee_portal/delivery_consents:
+    actions: [create, withdraw, keep_paper]
+    how: require_direct_employee! answers 403 "impersonated"; only the employee consents.
+  api/v1/employee_portal/statement_emails:
+    actions: [create]
+    how: require_statement_email! answers 404 to any impersonated session.
+  api/v1/employee_portal/cutoff_notices:
+    actions: [acknowledge]
+    how: require_clock_access! answers 404 to any impersonated session.
+  api/v1/employee_portal/kiosk_pin:
+    actions: [update, generate]
+    how: require_kiosk_pin_access! answers 404 to any impersonated session.
+  api/v1/view_as_grants:
+    actions: [create]
+    how: require_support_company! answers 403 to a token with an "act" claim.
+  client timekeeping:
+    base: Api::V1::Client::TimekeepingBaseController
+    filter: require_client_timekeeping!
+    how: Refuses every write from a Sign in as or View As session (code "impersonation_forbidden").
+  supervisor:
+    base: Api::V1::Supervisor::BaseController
+    filter: refuse_view_as!
+    how: Refuses every request from a Sign in as or View As session.
+  tax practice:
+    base: Api::V1::TaxPractice::BaseController
+    filter: refuse_view_as!
+    how: Refuses every request from a Sign in as or View As session.
+  tax portal:
+    base: Api::V1::TaxPortal::BaseController
+    filter: authenticate_portal_user!
+    how: Refuses every request from a Sign in as or View As session.
+
+allowed:
+  # No staff sign-in reaches these: device tokens, invite links, webhooks,
+  # shared secrets, finance API tokens and Rails' own routes.
+  no staff sign-in:
+    - action_mailbox/
+    - active_storage/
+    - rails/
+    - api/v1/public/
+    - api/v1/kiosk/
+    - api/v1/integrations/
+    - api/v1/internal/
+    - api/v1/finance/
+    - api/v1/assisted_w4/
+    - api/v1/employee_portal/activations
+    - api/v1/employee_portal/phone_sign_ins
+
+  # Actions in controllers that also have refused or already-refusing actions.
+  by action:
+    api/v1/admin/companies: [create, payday_preview, create_migration_rehearsal, retry_migration_rehearsal,
+                             create_migration_promotion_backup, apply_migration_promotion]
+    api/v1/admin/timekeeping_assignments: [archive_review_group, archive_schedule, archive_site, archive_work_category,
+                                           assign_worker, create_review_group, create_schedule, create_site,
+                                           create_work_category, unarchive_site, update_site]
+    api/v1/admin/time_tracking_sources: [test_connection]
+    api/v1/admin/timekeeping_kiosks: [handle_unsaved_action] # keeps or drops a punch a kiosk couldn't save
+    api/v1/employee_portal/delivery_consents: [w2gu_access_proof]
+    api/v1/admin/certified_payroll/reports: [create, update, rebuild, ready, reopen, revise]
+    api/v1/admin/payroll_go_live: [apply_setup, preview_setup, record_parallel_run, review_company_setup, update_review]
+    api/v1/admin/employee_w4_assisted_sessions: [in_person_copy]
+    api/v1/view_as_grants: [destroy]
+
+  payroll, tax and money:
+    - api/v1/admin/accounting_handoff_measurements
+    - api/v1/admin/agency_notices
+    - api/v1/admin/aire_history_approvals
+    - api/v1/admin/aire_payroll_calendars
+    - api/v1/admin/aire_payroll_cockpits
+    - api/v1/admin/annual_retirement_limits
+    - api/v1/admin/certified_payroll/classifications
+    - api/v1/admin/certified_payroll/deductions
+    - api/v1/admin/certified_payroll/portal_mappings
+    - api/v1/admin/certified_payroll/projects
+    - api/v1/admin/certified_payroll/regimes
+    - api/v1/admin/certified_payroll/time_entries
+    - api/v1/admin/certified_payroll/wage_determinations
+    - api/v1/admin/certified_payroll/wd_rates
+    - api/v1/admin/check_catch_ups
+    - api/v1/admin/check_numbers
+    - api/v1/admin/check_payees
+    - api/v1/admin/check_payment_templates
+    - api/v1/admin/check_print_generations
+    - api/v1/admin/check_print_runs
+    - api/v1/admin/check_register
+    - api/v1/admin/checks
+    - api/v1/admin/client_profitability
+    - api/v1/admin/detached_check_corrections
+    - api/v1/admin/employee_final_pay_rehearsals
+    - api/v1/admin/employee_loans
+    - api/v1/admin/employee_payroll_fields
+    - api/v1/admin/employee_retirement_elections
+    - api/v1/admin/employee_retirement_year_inputs
+    - api/v1/admin/employee_tax_forms
+    - api/v1/admin/employee_tin_match_results
+    - api/v1/admin/employee_tipped_occupations
+    - api/v1/admin/employee_wage_rates
+    - api/v1/admin/employee_withholding_letters
+    - api/v1/admin/expense_payments
+    - api/v1/admin/expense_vendors
+    - api/v1/admin/expenses
+    - api/v1/admin/external_workforce_conversions
+    - api/v1/admin/external_workforce_cutoff_carries
+    - api/v1/admin/filing_submitters
+    - api/v1/admin/finance_books
+    - api/v1/admin/form_941x_corrections
+    - api/v1/admin/general_transmittals
+    - api/v1/admin/historical_imports
+    - api/v1/admin/historical_paycheck_adjustments
+    - api/v1/admin/invoice_billing_profiles
+    - api/v1/admin/invoice_chat_sessions
+    - api/v1/admin/invoice_credit_notes
+    - api/v1/admin/invoice_payments
+    - api/v1/admin/invoice_recipients
+    - api/v1/admin/invoice_recurrences
+    - api/v1/admin/invoice_send_schedules
+    - api/v1/admin/invoices
+    - api/v1/admin/native_time_pay_applications
+    - api/v1/admin/non_employee_checks
+    - api/v1/admin/pay_component_tax_rules
+    - api/v1/admin/pay_period_excluded_employees
+    - api/v1/admin/pay_periods
+    - api/v1/admin/pay_periods/custom_checklist_items
+    - api/v1/admin/pay_periods/fulfillment_steps
+    - api/v1/admin/pay_periods/loan_schedules
+    - api/v1/admin/pay_schedule_settings
+    - api/v1/admin/pay_stubs
+    - api/v1/admin/payroll_entry_resolutions
+    - api/v1/admin/payroll_fields
+    - api/v1/admin/payroll_filing_records
+    - api/v1/admin/payroll_filing_responsibilities
+    - api/v1/admin/payroll_history_review_items
+    - api/v1/admin/payroll_imports
+    - api/v1/admin/payroll_intake_imports
+    - api/v1/admin/payroll_items
+    - api/v1/admin/payroll_liability_center
+    - api/v1/admin/payroll_source_freshness
+    - api/v1/admin/payroll_standing_changes
+    - api/v1/admin/payroll_submission_periods
+    - api/v1/admin/prior_provider_histories
+    - api/v1/admin/quickbooks_stub_uploads
+    - api/v1/admin/remittance_recordings
+    - api/v1/admin/reports
+    - api/v1/admin/tax_configs
+    - api/v1/admin/w2c_correction_batches
+    - api/v1/admin/w4_reviews
+    - api/v1/admin/w9_reviews
+    - api/v1/admin/workforce_evidence
+    - api/v1/admin/year_end
+    - api/v1/admin/year_end_box12_classifications
+    - api/v1/client/payroll_submission_periods
+    - api/v1/client/w4_reviews
+    - api/v1/client/w9_reviews
+    - api/v1/form_500s
+
+  people records and HR:
+    - api/v1/admin/departments
+    - api/v1/admin/employee_bulk_imports
+    - api/v1/admin/employee_change_requests
+    - api/v1/admin/employee_contact_changes_to_confirm
+    - api/v1/admin/employee_contact_hygiene
+    - api/v1/admin/employee_credentials
+    - api/v1/admin/employee_document_requirements
+    - api/v1/admin/employee_hr_tasks
+    - api/v1/admin/employee_notes
+    - api/v1/admin/employee_organization
+    - api/v1/admin/employee_policies
+    - api/v1/admin/employee_signed_form_uploads
+    - api/v1/admin/employee_verification_items
+    - api/v1/admin/employee_w4_paper_entries
+    - api/v1/admin/employee_work_profile_reviews
+    - api/v1/admin/employee_work_profiles
+    - api/v1/admin/employees
+    - api/v1/admin/w9_intake_contractors
+    - api/v1/client/departments
+    - api/v1/client/employee_change_requests
+    - api/v1/client/employee_credentials
+    - api/v1/client/employee_hr_tasks
+    - api/v1/client/employee_organization
+    - api/v1/client/employee_policies
+    - api/v1/client/employee_signed_form_uploads
+    - api/v1/client/employee_w4_paper_entries
+    - api/v1/client/employees
+    - api/v1/client/verification_items
+    - api/v1/client/w9_intake_contractors
+
+  staff time records:
+    - api/v1/admin/employee_time_records
+    - api/v1/admin/punch_entries
+    - api/v1/admin/time_tracking_imports
+    - api/v1/admin/timecard_imports
+    - api/v1/admin/timecards
+    - api/v1/admin/timekeeping_clock_rules
+    - api/v1/admin/timekeeping_cutoff_modes
+    - api/v1/admin/timekeeping_cutoffs
+    - api/v1/admin/timekeeping_exception_attestations
+    - api/v1/admin/timekeeping_handoff_rehearsals
+    - api/v1/admin/timekeeping_hours_reports
+    - api/v1/admin/timekeeping_leave_requests
+    - api/v1/admin/timekeeping_location_rules
+    - api/v1/admin/timekeeping_native_hours_previews
+    - api/v1/admin/timekeeping_period_locks
+    - api/v1/admin/timekeeping_period_ownership_fences
+    - api/v1/admin/timekeeping_policy_settings
+    - api/v1/admin/timekeeping_practice_choices
+    - api/v1/admin/timekeeping_reviews
+    - api/v1/admin/timekeeping_schedule_boards
+    - api/v1/admin/timekeeping_shift_change_requests
+    - api/v1/admin/timekeeping_staff_time_history
+    - api/v1/admin/timekeeping_statements
+    - api/v1/admin/timekeeping_team_views
+    - api/v1/admin/timekeeping_work_details
+
+  company settings, documents and messages:
+    - api/v1/admin/client_documents
+    - api/v1/admin/companies/checklist_items
+    - api/v1/admin/companies/website
+    - api/v1/admin/company_credential_types
+    - api/v1/admin/company_policies
+    - api/v1/admin/employee_app_settings
+    - api/v1/admin/employee_intake_settings
+    - api/v1/admin/employee_legal_texts
+    - api/v1/admin/fulfillment_step_defaults
+    - api/v1/admin/hr_offboarding_options
+    - api/v1/admin/organizations/checklist_defaults
+    - api/v1/admin/organizations/support_contact
+    - api/v1/admin/organizations/website
+    - api/v1/admin/payroll_reminder_configs
+    - api/v1/admin/portal_file_requests
+    - api/v1/admin/portal_messages
+    - api/v1/admin/portal_notification_recipients
+    - api/v1/admin/portal_threads
+    - api/v1/admin/printer_profile_selections
+    - api/v1/admin/printer_profiles
+    - api/v1/admin/release_notes
+    - api/v1/admin/user_invitations # answers 410: invites are sent from Users
+    - api/v1/client/documents
+    - api/v1/client/employee_app_settings
+    - api/v1/client/portal_file_requests
+    - api/v1/client/portal_messages
+    - api/v1/client/portal_threads
+
+  an employee's own app:
+    - api/v1/employee_portal/address_requests
+    - api/v1/employee_portal/clock
+    - api/v1/employee_portal/emergency_contacts
+    - api/v1/employee_portal/entry_changes
+    - api/v1/employee_portal/leave_requests
+    - api/v1/employee_portal/time_only
+    - api/v1/employee_portal/work_lines
+
+  the signed-in person's own session and settings:
+    - api/v1/activity_heartbeats
+    - api/v1/cable_tickets
+    - api/v1/notification_settings
+    - api/v1/release_notes

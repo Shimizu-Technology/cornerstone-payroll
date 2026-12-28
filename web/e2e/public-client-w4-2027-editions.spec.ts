@@ -47,7 +47,7 @@ async function openPaperW4(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`/companies/${companyId}/employees/${employeeId}/edit`);
   await page.getByRole('checkbox', { name: /Record a new paper Form W-4/i }).check();
-  await expect(page.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeVisible();
+  await expect(page.getByText(/will check this W-4 and choose the first payroll it applies to/i)).toBeVisible();
   return page.getByLabel(/Form edition year/i);
 }
 

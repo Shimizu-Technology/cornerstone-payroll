@@ -196,6 +196,7 @@ code - api/app/models/timekeeping_kiosk_worker_credential.rb
 code - api/app/models/timekeeping_location_policy.rb
 code - api/app/models/timekeeping_period_lock.rb
 code - api/app/models/timekeeping_period_ownership_fence.rb
+code - api/app/models/timekeeping_policy_setting.rb
 code - api/app/models/timekeeping_punch.rb
 code - api/app/models/timekeeping_recovery_event.rb
 code - api/app/models/timekeeping_review_group.rb
@@ -230,6 +231,7 @@ code - api/app/services/company_features.rb
 code - api/app/services/company_policies/task_seeder.rb
 code - api/app/services/contractor_payroll_calculator.rb
 code - api/app/services/dedicated_advisory_lock.rb
+code - api/app/services/date_range_label.rb
 code - api/app/services/demo_company/convert_to_flag.rb
 code - api/app/services/demo_company/create.rb
 code - api/app/services/demo_company/entitlements.rb
@@ -387,6 +389,7 @@ code - api/app/services/timekeeping/period_locks.rb
 code - api/app/services/timekeeping/period_ownership_fence.rb
 code - api/app/services/timekeeping/phone_clock.rb
 code - api/app/services/timekeeping/policy_evaluator.rb
+code - api/app/services/timekeeping/policy_settings.rb
 code - api/app/services/timekeeping/retirement/detached_check_correction_gate.rb
 code - api/app/services/timekeeping/retirement/legacy_connection_policy.rb
 code - api/app/services/timekeeping/shift_closure.rb

@@ -20,7 +20,7 @@ import {
   Utensils,
   Wrench,
 } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, WORKED_LUNCH_CODES, type EmployeeApi } from './api';
 import { notifyTimekeepingLiveChange } from '../lib/timekeeping-live-refresh';
 import type {
@@ -42,7 +42,7 @@ import type {
   PhoneClockActionResult,
   PhoneClockState,
 } from './contracts';
-import { builtInBreakOptions, isClockReviewException, serverNowMs } from './contracts';
+import { builtInBreakOptions, isClockReviewException, monotonicNowMs, serverNowMs } from './contracts';
 import { useReadySession } from './contexts';
 import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
@@ -56,7 +56,8 @@ import { ShiftEntryChangeControls, WithdrawnEntriesList } from './entry-changes'
 import { useEntryChanges } from './entry-changes-hooks';
 import type { ShiftEntryChanges } from './entry-changes-contracts';
 import { WORK_SUMMARY_PATH } from './work-summary';
-import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
+import { useLiveSeconds } from '@/lib/live-elapsed';
 import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
 
 interface PendingClockAttempt {
@@ -68,7 +69,10 @@ interface PendingClockAttempt {
   /** A company-defined break (W-B1); absent for a built-in, which is started by kind. */
   companyBreakTypeId?: string | null;
   fullyRelieved?: boolean | null;
-  /** Sent by Undo: its own result never offers another Undo. In memory only. */
+  /**
+   * Sent by Undo: its own result never offers another Undo. A break end sent by Undo is saved
+   * with a pending retry, so after a reload Retry still asks the server to void the break.
+   */
   fromUndo?: boolean;
   /** A clock-out that also ends the open break ("End break & clock out"). */
   endActiveBreak?: boolean;
@@ -174,6 +178,8 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         ...(typeof parsed.companyBreakTypeId === 'string' && parsed.companyBreakTypeId !== '' ? { companyBreakTypeId: parsed.companyBreakTypeId } : {}),
         ...(typeof parsed.fullyRelieved === 'boolean' ? { fullyRelieved: parsed.fullyRelieved } : {}),
         ...(action === 'clock_out' && parsed.endActiveBreak === true ? { endActiveBreak: true } : {}),
+        // An Undo's retry must send undo again: the same key without it is a different request.
+        ...(action === 'break_end' && parsed.fromUndo === true ? { fromUndo: true } : {}),
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
@@ -209,6 +215,7 @@ function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null
         ...(attempt.companyBreakTypeId ? { companyBreakTypeId: attempt.companyBreakTypeId } : {}),
         ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
         ...(attempt.endActiveBreak ? { endActiveBreak: true } : {}),
+        ...(attempt.action === 'break_end' && attempt.fromUndo ? { fromUndo: true } : {}),
         siteId: attempt.siteId,
         workCategoryId: attempt.workCategoryId,
         assignmentVersion: attempt.assignmentVersion,
@@ -377,27 +384,41 @@ const LONG_SHIFT_SECONDS = 12 * 3600;
 
 /**
  * The open shift's running totals at `nowMs`. Worked time is the elapsed shift
- * less its completed unpaid breaks, carried across category switches; while a
- * break is open it holds at the break's start and the break has its own timer.
+ * less its completed unpaid breaks, carried across category switches. An open
+ * unpaid lunch holds it at the lunch's start; a paid break (a short break or an
+ * on-duty meal) is worked time, so it keeps counting. Any open break has its own timer.
  */
-function shiftTimesAt(shift: ClockShift, nowMs: number): { workedSeconds: number; elapsedSeconds: number; breakSeconds: number | null } {
+function shiftTimesAt(shift: ClockShift, nowMs: number): { workedSeconds: number; elapsedSeconds: number; breakSeconds: number | null; workedPaused: boolean } {
   const inMs = Date.parse(shift.clockedInAt);
-  if (Number.isNaN(inMs)) return { workedSeconds: 0, elapsedSeconds: 0, breakSeconds: null };
+  if (Number.isNaN(inMs)) return { workedSeconds: 0, elapsedSeconds: 0, breakSeconds: null, workedPaused: false };
   const breakStartMs = shift.activeBreak ? Date.parse(shift.activeBreak.startedAt) : Number.NaN;
-  const workedUntil = Number.isNaN(breakStartMs) ? nowMs : Math.min(breakStartMs, nowMs);
+  const workedPaused = !Number.isNaN(breakStartMs) && shift.activeBreak?.breakType === 'unpaid_meal';
+  const workedUntil = workedPaused ? Math.min(breakStartMs, nowMs) : nowMs;
   return {
     workedSeconds: Math.max(0, (workedUntil - inMs) / 1000 - (shift.unpaidBreakSeconds ?? 0)),
     elapsedSeconds: Math.max(0, (nowMs - inMs) / 1000),
     breakSeconds: Number.isNaN(breakStartMs) ? null : Math.max(0, (nowMs - breakStartMs) / 1000),
+    workedPaused,
   };
 }
 
 /** The prominent running total on the active clock card. */
 function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }): ReactElement {
-  const nowMs = useServerNowMs(clock);
-  const times = shiftTimesAt(shift, nowMs);
+  const { serverNow, observedAtMs, observedAtMonotonicMs } = clock;
+  const nowMs = () => serverNowMs({ serverNow, observedAtMs, observedAtMonotonicMs });
+  const times = shiftTimesAt(shift, nowMs());
   const onBreak = times.breakSeconds !== null;
+  // Re-render right as each running number reaches its next minute: the break's, and the worked
+  // time's unless an unpaid lunch holds it. During a paid break both run, and the earlier turnover wins.
+  useLiveSeconds(() => shiftTimesAt(shift, nowMs()).breakSeconds, 'minute');
+  useLiveSeconds(() => shiftTimesAt(shift, nowMs()).workedSeconds, 'minute', !times.workedPaused);
   const breakWord = shift.activeBreak?.breakType === 'unpaid_meal' ? 'lunch' : 'break';
+  let hint = 'This shift so far, less any unpaid lunch';
+  if (onBreak) {
+    hint = times.workedPaused
+      ? `${formatTimer(times.workedSeconds)} worked before this ${breakWord}`
+      : `${formatTimer(times.workedSeconds)} worked so far, this paid ${breakWord} included`;
+  }
   return (
     <div
       className={`rounded-lg border px-3 py-2.5 ${onBreak ? 'border-amber-200 bg-amber-50/70' : 'border-emerald-200 bg-emerald-50/70'}`}
@@ -406,11 +427,7 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
       <p className="text-2xl font-semibold tabular-nums text-neutral-900">
         {onBreak ? `${formatTimer(times.breakSeconds ?? 0)} on ${breakWord}` : `${formatTimer(times.workedSeconds)} worked`}
       </p>
-      <p className="emp-hint">
-        {onBreak
-          ? `${formatTimer(times.workedSeconds)} worked before this ${breakWord}`
-          : 'This shift so far, less any unpaid lunch'}
-      </p>
+      <p className="emp-hint">{hint}</p>
     </div>
   );
 }
@@ -637,6 +654,11 @@ function confirmationText(result: PhoneClockActionResult): string {
       ? `${label} start already saved at ${when}. No duplicate break was created.`
       : `${label} started at ${when}.`;
   }
+  if (result.action === 'break_end' && result.undone) {
+    return result.replayed
+      ? 'That break was already taken back.'
+      : "Break taken back. You're on the clock, and it won't show as a break.";
+  }
   if (result.action === 'break_end' && result.breakEntry) {
     const label = breakName(result.breakEntry);
     const dur = formatDuration(result.breakEntry.durationSeconds);
@@ -699,29 +721,88 @@ function guamLocalToIso(dateStr: string, timeStr: string): string | null {
 const SHORT_LUNCH_SECONDS = 120;
 /** How long Undo stays on screen after the tap. */
 const UNDO_OFFER_MS = 60_000;
+/**
+ * Undo after a break start takes the break back (the server voids it within 25 s of its start),
+ * so that offer is shorter. Later, ending the break is the worker's own choice.
+ */
+const BREAK_START_UNDO_OFFER_MS = 20_000;
 
 type UndoOffer =
   | { kind: 'end_break'; shiftId: string; breakId: string; label: string; expiresAt: number }
   | { kind: 'restart_lunch'; shiftId: string; choice: ClockBreakType | ClockBreakOption; label: string; durationSeconds: number; expiresAt: number };
 
-/** What Undo would take back after this saved punch, if anything. */
-function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
+/**
+ * What Undo would take back after this saved punch, if anything. `requestStartedAt` is when the
+ * request left: the server started the break after that, so a break-start offer counted from it
+ * always closes before the server's own cutoff, however slow the answer was.
+ */
+function undoOfferFor(result: PhoneClockActionResult, requestStartedAt: number = Date.now()): UndoOffer | null {
   const brk = result.breakEntry;
   if (!brk) return null;
   const expiresAt = Date.now() + UNDO_OFFER_MS;
   if (result.action === 'break_start' && brk.status === 'active') {
-    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt };
+    const breakUndoEndsAt = requestStartedAt + BREAK_START_UNDO_OFFER_MS;
+    if (breakUndoEndsAt <= Date.now()) return null;
+    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt: breakUndoEndsAt };
   }
   if (result.action === 'break_end' && brk.breakType === 'unpaid_meal' && brk.durationSeconds !== null && brk.durationSeconds <= SHORT_LUNCH_SECONDS) {
     const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
       ? {
         id: brk.companyBreakTypeId, companyBreakTypeId: brk.companyBreakTypeId, builtInKey: null, name: breakName(brk),
-        kind: brk.breakType, paid: false, expectedMinutes: null, minimumUnpaidMinutes: null,
+        kind: brk.breakType, paid: false, expectedMinutes: null,
       }
       : brk.breakType;
     return { kind: 'restart_lunch', shiftId: result.shift.id, choice, label: breakName(brk), durationSeconds: brk.durationSeconds, expiresAt };
   }
   return null;
+}
+
+/** Counts a read or save the worker asked for while it runs, so a background read never lands over it. */
+async function tracked<R>(counter: { current: number }, work: () => Promise<R>): Promise<R> {
+  counter.current += 1;
+  try {
+    return await work();
+  } finally {
+    counter.current -= 1;
+  }
+}
+
+/**
+ * Parts of a clock read that the server works out from "now", so they move on every read. `segments`
+ * appears only on `workCategory` (each segment's worked_seconds, the open one counting up); a real
+ * category switch also adds to `workCategory.switches`, which still counts.
+ */
+const PER_READ_CLOCK_KEYS = new Set(['serverNow', 'observedAtMs', 'observedAtMonotonicMs', 'hoursAlerts', 'policySummary', 'segments']);
+
+/**
+ * What the clock says, without the parts that change on every read: the server time, the running
+ * hours, each shift's policy summary (elapsed and workday worked seconds, meal-waiver worked
+ * seconds, split-shift span), which the server fills from "now" on the open shift and every recent
+ * one, and the work category's per-segment worked time. What's left changes only when a shift, break, correction, review, exception or recovery
+ * does, so the cutoff notice recounts only then.
+ */
+function clockRevision(data: PhoneClockState): string {
+  return JSON.stringify(data, (key, value: unknown) => (PER_READ_CLOCK_KEYS.has(key) ? undefined : value));
+}
+
+function useClockRevision(state: DataState<PhoneClockState>): string | undefined {
+  const data = state.status === 'ready' ? state.data : null;
+  return useMemo(() => (data ? clockRevision(data) : undefined), [data]);
+}
+
+/** How often an open clock reads its state again in the background, while visible. */
+export const CLOCK_BACKGROUND_REFRESH_MS = 60_000;
+/** Coming back to the app reads again only if the last read is at least this old. */
+const CLOCK_REFOCUS_MIN_GAP_MS = 5_000;
+
+function monotonicMs(): number {
+  return monotonicNowMs() ?? Date.now();
+}
+
+/** A form field has focus: a background answer could reset what the worker is typing or picking. */
+function fieldHasFocus(): boolean {
+  const active = document.activeElement;
+  return active instanceof HTMLElement && (active.matches('input, textarea, select') || active.isContentEditable);
 }
 
 function usePhoneClock(refreshOnEntry = false) {
@@ -760,6 +841,8 @@ function usePhoneClock(refreshOnEntry = false) {
   const recordSubmissionRef = useRef<PendingRecordAttempt | null>(null);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
   const refreshSeqRef = useRef(0);
+  /** Reads and saves the worker started that are still on their way (see `tracked`). */
+  const userOpsRef = useRef(0);
   const locatingRef = useRef(false);
   activeLinkRef.current = enabled ? linkId : null;
 
@@ -799,7 +882,7 @@ function usePhoneClock(refreshOnEntry = false) {
 
   // Only a newer status read supersedes reconciliation. A POST that fails
   // without writing must not discard the read for an earlier saved action.
-  const refreshClock = useCallback(async (isStillCurrent: () => boolean) => {
+  const refreshClock = useCallback(async (isStillCurrent: () => boolean) => tracked(userOpsRef, async () => {
     const refreshSeq = ++refreshSeqRef.current;
     try {
       const fresh = await api.clockStatus(linkId);
@@ -812,7 +895,7 @@ function usePhoneClock(refreshOnEntry = false) {
       }
       reload();
     }
-  }, [api, linkId, reload, reportError, update]);
+  }), [api, linkId, reload, reportError, update]);
 
   // Reads the clock again in place; only a failed read falls back to a full reload.
   const refresh = useCallback(() => refreshClock(() => activeLinkRef.current === linkId), [linkId, refreshClock]);
@@ -820,7 +903,7 @@ function usePhoneClock(refreshOnEntry = false) {
   // Reads the clock again in place, for the client and task list. Unlike reload()
   // it never blanks the screen: the clock, the worker's current picks and any
   // pending punch stay as they are, and a failure is a note beside the list.
-  const reloadChoices = useCallback(async (): Promise<void> => {
+  const reloadChoices = useCallback(async (): Promise<void> => tracked(userOpsRef, async () => {
     const reloadSeq = ++refreshSeqRef.current;
     setReloadingChoices(true);
     setChoicesNotice(null);
@@ -841,12 +924,12 @@ function usePhoneClock(refreshOnEntry = false) {
     } finally {
       if (activeLinkRef.current === linkId) setReloadingChoices(false);
     }
-  }, [api, linkId, reportError, update]);
+  }), [api, linkId, reportError, update]);
 
   // A category switch (p3.02): the confirmed category shows at once, then the
   // clock is read again to reconcile the rest. Resolves false when that read
   // failed, so the switcher can say what's shown may be out of date.
-  const reconcileSwitch = useCallback(async (workCategory: ClockWorkCategory | null): Promise<boolean> => {
+  const reconcileSwitch = useCallback(async (workCategory: ClockWorkCategory | null): Promise<boolean> => tracked(userOpsRef, async () => {
     if (workCategory && state.status === 'ready') update({ ...state.data, workCategory });
     const refreshSeq = ++refreshSeqRef.current;
     try {
@@ -861,7 +944,7 @@ function usePhoneClock(refreshOnEntry = false) {
       }
       return false;
     }
-  }, [api, linkId, reportError, state, update]);
+  }), [api, linkId, reportError, state, update]);
 
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
@@ -872,7 +955,7 @@ function usePhoneClock(refreshOnEntry = false) {
     await refreshClock(isStillCurrent);
   }, [refreshClock]);
 
-  const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => {
+  const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => tracked(userOpsRef, async () => {
     const submission = { actionKey: attempt.actionKey };
     submissionRef.current = submission;
     const isCurrent = () => activeLinkRef.current === linkId && submissionRef.current === submission;
@@ -894,6 +977,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
+    const requestStartedAt = Date.now();
 
     try {
       let result: PhoneClockActionResult;
@@ -927,13 +1011,14 @@ function usePhoneClock(refreshOnEntry = false) {
           shiftId: attempt.shiftId,
           breakId: attempt.breakId,
           ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+          ...(attempt.fromUndo ? { undo: true } : {}),
         });
       }
 
       if (!completionIsCurrent()) return;
       clearPending();
       notifyTimekeepingLiveChange(attempt.action);
-      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result));
+      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result, requestStartedAt));
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -962,7 +1047,7 @@ function usePhoneClock(refreshOnEntry = false) {
     } finally {
       if (isCurrent()) setSubmitting(false);
     }
-  }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
+  }), [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
   const locationRules = state.status === 'ready' ? (state.data.locationRules ?? null) : null;
 
@@ -1098,10 +1183,14 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null, fromUndo = false) => {
+    // An ordinary end never reuses a pending Undo's key, and an Undo never reuses an ordinary end's:
+    // the key carries the undo flag. A fresh key is safe either way. If the earlier request did land,
+    // the server answers "not on break" with the current shift, and nothing is voided or ended twice.
     const attempt: PendingClockAttempt = pending?.action === 'break_end'
       && (pending.shiftId ?? null) === (shiftId ?? null)
       && (pending.breakId ?? null) === (breakId ?? null)
       && (pending.fullyRelieved ?? null) === (fullyRelieved ?? null)
+      && (pending.fromUndo === true) === fromUndo
       ? pending
       : {
         action: 'break_end',
@@ -1115,9 +1204,9 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   /**
-   * Undo (W-B v3 mistake check). The phone has no server-side undo, so it saves the opposite
-   * punch at once: a break started by mistake ends now (a break of a few seconds is paid), and a
-   * lunch ended by mistake starts again as the same break. Nothing is ever removed.
+   * Undo (W-B v3 mistake check). A break started by mistake is taken back: the server voids it
+   * (status undone, as on the kiosk) so it never shows or counts as a break. A lunch ended by
+   * mistake starts again as the same break.
    */
   const undo = useCallback(() => {
     const offer = undoOffer;
@@ -1130,7 +1219,7 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [endBreak, startBreak, submitting, undoOffer]);
 
   /** "I worked during lunch" (W-B): one key per lunch, so a retry files nothing twice. */
-  const reportWorkedLunch = useCallback(async (breakId: string): Promise<{ ok: boolean; error?: string }> => {
+  const reportWorkedLunch = useCallback(async (breakId: string): Promise<{ ok: boolean; error?: string }> => tracked(userOpsRef, async () => {
     const key = lunchReportKeysRef.current[breakId] ?? createActionKey();
     lunchReportKeysRef.current[breakId] = key;
     const isCurrent = () => activeLinkRef.current === linkId;
@@ -1155,14 +1244,14 @@ function usePhoneClock(refreshOnEntry = false) {
       }
       return { ok: false, error: 'That was not sent. Ask your manager to mark this lunch paid.' };
     }
-  }, [api, linkId, refreshClock, reportError]);
+  }), [api, linkId, refreshClock, reportError]);
 
   const retryPending = useCallback(() => {
     if (!pending || locatingRef.current) return;
     void resubmitClockIn(pending);
   }, [pending, resubmitClockIn]);
 
-  const submitRecord = useCallback(async (attempt: PendingRecordAttempt): Promise<{ ok: boolean; error?: string }> => {
+  const submitRecord = useCallback(async (attempt: PendingRecordAttempt): Promise<{ ok: boolean; error?: string }> => tracked(userOpsRef, async () => {
     if (recordSubmissionRef.current) return { ok: false, error: 'A time record is already saving.' };
     recordSubmissionRef.current = attempt;
     setRecordSubmitting(true);
@@ -1220,7 +1309,7 @@ function usePhoneClock(refreshOnEntry = false) {
         setRecordSubmitting(false);
       }
     }
-  }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
+  }), [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
   const recordException = (payload: ExceptionInput) =>
     submitRecord({ action: 'exception', actionKey: createActionKey(), payload });
@@ -1232,10 +1321,79 @@ function usePhoneClock(refreshOnEntry = false) {
     if (activeLinkRef.current === linkId && !result.ok) setRecordRetryError(result.error ?? null);
   };
 
+  // A quiet read now and then, so a manager's fix or a kiosk punch shows without reopening.
+  // It never competes with the worker: it waits while a punch, save or read they started is on its
+  // way, while a field has focus, or while the screen is loading, and its answer is dropped if any
+  // of that started meanwhile. It only ever replaces what's shown; a failure changes nothing.
+  const idleRef = useRef(false);
+  useEffect(() => {
+    idleRef.current = !submitting && !recordSubmitting && !locating && pending === null && state.status === 'ready';
+  });
+  const stateData = state.status === 'ready' ? state.data : null;
+  const lastReadAtRef = useRef(monotonicMs());
+  // Every answer on screen, however it was read, counts as a read for the refocus throttle.
+  useEffect(() => { if (stateData) lastReadAtRef.current = monotonicMs(); }, [stateData]);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight: AbortController | null = null;
+    const quiet = () => idleRef.current && userOpsRef.current === 0 && !locatingRef.current
+      && !fieldHasFocus() && document.visibilityState === 'visible' && activeLinkRef.current === linkId;
+    const schedule = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => { void quietRead(); }, CLOCK_BACKGROUND_REFRESH_MS);
+    };
+    const quietRead = async () => {
+      // One at a time: the next one is scheduled once this one settles.
+      if (inFlight) return;
+      if (!quiet()) {
+        schedule();
+        return;
+      }
+      const controller = new AbortController();
+      inFlight = controller;
+      lastReadAtRef.current = monotonicMs();
+      const seqAtStart = refreshSeqRef.current;
+      try {
+        const fresh = await api.clockStatus(linkId, controller.signal);
+        // Checked again now: anything the worker started meanwhile wins, and a field being filled in
+        // is left alone (the next read brings the change).
+        if (!controller.signal.aborted && refreshSeqRef.current === seqAtStart && quiet()) update(fresh);
+      } catch (readError: unknown) {
+        if (!controller.signal.aborted && activeLinkRef.current === linkId && isSessionError(readError)) reportError(readError);
+      } finally {
+        if (inFlight === controller) inFlight = null;
+        if (!controller.signal.aborted) schedule();
+      }
+    };
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') {
+        schedule();
+        return;
+      }
+      if (monotonicMs() - lastReadAtRef.current >= CLOCK_REFOCUS_MIN_GAP_MS) void quietRead();
+      else schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      inFlight?.abort();
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+    };
+  }, [api, enabled, linkId, reportError, update]);
+
+  const trackUserWork = useCallback(<R,>(work: () => Promise<R>): Promise<R> => tracked(userOpsRef, work), []);
+
   return {
     enabled,
     linkId,
     isViewOnly,
+    trackUserWork,
     state,
     reload,
     refresh,
@@ -1468,13 +1626,10 @@ function breakButtonLabel(option: ClockBreakOption): string {
 }
 
 /** The one hint line under the break buttons: lengths and what counts as paid. */
-function breakOptionsHint(options: ClockBreakOption[], asksMealRelief: boolean, lunchMinutes: number): string {
+function breakOptionsHint(options: ClockBreakOption[], asksMealRelief: boolean): string {
   return options.map((option) => {
     if (option.kind === 'unpaid_meal') {
-      const minutes = option.minimumUnpaidMinutes ?? lunchMinutes;
-      return asksMealRelief
-        ? `${option.name}: unpaid if you're off duty ${minutes}+ min; shorter counts as paid.`
-        : `${option.name}: ${minutes}+ min; shorter counts as paid.`;
+      return asksMealRelief ? `${option.name}: unpaid if you're off duty the whole time.` : `${option.name}: unpaid.`;
     }
     if (option.kind === 'on_duty_meal') return `${option.name}: paid, you stay on duty.`;
     return option.expectedMinutes ? `${option.name}: ${option.expectedMinutes} min.` : `${option.name}: paid.`;
@@ -1505,6 +1660,7 @@ function ClockActionControls({
     clockIn, clockOut, endBreakAndClockOut, startBreak, endBreak, retryPending, undoOffer, undo,
   } = clock;
   const contractor = useContractor();
+  const words = useWorkerWords();
   const submitting = saving || locating;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
   const [stopCheck, setStopCheck] = useState<StopCheck | null>(null);
@@ -1619,7 +1775,6 @@ function ClockActionControls({
   // W-B1: the company's breaks (lunch only by default) and whether the after-lunch question is asked.
   const breakOptions = data.breakOptions ?? builtInBreakOptions(data.breakTypes ?? ['unpaid_meal'], data);
   const asksMealRelief = data.mealReliefQuestion === true;
-  const lunchMinutes = data.minimumUnpaidMealMinutes ?? 30;
   const canSubmit = data.canClock && !isViewOnly;
   const allowedSites = data.workChoices?.allowedSites ?? [];
   const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
@@ -1710,8 +1865,10 @@ function ClockActionControls({
               {activeBreak.breakType !== 'unpaid_meal'
                 ? ' (paid)'
                 : asksMealRelief
-                  ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.`
-                  : ` · Unpaid · ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60}+ min. A shorter lunch counts as paid.`}
+                  ? ` · Unpaid only if you do no work for the entire break${lunchMinimumPhrase(activeBreak, ' and it lasts at least')}.`
+                  : lunchMinimumMinutes(activeBreak) > 0
+                    ? ` · Unpaid · ${lunchMinimumMinutes(activeBreak)}+ min. A shorter lunch counts as paid.`
+                    : ' · Unpaid.'}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -1912,7 +2069,7 @@ function ClockActionControls({
                       </EmpButton>
                     ))}
                   </div>
-                  <p className="emp-hint" data-testid="clock-break-hint">{breakOptionsHint(breakOptions, asksMealRelief, lunchMinutes)}</p>
+                  <p className="emp-hint" data-testid="clock-break-hint">{breakOptionsHint(breakOptions, asksMealRelief)}</p>
                 </div>
               )}
               <WorkCategorySwitcher clock={clock} disabled={submitting} />
@@ -1981,7 +2138,7 @@ function ClockActionControls({
         <FormMessage tone="good">
           <span className="inline-flex items-start gap-2">
             <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-            <span>{savedNotice}</span>
+            <span>{words(savedNotice)}</span>
           </span>
         </FormMessage>
       )}
@@ -1991,7 +2148,7 @@ function ClockActionControls({
           <div className="flex flex-wrap items-center justify-between gap-2" data-testid="clock-undo">
             <span>
               {undoOffer.kind === 'end_break'
-                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo ends it now. The few seconds count as paid time.`
+                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo takes it back, so it won't show as a break.`
                 : `That lunch was only ${formatShortSeconds(undoOffer.durationSeconds)}. Ended it by mistake? Undo puts you back on lunch.`}
             </span>
             <EmpButton variant="secondary" size="sm" onClick={undo}>
@@ -2008,7 +2165,7 @@ function ClockActionControls({
       {!submitting && (errorNotice || (pending && canSubmit)) && (
         <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
-            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
+            <p>{words(errorNotice ?? pendingRecoveryMessage(pending!))}</p>
             {locationBlock && canSubmit && data.status === 'clocked_out' && (
               onRecoverLocation ? (
                 <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
@@ -2035,8 +2192,9 @@ function ClockActionControls({
         </FormMessage>
       )}
 
+      {/* Straight to the list of shifts, not the top of another clock screen (round 1, M2). */}
       {showHistoryLink && (
-        <Link to="/clock" className="emp-link" onClick={focusHeadingOnNextScreen}>
+        <Link to={{ pathname: '/clock', hash: RECENT_SHIFTS_ID }} className="emp-link">
           View time history
         </Link>
       )}
@@ -2047,6 +2205,15 @@ function ClockActionControls({
 /** A 1099 contractor (context worker_type): they log hours, but have no manager or employer of record. */
 function useContractor(): boolean {
   return useReadySession().state.info.workerType === '1099';
+}
+
+/** Employee wording as this worker reads it: a contractor's says "the company", never "your manager". */
+function useWorkerWords(): (text: string) => string {
+  return useContractor() ? contractorWording : sameText;
+}
+
+function sameText(text: string): string {
+  return text;
 }
 
 function thresholdText(label: string, threshold: HoursAlertThreshold): string {
@@ -2071,15 +2238,15 @@ function HoursAlertLine({ alerts, contractor = false }: { alerts: ClockHoursAler
     weekly?.exceeded && "this week's",
   ].filter((part): part is string => Boolean(part));
   const triggered = passed.length > 0;
+  const headline = triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far';
   return (
     <div
       className={`rounded-lg border p-2.5 text-sm ${triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
-      role="status"
       data-testid="hours-alert"
     >
-      <p className="font-semibold">
-        {triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
-      </p>
+      {/* The hours below change with every read, so only the alert itself is announced, once, when it triggers. */}
+      <p role="status" className="sr-only" data-testid="hours-alert-announcement">{triggered ? headline : ''}</p>
+      <p className="font-semibold" aria-hidden={triggered ? true : undefined}>{headline}</p>
       <p>{parts.join(' · ')}. Alerts are a heads-up for you and {contractor ? 'the company' : 'your manager'}; they don't change your pay.</p>
     </div>
   );
@@ -2215,7 +2382,8 @@ function WorkCategorySwitcher({
   const canSwitch = options.length > 0;
   if (!enabled || !data || clock.isViewOnly || (!canSwitch && !notice && !refreshWarning)) return null;
 
-  const submit = async (categoryId: string) => {
+  // Counted as the worker's own save, so a background read never lands over it.
+  const submit = (categoryId: string) => clock.trackUserWork(async () => {
     if (!categoryId) return;
     const next = attempt?.categoryId === categoryId ? attempt : { categoryId, actionKey: createActionKey() };
     setAttempt(next);
@@ -2245,7 +2413,7 @@ function WorkCategorySwitcher({
     } finally {
       setSaving(false);
     }
-  };
+  });
 
   const cancelConfirm = () => {
     const unconfirmed = attempt !== null;
@@ -2321,13 +2489,14 @@ function WorkCategorySwitcher({
 /** Compact clock card shown on the Home screen only when timekeeping.phone_clock is on. */
 export function ClockHomeCard(): ReactElement | null {
   const clock = usePhoneClock();
+  const clockRevision = useClockRevision(clock.state);
   if (!clock.enabled) return null;
   const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
-      <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clock.state.status === 'ready' ? clock.state.data : undefined} />
+      <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clockRevision} />
     </Card>
   );
 }
@@ -2364,15 +2533,28 @@ function OriginalPunches({ punches }: { punches: ClockPunch[] }): ReactElement |
   );
 }
 
-/** Why a break was paid or not. A short meal is paid for its length, whatever the off-duty answer was. */
+/**
+ * The minimum a lunch recorded at start, in minutes: 0 from Dec 26, 2026 (a lunch of any length is unpaid),
+ * 30 on a lunch recorded earlier, which keeps its own rule.
+ */
+function lunchMinimumMinutes(brk: ClockBreak): number {
+  return Math.floor((brk.minimumUnpaidMealSeconds ?? 0) / 60);
+}
+
+function lunchMinimumPhrase(brk: ClockBreak, lead: string): string {
+  const minutes = lunchMinimumMinutes(brk);
+  return minutes > 0 ? `${lead} ${minutes} min` : '';
+}
+
+/** Why a break was paid or not. A lunch recorded before Dec 26, 2026 is paid when under its 30-minute minimum. */
 function breakPayTag(brk: ClockBreak): string {
   if (brk.status === 'active') return 'In progress';
-  const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 1800;
+  const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 0;
   // Unpaid by company policy, with no question asked (W-B1): a plain "unpaid", no off-duty wording.
   if (brk.qualifyingUnpaidMeal && brk.mealReliefSource === 'company_policy') return 'Unpaid';
-  if (brk.qualifyingUnpaidMeal) return `Unpaid · ${minimumSeconds / 60}+ min off duty`;
+  if (brk.qualifyingUnpaidMeal) return minimumSeconds > 0 ? `Unpaid · ${minimumSeconds / 60}+ min off duty` : 'Unpaid · off duty';
   if (brk.breakType !== 'unpaid_meal') return 'Paid';
-  if (brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
+  if (minimumSeconds > 0 && brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
   if (brk.mealReliefSource === 'company_policy') return 'Paid';
   return brk.fullyRelieved === false ? 'Paid · interrupted' : 'Paid · off duty not confirmed';
 }
@@ -2436,13 +2618,15 @@ function exceptionLabel(exc: ClockShiftException): string {
 }
 
 function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException[] }): ReactElement | null {
+  const words = useWorkerWords();
   if (exceptions.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Shift notes</p>
       <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Shift notes">
         {exceptions.map((exc) => {
-          const status = exceptionStatusChip(exc);
+          const chip = exceptionStatusChip(exc);
+          const status = { ...chip, label: words(chip.label) };
           return (
             <li key={exc.id} className="rounded-lg bg-neutral-50 p-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2474,12 +2658,15 @@ function plainChangeSummary(summary: string): string {
     'Closed active break and shift with recovered clock-out': 'A missed break end and clock-out were added.',
     'Staff clocked the worker out': 'Your manager or office clocked you out.',
     'Staff clocked the worker out at a corrected time': 'Your manager or office clocked you out at a corrected time.',
+    'Supervisor clocked the worker out': 'Your supervisor clocked you out.',
+    'Supervisor clocked the worker out at a corrected time': 'Your supervisor clocked you out at a corrected time.',
     'Staff recorded shift': 'Your manager or office added this shift.',
   };
   return plain[summary.replace(/ \([^)]*\)$/, '')] ?? summary;
 }
 
 function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[] }): ReactElement | null {
+  const words = useWorkerWords();
   if (recoveries.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
@@ -2499,7 +2686,7 @@ function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[]
             </div>
             <p className="mt-0.5 text-xs text-neutral-700">{rec.entryKind === 'completed_work' ? 'Note' : 'Reason'}: {rec.reason}</p>
             {rec.changesSummary.summary && (
-              <p className="text-xs text-neutral-600">{plainChangeSummary(rec.changesSummary.summary)}</p>
+              <p className="text-xs text-neutral-600">{words(plainChangeSummary(rec.changesSummary.summary))}</p>
             )}
           </li>
         ))}
@@ -2523,6 +2710,7 @@ function ShiftExceptionForm({
   const affectedWorkDates = evaluatedDates.length > 0
     ? evaluatedDates.sort()
     : [...new Set([shift.clockInWorkDate, shift.clockOutWorkDate ?? shift.clockInWorkDate])];
+  const words = useWorkerWords();
   const [exceptionType, setExceptionType] = useState<ClockExceptionType>('meal_waiver');
   const [workDate, setWorkDate] = useState(shift.clockInWorkDate);
   const selectedWorkDate = affectedWorkDates.includes(workDate) ? workDate : affectedWorkDates[0];
@@ -2596,7 +2784,7 @@ function ShiftExceptionForm({
             <span>I agree to skip my 30-minute lunch for this workday</span>
           </label>
           <p className="text-xs text-neutral-600">
-            Your manager also has to agree before this counts.
+            {words('Your manager also has to agree before this counts.')}
           </p>
         </div>
       ) : (
@@ -2610,7 +2798,7 @@ function ShiftExceptionForm({
             <span>An emergency needed me to work shifts spread over more than 14 hours</span>
           </label>
           <p className="text-xs text-neutral-600">
-            We save your note. Your manager reviews it and approves it separately.
+            {words('We save your note. Your manager reviews it and approves it separately.')}
           </p>
         </div>
       )}
@@ -2621,7 +2809,7 @@ function ShiftExceptionForm({
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder={exceptionType === 'meal_waiver' ? 'Short 5.5-hour day, my manager and I agreed' : 'Power outage, stayed to help'}
+          placeholder={exceptionType === 'meal_waiver' ? words('Short 5.5-hour day, my manager and I agreed') : 'Power outage, stayed to help'}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
@@ -2633,7 +2821,7 @@ function ShiftExceptionForm({
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder="Manager's name or a signed note"
+          placeholder={words("Manager's name or a signed note")}
           value={evidenceSummary}
           onChange={(e) => setEvidenceSummary(e.target.value)}
         />
@@ -2703,11 +2891,12 @@ function WorkedLunchAction({
 }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const words = useWorkerWords();
   if (sent) {
     return (
       <p className="emp-hint mt-2 flex items-start gap-1.5" role="status" data-testid="worked-lunch-sent">
         <CheckCircle2 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        <span>Sent to your manager. They&apos;ll check your {lunch.label.toLowerCase()} and can mark it paid.</span>
+        <span>{words(`Sent to your manager. They'll check your ${lunch.label.toLowerCase()} and can mark it paid.`)}</span>
       </p>
     );
   }
@@ -2907,6 +3096,7 @@ function ManualRecoveryCard({
   entry?: 'recovery' | 'completed_work';
 }): ReactElement | null {
   const { state, isViewOnly, recoverTime } = clock;
+  const words = useWorkerWords();
   const completedWork = entry === 'completed_work';
   const locationRulesOn = state.status === 'ready' && state.data.locationRules != null;
   const presetLocation = !completedWork && presetLocationBlocked && locationRulesOn;
@@ -3105,7 +3295,6 @@ function ManualRecoveryCard({
   const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
     ? data.breakTypes
     : ['unpaid_meal'];
-  const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
   // The after-lunch relief question is the company's choice (W-B1, off by default): with it off the
   // checkboxes are hidden and no answer is sent, so the company's lunch policy applies.
   const asksMealRelief = data.mealReliefQuestion === true;
@@ -3489,7 +3678,7 @@ function ManualRecoveryCard({
                   </div>
                   {item.breakType === 'unpaid_meal' && !asksMealRelief && (
                     <p className="text-xs text-neutral-600">
-                      Lunch is unpaid when it lasts at least {minUnpaidMealMinutes} min. A shorter lunch counts as paid.
+                      Lunch is unpaid, whatever its length.
                     </p>
                   )}
                   {item.breakType === 'unpaid_meal' && asksMealRelief && (
@@ -3506,7 +3695,7 @@ function ManualRecoveryCard({
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
+                        Unpaid only if off duty for the whole lunch; an interrupted lunch stays paid.
                       </p>
                     </div>
                   )}
@@ -3538,7 +3727,7 @@ function ManualRecoveryCard({
           {!open ? (
             <div className="space-y-3">
               <p className="text-sm text-neutral-700">
-                Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.
+                {words('Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.')}
               </p>
               <EmpButton variant="secondary" size="sm" onClick={openForm}>
                 <ClipboardList aria-hidden="true" className="size-4" />
@@ -3851,8 +4040,30 @@ function ManualRecoveryCard({
 }
 
 /** Dedicated /clock screen with current shift status, break controls, manual recovery, and saved shift/punch history. */
+/** The Recent shifts card's id: "View time history" on Home opens the clock screen there. */
+const RECENT_SHIFTS_ID = 'recent-shifts';
+
+/** Once the shifts are on screen, scrolls to the Recent shifts card and moves focus to its heading. */
+function useOpenAtRecentShifts(ready: boolean): void {
+  const { hash } = useLocation();
+  const wanted = hash === `#${RECENT_SHIFTS_ID}`;
+  const done = useRef(false);
+  useEffect(() => {
+    if (!wanted || !ready || done.current) return;
+    done.current = true;
+    const card = document.getElementById(RECENT_SHIFTS_ID);
+    const heading = card?.querySelector<HTMLElement>('h2');
+    if (!card || !heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    card.scrollIntoView?.({ block: 'start' });
+  }, [wanted, ready]);
+}
+
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
+  useOpenAtRecentShifts(clock.state.status !== 'loading');
+  const clockRevision = useClockRevision(clock.state);
   const entryChanges = useEntryChanges(clock.enabled);
   const { refresh: refreshEntryChanges } = entryChanges;
   const { refresh: refreshClock, linkId } = clock;
@@ -3970,7 +4181,7 @@ export function ClockScreen(): ReactElement {
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} onStoppedEarlier={recordEarlierStop} />
-        <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clock.state.status === 'ready' ? clock.state.data : undefined} />
+        <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clockRevision} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
@@ -4022,7 +4233,7 @@ export function ClockScreen(): ReactElement {
         presetMissedClockOut={stoppedEarlier}
       />
 
-      <Card title="Recent shifts">
+      <Card title="Recent shifts" id={RECENT_SHIFTS_ID}>
         {clock.state.status === 'loading' ? (
           <SkeletonRows rows={3} label="Loading your recent shifts" />
         ) : clock.state.status === 'error' ? (

@@ -1,5 +1,5 @@
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { checksApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { hoursAcrossEntries, tooManyHoursMessage } from '@/lib/periodHours';
 import type {
   PayPeriod,
   PayrollItem,
@@ -144,9 +145,18 @@ export function ReplaceCheckModal({
   const isMultiRate = useMemo(() => isMultiRateItem(payrollItem), [payrollItem]);
 
   const [form, setForm] = useState<FormState>(() => initialForm(payrollItem));
-  const [preview, setPreview] = useState<ReplaceCheckPreview | null>(null);
+  // What the preview is worked out from on the recorded side: if any of it
+  // changes while this window is open, the preview on screen no longer counts.
+  const recordKey = JSON.stringify([
+    payrollItem.id, payrollItem.check_number, payrollItem.check_prepared_at, payrollItem.check_printed_at,
+    payrollItem.gross_pay, payrollItem.net_pay, initialForm(payrollItem),
+  ]);
+  // The last preview, with the exact record and inputs it was calculated from.
+  const [previewed, setPreviewed] = useState<{ recordKey: string; inputs: Record<string, unknown>; result: ReplaceCheckPreview } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError, previewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // Only the newest preview may show; an older one can answer late.
+  const previewGeneration = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError, submitErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -154,8 +164,9 @@ export function ReplaceCheckModal({
   // Reset on open / item change so previous submissions don't leak in.
   useEffect(() => {
     if (!open) return;
+    previewGeneration.current += 1;
     setForm(initialForm(payrollItem));
-    setPreview(null);
+    setPreviewed(null);
     setPreviewError(null);
     setSubmitError(null);
   }, [open, payrollItem.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -196,7 +207,6 @@ export function ReplaceCheckModal({
     form.reported_tips,
     form.tips_paid_out,
   ]);
-
   const inputsChanged = useMemo(() => {
     const o = payrollItem;
     if (isMultiRate) {
@@ -232,34 +242,34 @@ export function ReplaceCheckModal({
     );
   }, [form, payrollItem, isMultiRate]);
 
-  // Debounced preview fetch — same pattern as CorrectivePaycheckModal so the
-  // UI doesn't fire on every keystroke.
-  const fetchPreview = useCallback(async () => {
-    if (!inputsChanged) {
-      setPreview(null);
-      setPreviewError(null);
-      return;
-    }
-    setPreviewLoading(true);
-    setPreviewError(null);
-    try {
-      const result = await checksApi.replaceCheckPreview(payrollItem.id, {
-        corrected_inputs: correctedInputs,
-      });
-      setPreview(result);
-    } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : 'Preview failed');
-      setPreview(null);
-    } finally {
-      setPreviewLoading(false);
-    }
-  }, [inputsChanged, setPreviewError, payrollItem.id, correctedInputs]);
+  const enteredHours = isMultiRate ? hoursAcrossEntries(form.wage_rate_hours) : form;
+  const recordedHours = isMultiRate ? hoursAcrossEntries(bucketsToForm(payrollItem.wage_rate_hours)) : payrollItem;
+  const hoursError = tooManyHoursMessage(enteredHours, recordedHours, payPeriod.start_date, payPeriod.end_date);
 
+  // A preview counts only for the inputs and record on screen, never for earlier ones.
+  const previewWanted = inputsChanged && !hoursError;
+  const preview = previewWanted && previewed?.recordKey === recordKey && previewed.inputs === correctedInputs ? previewed.result : null;
+
+  // Debounced preview fetch — same pattern as CorrectivePaycheckModal so the
+  // UI doesn't fire on every keystroke. Any change retires the preview before it,
+  // including one still on its way.
   useEffect(() => {
-    if (!open) return;
-    const handle = setTimeout(fetchPreview, 350);
-    return () => clearTimeout(handle);
-  }, [open, fetchPreview]);
+    const generation = ++previewGeneration.current;
+    const wanted = open && previewWanted;
+    setPreviewError(null);
+    setPreviewLoading(wanted);
+    if (!wanted) return;
+    const handle = setTimeout(() => {
+      checksApi.replaceCheckPreview(payrollItem.id, { corrected_inputs: correctedInputs })
+        .then(result => { if (generation === previewGeneration.current) setPreviewed({ recordKey, inputs: correctedInputs, result }); })
+        .catch((err: unknown) => { if (generation === previewGeneration.current) setPreviewError(err instanceof Error ? err.message : 'Preview failed'); })
+        .finally(() => { if (generation === previewGeneration.current) setPreviewLoading(false); });
+    }, 350);
+    return () => {
+      clearTimeout(handle);
+      previewGeneration.current += 1;
+    };
+  }, [open, previewWanted, setPreviewError, payrollItem.id, recordKey, correctedInputs]);
 
   const reasonValid = form.reason.trim().length >= MIN_REASON_LENGTH;
   // For single-rate, the gating used to ensure pay_rate stayed non-negative.
@@ -277,12 +287,16 @@ export function ReplaceCheckModal({
   const canSubmit =
     inputsChanged &&
     !!preview &&
+    !previewLoading &&
+    !previewError &&
     !preview.meta.is_zero_change &&
     reasonValid &&
     !submitting &&
-    numericValid;
+    numericValid &&
+    !hoursError;
 
   const handleSubmit = async () => {
+    if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -345,6 +359,8 @@ export function ReplaceCheckModal({
                 rate is editable in case the original used the wrong rate.
               </p>
             )}
+
+            {hoursError && <p role="alert" className="text-sm text-red-700">{hoursError}</p>}
 
             {isMultiRate ? (
               <div className="space-y-3">

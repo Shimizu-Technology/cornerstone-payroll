@@ -172,6 +172,8 @@ class TaxDocumentStorage
   end
 
   def delete(key)
+    # Tax buckets never hold certified payroll files; the shared check keeps it that way.
+    CertifiedPayroll::RetentionHold.refuse_delete!(key)
     prefix = PREFIXES.find { |candidate| key.to_s.start_with?(candidate) }
     check_key!(key, prefix)
     return delete_locally(key, prefix) if @local

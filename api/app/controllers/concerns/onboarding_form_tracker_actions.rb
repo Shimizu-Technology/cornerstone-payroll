@@ -243,7 +243,7 @@ module OnboardingFormTrackerActions
       masked_email: (OnboardingForms::Batch.mask_email(row.employee.email) if row.has_email),
       app_state: row.app_state, no_email: row.no_email_pile, never_received: row.never_received,
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
-      awaiting_worker: row.awaiting_worker, review_id: row.review_id,
+      awaiting_worker: row.awaiting_worker, review_id: row.review_id, w4_turn: row.w4_turn,
       default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search),
       w4_route: (tracker.w4_route(row.employee) if row.form == "w4")
     )

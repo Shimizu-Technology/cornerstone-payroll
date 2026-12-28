@@ -28,6 +28,77 @@ RSpec.describe "Staff Client Inbox", type: :request do
     response.parsed_body.fetch("data")
   end
 
+  it "keeps confirmed client files waiting until they're used in a payroll or set aside" do
+    period = PayrollSubmissionPeriod.create!(company: company, source: "pay_period", start_date: Date.new(2026, 12, 14),
+      end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31))
+    submission = period.submissions.create!(company: company, revision: 1, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.transition!("submit", actor: client, submission: submission)
+    expect(rows(status: "waiting").sole).to include("kind" => "payroll_submission", "id" => period.id, "waiting" => true)
+    expect(rows(status: "waiting").sole["state_label"]).to be_nil
+
+    period.transition!("acknowledge", actor: staff, submission: submission)
+    expect(period.reload.status).to eq("received")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state" => "received", "state_label" => "Received · not in a payroll yet")
+
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Entered by hand")
+    expect(rows(status: "waiting")).to be_empty
+    expect(rows(status: "handled").map { |row| row["id"] }).to include(period.id)
+  end
+
+  def received_files(start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14))
+    period = PayrollSubmissionPeriod.create!(company: company, source: "pay_period", start_date: start_date, end_date: end_date,
+      pay_date: end_date + 6)
+    submission = period.submissions.create!(company: company, revision: 1, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.transition!("submit", actor: client, submission: submission)
+    period.transition!("acknowledge", actor: staff, submission: submission)
+    [ period, submission ]
+  end
+
+  it "keeps confirmed files waiting when the payroll that covered them was voided" do
+    period, = received_files
+    run = create(:pay_period, company: company, start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date)
+    expect(period.reload.pay_period_id).to eq(run.id)
+    run.update_columns(status: "committed", committed_at: Time.current)
+    expect(rows(status: "waiting")).to be_empty
+    run.update_columns(correction_status: "voided")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state_label" => "Received · not in a payroll yet")
+  end
+
+  it "counts one payday once when its approved payroll's client review is already waiting" do
+    ensure_verified_test_tax_years(2026)
+    company.update!(client_payroll_approval_required: true)
+    create(:company_assignment, user: client, company: company)
+    period, submission = received_files
+    run = create(:pay_period, :calculated, company: company, start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date)
+    expect(period.reload.pay_period_id).to eq(run.id)
+    create(:payroll_item, company: company, pay_period: run, employee: create(:employee, company: company), gross_pay: 1_200, net_pay: 1_000)
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Entered by hand")
+    PayPeriodLifecycleService.new(pay_period: run, actor: staff).approve!
+    PayrollReview::RevisionService.new(pay_period: run, actor: client).approve!(
+      approver: client, recorded_by: client, method: "client_portal",
+      revision_id: run.payroll_review_packages.current.first!.id, acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT)
+    # The client then sends a newer revision that staff have confirmed: the
+    # files and the approved review are the same payday, counted once.
+    period.submissions.create!(company: company, revision: 2, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.update_columns(status: "received")
+    get "/api/v1/admin/client_inbox/counts"
+    expect(response.parsed_body["data"]).to include("waiting_payroll" => 1)
+    expect(rows(status: "waiting").map { |row| row["kind"] }).to eq([ "payroll_review" ])
+  end
+
+  it "says what to do when the files' dates match two payrolls, and clears once staff decide" do
+    2.times { create(:pay_period, company: company, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 14), pay_date: Date.new(2026, 11, 20)) }
+    period, submission = received_files
+    expect(period.reload.pay_period_id).to be_nil
+    expect(rows(status: "waiting").sole).to include("id" => period.id,
+      "state_label" => "Received · these dates match more than one payroll. Open the right one and use the files there.")
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Used in the Nov 20 payroll")
+    expect(rows(status: "waiting")).to be_empty
+  end
+
   it "spans clients, ignores selected-company headers, and excludes other organizations/inactive clients" do
     threads = [ message_for(company), message_for(second) ]
     message_for(create(:company))
@@ -267,5 +338,76 @@ RSpec.describe "Staff Client Inbox", type: :request do
       [ company.id, "approved" ],
       [ second.id, "changes_requested" ]
     )
+  end
+
+  describe "W-4 forms waiting for staff" do
+    def digital_w4_on!(target)
+      CompanyModuleSwitch.create!(company: target, key: W4PaperEntryService::KEY, turned_on_at: Time.current, turned_on_by: staff)
+    end
+
+    def pending_w4!(target)
+      create(:employee_change_request, company: target, employee: create(:employee, company: target), requested_by: staff)
+        .tap { |request| request.update_columns(request_kind: "w4") }
+    end
+
+    # The totals in data, with the by-client list that sits beside them.
+    def counts(params = {})
+      get "/api/v1/admin/client_inbox/counts", params: params
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      body.fetch("data").merge(body.slice("w4_forms_waiting_by_company"))
+    end
+
+    it "counts pending W-4s by client, only for live clients the person can open with Digital W-4 on" do
+      [ company, second ].each { |target| digital_w4_on!(target) }
+      2.times { pending_w4!(company) }
+      pending_w4!(second)
+      pending_w4!(second).update_columns(status: EmployeeChangeRequest.statuses.fetch("approved"))
+      off = create(:company, organization: org, name: "Switch Off Diner")
+      pending_w4!(off)
+      demo = create(:company, organization: org, demo: true)
+      digital_w4_on!(demo)
+      pending_w4!(demo)
+      foreign = create(:company)
+      digital_w4_on!(foreign)
+      pending_w4!(foreign)
+
+      data = counts
+      expect(data["w4_forms_waiting"]).to eq(3)
+      expect(data["w4_forms_waiting_by_company"]).to contain_exactly(
+        { "company_id" => company.id, "company_name" => company.name, "count" => 2 },
+        { "company_id" => second.id, "company_name" => second.name, "count" => 1 }
+      )
+      # W-4s stay off the inbox rows and the waiting count; they're reviewed on the W-4 page.
+      expect(data["waiting_count"]).to eq(0)
+      expect(response.parsed_body.fetch("data").values).to all(be_an(Integer))
+      expect(counts(company_id: second.id)["w4_forms_waiting"]).to eq(1)
+
+      # An accountant sees only the clients assigned to them.
+      staff.update!(role: "accountant")
+      create(:company_assignment, user: staff, company: second)
+      expect(counts["w4_forms_waiting_by_company"].map { |entry| entry["company_id"] }).to eq([ second.id ])
+    end
+
+    it "keeps the counts' shape while Digital W-4 is off for every client" do
+      pending_w4!(company)
+      get "/api/v1/admin/client_inbox/counts"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include("w4_forms_waiting")
+    end
+
+    it "refuses client and employee logins" do
+      digital_w4_on!(company)
+      pending_w4!(company)
+      viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer", platform_owner: false)
+      employee = create(:user, company: company, organization: org, role: "employee", platform_owner: false)
+      worker = create(:user, company: company, organization: org, role: "portal_employee", platform_owner: false)
+      [ client, viewer, employee, worker ].each do |login|
+        allow_any_instance_of(Api::V1::Admin::ClientInboxController).to receive(:current_user) { User.find(login.id) }
+        get "/api/v1/admin/client_inbox/counts"
+        expect(response).to have_http_status(:forbidden), login.role
+        expect(response.body).not_to include("w4_forms_waiting")
+      end
+    end
   end
 end

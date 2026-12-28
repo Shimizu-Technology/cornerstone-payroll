@@ -5,6 +5,7 @@ import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { HoursAlertSummary, WorkCategorySegments } from '@/components/timekeeping/ClockRulesReview';
 import { ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
 import { formatGuamInstant } from '@/lib/guam-instant';
+import { shortLunchNoteText } from '@/lib/short-lunch';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -50,6 +51,7 @@ import {
   locationCheckText,
   OT_STATUS_LABEL,
   needsReapproval,
+  ownTimeLabel,
   reviewStatusLabel,
   punchSourceLabel,
   shiftExceptionBadgeLabels,
@@ -94,6 +96,8 @@ interface ShiftFixDrawerProps {
   onAfterClose?: () => void;
   audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
+  /** Offered while the shift is still clocked in, to a reviewer who may clock the worker out from here. */
+  onClockOut?: () => void;
   shift: TimekeepingShiftReviewItem | null;
   detailLoading: boolean;
   saving: boolean;
@@ -253,6 +257,9 @@ function LunchPaidActions({
   const keysRef = useRef<Record<string, string>>({});
   const exportCheckId = useId();
   const lunches = lunchRows(shift);
+  // The server's short-lunch note (under 20 minutes), shown beside the lunch's Mark paid button.
+  const canMarkPaid = !shift.self_review_blocked && (!shift.period_lock || canCorrectLocked);
+  const shortById = new Map((shift.short_lunches ?? []).map((lunch) => [lunch.break_id, shortLunchNoteText(lunch, canMarkPaid)]));
   if (lunches.length === 0) return null;
 
   const waiting = lunches.some((row) => row.reportWaiting);
@@ -342,6 +349,11 @@ function LunchPaidActions({
               {row.reportWaiting && shift.lunch_paid_sources ? (
                 <span className="block text-xs font-medium text-warning-800">Worker reported working through this lunch</span>
               ) : null}
+              {shortById.has(row.breakId) && !row.markedPaid ? (
+                <span data-testid="short-lunch-note" className="block text-xs font-medium text-neutral-700">
+                  {shortById.get(row.breakId)}
+                </span>
+              ) : null}
             </span>
             {row.markedPaid ? (
               <Badge variant="success">Marked paid</Badge>
@@ -398,6 +410,7 @@ export function ShiftFixDrawer({
   onAfterClose,
   audience,
   canAttest,
+  onClockOut,
   shift,
   detailLoading,
   saving,
@@ -710,17 +723,26 @@ export function ShiftFixDrawer({
                 <Alert tone="warning">
                   <div className="flex items-start gap-2">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
-                      Shifts must be clocked out before they can be approved.
-                    </span>
+                    <div className="min-w-0 space-y-2">
+                      <p>
+                        This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
+                        Shifts must be clocked out before they can be approved.
+                      </p>
+                      {onClockOut && !shift.self_review_blocked && (
+                        <Button type="button" variant="outline" size="sm" onClick={onClockOut}>
+                          Clock out {workerDisplayName(shift)}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </Alert>
               )}
 
               {shift.stuck && (
                 <Alert tone="warning">
-                  Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.
+                  {onClockOut
+                    ? 'Open more than 12 hours without a clock-out. Clock the worker out above at the time they stopped, or the system closes it into review at the 12-hour mark.'
+                    : <>Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.</>}
                 </Alert>
               )}
 
@@ -1474,6 +1496,7 @@ export function ShiftFixDrawer({
                             {dec.decision_source === 'auto_approval' && ' (auto-approved)'}
                             {dec.decision_source === 'bulk_batch' && dec.review_batch_id && ` (batch #${dec.review_batch_id})`}
                             {dec.decision_source === 'batch_undo' && dec.review_batch_id && ` (undo batch #${dec.review_batch_id})`}
+                            {ownTimeLabel(dec) && <> <Badge variant="warning" className="self-start shrink-0">{ownTimeLabel(dec)}</Badge></>}
                             {' · '}
                             {formatSecondsAsHours(dec.compensable_worked_seconds)}
                             {' · '}
@@ -1503,6 +1526,7 @@ export function ShiftFixDrawer({
                             <span className="font-semibold text-neutral-900">
                               Edited (revision {corr.revision_number})
                             </span>
+                            {ownTimeLabel(corr) && <> <Badge variant="warning" className="self-start shrink-0">{ownTimeLabel(corr)}</Badge></>}
                             {' — '}
                             {formatSecondsAsHours(corr.corrected_worked_seconds)} (
                             {formatGuamDateTime(corr.corrected_clocked_in_at)} → {formatGuamDateTime(corr.corrected_clocked_out_at)})

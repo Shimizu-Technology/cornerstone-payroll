@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { TimeTrackingSources } from './TimeTrackingSources';
 
 const apiMocks = vi.hoisted(() => ({
@@ -49,7 +50,7 @@ const source = {
   last_synced_at: null,
 };
 
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.resetModules(); });
+afterEach(() => { cleanup(); setClerkImpersonating(false); vi.unstubAllEnvs(); vi.resetModules(); });
 
 describe('TimeTrackingSources AIRE account connection', () => {
   beforeEach(() => {
@@ -57,6 +58,15 @@ describe('TimeTrackingSources AIRE account connection', () => {
     Object.values(apiMocks).forEach((mock) => mock.mockReset());
     apiMocks.list.mockResolvedValue({ time_tracking_sources: [source] });
     window.history.replaceState({}, '', '/time-tracking-sources');
+  });
+
+  it('shows the source during Sign in as but saves, connects and disconnects nothing, and says why once', async () => {
+    setClerkImpersonating(true);
+    apiMocks.getAireAccountLink.mockResolvedValue({ account_link: { connected: true, aire_user_name: 'AIRE operator' } });
+    render(<TimeTrackingSources />);
+    expect((await screen.findAllByText('AIRE')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Save source|Create source|Connect my|^Disconnect$|Deactivate/ })).toBeNull();
   });
 
   it.each(['aire_services', 'custom'] as const)('sends visible authorization configuration only for %s', async sourceType => {

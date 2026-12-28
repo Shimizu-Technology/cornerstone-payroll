@@ -5,15 +5,17 @@ import type { PayrollSourceSummary } from '@/services/api';
 interface PayrollSourceNoticeProps {
   summary?: PayrollSourceSummary | null;
   mentionFieldScope?: boolean;
+  /** On client screens, the firm that ran the payroll, said in place of "Cornerstone". */
+  firm?: string;
 }
 
-export function PayrollSourceNotice({ summary, mentionFieldScope = false }: PayrollSourceNoticeProps): ReactElement | null {
+export function PayrollSourceNotice({ summary, mentionFieldScope = false, firm }: PayrollSourceNoticeProps): ReactElement | null {
   const adjustments = summary?.adjustments || { count: 0, gross_pay_delta: 0, net_pay_delta: 0 };
   if (!summary || (summary.quickbooks.record_count === 0 && (summary.prior_provider?.record_count ?? 0) === 0 && summary.quickbooks.excluded_unlinked_paycheck_count === 0 && adjustments.count === 0)) return null;
 
   const quickbooks = summary.quickbooks;
   const includedLabels = [
-    summary.cornerstone.paycheck_count > 0 ? `${summary.cornerstone.paycheck_count} Cornerstone ${summary.cornerstone.paycheck_count === 1 ? 'paycheck' : 'paychecks'}` : null,
+    summary.cornerstone.paycheck_count > 0 ? ownPaychecks(summary.cornerstone.paycheck_count, firm) : null,
     quickbooks.paycheck_count > 0 ? `${quickbooks.paycheck_count} linked QuickBooks ${quickbooks.paycheck_count === 1 ? 'paycheck' : 'paychecks'}` : null,
     (summary.prior_provider?.paycheck_count ?? 0) > 0 ? `${summary.prior_provider!.paycheck_count} linked prior-provider ${summary.prior_provider!.paycheck_count === 1 ? 'paycheck' : 'paychecks'}` : null,
   ].filter(Boolean);
@@ -33,7 +35,7 @@ export function PayrollSourceNotice({ summary, mentionFieldScope = false }: Payr
               It includes {quickbooks.opening_summary_count} QuickBooks opening {quickbooks.opening_summary_count === 1 ? 'summary' : 'summaries'} that preserve earlier totals without representing individual paychecks.
             </p>
           )}
-          {mentionFieldScope && <p className="mt-1 leading-6 text-amber-800">Payroll field reconciliation below covers Cornerstone records only.</p>}
+          {mentionFieldScope && <p className="mt-1 leading-6 text-amber-800">Payroll field reconciliation below covers {firm ? `payrolls ${firm} ran` : 'Cornerstone records'} only.</p>}
           {(summary.source_overlap?.employee_pay_date_count ?? 0) > 0 && (
             <p role="alert" className="mt-2 rounded-lg border border-red-300 bg-red-50 px-4 py-2 font-medium text-red-900">
               Both sources contain {summary.source_overlap?.employee_pay_date_count} matching employee/pay-date {summary.source_overlap?.employee_pay_date_count === 1 ? 'pair' : 'pairs'}. Both are included in the totals; reconcile these records before relying on the report.
@@ -41,7 +43,7 @@ export function PayrollSourceNotice({ summary, mentionFieldScope = false }: Payr
           )}
           {(summary.source_overlap?.bridge_window_paycheck_count ?? 0) > 0 && (
             <p role="alert" className="mt-2 rounded-lg border border-red-300 bg-red-50 px-4 py-2 font-medium text-red-900">
-              {bridgeWindowMessage(summary.source_overlap?.bridge_window_paycheck_count ?? 0, summary.source_overlap?.bridge_window_w2_blocking_count ?? 0)}
+              {bridgeWindowMessage(summary.source_overlap?.bridge_window_paycheck_count ?? 0, summary.source_overlap?.bridge_window_w2_blocking_count ?? 0, firm)}
             </p>
           )}
           {adjustments.count > 0 && (
@@ -75,9 +77,15 @@ function totalsBasisNote(summary: PayrollSourceSummary): string | null {
   return null;
 }
 
+// "3 Cornerstone paychecks", or on client screens "3 paychecks run by Tasa Bookkeeping".
+function ownPaychecks(count: number, firm?: string): string {
+  const paychecks = count === 1 ? 'paycheck' : 'paychecks';
+  return firm ? `${count} ${paychecks} run by ${firm}` : `${count} Cornerstone ${paychecks}`;
+}
+
 // Contractor paychecks aren't on a W-2GU, so only the others block it.
-function bridgeWindowMessage(count: number, blocking: number): string {
-  const paychecks = count === 1 ? '1 Cornerstone paycheck is' : `${count} Cornerstone paychecks are`;
+function bridgeWindowMessage(count: number, blocking: number, firm?: string): string {
+  const paychecks = `${ownPaychecks(count, firm)} ${count === 1 ? 'is' : 'are'}`;
   const warning = `${paychecks} dated inside the imported opening year-to-date balance and may already be in it. These totals count both.`;
   return blocking > 0 ? `${warning} W-2GU filing is blocked until it is resolved.` : warning;
 }

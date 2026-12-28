@@ -18,7 +18,8 @@ import {
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { longDate } from './format';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, SkeletonRows } from './ui';
-import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
+import { isSessionError } from './useEmployeeData';
 
 const DISCLOSURE_CLASSES: LegalTextClasses = {
   root: 'emp-disclosure-box', section: 'emp-disclosure-section', heading: 'emp-disclosure-heading',
@@ -466,12 +467,14 @@ function ConsentCard({
   );
 }
 
-function DeliveryConsentCards({ kinds }: { kinds: readonly DeliveryConsentKind[] }): ReactElement | null {
+function LoadedConsentCards({ kinds }: { kinds: readonly DeliveryConsentKind[] }): ReactElement | null {
+  return <DeliveryConsentCards kinds={kinds} loaded={useDeliveryConsents()} />;
+}
+
+function DeliveryConsentCards({ kinds, loaded: { state, reload, update } }: {
+  kinds: readonly DeliveryConsentKind[]; loaded: DeliveryConsents;
+}): ReactElement | null {
   const { api, state: session, isFormer, isViewOnly } = useReadySession();
-  const { state, reload, update } = useEmployeeData<DeliveryConsentsState>(
-    'delivery-consents',
-    (api, linkId, signal) => api.deliveryConsents(linkId, signal),
-  );
   const [notice, setNotice] = useState<string | null>(null);
   const [printingKind, setPrintingKind] = useState<DeliveryConsentKind | null>(null);
 
@@ -532,8 +535,12 @@ function DeliveryConsentCards({ kinds }: { kinds: readonly DeliveryConsentKind[]
   );
 }
 
-export function DeliveryConsentSection({ kinds }: { kinds: readonly DeliveryConsentKind[] }): ReactElement | null {
+export function DeliveryConsentSection({ kinds, loaded }: {
+  kinds: readonly DeliveryConsentKind[];
+  /** The answers, when the page already loaded them (Tax forms uses them for its paper lines too). */
+  loaded?: DeliveryConsents;
+}): ReactElement | null {
   const { state: session } = useReadySession();
   if (!session.info.features.deliveryConsent) return null;
-  return <DeliveryConsentCards kinds={kinds} />;
+  return loaded ? <DeliveryConsentCards kinds={kinds} loaded={loaded} /> : <LoadedConsentCards kinds={kinds} />;
 }

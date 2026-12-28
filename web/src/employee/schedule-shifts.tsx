@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ClockScheduleWindow, MyScheduleWeek, ShiftAttendanceStatus, WorkerScheduledShift } from './schedule-contracts';
 import { Card, Chip, EmpButton, FormMessage, Placeholder } from './ui';
+import { useIsContractor } from './contexts';
 
 const TIME_ZONE = 'Pacific/Guam';
 
@@ -59,6 +60,7 @@ function ShiftLine({ shift, showDay }: { shift: WorkerScheduledShift; showDay: b
 }
 
 export function UpcomingShiftsCard({ shifts }: { shifts: WorkerScheduledShift[] }): ReactElement {
+  const contractor = useIsContractor();
   return (
     <Card title="My upcoming shifts">
       {shifts.length > 0 ? (
@@ -67,7 +69,7 @@ export function UpcomingShiftsCard({ shifts }: { shifts: WorkerScheduledShift[] 
         </ul>
       ) : (
         <Placeholder icon={CalendarDays} title="No upcoming shifts">
-          <p>When your manager schedules you, your shifts show here.</p>
+          <p>{contractor ? 'When the company schedules you, your shifts show here.' : 'When your manager schedules you, your shifts show here.'}</p>
         </Placeholder>
       )}
     </Card>

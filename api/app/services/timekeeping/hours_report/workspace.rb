@@ -451,13 +451,17 @@ module Timekeeping
             .joins(:shift).where("timekeeping_shift_corrections.corrected_clock_in_work_date BETWEEN :from AND :to " \
                                  "OR timekeeping_shifts.clock_in_work_date BETWEEN :from AND :to", from: range.first, to: range.last)
             .preload(:actor_user, clock_subject: :employee).order(:recorded_at, :id).limit(CHANGE_LIMIT + 1).each do |correction|
-              changes << change("clock_time_corrected", "Clock time corrected", correction.actor_user, correction.recorded_at, correction.reason,
+              own = Timekeeping::SelfApproval.label_for(correction)
+              changes << change("clock_time_corrected", own ? "Clock time corrected (#{own})" : "Clock time corrected",
+                correction.actor_user, correction.recorded_at, correction.reason,
                 correction.clock_subject.employee, correction.corrected_clock_in_work_date)
             end
           TimekeepingShiftReviewDecision.where(company_id: @company.id, clock_subject_id: subject_ids).where("decided_at > ?", since)
             .joins(:shift).where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", range.first, range.last)
             .preload(:actor_user, :shift, clock_subject: :employee).order(:decided_at, :id).limit(CHANGE_LIMIT + 1).each do |decision|
               label = "Shift review: #{HoursReport::STATUS_LABELS.fetch(decision.review_status, decision.review_status.humanize)}"
+              own = Timekeeping::SelfApproval.label_for(decision)
+              label = "#{label} (#{own})" if own
               changes << change("review_decision", label, decision.actor_user, decision.decided_at, decision.reason,
                 decision.clock_subject.employee, decision.shift.clock_in_work_date)
             end

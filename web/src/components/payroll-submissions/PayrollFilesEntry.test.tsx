@@ -149,3 +149,12 @@ it.each([true, false])('shows where the files stand, and calls the pay date expe
   expect(screen.queryByText(/Being prepared|Not started yet/)).toBeNull();
   expect(screen.getByText(expected ? /^Expected pay date Nov 5, 2026/ : /^Pay date Nov 5, 2026/)).toBeTruthy();
 });
+
+it('never asks for files again after the client asks for a change', async () => {
+  mocks.list.mockResolvedValue({ data: [period({ status: 'changes_requested', status_label: 'Changes requested', current_revision: 2, client_state: 'changes_requested' })], meta: { derives_from_schedule: true } });
+  renderEntry();
+  expect(await screen.findByText('You asked for a change. Your payroll firm is working on it. This payroll isn’t approved yet.')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'View pay period files' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open pay period files' })).toBeTruthy();
+  expect(screen.queryByText(/send (updated )?payroll files/i)).toBeNull();
+});

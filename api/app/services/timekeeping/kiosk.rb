@@ -2296,7 +2296,7 @@ module Timekeeping
             (stated_break_end.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
-            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
+            "Answer whether you did any work on your break.",
             details: { "active_break" => serialize_active_break(brk, at: reported_at, policy: policy) }
           )
         end
@@ -2699,7 +2699,7 @@ module Timekeeping
             (occurred_at.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
-            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
+            "Answer whether you did any work on your break.",
             details: { "active_break" => serialize_active_break(brk, at: occurred_at, policy: policy) }
           )
         end
@@ -2831,7 +2831,12 @@ module Timekeeping
           "shift" => clock_out_payload ? clock_out_payload["shift"] : serialize_shift(shift),
           "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
         }
-        payload["punch"] = clock_out_payload["punch"] if clock_out_payload
+        if clock_out_payload
+          payload["punch"] = clock_out_payload["punch"]
+          # An automatic approval ended the Undo window (record_kiosk_clock_evidence!).
+          # Saved with the action, so a replay says so too.
+          payload["undo_available"] = clock_out_payload["undo_available"] if clock_out_payload.key?("undo_available")
+        end
         result = record_kiosk_break_action!(
           action_type: "break_end",
           response_status: 200,

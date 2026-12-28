@@ -105,6 +105,8 @@ RSpec.describe "Client pay period state", type: :request do
       expect(said.compact.keys).to include(*offered_by)
       offered_by.each { |place| expect(said.fetch(place).slice(*facts)).to eq("client_state" => state, "pay_date_expected" => expected), place.to_s }
       expect(said[:open_period]).to be_nil if offered_by == files_pages
+      # Home says "Sent <time>" from the same field the payday page uses.
+      expect(said[:open_period]["last_submitted_at"]).to eq(said[:detail]["last_submitted_at"]) if said[:open_period]
     end
   end
 

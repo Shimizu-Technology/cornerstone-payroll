@@ -5,17 +5,20 @@
 # rows and their compensation check know (TimekeepingBreak::BREAK_TYPES), so
 # a company-named "Lunch" or "Dinner" is an unpaid_meal underneath.
 #
-# Legal guardrail (29 CFR 785.18, 785.19; DOL Fact Sheet 22): breaks of about
-# 5-20 minutes are paid work time. Only a meal can be unpaid, with a minimum
-# of at least 30 minutes; a break ended before its minimum is paid
-# automatically by TimekeepingBreak.evaluate_compensation. The database
+# Only a meal (unpaid_meal) can be unpaid; rest breaks and on-duty meals are
+# always paid. A completed lunch the worker was relieved for is unpaid
+# whatever its length (TimekeepingBreak.evaluate_compensation). The database
 # enforces the same rule (tk_break_types_pay_check).
+#
+# minimum_unpaid_minutes is a legacy column: until Dec 26, 2026 a lunch type
+# had an unpaid minimum of 30 to 180 minutes. Nothing reads it now. It is
+# written as 0 for a lunch and blank for a paid break, so code from before
+# that day, still running during a deploy, can start a break of a new type.
 class TimekeepingBreakType < ApplicationRecord
   KINDS = TimekeepingBreak::BREAK_TYPES
   STATUSES = %w[active archived].freeze
   NAME_MAX = 80
   EXPECTED_MINUTES = 1..180
-  MINIMUM_UNPAID_MINUTES = 30..180
   MAX_ACTIVE = 10
   BUILT_IN_NAMES = {
     "unpaid_meal" => "Lunch",
@@ -32,6 +35,7 @@ class TimekeepingBreakType < ApplicationRecord
   scope :ordered, -> { order(:sort_order, :id) }
 
   before_validation :normalize_name
+  before_validation :set_legacy_minimum
 
   validates :name, presence: true, length: { maximum: NAME_MAX }
   validates :kind, inclusion: { in: KINDS }
@@ -51,28 +55,22 @@ class TimekeepingBreakType < ApplicationRecord
     kind == "unpaid_meal"
   end
 
-  def minimum_unpaid_meal_seconds
-    unpaid? ? minimum_unpaid_minutes * 60 : nil
-  end
-
   private
 
   def normalize_name
     self.name = name.to_s.squish if name
   end
 
+  def set_legacy_minimum
+    self.minimum_unpaid_minutes = unpaid? ? 0 : nil
+  end
+
   # Mirrors tk_break_types_pay_check, so the API says why in words.
   def pay_rule
     if unpaid?
       errors.add(:paid, "must be false for an unpaid meal") if paid != false
-      if !minimum_unpaid_minutes.is_a?(Integer) || !MINIMUM_UNPAID_MINUTES.cover?(minimum_unpaid_minutes)
-        errors.add(:minimum_unpaid_minutes, "must be 30 to 180 minutes. Federal rules pay any break shorter than 30 minutes.")
-      elsif expected_minutes.is_a?(Integer) && expected_minutes < minimum_unpaid_minutes
-        errors.add(:expected_minutes, "can't be shorter than the unpaid minimum")
-      end
     else
       errors.add(:paid, "must be true. Rest breaks and on-duty meals are paid work time.") unless paid == true
-      errors.add(:minimum_unpaid_minutes, "must be blank for a paid break") unless minimum_unpaid_minutes.nil?
     end
   end
 

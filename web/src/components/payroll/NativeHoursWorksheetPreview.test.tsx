@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { NativeHoursWorksheetPreview } from './NativeHoursWorksheetPreview';
 import { nativeHoursPreviewApi, type NativeHoursWorksheetPreviewResponse } from '@/services/native-hours-preview';
 import { PayRunHoursWorksheet } from '@/pages/pay-periods/pay-run/PayRunHoursWorksheet';
@@ -309,6 +310,27 @@ describe('NativeHoursWorksheetPreview', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('links an unconfirmed work profile to the work profiles page', async () => {
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce({
+      ...samplePreviewResponse,
+      employees: [{
+        ...samplePreviewResponse.employees[0],
+        pay_preview: {
+          ...samplePreviewResponse.employees[0].pay_preview,
+          supported: false,
+          rate_profile_status: 'unconfirmed_work_profile',
+          suppression_reason: 'Employee work profile must be confirmed before calculating preview pay.',
+          estimated_gross_pay: null,
+        },
+      }],
+    });
+
+    render(<MemoryRouter><NativeHoursWorksheetPreview payPeriodId={42} /></MemoryRouter>);
+
+    const link = await screen.findByRole('link', { name: 'Confirm work profiles' });
+    expect(link.getAttribute('href')).toBe('/companies/1/employees/work-profiles');
   });
 
   it('renders preview-only banner, manifest, compensable hours, mixed-rate suppression, separate disposition, and day/revision trace', async () => {

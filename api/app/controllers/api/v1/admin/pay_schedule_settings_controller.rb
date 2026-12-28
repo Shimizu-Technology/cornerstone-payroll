@@ -77,7 +77,106 @@ module Api
           render json: { payday_decision: decision&.as_json, pay_count: nil }
         end
 
+        # GET /api/v1/admin/pay_schedule_settings/upcoming_paydays
+        # The next few pay periods and paydays from the saved schedule, for
+        # the Coming paydays list. While payroll.firm_ops is on each one also
+        # has its Files due and Approve by dates. files_due_days and
+        # approval_due_days preview unsaved values for the periods that start
+        # on or after effective_on (the date the change would take effect);
+        # blank means the default. Nothing is saved.
+        def upcoming_paydays
+          count = Integer(params[:count].presence || UPCOMING_PAYDAY_COUNT.to_s, 10).clamp(1, UPCOMING_PAYDAY_MAX)
+          preview_from = params[:effective_on].presence && Date.iso8601(params[:effective_on].to_s)
+          preview = deadline_preview_offsets
+          firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
+          catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
+          entries = upcoming_entries(catalog, count)
+
+          rows = entries.filter_map do |entry|
+            pay_date = catalog.pay_date_for(entry)
+            next unless pay_date
+
+            row = { start_date: entry.start_date.iso8601, end_date: entry.end_date.iso8601, pay_date: pay_date.iso8601 }
+            next row unless firm_ops
+
+            schedule = preview && (preview_from.nil? || entry.start_date >= preview_from) ? preview : entry.schedule
+            deadlines = PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: pay_date, schedule: schedule,
+              files_due_on: entry.record&.files_due_on, approval_due_on: entry.record&.approval_due_on)
+            row.merge(deadlines.as_json.except(:pay_date))
+          end
+          render json: { upcoming_paydays: rows, firm_ops_enabled: firm_ops, reason: (no_upcoming_paydays_reason(entries) if rows.empty?) }
+        rescue ArgumentError, TypeError, Date::Error
+          render json: { error: "Enter whole days from 0 to #{PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY}, and a valid date." },
+            status: :unprocessable_entity
+        end
+
         private
+
+        UPCOMING_PAYDAY_COUNT = 6
+        UPCOMING_PAYDAY_MAX = 12
+        # Back far enough that a cycle paid up to a month after it ends is still found.
+        UPCOMING_PAYDAY_LOOKBACK = 62.days
+        UPCOMING_PAYDAY_CYCLE_LIMIT = 60
+        DeadlinePreview = Struct.new(:client_files_due_days_before_payday, :client_approval_due_days_before_payday)
+
+        # Unsaved Files due / Approve by offsets, or nil when neither is sent.
+        def deadline_preview_offsets
+          keys = %i[files_due_days approval_due_days]
+          return unless keys.any? { |key| params.key?(key) }
+
+          files, approval = keys.map do |key|
+            raw = params[key].to_s.strip
+            next nil if raw.empty?
+
+            days = Integer(raw, 10)
+            raise ArgumentError unless days.between?(0, PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY)
+
+            days
+          end
+          DeadlinePreview.new(files, approval)
+        end
+
+        # Why the list is empty: no automatic periods at all, or periods whose
+        # pay date is set by hand and not set yet.
+        def no_upcoming_paydays_reason(entries)
+          return "No automatic pay schedule is set up, so paydays are set one pay period at a time." if entries.empty?
+
+          "The pay date is set by hand on each pay period, so coming paydays show here once their pay periods have a pay date."
+        end
+
+        # The next count scheduled cycles whose payday hasn't passed, each with
+        # its own effective schedule, saved portal period and live pay run. A
+        # payday stays listed through its own pay date (Guam days), so a
+        # period that has ended still shows until it is paid. Where one
+        # schedule ends, the list goes on with the next one that is saved.
+        def upcoming_entries(catalog, count)
+          today = configuration_date
+          entries = []
+          reference = today - UPCOMING_PAYDAY_LOOKBACK
+          while entries.count { |entry| entry.end_date >= today } < count && entries.size < UPCOMING_PAYDAY_CYCLE_LIMIT
+            entry = catalog.next_scheduled_entry(on_or_after: reference)
+            unless entry
+              later = current_company.company_pay_schedules.where("effective_on > ?", reference).order(:effective_on).first
+              break unless later
+
+              reference = later.effective_on
+              next
+            end
+
+            entries << entry
+            reference = entry.end_date.next_day
+          end
+
+          catalog.preload_live_pay_periods(entries)
+          saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
+            .index_by { |record| [ record.start_date, record.end_date ] }
+          entries.each { |entry| entry.record ||= saved[[ entry.start_date, entry.end_date ]] }
+          entries.select do |entry|
+            pay_date = catalog.pay_date_for(entry)
+            # A pay date set by hand and not set yet: the period is current until it ends.
+            pay_date ? pay_date >= today : entry.end_date >= today
+          end.first(count)
+        end
 
         def automatic?(schedule)
           schedule && !schedule.manual_dates? && schedule.pay_date_rule != "manual"
@@ -179,11 +278,11 @@ module Api
         # date). Manual schedules have no derived next cycle, so none is shown.
         def next_firm_schedule
           catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
-          entry = catalog.next_scheduled_entry(on_or_after: configuration_date)
+          # The nearest payday not yet passed, as on Coming paydays.
+          entry = upcoming_entries(catalog, 1).first
           return unless entry
 
-          saved = PayrollSubmissionPeriod.find_by(company_id: current_company.id, start_date: entry.start_date, end_date: entry.end_date)
-          entry.record ||= saved
+          saved = entry.record
           pay_date = catalog.pay_date_for(entry)
           return unless pay_date
 

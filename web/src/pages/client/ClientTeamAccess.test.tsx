@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { ClientTeamAccess } from './ClientTeamAccess';
 import type { ClientTeamAccessChangeRequestResponse, ClientTeamAccessResponse } from '@/services/api';
 
@@ -14,6 +15,7 @@ const companyState = vi.hoisted(() => ({
   companyId: 7,
   firmOpsEnabled: true,
   practicePortal: false,
+  lifecycleMode: 'approval_first' as 'approval_first' | 'client_managed',
   loading: false,
 }));
 
@@ -44,7 +46,10 @@ vi.mock('@/contexts/CompanyContext', () => ({
       name: 'Harbor Finch Bakery',
       firm_ops_enabled: companyState.firmOpsEnabled,
       practice_portal: companyState.practicePortal,
+      employee_lifecycle_mode: companyState.lifecycleMode,
+      organization_name: 'Tasa Bookkeeping',
     },
+    activeOrganizationName: 'Tasa Bookkeeping',
     loading: companyState.loading,
   }),
 }));
@@ -114,6 +119,7 @@ beforeEach(() => {
   companyState.companyId = 7;
   companyState.firmOpsEnabled = true;
   companyState.practicePortal = false;
+  companyState.lifecycleMode = 'approval_first';
   companyState.loading = false;
   apiMocks.get.mockReset();
   apiMocks.createChangeRequest.mockReset();
@@ -123,15 +129,36 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setClerkImpersonating(false);
 });
 
 describe('ClientTeamAccess', () => {
+  it('lists the team during Sign in as but sends no access request, and says why once', async () => {
+    setClerkImpersonating(true);
+    renderPage();
+    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByLabelText('What would you like to request?')).toBeNull();
+    expect(apiMocks.createChangeRequest).not.toHaveBeenCalled();
+  });
+
+  it('says managers add and update employees themselves when the client manages its own staff', async () => {
+    companyState.lifecycleMode = 'client_managed';
+    renderPage();
+    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    const roles = screen.getByTestId('team-access-roles').textContent;
+    expect(roles).toContain('Managers can send files and messages, approve payroll, and add and update employees, which Tasa Bookkeeping then checks.');
+    expect(roles).not.toContain('ask for employee changes');
+  });
+
   it('renders desktop table and mobile cards with plain-English roles, statuses, and ChST last sign-in for a manager', async () => {
     renderPage();
 
     await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(1));
 
     expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    expect(screen.getByTestId('team-access-roles').textContent).toBe('Managers can send files and messages, approve payroll and ask for employee changes. View-only people can see payroll, pay stubs and files, but can’t send, approve or change anything, and don’t see birth dates.');
+    expect(screen.queryByText(/Cornerstone/)).toBeNull();
 
     // Desktop table rows
     const table = screen.getByRole('table');

@@ -19,6 +19,8 @@ import {
   type OrganizationModuleSwitch, type OrganizationModuleSwitchStatus, type OrganizationSwitchTransition,
 } from '@/services/organization-module-switches';
 import { moduleLabel } from '@/services/platform-entitlements';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
 import type { OrganizationPanelProps } from './access';
 
 /** What each switch does, and what turning it off means, in plain English. */
@@ -113,12 +115,15 @@ function roleExplanation(role: OrganizationPanelProps['access']['role']): string
 
 export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
   const { organizationId } = access;
+  // Sign in as: firm switches (shared Tax login and the rest) are read only here; the server refuses a change.
+  const supportSession = useSupportSession();
+  const canManage = access.canManageSwitches && !supportSession;
   const [status, setStatus] = useState<OrganizationModuleSwitchStatus>();
   const [loadError, setLoadError] = useState<{ message: string; retry: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<string>();
   // Losing management (a demo or practice client selected) closes any open switch form.
-  useEffect(() => { if (!access.canManageSwitches) setEditing(undefined); }, [access.canManageSwitches]);
+  useEffect(() => { if (!canManage) setEditing(undefined); }, [canManage]);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<SwitchFailure>();
   const [saved, setSaved] = useState<{ key: string; message: string }>();
@@ -206,12 +211,13 @@ export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
 
   return (
     <div className="space-y-4">
+      {access.canManageSwitches && supportSession && <SupportSessionNote />}
       <p className="text-sm leading-6 text-neutral-600">
-        These switches apply to the whole organization{access.canManageSwitches ? ' and change right away' : ''}. The package decides
+        These switches apply to the whole organization{canManage ? ' and change right away' : ''}. The package decides
         what can be turned on; each switch’s checks must pass first. Times are Guam time (ChST).
       </p>
       {status.module_switches.map((item) => (
-        <SwitchCard key={item.key} item={item} canManage={access.canManageSwitches} open={access.canManageSwitches && editing === item.key} saving={saving}
+        <SwitchCard key={item.key} item={item} canManage={canManage} open={canManage && editing === item.key} saving={saving}
           failure={editing === item.key ? failure : undefined} saved={saved?.key === item.key ? saved.message : undefined}
           onToggle={() => { setEditing(editing === item.key ? undefined : item.key); setFailure(undefined); setSaved(undefined); }}
           onSubmit={(reason) => void change(item, reason)} onReload={reload} />

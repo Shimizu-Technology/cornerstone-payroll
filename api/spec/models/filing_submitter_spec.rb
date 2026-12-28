@@ -14,7 +14,7 @@ RSpec.describe FilingSubmitter do
   it "rejects the same invalid RA fields at save time as the generator" do
     profile = described_class.new(organization: create(:organization), ein: "00-1234567", contact_phone: "67155512345", contact_email: "filing.@example.com", state: "XX", zip: "123")
     expect(profile).not_to be_valid
-    expect(profile.errors.full_messages.join).to include("EIN", "10 digits", "SSA email", "ZIP")
+    expect(profile.errors.full_messages.join).to include("EIN", "10 digits", "Contact email has a dot in the wrong place", "ZIP")
   end
 
   it "enforces one profile per practice" do

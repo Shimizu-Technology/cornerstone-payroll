@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientReports } from './ClientReports';
 import { clientReportCatalog } from './clientReportCatalog';
@@ -26,6 +28,8 @@ beforeEach(() => {
   api.ytd.mockResolvedValue({ report: null });
 });
 afterEach(cleanup);
+// "See every year" is a router link.
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: MemoryRouter });
 it('lists every client report in three groups and guards missing selections', async () => {
   render(<ClientReports />);
   const catalog = await screen.findByRole('region', { name: 'Report catalog' });
@@ -125,6 +129,34 @@ it('replaces accountant QuickBooks snapshot jargon with plain client copy', asyn
     },
   });
   render(<ClientReports />);
-  expect(await screen.findByText('Payroll from before Cornerstone is shown exactly as it was in QuickBooks. Any corrections are listed separately.')).toBeTruthy();
+  expect(await screen.findByText('Payroll from before your payroll firm ran your payroll is shown exactly as it was in QuickBooks. Any corrections are listed separately.')).toBeTruthy();
   expect(screen.queryByText(/authoritative locked snapshots/)).toBeNull();
+});
+
+const annualRow = (year: number, unconfirmed: number) => ({
+  year, payroll_count: 4, paycheck_count: 8, quickbooks_payroll_count: 0, quickbooks_record_count: 0, opening_summary_count: 0, adjustment_count: 0,
+  cornerstone_payroll_count: 4, excluded_unlinked_paycheck_count: 0, excluded_unlinked_gross_pay: 0, excluded_unlinked_net_pay: 0,
+  gross_pay: 4000, employee_taxes: 300, pretax_deductions: 0, after_tax_deductions: 0, net_pay: 3700, total_payroll_cost: 4400,
+  unconfirmed_employer_paycheck_count: unconfirmed,
+});
+
+it('shows the annual totals while the report catalog is still loading, so "See every year" has somewhere to go', async () => {
+  api.periods.mockReturnValue(new Promise(() => {}));
+  api.annual.mockResolvedValue({ report: { source_statement: '', totals: annualRow(0, 0), years: [annualRow(2026, 0)] }, current_year: 2026 });
+  const { container } = render(<ClientReports />);
+  expect(await screen.findByText('Annual payroll totals')).toBeTruthy();
+  expect(screen.getByText('Loading reports...')).toBeTruthy();
+  expect(container.querySelector('#annual-payroll-totals')).not.toBeNull();
+});
+
+it("says under each year, on a phone and a computer, when its employer amounts couldn't all be confirmed", async () => {
+  api.annual.mockResolvedValue({
+    report: { source_statement: '', totals: annualRow(0, 2), years: [annualRow(2026, 2), annualRow(2025, 0)] }, current_year: 2026,
+  });
+  render(<ClientReports />);
+  await screen.findByText('Annual payroll totals');
+  const note = "2 older paychecks have employer amounts we couldn't confirm. Ask your payroll firm before using this number.";
+  // This year's cost at the top, then 2026 in the phone cards and in the table; nothing under 2025.
+  expect(await screen.findAllByText(note)).toHaveLength(3);
+  expect(screen.queryAllByText(/older paychecks? ha(s|ve) employer amounts/)).toHaveLength(3);
 });

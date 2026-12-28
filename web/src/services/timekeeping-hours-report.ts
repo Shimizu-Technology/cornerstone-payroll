@@ -1,3 +1,4 @@
+import type { TimekeepingShortLunch } from '@/lib/short-lunch';
 import api, { type BlobDownload } from '@/services/api';
 import type { WorkLineInput } from '@/lib/work-lines';
 import type { WorkDetailLine, WorkLogResult } from '@/services/timekeeping-work-details';
@@ -79,6 +80,8 @@ export interface HoursTarget {
   self_review_blocked: boolean;
   /** A saved export covers this date: a correction needs confirming. */
   covered_by_export: boolean;
+  /** Unpaid lunches under 20 minutes on a clock session (a note only; never in totals or exports). */
+  short_lunches?: TimekeepingShortLunch[];
 }
 
 export interface HoursPersonSummary extends HoursPerson, HoursSums {

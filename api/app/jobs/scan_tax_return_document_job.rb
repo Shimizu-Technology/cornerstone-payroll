@@ -228,6 +228,7 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   # A leftover object is never served or backed up, so a failed removal is
   # logged rather than retried here. Returns whether the object was removed.
   def remove(storage, key, document)
+    CertifiedPayroll::RetentionHold.refuse_delete!(key)
     storage.delete(key)
     true
   rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
