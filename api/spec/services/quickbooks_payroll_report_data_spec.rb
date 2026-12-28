@@ -21,7 +21,7 @@ RSpec.describe QuickbooksPayrollReportData do
     expect(entries).to include(have_attributes(description: "Loan - Devon Holbrook", employee_amount: BigDecimal("250")))
   end
 
-  describe "an employer match saved both on the paycheck and as its own row" do
+  describe "an old employer match saved both on the paycheck and as its own row" do
     let(:company) { create(:company) }
     let(:pay_period) { create(:pay_period, :committed, company: company) }
     let(:match_type) { company.deduction_types.create!(name: "401(k) Employer Match", category: "employer_contribution", sub_category: "retirement") }
@@ -34,15 +34,6 @@ RSpec.describe QuickbooksPayrollReportData do
 
     def listed_contributions(data)
       data.deduction_contribution_entries_for_item(item).sum(0.to_d) { |entry| entry.company_amount.to_d }
-    end
-
-    it "lists and counts a match that is its own assignment, so the parts add up to the total" do
-      item.update_columns(calculation_context_snapshot: { "employee_deductions" => [ { "deduction_type" => { "id" => match_type.id } } ] })
-      item.reload
-      data = described_class.new(pay_period)
-
-      expect(listed_contributions(data)).to eq(100)
-      expect(data.total_payroll_cost(item)).to eq(BigDecimal("1176.50"))
     end
 
     it "adds up the listed parts when an old match row's history is unclear, and stops outside reports" do

@@ -359,7 +359,6 @@ class QuickbooksPayrollReportData
 
   def build_deduction_contribution_entries(item)
     mirrors = PayrollComponentMirrors.resolution(item, for_reporting: @for_reporting)
-    independent = PayrollComponentMirrors.independent_type_ids(item)
     entries = []
     field_entries_by_treatment = {
       "pre_tax" => payroll_field_entries_for(item, "pre_tax_deduction"),
@@ -368,10 +367,7 @@ class QuickbooksPayrollReportData
     }
 
     item.payroll_item_deductions.each do |deduction|
-      # A match saved as its own assignment is paid on top of the built-in one,
-      # and the total counts it (PayrollEmployerContributions), so list it too.
-      next if !independent.include?(deduction.deduction_type_id) &&
-        PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
+      next if PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
       next if mirrors.key?(deduction.deduction_type_id)
 
       group = reporting_group_for_deduction(deduction)

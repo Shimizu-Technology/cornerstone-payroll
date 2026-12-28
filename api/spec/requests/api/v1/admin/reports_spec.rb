@@ -4506,9 +4506,12 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         workbook = Roo::Excelx.new(StringIO.new(response.body))
         { "Payroll Detail" => "Employer Cost", "Payroll Register Rows" => "Employer Payroll Cost" }.each do |sheet_name, heading|
           rows = workbook.sheet(sheet_name).to_a
-          header = rows.index { |row| row.include?(heading) }
+          header = rows.find_index { |row| row.include?(heading) }
           cost_column = rows[header].index(heading)
-          expect(rows.drop(header + 1).filter_map { |row| row[cost_column] }).to include(320.00, -117.65, 1_195.50)
+          costs = rows.drop(header + 1).to_h { |row| [ row.compact.find { |cell| cell.to_s.include?("Fixture") }, row[cost_column] ] }
+          { "Contractor" => 320.00, "Correction" => -117.65, "Staff" => 1_195.50 }.each do |name, cost|
+            expect(costs.find { |employee_name, _| employee_name.to_s.include?(name) }&.last).to eq(cost), "#{sheet_name} #{name}: #{costs}"
+          end
         end
       end
     end
