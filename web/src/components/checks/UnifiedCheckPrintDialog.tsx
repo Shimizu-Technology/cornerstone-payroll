@@ -1032,6 +1032,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       } else {
         setGeneration(null);
         setError(err instanceof Error ? err.message : 'Could not start package generation. Your selection is unchanged.');
+        // A check may have changed meanwhile, so the next try starts from the current list.
+        void loadCurrentChecks(KEEP_CHOICES);
       }
     } finally {
       if (workspaceToken === workspaceRequestRef.current) {
@@ -1202,7 +1204,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         return;
       }
       if (wasRefused(err)) {
-        // Refused, not just unreachable: the open copy can't be printed either.
+        // Refused, not just unreachable: the open copy can't be printed either,
+        // nor one that is still loading.
+        previewRequestRef.current += 1;
+        setBusyAction((action) => (action === 'preview' ? null : action));
         revokePreview();
         setArtifactVerified(false);
         void loadQueue({ preserveDrafts: true }).catch(() => undefined);

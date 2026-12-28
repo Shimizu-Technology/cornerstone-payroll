@@ -752,6 +752,26 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.printQueue).toHaveBeenCalledTimes(2);
   });
 
+  it('never shows a preview that was still loading when the package was refused', async () => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    let preview!: (pdf: { blob: Blob; filename: string }) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+      .mockReturnValueOnce(new Promise((resolve) => { preview = resolve; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await user.click(screen.getByRole('button', { name: /Package #42/ }));
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+    await act(async () => { preview({ blob: new Blob(['%PDF']), filename: 'checks.pdf' }); });
+
+    expect(await screen.findByText('Printing is paused.')).toBeTruthy();
+    expect(screen.queryByText('Page 1 of 2')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry preview' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
   it('reloads the checks when a saved package is refused, so a new hold shows', async () => {
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
     apiMocks.printRunPdf.mockRejectedValue(Object.assign(new Error('Printing is paused.'), { status: 409 }));
@@ -1058,6 +1078,20 @@ describe('UnifiedCheckPrintDialog', () => {
     await waitFor(() => expect(retry.disabled).toBe(false));
     expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('loads the current checks before another try when the package could not be started', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue({ ...queue, items: [{ ...queue.items[0], check_number: '4201' }] });
+    apiMocks.createPrintGeneration.mockRejectedValueOnce(Object.assign(new Error('Printing is busy. Try again.'), { status: 503 }));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+
+    expect(await screen.findByText('Printing is busy. Try again.')).toBeTruthy();
+    expect(await screen.findByText(/#4101 \(Ada Trainer\) was renumbered to #4201/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('after a failure, takes out a check someone renumbered meanwhile and says so', async () => {
