@@ -735,6 +735,23 @@ describe('UnifiedCheckPrintDialog', () => {
     expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('closes the open copy when its download is refused after the same package was opened again', async () => {
+    const user = userEvent.setup();
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await user.click(screen.getByRole('button', { name: /Package #42/ }));
+    await screen.findByText('Page 1 of 2');
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+
+    expect(await screen.findByText('Printing is paused.')).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true));
+    expect(apiMocks.printQueue).toHaveBeenCalledTimes(2);
+  });
+
   it('reloads the checks when a saved package is refused, so a new hold shows', async () => {
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
     apiMocks.printRunPdf.mockRejectedValue(Object.assign(new Error('Printing is paused.'), { status: 409 }));
@@ -1012,14 +1029,16 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.createPrintGeneration.mock.calls[1][1].payrollItemIds).toEqual([7]);
   });
 
-  it.each(['queued', 'failed'] as const)('after a failure (%s first), keeps only the checks that were ticked and a number typed while the list reloads', async (firstStatus) => {
+  it.each(['queued', 'failed'] as const)('after a failure (%s first), waits for the current checks and keeps only the ones that were ticked', async (firstStatus) => {
     const user = userEvent.setup();
     const failed = { ...queuedGeneration, status: 'failed' as const, phase: 'failed' as const, error_code: 'generation_failed',
       error_message: 'The package could not be generated. Try again.', failed_at: new Date().toISOString() };
     const two = { ...queue, items: [queue.items[0], { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Ben Trainer' }] };
-    let reload!: (response: CheckPrintQueueResponse) => void;
+    let refuse!: (reason: Error) => void;
     apiMocks.printQueue.mockReset();
-    apiMocks.printQueue.mockResolvedValueOnce(two).mockReturnValueOnce(new Promise((resolve) => { reload = resolve; }));
+    apiMocks.printQueue.mockResolvedValueOnce(two)
+      .mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+      .mockResolvedValue(two);
     apiMocks.createPrintGeneration.mockResolvedValue({ check_print_generation: firstStatus === 'failed' ? failed : queuedGeneration });
     apiMocks.printGeneration.mockResolvedValue({ check_print_generation: failed });
     renderDialog();
@@ -1028,14 +1047,33 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
     await screen.findByText('Package not generated', {}, { timeout: 2500 });
     await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
-    const number = screen.getByRole('textbox', { name: 'Check number for Ben Trainer' }) as HTMLInputElement;
-    await user.clear(number);
-    await user.type(number, '4200');
-    await act(async () => { reload(two); });
+    const retry = screen.getByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
 
-    expect(number.value).toBe('4200');
+    await act(async () => { refuse(new Error('Network error')); });
+    expect(await screen.findByText("Couldn't load the current checks. Try again.")).toBeTruthy();
+    expect(retry.disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(retry.disabled).toBe(false));
     expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('after a failure, takes out a check someone renumbered meanwhile and says so', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockReset();
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue({ ...queue, items: [{ ...queue.items[0], check_number: '4201' }] });
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: { ...queuedGeneration, status: 'failed', phase: 'failed',
+      error_code: 'generation_failed', error_message: 'A check changed.', failed_at: new Date().toISOString() } });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+    await screen.findByText('Package not generated', {}, { timeout: 2500 });
+
+    expect(await screen.findByText(/#4101 \(Ada Trainer\) was renumbered to #4201/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Select at least one check first.')).toBeTruthy();
   });
 
   it('blocks a failed-generation retry while visible check numbers are unsaved', async () => {

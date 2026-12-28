@@ -203,6 +203,9 @@ function newIdempotencyKey(): string {
   return `check-package-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/** A reload after a failure keeps the ticked checks and typed numbers that still match. */
+const KEEP_CHOICES: ApplyQueueOptions = { preserveDrafts: true, preserveSelection: true };
+
 /** The server answered and said no, rather than failing or not being reached. */
 function wasRefused(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;
@@ -315,6 +318,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printerRetryRef = useRef<HTMLButtonElement>(null);
   const checksStatusRef = useRef<HTMLDivElement>(null);
   const checksReloadRef = useRef(0);
+  const reloadOptionsRef = useRef<ApplyQueueOptions | undefined>(undefined);
+  // The saved package on screen, for answers that arrive after another is opened.
+  const openRunIdRef = useRef<number | null>(null);
   const generationRequestRef = useRef(false);
   const pendingGenerationKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
@@ -353,6 +359,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   }, []);
 
   selectedRef.current = selected;
+  openRunIdRef.current = run?.id ?? null;
 
   const applyQueue = useCallback((response: CheckPrintQueueResponse, options?: ApplyQueueOptions) => {
     const data = withPeriodHold(response);
@@ -417,6 +424,29 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     if (applied) applyQueue(data, options);
     return { data, applied };
   }, [applyQueue, payPeriodId]);
+
+  // Reloads the checks with the worksheet read-only, so a quick selection isn't
+  // wiped by the fresh list. A failed or stalled reload (time-limited) keeps
+  // it paused with Try again, never unlocking the older list.
+  // The lock clears only when this reload's own list is the one on screen; a
+  // superseded, failed or stalled reload leaves the checks paused with Try again.
+  // Try again after a failed reload keeps the same choices (options) as the first try.
+  const loadCurrentChecks = useCallback(async (options?: ApplyQueueOptions) => {
+    reloadOptionsRef.current = options;
+    const workspaceToken = workspaceRequestRef.current;
+    const reloadToken = ++checksReloadRef.current;
+    const current = (): boolean => workspaceToken === workspaceRequestRef.current && reloadToken === checksReloadRef.current;
+    setQueueLoad('loading');
+    try {
+      const { applied } = await withTimeout(loadQueue(options), printerStepTimeoutMs);
+      if (!current()) return;
+      setQueueLoad(applied ? null : 'failed');
+    } catch {
+      if (!current()) return;
+      queueRequestRef.current += 1; // a late answer must not land after the failure
+      setQueueLoad('failed');
+    }
+  }, [loadQueue, printerStepTimeoutMs]);
 
   // Only the newest printer-list request of this dialog session may update the list.
   const loadPrinterProfiles = useCallback(async () => {
@@ -613,8 +643,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           }
         }
         if (next.status === 'failed') {
-          // It may have failed because payment went on hold or a check changed.
-          await loadQueue({ preserveDrafts: true, preserveSelection: true });
+          // It may have failed because payment went on hold or a check changed,
+          // so nothing can be retried until the current list is on screen.
+          void loadCurrentChecks(KEEP_CHOICES);
           return;
         }
       } catch (err) {
@@ -628,7 +659,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [activeGenerationId, loadQueue, onPackageGenerated, open, payPeriodId, refreshRuns, setError]);
+  }, [activeGenerationId, loadCurrentChecks, loadQueue, onPackageGenerated, open, payPeriodId, refreshRuns, setError]);
 
   const visibleItems = useMemo(() => (queue?.items || []).filter((item) => {
     if (sourceFilter !== 'all' && item.kind !== sourceFilter) return false;
@@ -923,27 +954,6 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     onOpenChange(false);
   };
 
-  // Reloads the checks with the worksheet read-only, so a quick selection isn't
-  // wiped by the fresh list. A failed or stalled reload (time-limited) keeps
-  // it paused with Try again, never unlocking the older list.
-  // The lock clears only when this reload's own list is the one on screen; a
-  // superseded, failed or stalled reload leaves the checks paused with Try again.
-  const loadCurrentChecks = useCallback(async () => {
-    const workspaceToken = workspaceRequestRef.current;
-    const reloadToken = ++checksReloadRef.current;
-    const current = (): boolean => workspaceToken === workspaceRequestRef.current && reloadToken === checksReloadRef.current;
-    setQueueLoad('loading');
-    try {
-      const { applied } = await withTimeout(loadQueue(), printerStepTimeoutMs);
-      if (!current()) return;
-      setQueueLoad(applied ? null : 'failed');
-    } catch {
-      if (!current()) return;
-      queueRequestRef.current += 1; // a late answer must not land after the failure
-      setQueueLoad('failed');
-    }
-  }, [loadQueue, printerStepTimeoutMs]);
-
   // Not while a package is opening or its preview is loading: their own list
   // loads would race this one.
   const packageBusy = packageRefreshing || busyAction !== null || queueLoading;
@@ -1009,7 +1019,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           if (workspaceToken === workspaceRequestRef.current) setPackageRefreshing(false);
         }
       } else if (response.check_print_generation.status === 'failed') {
-        void loadQueue({ preserveDrafts: true, preserveSelection: true }).catch(() => undefined);
+        void loadCurrentChecks(KEEP_CHOICES);
       }
     } catch (err) {
       if (workspaceToken !== workspaceRequestRef.current) return;
@@ -1173,8 +1183,6 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   const download = async (): Promise<void> => {
     if (!run || downloading) return;
-    // Another package may be open by the time this one answers.
-    const opened = previewRequestRef.current;
     setDownloading(true);
     setError(null);
     try {
@@ -1184,11 +1192,12 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       link.href = url;
       link.download = result.filename || run.filename;
       link.click();
-      if (opened === previewRequestRef.current) setArtifactVerified(true);
+      if (openRunIdRef.current === run.id) setArtifactVerified(true);
       window.setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not download the check package.';
-      if (opened !== previewRequestRef.current) {
+      // Another package may be open by the time this one answers.
+      if (openRunIdRef.current !== run.id) {
         setError(`Package #${run.id} wasn't downloaded: ${message}`);
         return;
       }
@@ -1359,7 +1368,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-950">
                         <p className="font-semibold">Couldn't load the current checks. Try again.</p>
                         <p className="mt-1 text-xs leading-5">The checks stay paused until they load, so nothing is chosen from an old list.</p>
-                        <Button className="mt-3" size="sm" onClick={() => { checksStatusRef.current?.focus(); void loadCurrentChecks(); }}>Try again</Button>
+                        <Button className="mt-3" size="sm" onClick={() => { checksStatusRef.current?.focus(); void loadCurrentChecks(reloadOptionsRef.current); }}>Try again</Button>
                       </div>
                     )}
                   </div>
