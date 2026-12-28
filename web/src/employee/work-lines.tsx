@@ -8,7 +8,8 @@ import {
 } from '@/lib/work-lines';
 import { cn } from '@/lib/utils';
 import { EmployeeApiError, type EmployeeApiErrorKind } from './api';
-import { useReadySession } from './contexts';
+import { contractorWording } from './contractor-wording';
+import { useIsContractor, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useEmployeeData } from './useEmployeeData';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -35,7 +36,13 @@ function timeLabel(iso: string | null): string {
   return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Pacific/Guam' }).format(new Date(iso));
 }
 
-function submitErrorMessage(error: unknown): string {
+/** Said neutrally to a 1099 contractor, who has no manager or employer there (review 2, point 7). */
+function submitErrorMessage(error: unknown, contractor: boolean): string {
+  const text = employeeSubmitErrorMessage(error);
+  return contractor ? contractorWording(text) : text;
+}
+
+function employeeSubmitErrorMessage(error: unknown): string {
   if (!(error instanceof EmployeeApiError)) return "We couldn't save these lines. Try again.";
   switch (error.kind) {
     case 'work_details_required': return 'Some lines need more details. Fix the lines marked below.';
@@ -274,10 +281,10 @@ function SavedLines({ log }: { log: SavedWorkLog }): ReactElement {
   );
 }
 
-function reviewChip(log: SavedWorkLog): ReactElement | null {
+function reviewChip(log: SavedWorkLog, contractor: boolean): ReactElement | null {
   if (log.reviewStatus === 'approved') return <Chip tone="good">Approved</Chip>;
   if (log.reviewStatus === 'pending') return <Chip tone="warn">Waiting for review</Chip>;
-  return log.corrected ? <Chip tone="neutral">Corrected by your manager</Chip> : null;
+  return log.corrected ? <Chip tone="neutral">{contractor ? 'Corrected by the company' : 'Corrected by your manager'}</Chip> : null;
 }
 
 interface FormContext {
@@ -298,6 +305,7 @@ interface PendingDayAttempt {
 
 function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
+  const contractor = useIsContractor();
   const { data, catalog, drafts, updateDrafts, reload, linkId, disabled } = ctx;
   const [restored, setRestored] = useState(Boolean(drafts.day));
   // The slot for the restored notice is kept once there is one, so it going away moves nothing.
@@ -404,7 +412,7 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
         ));
       }
       setServerLineProblems(serverProblems(error, day.lines));
-      setMessage({ tone: 'bad', text: submitErrorMessage(error) });
+      setMessage({ tone: 'bad', text: submitErrorMessage(error, contractor) });
     } finally {
       setSaving(false);
     }
@@ -467,6 +475,7 @@ function initialSplitLines(session: WorkSession, catalog: WorkChoiceCatalog): Wo
 
 function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkSession; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
+  const contractor = useIsContractor();
   const { data, catalog, drafts, updateDrafts, linkId, disabled } = ctx;
   const [restored, setRestored] = useState(Boolean(drafts.splits[session.shiftId]));
   const [noticeSlot] = useState(Boolean(drafts.splits[session.shiftId]));
@@ -517,7 +526,7 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
         });
       }
       setServerLineProblems(serverProblems(error, draft.lines));
-      setMessage({ tone: 'bad', text: submitErrorMessage(error) });
+      setMessage({ tone: 'bad', text: submitErrorMessage(error, contractor) });
     } finally {
       setSaving(false);
     }
@@ -576,6 +585,7 @@ function SessionRow({ session, open, onOpen, ctx, onSaved }: {
 
 export function WorkLinesScreen(): ReactElement {
   const { state: session, readOnly } = useReadySession();
+  const contractor = session.info.workerType === '1099';
   const linkId = session.link.id;
   const enabled = Boolean(session.info.features.phoneClock);
   const { state, reload, update } = useEmployeeData<WorkLinesState>(
@@ -627,7 +637,7 @@ export function WorkLinesScreen(): ReactElement {
   if (!enabled) {
     return (
       <Page title="Log my day" before={back}>
-        <Card><Placeholder icon={ClipboardList} title="Work lines are not available"><p>Time clock is not turned on for this employer.</p></Placeholder></Card>
+        <Card><Placeholder icon={ClipboardList} title="Work lines are not available"><p>Time clock is not turned on for this {contractor ? 'company' : 'employer'}.</p></Placeholder></Card>
       </Page>
     );
   }
@@ -666,7 +676,9 @@ export function WorkLinesScreen(): ReactElement {
       {data && !ctx && (
         <Card>
           <Placeholder icon={ClipboardList} title="Client choices aren't set up yet">
-            <p>Your employer hasn&apos;t loaded its client list for the time clock. Ask your manager to refresh client choices.</p>
+            <p>{contractor
+              ? "The company hasn't loaded its client list for the time clock. Ask them to refresh client choices."
+              : "Your employer hasn't loaded its client list for the time clock. Ask your manager to refresh client choices."}</p>
           </Placeholder>
         </Card>
       )}
@@ -684,7 +696,7 @@ export function WorkLinesScreen(): ReactElement {
                   <li key={log.id} className="emp-time-row flex-col">
                     <div className="flex w-full items-center justify-between gap-2">
                       <p className="font-semibold">{dateLabel(log.workDate)} · {durationLabel(log.totalMinutes)}</p>
-                      {reviewChip(log)}
+                      {reviewChip(log, contractor)}
                     </div>
                     <div className="w-full"><SavedLines log={log} /></div>
                   </li>

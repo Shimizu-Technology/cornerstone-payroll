@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DemoAccessSummary } from '@/services/demo-access-api';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { DemoAccess } from './DemoAccess';
 
 const api = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ const summary = (overrides: Partial<DemoAccessSummary> = {}): DemoAccessSummary 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setClerkImpersonating(false);
 });
 
 beforeEach(() => {
@@ -41,6 +43,16 @@ beforeEach(() => {
 });
 
 describe('Demo access page', () => {
+  it('lists the addresses during Sign in as but offers no add or remove, and says why once', async () => {
+    setClerkImpersonating(true);
+    render(<DemoAccess />);
+
+    expect(await screen.findByText('tester+one@example.org')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Add email|Remove/ })).toBeNull();
+    expect(screen.queryByLabelText('Email address')).toBeNull();
+  });
+
   it('lists server and app addresses, who added each and when', async () => {
     render(<DemoAccess />);
 

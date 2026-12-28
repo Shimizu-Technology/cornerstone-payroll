@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { FileDown, Send } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -11,9 +11,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useFirmName } from '@/hooks/useFirmName';
+import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
+import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { formatDate } from '@/lib/display-date';
-import { employeePath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
+import { currentAppPath, employeePath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { formatGuamDate } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -31,6 +34,7 @@ import {
 } from '@/services/onboarding-forms-api';
 import { SendFormsDialog } from './SendFormsDialog';
 import { W4_ROUTE_RECHECK, w4RouteLabel, w4RouteSentence } from './w4-route';
+import { w4TurnLine } from './w4-turn';
 import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
@@ -63,22 +67,24 @@ const WAITING_FOR_REVIEW = 'Signed, waiting for review';
 const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
+// W-4 request states (w4_turn) where nothing has reached the worker yet.
+const W4_SENDER_TURNS = new Set<NonNullable<FormsTrackerRow['w4_turn']>>(['sending', 'not_delivered', 'not_emailed', 'not_confirmed']);
 
 // "No paper was found" only for people someone searched paper for. The rest,
 // usually new hires, just haven't turned in a W-4 yet.
-function neverReceivedDetail(counts: FormsTracker['counts']): string {
+function neverReceivedDetail(counts: FormsTracker['counts'], firm: string): string {
   const total = counts.never_received;
   const searched = Math.min(counts.never_received_searched ?? 0, total);
   const closing = 'Nothing changes automatically.';
   if (searched === total) {
-    return `These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding case by case. ${closing}`;
+    return `These employees have no W-4 on record, and no paper was found. Staff at ${firm} decide their withholding case by case. ${closing}`;
   }
   if (searched === 0) {
     return `These employees have no W-4 on record yet, for example new hires who haven't turned one in. Send a W-4 invite or record their paper W-4. ${closing}`;
   }
   const searchedLine = searched === 1
-    ? 'For 1 of them, a search found no paper W-4, and Cornerstone staff decide that withholding case by case.'
-    : `For ${searched} of them, a search found no paper W-4, and Cornerstone staff decide their withholding case by case.`;
+    ? `For 1 of them, a search found no paper W-4, and staff at ${firm} decide that withholding case by case.`
+    : `For ${searched} of them, a search found no paper W-4, and staff at ${firm} decide their withholding case by case.`;
   const restLine = total - searched === 1
     ? "The other employee hasn't turned one in yet."
     : "The others haven't turned one in yet.";
@@ -203,6 +209,15 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const permissions = tracker?.permissions;
   // A client viewer, or a session that can't write (Sign in as, View As): no write controls at all.
   const viewOnly = viewOnlyHint || Boolean(permissions?.view_only);
+  const firm = useFirmName();
+  const { activeCompany } = useCompany();
+  const ownCompany = activeCompany?.id === companyId ? activeCompany : null;
+  // The paper W-4 entry needs digital W-4s and an Edit employee that opens as a
+  // form (EmployeeForm's own check), in approval-first and client-managed companies.
+  const canEnterPaperW4 = !viewOnly && ownCompany?.w4_digital_enabled === true
+    && canOpenEmployeeForm(ownCompany, { isClient: audience === 'client', isClientViewer: viewOnly });
+  // The photo-or-scan hint links to their documents, which a read-only company can't take either.
+  const canUploadPaper = audience !== 'client' || (!viewOnly && !ownCompany?.client_view_only && canWriteClientEmployeeProfile(ownCompany));
   const canSend = Boolean(permissions?.can_send) && !viewOnly;
   const canSendW9 = canSend && Boolean(permissions?.can_send_w9);
   // The server mirrors the review screens' own checks (module switch, client
@@ -338,7 +353,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               <Card>
                 <CardContent className="space-y-1 py-4">
                   <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
-                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts)}</p>
+                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts, firm)}</p>
                 </CardContent>
               </Card>
             )}
@@ -402,6 +417,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                         canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
                         canReview={canReview[row.form]}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
+                        audience={audience} firm={firm} canEnterPaperW4={canEnterPaperW4} canUploadPaper={canUploadPaper}
                         selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
                         onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />
                     ))}
@@ -491,21 +507,35 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   );
 }
 
-function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, selected, onToggle, onSend, onSearch }: {
+function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, audience, firm, canEnterPaperW4, canUploadPaper, selected, onToggle, onSend, onSearch }: {
   row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSendW9: boolean; w9Unavailable: string | null;
-  canSearch: boolean; canReview: boolean; canPrintCodes: boolean;
-  selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
+  canSearch: boolean; canReview: boolean; canPrintCodes: boolean; audience: FormsAudience; firm: string; canEnterPaperW4: boolean;
+  canUploadPaper: boolean; selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
 }): ReactElement {
   const selectable = canSend && isSelectable(row);
   const due = row.due_on ? ` ${formatDate(row.due_on)}` : '';
   const formLabel = row.form === 'w4' ? 'W-4' : 'W-9';
+  const location = useLocation();
   const reviewing = awaitingReview(row);
   // A W-4 awaiting review reads as that, not as the paper prompt of the election in effect.
   // Someone who can't open the review screen reads that staff have it, not that it's ready for them.
   const reviewLabel = canReview ? PENDING_REVIEW : WAITING_FOR_REVIEW;
   const statusLabel = reviewing && row.form === 'w4' ? reviewLabel : row.status_label;
-  // Someone who can't open the review screen isn't told to review.
-  const nextAction = reviewing && !canReview ? 'Waiting for staff review' : row.next_action;
+  // A form waiting for review: the turn line says who has it (and someone who can't open the review screen isn't told to review).
+  // A request still sending, or one that didn't reach them, isn't "waiting on them": the turn line says what to do instead.
+  // Nor is one whose sign-up is locked, revoked or expired (awaiting, with nobody's turn).
+  const notWithThem = row.w4_turn ? W4_SENDER_TURNS.has(row.w4_turn) : row.w4_turn === null && row.awaiting_worker;
+  const nextAction = reviewing || notWithThem ? null : row.next_action;
+  // A paper W-4 can be entered unless a signed one is waiting for review, the
+  // IRS set the withholding, or the W-4 is keyed in and only its scan is missing.
+  const paperW4Row = row.form === 'w4' && !reviewing && row.status !== 'set_by_agency' && row.status !== 'keyed_scan_missing';
+  const showPaperEntry = paperW4Row && canEnterPaperW4;
+  const uploadHref = employeePath(companyId, row.employee_id, 'documents');
+  // A client who can't type it in can still send a photo or scan for the firm to enter.
+  const showUploadHint = paperW4Row && !canEnterPaperW4 && audience === 'client' && canSend && canUploadPaper && !DONE.has(row.status);
+  const searchable = canSearch && !reviewing && SEARCHABLE[row.form].has(row.status);
+  const turn = w4TurnLine(row, { audience, firm, canReview, canAct: canSend || showPaperEntry || searchable,
+    canSend, done: isDone(row) && !row.redo_needed });
   const reviewHref = row.review_id
     ? (row.form === 'w4' ? w4ReviewsPath(companyId, row.review_id) : w9ReviewsPath(companyId, row.review_id))
     : null;
@@ -552,7 +582,13 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
         {!viewOnly && (
           <div className="space-y-0.5 text-sm text-neutral-700">
             {row.request_line && row.request_line !== statusLabel && !(reviewing && row.form === 'w4' && row.request_line === PENDING_REVIEW) && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
-            {row.search && <p className="text-neutral-600">Searched, not found {formatGuamDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
+            {turn && <p className="font-medium text-neutral-900" data-testid="forms-row-turn">{turn}</p>}
+            {row.search && (
+              <p className="text-neutral-600">
+                Searched, not found: {row.search.recorded_by} looked for the signed paper {formLabel} on {formatGuamDate(row.search.recorded_at)} and
+                didn’t find it ({row.search.reason}). Withholding didn’t change.
+              </p>
+            )}
             {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
@@ -571,18 +607,29 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
               <Link className="inline-flex min-h-9 items-center rounded-full bg-primary-700 px-3.5 text-xs font-semibold text-white hover:bg-primary-800"
                 to={reviewHref}>Review {formLabel}</Link>
             )}
-            {canSearch && !reviewing && SEARCHABLE[row.form].has(row.status) && (
-              <Button size="sm" variant="outline" onClick={onSearch}>Searched, not found</Button>
+            {showPaperEntry && (
+              <PaperW4Entry companyId={companyId} employeeId={row.employee_id} employeeName={row.name} canEnter variant="row"
+                returnTo={currentAppPath(location.pathname, location.search)} />
             )}
-            {canSend && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
+            {searchable && (
+              <Button size="sm" variant="outline" onClick={onSearch} aria-describedby={`searched-hint-${row.employee_id}`}>Searched, not found</Button>
+            )}
+            {canSend && canUploadPaper && !showPaperEntry && !showUploadHint && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
-                to={employeePath(companyId, row.employee_id, 'documents')}>Upload paper</Link>
+                to={uploadHref}>Upload paper</Link>
             )}
+            {showUploadHint && <PaperW4Entry companyId={companyId} employeeId={row.employee_id} employeeName={row.name} canEnter={false}
+              uploadHref={uploadHref} variant="row" />}
             {canSend && row.no_email && row.form === 'w4' && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={employeePath(companyId, row.employee_id)}>{canPrintCodes ? 'Sign in person or print a code' : 'Sign in person or add email'}</Link>
             )}
           </div>
+        )}
+        {searchable && (
+          <p id={`searched-hint-${row.employee_id}`} className="text-xs text-neutral-500">
+            Searched, not found: use it when you looked for their signed paper {formLabel} and it isn’t anywhere.
+          </p>
         )}
       </div>
     </li>
@@ -739,6 +786,7 @@ function SendOneDialog({ row, api, onClose, onDone }: {
 function SearchDialog({ row, api, onClose, onDone }: {
   row: FormsTrackerRow; api: ReturnType<typeof onboardingFormsApi>; onClose: () => void; onDone: (text: string) => void;
 }): ReactElement {
+  const firm = useFirmName();
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   // While the save is pending the dialog stays: its result belongs to it.
@@ -767,7 +815,7 @@ function SearchDialog({ row, api, onClose, onDone }: {
           <DialogTitle>Searched, not found: {row.name}</DialogTitle>
           <DialogDescription>
             Record that you looked for the signed paper {form} and didn't find it. Their withholding doesn't change.
-            {row.form === 'w4' ? ' Cornerstone staff decide case by case what happens next.' : ''}
+            {row.form === 'w4' ? ` Staff at ${firm} decide case by case what happens next.` : ''}
           </DialogDescription>
         </DialogHeader>
         <label className="block space-y-1 text-sm">
@@ -790,6 +838,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
   ids: number[]; api: ReturnType<typeof onboardingFormsApi>; companyId: number; audience: FormsAudience; formYear: number | null;
   onClose: () => void; onStarted: (text: string) => void;
 }): ReactElement {
+  const firm = useFirmName();
   const [preview, setPreview] = useState<FormsBatchPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -871,7 +920,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
               </section>
             )}
             <p className="text-neutral-600">
-              {preview.daily_remaining} more invites can go out today. Approving the W-4s that come back stays with Cornerstone staff.
+              {preview.daily_remaining} more invites can go out today. Approving the W-4s that come back stays with staff at {firm}.
             </p>
           </div>
         )}

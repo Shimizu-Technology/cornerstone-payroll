@@ -379,3 +379,25 @@ it.each([
   render(<AuthProvider><Probe /></AuthProvider>);
   expect(await screen.findByText(`403 ${code}: ${message}`)).toBeTruthy();
 });
+
+it('forgets the Review shifts filters when an MFA check stops the person', async () => {
+  const key = 'timekeeping-review-filters:1:staff:1';
+  vi.spyOn(authApi, 'me').mockResolvedValue(account);
+  await renderLogin();
+  await screen.findByRole('heading', { name: 'Payroll workspace' });
+  window.sessionStorage.setItem(key, JSON.stringify({ status: 'approved' }));
+  const { MFA_REQUIRED_EVENT } = await import('@/services/api');
+  act(() => { window.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: mfaSignIn })); });
+  await waitFor(() => expect(window.sessionStorage.getItem(key)).toBeNull());
+});
+
+it('forgets the Review shifts filters when the person signs out in another tab', async () => {
+  const key = 'timekeeping-review-filters:1:staff:1';
+  vi.spyOn(authApi, 'me').mockResolvedValue(account);
+  const rerender = await renderLogin();
+  await screen.findByRole('heading', { name: 'Payroll workspace' });
+  window.sessionStorage.setItem(key, JSON.stringify({ status: 'approved' }));
+  clerk.isSignedIn = false;
+  rerender();
+  await waitFor(() => expect(window.sessionStorage.getItem(key)).toBeNull());
+});

@@ -1,5 +1,6 @@
 import api, { ApiError } from '@/services/api';
 import type { AttendanceSummary } from '@/services/timekeeping-schedule';
+import type { TimekeepingShortLunch } from '@/lib/short-lunch';
 
 export type ShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
 export type ShiftDecisionStatus = 'approved' | 'denied' | 'needs_correction';
@@ -91,7 +92,8 @@ export interface TimekeepingShiftExceptionItem {
     /** The worker said they worked during an unpaid lunch (W-B1); the manager can mark it paid. */
     | 'meal_interruption_report';
   authority_kind: 'worker_report' | 'employer_attestation';
-  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk';
+  // 'system': the 12-hour automatic close's long-break review (actor_label "System").
+  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk' | 'system';
   work_date: string;
   related_shift_id: string | null;
   worker_consented: boolean;
@@ -134,6 +136,8 @@ export interface TimekeepingShiftCorrectionItem {
   corrected_unpaid_break_seconds: number;
   corrected_worked_seconds: number;
   unpaid_meal_intervals?: TimekeepingUnpaidMealInterval[];
+  /** Every lunch marked paid because the worker worked through it, up to this correction. */
+  worked_meal_break_ids?: string[];
   reason: string;
   recorded_at: string;
   metadata: Record<string, unknown>;
@@ -392,6 +396,8 @@ export interface TimekeepingShiftReviewItem {
   breaks: TimekeepingShiftBreak[];
   /** The unpaid lunches a reviewer can mark paid in one tap, each with any worker report (W-B1). */
   lunch_paid_sources?: TimekeepingLunchPaidSource[];
+  /** Unpaid lunches under 20 minutes, a note for the reviewer only (never blocks approval). */
+  short_lunches?: TimekeepingShortLunch[];
   exceptions: TimekeepingShiftExceptionItem[];
   recovery_events: TimekeepingShiftRecoveryEvent[];
   corrections: TimekeepingShiftCorrectionItem[];
@@ -584,7 +590,9 @@ export function isStaleReviewConflict(err: unknown): err is ApiError {
 
 export function formatSecondsAsHours(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds)) return '0.00 h';
-  return `${(seconds / 3600).toFixed(2)} h`;
+  // Hundredths rounded half up from whole seconds, as the server's hours exports round
+  // (`(seconds / 3600).toFixed(2)` drifts on halves like 0.005 h).
+  return `${(Math.round(seconds / 36) / 100).toFixed(2)} h`;
 }
 
 export function generateReviewActionKey(prefix: string): string {

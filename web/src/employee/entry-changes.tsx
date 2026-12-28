@@ -279,6 +279,9 @@ export function ShiftEntryChangeControls({
   return (
     <div data-testid={`entry-changes-${info.shiftId}`}>
       {info.changeRequest && <ChangeRequestSummary request={info.changeRequest} />}
+      {!info.canRequestChange && info.changeBlockedReason && open === null && (
+        <p className="mt-2 text-xs text-neutral-700" data-testid={`entry-change-blocked-${info.shiftId}`}>{info.changeBlockedReason}</p>
+      )}
       {showButtons && (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {info.canRequestChange && (

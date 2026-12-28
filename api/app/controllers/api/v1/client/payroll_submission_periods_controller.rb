@@ -4,7 +4,7 @@ module Api
   module V1
     module Client
       class PayrollSubmissionPeriodsController < BaseController
-        before_action :require_payroll_files, only: %i[submissions template]
+        before_action :require_payroll_files, only: %i[submissions template check_hours_report]
         include PayrollSubmissionPeriodActions
 
         # GET /api/v1/client/payroll_submission_periods/:ref/template?file_format=xlsx|csv
@@ -66,6 +66,26 @@ module Api
           @entry = payroll_catalog.resolve(result.submission.payroll_submission_period_id)
           render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome, notices: result.notices },
             status: result.outcome == :created ? :created : :ok
+        end
+
+        # POST /api/v1/client/payroll_submission_periods/:ref/check_hours_report
+        # Reads the dates printed in the hours report the client chose, before
+        # they send it. Nothing is saved; a mismatch is a warning, never a block.
+        def check_hours_report
+          skip_default_audit_log!
+          file = params[:revel_payroll]
+          unless file.respond_to?(:path) && payroll_catalog_company.portal_submittable_intake_descriptor&.key == "mosa_revel"
+            return render json: { error: "Choose the hours report to check." }, status: :unprocessable_entity
+          end
+          if file.size > PayrollSubmissions::FileSet::SOURCE_FILE_LIMIT
+            return render json: { error: "#{file.original_filename} is larger than 8 MB. Choose a smaller file." }, status: :unprocessable_entity
+          end
+
+          period = PayrollSubmissions::HoursReportDates.call(file)
+          render json: { data: {
+            start_date: period&.dig(:start_date), end_date: period&.dig(:end_date),
+            matches: period ? period[:start_date] == @entry.start_date.iso8601 && period[:end_date] == @entry.end_date.iso8601 : nil
+          } }
         end
 
         # Approve the posted draft, or request a change with a note.

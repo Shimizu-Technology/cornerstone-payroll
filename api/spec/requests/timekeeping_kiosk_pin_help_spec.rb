@@ -463,6 +463,34 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
     end
   end
 
+  # A support session only looks: a PIN is the worker's sign-in at the
+  # kiosk. The unlock and reset beside this one show a normal session works.
+  it "refuses unlock and a new PIN under Sign in as, and changes nothing" do
+    device = pair_kiosk!
+    lock_number!(device, "1103")
+    before_credential = credential_for(employee_k).attributes.slice("pin_verifier", "locked_until", "failed_attempts")
+    sign_in_as = { act: { "sub" => "user_pin_support" } }
+
+    headers = bearer(admin.clerk_id, **sign_in_as).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+    %w[unlock reset].each do |operation|
+      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/#{operation}", headers: headers
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => SupportSessionRefusal::KIOSK_MESSAGE, "code" => "impersonated")
+    end
+    # Looking still works.
+    get "/api/v1/admin/timekeeping_kiosk_pins", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    # A supervisor's workspace already refuses Sign in as as a whole.
+    post "/api/v1/supervisor/kiosk_pins/workers/#{employee_k.id}/reset",
+      headers: bearer(supervisor.clerk_id, **sign_in_as).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:forbidden)
+
+    expect(credential_for(employee_k).attributes.slice("pin_verifier", "locked_until", "failed_attempts")).to eq(before_credential)
+    expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION)).to be_empty
+    expect(audits("timekeeping_kiosk#worker_code_unlocked")).to be_empty
+    expect(kiosk_sign_in(device, "1103", "8642")).to have_http_status(:too_many_requests)
+  end
+
   describe "time supervisor help" do
     def sup_headers(target: company)
       staff_headers(supervisor, target: target)
@@ -593,6 +621,27 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(custom_reset(supervisor, employee_k, "582083", namespace: "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
       expect(audits(limiter::LIMITED_ACTION).map { |row| [ row.user_id, row.metadata["endpoint"] ] })
         .to eq([ [ admin.id, "pin_help_reset" ], [ supervisor.id, "pin_help_reset" ] ])
+    end
+
+    it "spends nothing from the typed-PIN budget on a reset refused under Sign in as" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::NORMAL", {
+        "user" => { "minute" => 1, "hour" => 1_000, "day" => 1_000 },
+        "company" => { "minute" => 1_000, "hour" => 1_000, "day" => 1_000 }
+      })
+      before_k = pin_digest_of(employee_k)
+      sign_in_as = bearer(admin.clerk_id, act: { "sub" => "user_pin_support" })
+        .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      3.times do |attempt|
+        post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/reset",
+          params: { mode: "custom", pin: "58210#{attempt}" }.to_json, headers: sign_in_as
+        expect(response.parsed_body).to eq("error" => SupportSessionRefusal::KIOSK_MESSAGE, "code" => "impersonated")
+      end
+      expect(pin_digest_of(employee_k)).to eq(before_k)
+      expect(audits(limiter::LIMITED_ACTION)).to be_empty
+
+      # The one typed PIN this minute is still there for the same person's own session.
+      expect(custom_reset(admin, employee_k, "582113")).to have_http_status(:ok), response.body
     end
 
     it "spends a generated reset from the generate budget, so repeated draws can't map the PINs in use" do

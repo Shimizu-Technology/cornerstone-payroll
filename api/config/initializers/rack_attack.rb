@@ -267,6 +267,14 @@ class Rack::Attack
     session_or_ip(request) if request.post? && FORMS_TRACKER_SEND_PATH.match?(throttle_path(request))
   end
 
+  # The hours report check reads an uploaded PDF each time a client picks a
+  # file; a person picks a few, never dozens, a minute.
+  HOURS_REPORT_CHECK_PATH = %r{\A/api/v1/client/payroll_submission_periods/[^/]+/check_hours_report(?:\.[^/]+)?/?\z}i
+
+  throttle("hours_report_check/session", limit: ENV.fetch("HOURS_REPORT_CHECK_THROTTLE_LIMIT", 20).to_i, period: 1.minute) do |request|
+    session_or_ip(request) if request.post? && HOURS_REPORT_CHECK_PATH.match?(throttle_path(request))
+  end
+
   throttle("assisted_w4/ip", limit: 60, period: 1.minute) do |request|
     throttle_ip(request) if ASSISTED_W4_PATH.match?(throttle_path(request)) && !request.options?
   end
@@ -310,6 +318,20 @@ class Rack::Attack
       token = request.get_header("HTTP_X_W9_SESSION_TOKEN").to_s[W9_CREDENTIAL]
       Digest::SHA256.hexdigest(token) if token
     end
+  end
+
+  # The app's taxpayer number step (piece 3b) checks a number before the
+  # last step. Its own limits: a careful person correcting a few typos checks
+  # a handful of times, never 30 in 15 minutes; a shared Wi-Fi with several
+  # contractors stays well under the per-IP limit.
+  W9_CHECK_TIN_PATH = %r{\A/api/v1/employee/w9/check_tin(?:\.[^/]+)?/?\z}
+
+  throttle("w9/check_tin_session", limit: 30, period: 15.minutes) do |request|
+    throttle_session(request) if request.post? && W9_CHECK_TIN_PATH.match?(throttle_path(request))
+  end
+
+  throttle("w9/check_tin_ip", limit: 150, period: 15.minutes) do |request|
+    throttle_ip(request) if request.post? && W9_CHECK_TIN_PATH.match?(throttle_path(request))
   end
 
   # The emailed W-4 link (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §6):

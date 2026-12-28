@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type R
 import { Link } from 'react-router';
 import { ArrowRight, Lock, MessagesSquare, ShieldAlert, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,6 +14,8 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { formatGuamDateTime } from '@/lib/utils';
 import {
   ApiError,
@@ -64,10 +67,16 @@ function extractApiErrorCode(err: unknown): string | undefined {
 
 export function ClientTeamAccess(): ReactElement {
   const { user, isClient, isClientViewer } = useAuth();
+  // Sign in as or View As: no access request goes out as the client (the server refuses it).
+  const supportSession = useSupportSession();
   const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
+  const firm = useFirmName();
+  const Firm = sentenceStart(firm);
 
   const isManager = isClient && !isClientViewer && user?.client_access_level === 'manager';
   const firmOpsEnabled = activeCompany?.firm_ops_enabled === true && !activeCompany?.practice_portal;
+  // Clients who manage their own staff add and update employees themselves.
+  const managesOwnStaff = activeCompany?.employee_lifecycle_mode === 'client_managed';
 
   const [directory, setDirectory] = useState<ClientTeamAccessResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -223,10 +232,10 @@ export function ClientTeamAccess(): ReactElement {
       const response = await clientTeamAccessApi.createChangeRequest(payload);
       const actionLabel =
         requestType === 'add_user'
-          ? `Request to add ${response.request.target_name} sent to Cornerstone.`
+          ? `Request to add ${response.request.target_name} sent to ${firm}.`
           : requestType === 'remove_user'
-            ? `Request to remove ${response.request.target_name} sent to Cornerstone.`
-            : `Request to update ${response.request.target_name}’s role sent to Cornerstone.`;
+            ? `Request to remove ${response.request.target_name} sent to ${firm}.`
+            : `Request to update ${response.request.target_name}’s role sent to ${firm}.`;
 
       setSubmittedThread({ threadId: response.thread_id, summary: actionLabel });
       notify({ tone: 'success', message: actionLabel });
@@ -256,7 +265,7 @@ export function ClientTeamAccess(): ReactElement {
       <div>
         <Header
           title="Team Access"
-          description="View who has client portal access for your company and ask Cornerstone to make changes."
+          description={`View who has client portal access for your company and ask ${firm} to make changes.`}
         />
         <div className="p-4 sm:p-6 lg:p-8">
           <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">
@@ -320,7 +329,7 @@ export function ClientTeamAccess(): ReactElement {
                 <div>
                   <CardTitle>Team Access is not enabled</CardTitle>
                   <CardDescription>
-                    Team Access is not turned on for this company yet. Contact Cornerstone in Messages if you need help with portal logins.
+                    Team Access is not turned on for this company yet. Ask {firm} in Messages to add, change or remove a portal login.
                   </CardDescription>
                 </div>
               </div>
@@ -351,10 +360,16 @@ export function ClientTeamAccess(): ReactElement {
     <div>
       <Header
         title="Team Access"
-        description="See who can sign in to your company’s client portal and request access updates from Cornerstone."
+        description={`See who can sign in to your company’s client portal and ask ${firm} for changes.`}
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+        <p className="max-w-3xl text-sm leading-6 text-neutral-700" data-testid="team-access-roles">
+          <strong className="font-semibold text-neutral-900">Managers</strong> {managesOwnStaff
+            ? `can send files and messages, approve payroll, and add and update employees, which ${firm} then checks.`
+            : 'can send files and messages, approve payroll and ask for employee changes.'}{' '}
+          <strong className="font-semibold text-neutral-900">View-only</strong> people can see payroll, pay stubs and files, but can’t send, approve or change anything, and don’t see birth dates.
+        </p>
         {directory && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-2xl border border-neutral-200/80 bg-white p-4">
@@ -387,7 +402,7 @@ export function ClientTeamAccess(): ReactElement {
                       <span>Portal users for {companyName}</span>
                     </CardTitle>
                     <CardDescription className="mt-1">
-                      Read-only directory of active and invited client portal logins assigned to your company. Cornerstone handles all role and account changes after confirming your request.
+                      Read-only directory of active and invited client portal logins assigned to your company. {Firm} makes every role and account change after confirming your request.
                     </CardDescription>
                   </div>
                 </div>
@@ -498,11 +513,11 @@ export function ClientTeamAccess(): ReactElement {
                   <span>Request a change</span>
                 </CardTitle>
                 <CardDescription>
-                  Send a message to Cornerstone to add a new portal user, change someone’s access level, or remove access. Nothing changes until Cornerstone processes your request.
+                  Send a message to {firm} to add a new portal user, change someone’s access level, or remove access. Nothing changes until {firm} makes the change.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                {supportSession ? <SupportSessionNote /> : <form onSubmit={handleSubmit} className="space-y-4" noValidate>
                   <Select
                     label="What would you like to request?"
                     value={requestType}
@@ -633,7 +648,7 @@ export function ClientTeamAccess(): ReactElement {
                       <div
                         className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-sm text-emerald-900"
                       >
-                        <p className="font-medium">Request sent. Cornerstone replies in Messages.</p>
+                        <p className="font-medium">Request sent. {Firm} replies in Messages.</p>
                         <Link
                           to={`/messages?thread_id=${submittedThread.threadId}`}
                           className="mt-1 inline-flex min-h-11 items-center gap-1.5 font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-800"
@@ -644,7 +659,7 @@ export function ClientTeamAccess(): ReactElement {
                       </div>
                     )}
                   </div>
-                </form>
+                </form>}
               </CardContent>
             </Card>
           </div>

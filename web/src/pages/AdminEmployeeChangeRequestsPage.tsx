@@ -1,4 +1,7 @@
 import { formatGuamDateTime } from '@/lib/utils';
+import { formatDate } from '@/lib/display-date';
+import { Alert } from '@/components/ui/alert';
+import { leavingReasons } from '@/lib/people-requests';
 import { useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
@@ -17,6 +20,12 @@ import { Badge } from '@/components/ui/badge';
 import { adminEmployeeChangeRequestsApi } from '@/services/api';
 import type { EmployeeChangeRequest } from '@/services/api';
 
+type ApprovalWarnings = { forDate: string | null; list: { code: string; key: string; message: string }[]; checking: boolean };
+
+function warningsFrom(request: EmployeeChangeRequest): ApprovalWarnings {
+  return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false };
+}
+
 export function AdminEmployeeChangeRequestsPage() {
   const [searchParams] = useSearchParams();
   const deepRequestId = Number(searchParams.get('request_id')) || null;
@@ -30,6 +39,12 @@ export function AdminEmployeeChangeRequestsPage() {
   const [status, setStatus] = useState(() => deepRequestId ? '' : 'pending');
   const [reviewNotes, setReviewNotes] = useState('');
   const [effectiveOn, setEffectiveOn] = useState('');
+  // A raise, leaving or return: what to check before approving, for one date.
+  // Approve waits until these are for the date in Raise starts.
+  const [warnings, setWarnings] = useState<ApprovalWarnings>({ forDate: null, list: [], checking: false });
+  // The date whose check failed, so staff can try it again.
+  const [failedCheck, setFailedCheck] = useState<string | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [savingAction, setSavingAction] = useState<'approve' | 'reject' | null>(null);
   const saving = savingAction !== null;
@@ -59,6 +74,7 @@ export function AdminEmployeeChangeRequestsPage() {
       const response = await adminEmployeeChangeRequestsApi.get(id);
       if (detailRequestIdRef.current !== requestId) return;
       setSelected(response.data);
+      setWarnings(warningsFrom(response.data));
       setEffectiveOn(response.data.proposed_compensation_effective_on || '');
       setReviewNotes(response.data.review_notes || '');
     } catch (err) {
@@ -100,19 +116,58 @@ export function AdminEmployeeChangeRequestsPage() {
     return invalidateRequests;
   }, [status, load, invalidateRequests, deepRequestId]);
 
+  const isRaise = selected?.people_request_kind === 'raise';
+  const warningsDate = isRaise ? effectiveOn : selected?.requested_effective_on ?? null;
+  const warningsCurrent = !selected?.people_request_kind || (!warnings.checking && warnings.forDate === warningsDate);
+
+  // A new Raise starts date has its own warnings (a payroll it starts partway
+  // through, a locked one it falls in): fetch them before Approve is allowed.
+  useEffect(() => {
+    if (!selected || !isRaise || selected.status !== 'pending' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveOn)) return;
+    if (warnings.forDate === effectiveOn && !warnings.checking) return;
+    let current = true;
+    setFailedCheck(null);
+    setWarnings((previous) => ({ ...previous, checking: true }));
+    const timer = window.setTimeout(() => {
+      adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
+        if (current) setWarnings(warningsFrom(response.data));
+      }).catch(() => {
+        if (!current) return;
+        setWarnings((previous) => ({ ...previous, checking: false }));
+        setFailedCheck(effectiveOn);
+      });
+    }, 300);
+    // An answer for another request or date must not land on this one.
+    return () => { current = false; window.clearTimeout(timer); };
+    // warnings.forDate/checking are read to skip a fetch already done, not to trigger one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, isRaise, effectiveOn, checkAttempt]);
+
   const updateRequest = async (action: 'approve' | 'reject') => {
     if (!selected || !canReview) return;
+    const detailId = detailRequestIdRef.current;
     try {
       setSavingAction(action);
       setError(null);
+      let message: string | undefined;
       if (action === 'approve') {
-        await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
+        const response = selected.people_request_kind
+          ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined, warnings.list.map((warning) => warning.key))
+          : await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
+        message = response?.data?.message;
       } else {
         await adminEmployeeChangeRequestsApi.reject(selected.id, reviewNotes);
       }
-      notify({ tone: 'success', message: action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.' });
+      notify({ tone: 'success', message: message ?? (action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.') });
       await load();
     } catch (err) {
+      // Something changed since the page loaded: show what to check now.
+      const raw = err && typeof err === 'object' && 'data' in err ? (err as { data?: unknown }).data : null;
+      const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+      if (detailRequestIdRef.current === detailId && data?.code === 'warnings_changed' && Array.isArray(data.approval_warnings)) {
+        setWarnings({ forDate: typeof data.approval_warnings_for === 'string' ? data.approval_warnings_for : null,
+          list: data.approval_warnings as ApprovalWarnings['list'], checking: false });
+      }
       setError(err instanceof Error ? err.message : `Failed to ${action} request`);
     } finally {
       setSavingAction(null);
@@ -128,7 +183,7 @@ export function AdminEmployeeChangeRequestsPage() {
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         <div className="max-w-xs">
-          <Select aria-label="Change request status" value={status} onChange={(e) => {
+          <Select aria-label="Change request status" value={status} disabled={saving} onChange={(e) => {
             pendingDeepSelection.current = null;
             currentStatusRef.current = e.target.value;
             invalidateRequests();
@@ -160,6 +215,7 @@ export function AdminEmployeeChangeRequestsPage() {
                       key={request.id}
                       type="button"
                       aria-pressed={selected?.id === request.id}
+                      disabled={saving}
                       onClick={() => {
                         void selectRequest(request.id).then(() => {
                           detailRef.current?.focus({ preventScroll: true });
@@ -191,7 +247,7 @@ export function AdminEmployeeChangeRequestsPage() {
                   </TableHeader>
                   <TableBody striped>
                     {requests.map((request) => (
-                      <TableRow key={request.id} className="cursor-pointer hover:bg-primary-50/60" tabIndex={0} onClick={() => void selectRequest(request.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void selectRequest(request.id); } }}>
+                      <TableRow key={request.id} className="cursor-pointer hover:bg-primary-50/60" tabIndex={0} aria-disabled={saving || undefined} onClick={() => { if (!saving) void selectRequest(request.id); }} onKeyDown={(event) => { if (saving) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void selectRequest(request.id); } }}>
                         <TableCell className="font-medium text-gray-900">{request.employee_name}</TableCell>
                         <TableCell><StatusBadge status={request.status} /></TableCell>
                         <TableCell>{requestLabel(request)}</TableCell>
@@ -218,18 +274,38 @@ export function AdminEmployeeChangeRequestsPage() {
                     <StatusBadge status={selected.status} />
                     <span className="text-sm text-gray-500">Submitted by {selected.requested_by_name || 'Unknown'}</span>
                   </div>
+                  {selected.people_request_kind && <PeopleRequestSummary request={selected} />}
+                  {selected.status === 'pending' && selected.finish_on && <Alert tone="info">
+                    You can finish this on {formatDate(selected.finish_on)}. It stays in your Inbox until then.
+                  </Alert>}
+                  {selected.status === 'pending' && warnings.list.length > 0 && <div className="space-y-2">
+                    <p className="text-sm font-semibold text-neutral-900">Before you approve</p>
+                    {warnings.list.map((warning) => <Alert key={warning.key}>{warning.message}</Alert>)}
+                  </div>}
+                  {selected.status === 'pending' && isRaise && !warningsCurrent && warningsDate && (failedCheck === warningsDate && !warnings.checking
+                    ? <Alert tone="error" className="space-y-2">
+                      <p>We couldn't check what starting on {formatDate(warningsDate)} changes, so you can't approve yet.</p>
+                      <Button variant="outline" size="sm" onClick={() => setCheckAttempt((attempt) => attempt + 1)}>Try again</Button>
+                    </Alert>
+                    : <p role="status" className="text-sm text-neutral-600">
+                      Checking what starting on {formatDate(warningsDate)} changes…
+                    </p>)}
                   {selected.status === 'pending' && <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
-                    {selected.request_kind === 'create'
+                    {selected.request_kind === 'termination'
+                      ? `Approving marks ${selected.employee_name} as left, with this last day, the same way Terminate does.`
+                      : selected.request_kind === 'rehire'
+                        ? `Approving brings ${selected.employee_name} back from this date, the same way Reactivate does.`
+                        : selected.request_kind === 'create'
                       ? 'Approving this request activates the new worker after applying the reviewed payroll details.'
                       : selected.profile_address
                         ? 'Approving this request updates the employee’s address and adds it to Changes to confirm.'
                         : 'Approving this request applies the reviewed payroll-sensitive changes.'}
                   </div>}
-                  <ChangeComparison
+                  {selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
                     before={selected.original_values}
                     after={selected.proposed_changes}
                     requested={selected.status !== 'approved'}
-                  />
+                  />}
                   <div>
                     <label htmlFor="staff-review-note" className="mb-1 block text-sm font-medium text-gray-900">
                       {selected.note_visible_to_employee ? "Note to the employee (they'll see this)" : 'Review note'}
@@ -239,14 +315,17 @@ export function AdminEmployeeChangeRequestsPage() {
                   </div>
                   {selected.status === 'pending' && selected.proposed_compensation_effective_on && (
                     <label className="block text-sm font-medium text-neutral-800">
-                      Pay change effective date
-                      <input type="date" required value={effectiveOn} onChange={(event) => setEffectiveOn(event.target.value)}
+                      {selected.people_request_kind === 'raise' ? 'Raise starts' : 'Pay change effective date'}
+                      {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
+                        The client asked for {formatDate(selected.requested_effective_on)}.
+                      </span>}
+                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => setEffectiveOn(event.target.value)}
                         className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
                     </label>
                   )}
                   {selected.status === 'pending' ? (
                     <div className="flex flex-wrap gap-3">
-                      <Button disabled={saving || !canReview || Boolean(selected.proposed_compensation_effective_on && !effectiveOn)} onClick={() => void updateRequest('approve')}>
+                      <Button disabled={saving || !canReview || Boolean(selected.finish_on) || Boolean(selected.proposed_compensation_effective_on && !effectiveOn) || !warningsCurrent} onClick={() => void updateRequest('approve')}>
                         {savingAction === 'approve' ? 'Approving…' : 'Approve'}
                       </Button>
                       <Button variant="outline" disabled={saving || !canReview} onClick={() => void updateRequest('reject')}>
@@ -275,7 +354,32 @@ function StatusBadge({ status }: { status: EmployeeChangeRequest['status'] }) {
   return <Badge variant={variant}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
 }
 
+function PeopleRequestSummary({ request }: { request: EmployeeChangeRequest }) {
+  const date = request.requested_effective_on ? formatDate(request.requested_effective_on) : '';
+  // An approved raise started on the date staff chose, which may not be the one asked for.
+  const applied = request.status === 'approved' && request.applied_effective_on ? request.applied_effective_on : null;
+  const raise = applied
+    ? `Raise started ${formatDate(applied)}${applied !== request.requested_effective_on && date ? ` (asked for ${date})` : ''}`
+    : `Raise starting ${date}`;
+  const reasonValue = request.proposed_changes?.reason_category;
+  const reason = leavingReasons.find((option) => option.value === reasonValue)?.label;
+  const what = request.people_request_kind === 'termination'
+    ? `Last day on payroll: ${date}${reason ? ` · Why: ${reason}` : ''}`
+    : request.people_request_kind === 'rehire' ? `Back at work on ${date}` : raise;
+  return (
+    <div className="space-y-1 text-sm text-neutral-800">
+      <p className="font-semibold text-neutral-950">{what}</p>
+      <p>Asked by {request.requested_by_name || 'the client'} on {formatGuamDateTime(request.created_at)}
+        {request.reviewed_at ? ` · ${request.status === 'approved' ? 'Approved' : 'Decided'} by ${request.reviewed_by_name || 'staff'} on ${formatGuamDateTime(request.reviewed_at)}` : ''}</p>
+      {request.request_notes && <p className="whitespace-pre-line break-words text-neutral-700">Their note: {request.request_notes}</p>}
+    </div>
+  );
+}
+
 function requestLabel(request: EmployeeChangeRequest) {
+  if (request.people_request_kind === 'raise') return 'Raise';
+  if (request.people_request_kind === 'termination') return 'Someone left';
+  if (request.people_request_kind === 'rehire') return 'Bring back';
   if (request.profile_address) return 'Address change';
   return request.request_kind === 'create' ? 'New worker' : 'Update';
 }

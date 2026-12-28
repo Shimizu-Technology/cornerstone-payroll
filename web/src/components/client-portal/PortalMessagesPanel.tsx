@@ -13,15 +13,19 @@ import { ResourceActivity, type ResourceActivityApi } from './ResourceActivity';
 import { useDisplayedMessages } from './useDisplayedMessages';
 import { MessageComposer, type ComposerSend, type ComposerSent } from './MessageComposer';
 import { MessageAttachments } from './MessageAttachments';
-import { FileRequestCard } from './FileRequestCard';
+import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
 import { stepLabel, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
-import { hasDraft } from './messageDrafts';
+import { hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { useFirmName } from '@/hooks/useFirmName';
+import { Badge } from '@/components/ui/badge';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { appScroller } from '@/lib/app-scroll';
-import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalReadDisplay } from '@/services/api';
+import { supportToken } from '@/support/grant';
+import { WhoToCall } from './WhoToCall';
+import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalFileRequest, PortalReadDisplay } from '@/services/api';
 
 type PortalThreadsApi = ResourceActivityApi & {
   unreadCount: () => Promise<{ data: { unread_count: number } }>;
@@ -104,14 +108,16 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 }): ReactElement {
   const panelRef = useRef<HTMLDivElement>(null);
   const { user, isClientViewer } = useAuth();
-  // A Client viewer reads conversations but can't start or answer them.
-  const viewOnly = audience === 'client' && isClientViewer === true;
+  // A Client viewer, or staff in View As, reads conversations but can't start or answer them.
+  const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
   // Drafts belong to one person and one client.
-  const draftScope = `${user?.id ?? 'anonymous'}:${companyId}`;
+  const draftScope = messageDraftScope(user?.id, companyId);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const filter = FILTERS.some(option => option.value === searchParams.get('conversations')) ? searchParams.get('conversations') || '' : '';
   const urlThreadId = Number(searchParams.get('thread_id')) || null;
+  // A link to one file request (from the home page or its email).
+  const urlRequestId = Number(searchParams.get('request')) || null;
   const urlPeriodRef = (searchParams.get('period_ref') || searchParams.get('pay_period_id') || '').trim() || null;
   // Only a deep link scrolls the panel into view, not later selections.
   const deepLinkThreadId = useRef(initialThreadId);
@@ -152,6 +158,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadingLinkedPeriod, setLoadingLinkedPeriod] = useState(Boolean(urlPeriodRef && periodApi));
   const [linkedPeriodError, setLinkedPeriodError] = useState<string | null>(null);
   const [requestOpen, setRequestOpen] = useState<{ threadId: number | null; subject: string | null } | null>(null);
+  // The client's choice in a conversation: answer this request, or (null) write a message.
+  const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
+  // The conversation that opened with a reply drafted (see keepReply).
+  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(null);
+  const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
   const pushedConversation = useRef(false);
@@ -253,6 +264,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     }
     const next = new URLSearchParams(searchParams);
     next.delete('thread_id');
+    next.delete('request');
     setSearchParams(next, { replace: true });
   }, [navigate, searchParams, setSearchParams]);
 
@@ -279,6 +291,23 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   useEffect(() => {
     if (!desktop && mobileConversationOpen && selectedThreadId) conversationHeading.current?.focus({ preventScroll: true });
   }, [desktop, mobileConversationOpen, selectedThreadId]);
+
+  // A link to one request brings that request into view once, after the
+  // conversation heading above has had focus: the answer form when this person
+  // can answer it, otherwise the request in the conversation (view-only people,
+  // or a request that is already closed).
+  const followedRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!urlRequestId) { followedRequest.current = null; return; }
+    // On a phone the conversation may not be showing yet; wait until it is.
+    if (followedRequest.current === urlRequestId || (!desktop && !mobileConversationOpen)) return;
+    const target = panelRef.current?.querySelector<HTMLElement>(`[data-file-request-answer="${urlRequestId}"]`)
+      ?? panelRef.current?.querySelector<HTMLElement>(`[data-file-request="${urlRequestId}"]`);
+    if (!target) return;
+    followedRequest.current = urlRequestId;
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+  }, [desktop, mobileConversationOpen, selectedThread, urlRequestId]);
 
   const fetchThread = useCallback(async (id: number): Promise<{ data: ClientPortalThread } | null> => {
     const version = (threadFetchVersions.current.get(id) ?? 0) + 1;
@@ -624,6 +653,35 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 
   const staff = audience === 'staff';
   const openRequests = selectedThread?.open_file_request_count ?? 0;
+  // The client answers each open request outside the scrolling conversation,
+  // one form at a time: a request's form or the reply box, never both, so
+  // there is one upload button and Send stays in view.
+  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && selectedThread
+    ? (selectedThread.messages || []).flatMap(message => (message.kind === 'file_request' && message.file_request
+      && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
+    : [];
+  const linkedRequest = clientRequests.find(request => request.id === urlRequestId);
+  // A reply already drafted here (say, from "A check didn't arrive?") opens in the reply box, not behind a request,
+  // and the box stays while the person clears the draft to rewrite it. A request link still opens its request.
+  const replyDrafted = Boolean(selectedThread) && hasDraft(`${draftScope}:thread:${selectedThread?.id}`);
+  if (selectedThread && replyDrafted && replyKeptFor !== selectedThread.id) setReplyKeptFor(selectedThread.id);
+  const keepReply = replyDrafted || (selectedThread != null && replyKeptFor === selectedThread.id);
+  const defaultAnswerId = (linkedRequest?.status === 'requested' ? linkedRequest
+    : keepReply ? null : clientRequests.find(request => request.status === 'requested'))?.id ?? null;
+  const chosenAnswerId = selectedThread && answerChoice?.threadId === selectedThread.id ? answerChoice.requestId : defaultAnswerId;
+  const answeringId = clientRequests.some(request => request.id === chosenAnswerId) ? chosenAnswerId : null;
+  const chooseAnswer = (requestId: number | null): void => { if (selectedThread) setAnswerChoice({ threadId: selectedThread.id, requestId }); };
+  // Pressing Send makes that form the person's choice, so a live update can't
+  // swap it for the next request while the file is on its way.
+  const requestSending = (threadId: number, requestId: number, sending: boolean): void => {
+    setSendingRequestIds(current => [...current.filter(id => id !== requestId), ...(sending ? [requestId] : [])]);
+    if (sending) setAnswerChoice({ threadId, requestId });
+  };
+  // A send can finish after the person opened another conversation or request:
+  // it closes only its own form.
+  const closeSentAnswer = (threadId: number, requestId: number): void => {
+    setAnswerChoice(current => (current?.requestId === requestId ? { threadId, requestId: null } : current));
+  };
 
   return (
     <div ref={panelRef} className="scroll-mt-40"><Card>
@@ -633,6 +691,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
           <div>
             <CardTitle>Portal Messages <span className="text-sm font-normal text-neutral-500">{unreadCount === null ? null : `${unreadCount} unread`}</span></CardTitle>
             <CardDescription>{description}</CardDescription>
+            {audience === 'client' && !viewOnly && <WhoToCall quiet className="mt-1" />}
           </div>
           <div className="flex items-center gap-2 rounded-full bg-neutral-100 px-3 py-1 text-xs text-neutral-600">
             <Wifi className="h-3.5 w-3.5" aria-hidden />
@@ -692,6 +751,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               />
             </div>
             </>}
+            {viewOnly && <WhoToCall question="Questions about anything here?" />}
 
             <label className="block text-xs font-medium text-neutral-600">Show
               <Select value={filter} onChange={event => changeFilter(event.target.value)}>
@@ -751,7 +811,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                     <div className="min-w-0 break-words">
                     <p ref={conversationHeading} tabIndex={-1} className="font-semibold text-neutral-900 focus:outline-none [overflow-wrap:anywhere]">{selectedThread.subject}</p>
                     <p className="text-xs text-neutral-500">
-                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}. A new message reopens it.` : 'Open conversation'}
+                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}.${viewOnly ? '' : ' A new message reopens it.'}` : 'Open conversation'}
                       {openRequests ? ` · ${openRequests === 1 ? '1 file requested' : `${openRequests} files requested`}` : ''}
                     </p>
                     </div>
@@ -780,22 +840,39 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 <div ref={messagesContainer} className="max-h-[min(520px,60dvh)] space-y-3 overflow-y-auto bg-neutral-50/60 p-4">
                   {(selectedThread.messages || []).map((message) => (
                     <MessageBubble key={message.id} message={message} documents={bubbleDocuments(message)} documentsApi={documentsApi}
-                      audience={audience} draftScope={draftScope} onChanged={() => refreshSelected(selectedThread.id)} />
+                      audience={audience} onChanged={() => refreshSelected(selectedThread.id)} />
                   ))}
                 </div>
 
+                {clientRequests.length > 0 && (
+                  <div className="space-y-3 border-t border-neutral-200 p-4">
+                    {clientRequests.map(request => (
+                      <FileRequestAnswer key={request.id} request={request} active={answeringId === request.id} sending={sendingRequestIds.includes(request.id)}
+                        onSendingChange={sending => requestSending(selectedThread.id, request.id, sending)}
+                        draftScope={draftScope} documentsApi={documentsApi} onOpen={() => chooseAnswer(request.id)} onClose={() => chooseAnswer(null)} onSent={() => closeSentAnswer(selectedThread.id, request.id)}
+                        onChanged={() => refreshSelected(selectedThread.id)} />
+                    ))}
+                  </div>
+                )}
                 <ResourceActivity key={selectedThread.id} id={selectedThread.id} api={api} revision={selectedThread.updated_at} />
-                <div className="border-t border-neutral-200 p-4">
-                  {!viewOnly && (
+                {/* A login that can only look gets who to call here instead of a
+                    reply box. On a wide screen the list beside it already shows it. */}
+                <div className={`border-t border-neutral-200 p-4${viewOnly ? ' lg:hidden' : ''}`}>
+                  {viewOnly && <WhoToCall question="Questions about this conversation?" />}
+                  {!viewOnly && (answeringId ? (
+                    <Button type="button" variant="ghost" onClick={() => chooseAnswer(null)}>
+                      <MessageSquare className="mr-2 h-4 w-4" aria-hidden />Write a message instead
+                    </Button>
+                  ) : (
                     <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi}
                       label={`Reply ${audienceLabel}`} placeholder={`Reply ${audienceLabel}`} submitLabel="Send" disabled={unavailable}
                       onSend={payload => sendReply(selectedThread, payload)} />
-                  )}
+                  ))}
                 </div>
               </>
             ) : (
               <div className="p-10 text-center text-sm text-neutral-500">
-                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />Select or start a conversation.
+                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />{viewOnly ? 'Select a conversation.' : 'Select or start a conversation.'}
               </div>
             )}
           </div>
@@ -814,30 +891,34 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   );
 }
 
-function MessageBubble({ message, documents, documentsApi, audience, draftScope, onChanged }: {
+function MessageBubble({ message, documents, documentsApi, audience, onChanged }: {
   message: ClientPortalMessage;
   documents: ClientDocument[];
   documentsApi: PortalDocumentsApi;
   audience: 'client' | 'staff';
-  draftScope: string;
   onChanged: () => Promise<void>;
 }): ReactElement {
+  const firm = useFirmName();
   const fromStaff = message.author_audience === 'staff';
   const step = stepLabel(message);
+  // A later file for the same request replaced this one; the file itself stays.
+  const replaced = message.kind === 'file_response' && Boolean(message.file_request?.last_response_message_id)
+    && message.file_request?.last_response_message_id !== message.id;
   return (
     <article data-message-id={message.id} className={`rounded-lg border px-4 py-3 shadow-sm ${fromStaff ? 'border-neutral-200 bg-white' : 'border-primary-100 bg-white'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-neutral-900">
           {message.author_name || 'Unknown user'}
-          {fromStaff && audience === 'client' ? <span className="font-normal text-neutral-600"> · Cornerstone</span> : null}
+          {fromStaff && audience === 'client' ? <span className="font-normal text-neutral-600"> · {firm}</span> : null}
         </p>
         <p className="text-xs text-neutral-500"><time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time></p>
       </div>
-      {step && <p className="mt-2 text-xs font-semibold text-neutral-700">{step}</p>}
+      {step && <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-700">{step}{replaced && <Badge variant="default">Replaced</Badge>}</p>}
+      {replaced && <p className="mt-1 text-xs text-neutral-600">{audience === 'client' ? 'You sent a different file after this one.' : 'The client sent a different file after this one.'}</p>}
       {message.body && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-neutral-700">{message.body}</p>}
       <MessageAttachments documents={documents} api={documentsApi} />
       {message.kind === 'file_request' && message.file_request && (
-        <FileRequestCard request={message.file_request} audience={audience} draftScope={draftScope} documentsApi={documentsApi} onChanged={onChanged} />
+        <FileRequestCard request={message.file_request} audience={audience} onChanged={onChanged} />
       )}
     </article>
   );

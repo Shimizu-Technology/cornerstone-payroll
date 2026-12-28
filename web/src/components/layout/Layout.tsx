@@ -22,6 +22,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
+import { useRouteScroll } from './useRouteScroll';
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -87,6 +88,7 @@ export function Layout() {
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
+  useRouteScroll();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
   const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
@@ -331,7 +333,8 @@ export function Layout() {
           {financePage && <FinanceWriteNotice />}
           {isClientViewer && (
             <div className="border-b border-neutral-200 bg-white px-4 py-2.5 sm:px-6">
-              <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
+              {/* The one place a viewer is told their login can't write; other screens say who to ask. */}
+              <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message={`Your login can look but not change anything. A manager at ${activeCompany?.name || 'your company'} can.`} />
             </div>
           )}
           <MajorReleaseBanner />

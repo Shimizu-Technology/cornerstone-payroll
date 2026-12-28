@@ -119,25 +119,25 @@ test('client reviews complex payroll and explicitly approves the exact calculati
 
   await page.goto('/companies/1/pay-runs/702/overview');
 
-  await expect(page.getByRole('heading', { name: 'Review preview' })).toBeVisible();
-  await expect(page.getByText(/Revision 3 · Review ID aaaaaaaaaaaa/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Draft payroll' })).toBeVisible();
+  await expect(page.getByText(/^Shared .*Look it over, then approve it or ask for a change\.$/)).toBeVisible();
   const payrollTable = page.getByRole('table');
   await expect(payrollTable.getByText('Mo Example')).toBeVisible();
   await expect(payrollTable.getByText('Sara Example')).toBeVisible();
   await expect(payrollTable.getByRole('columnheader', { name: 'Retirement' })).toBeVisible();
   await expect(payrollTable.getByRole('columnheader', { name: 'Loans' })).toBeVisible();
 
-  const approveButton = page.getByRole('button', { name: 'Approve this revision' });
+  const approveButton = page.getByRole('button', { name: 'Approve this payroll' });
   await expect(approveButton).toBeDisabled();
-  await page.getByLabel('Note for Cornerstone (required to request changes)').fill('Looks correct.');
+  await page.getByLabel('Note for Cornerstone (needed to request changes)').fill('Looks correct.');
   await page.getByRole('checkbox').check();
   const approvalResponse = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes('/api/v1/client/pay_periods/702/approve_review'));
   await approveButton.click();
   await approvalResponse;
 
   expect(approvalPayload).toEqual({ revision_id: 91, acknowledgement, notes: 'Looks correct.' });
-  await expect(page.getByText('Revision 3 approved by MoSa Approver. Notification requested for your Cornerstone account team.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Approve this revision' })).toHaveCount(0);
+  await expect(page.getByText('Approved by MoSa Approver. Recorded. Cornerstone has it.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve this payroll' })).toHaveCount(0);
 });
 
 test('client can find and review every payroll amount on a narrow phone before approval', async ({ page }, testInfo): Promise<void> => {
@@ -166,14 +166,16 @@ test('client can find and review every payroll amount on a narrow phone before a
   const mobileDetails = page.locator('[aria-label="Employee payroll details"]');
   await expect(mobileDetails.getByText('Mo Example')).toBeVisible();
   await expect(mobileDetails.getByText('$2,649.00')).toBeVisible();
+  // Short rows open on a tap.
+  for (const name of ['Mo Example', 'Sara Example']) await mobileDetails.getByText(name).click();
   await expect(mobileDetails.getByText('Loans').first()).toBeVisible();
   await expect(mobileDetails.getByText('Insurance').first()).toBeVisible();
   for (const amount of ['$4,000.00', '$926.00', '$200.00', '$150.00', '$75.00', '$1,351.00', '$2,649.00', '$2,500.00', '$541.25', '$125.00', '$666.25', '$1,833.75']) {
     await expect(mobileDetails.getByText(amount, { exact: true }).first()).toBeVisible();
   }
-  await expect(page.getByRole('button', { name: 'Approve this revision' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Approve this payroll' })).toBeDisabled();
   const detailsTop = await mobileDetails.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
-  const approvalBottom = await page.getByRole('heading', { name: 'Review preview' }).evaluate((node) => node.getBoundingClientRect().bottom + window.scrollY);
+  const approvalBottom = await page.getByRole('heading', { name: 'Draft payroll' }).evaluate((node) => node.getBoundingClientRect().bottom + window.scrollY);
   expect(approvalBottom).toBeLessThan(detailsTop);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await mobileDetails.getByText('Mo Example').scrollIntoViewIfNeeded();
@@ -183,9 +185,9 @@ test('client can find and review every payroll amount on a narrow phone before a
     await expect(mobileDetails.getByText('Mo Example')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
-  await page.getByLabel('Note for Cornerstone (required to request changes)').fill('Reviewed every amount.');
+  await page.getByLabel('Note for Cornerstone (needed to request changes)').fill('Reviewed every amount.');
   await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Approve this revision' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Revision 3 approved by MoSa Approver. Recorded. Your Cornerstone payroll team has it.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Approve this payroll' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Approved by MoSa Approver. Recorded. Cornerstone has it.' })).toBeVisible();
   expect(approvalPayload).toEqual({ revision_id: 91, acknowledgement, notes: 'Reviewed every amount.' });
 });

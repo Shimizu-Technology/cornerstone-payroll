@@ -345,7 +345,8 @@ class WorkflowTest(unittest.TestCase):
     def test_least_privilege_permissions(self):
         wf = self.load()
         self.assertEqual(wf['permissions'], {'contents': 'read'})
-        self.assertEqual(wf['jobs']['time-shift']['permissions'], {'contents': 'read'})
+        # packages: read pulls the CI postgres mirror from this repo's GHCR.
+        self.assertEqual(wf['jobs']['time-shift']['permissions'], {'contents': 'read', 'packages': 'read'})
         self.assertEqual(wf['jobs']['report']['permissions'], {'contents': 'read', 'issues': 'write'})
         self.assertEqual(wf['jobs']['clock']['permissions'], {'contents': 'read'})
 

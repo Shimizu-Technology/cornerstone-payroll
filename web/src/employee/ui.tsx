@@ -3,7 +3,8 @@ import { Link } from 'react-router';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
-import { useBrand } from './contexts';
+import { contractorWording } from './contractor-wording';
+import { useBrand, useIsContractor } from './contexts';
 import { takeHeadingFocusRequest } from './focus';
 import { keepFormNames } from './formNames';
 import { useDocumentTitle } from './hooks';
@@ -131,6 +132,7 @@ export function Card({
   action?: ReactNode;
   className?: string;
   children: ReactNode;
+  id?: string;
   'data-print-target'?: 'true';
 }): ReactElement {
   return (
@@ -233,9 +235,12 @@ export function DemoPill(): ReactElement {
 
 /** A message in a form: a problem (role=alert) or a confirmation (role=status). */
 export function FormMessage({ tone, children }: { tone: 'bad' | 'good' | 'info'; children: ReactNode }): ReactElement {
+  // Saved and error messages are written for employees; a contractor never reads "your manager" (round 1, I2).
+  const contractor = useIsContractor();
+  const text = contractor && typeof children === 'string' ? contractorWording(children) : children;
   return (
     <div className={cn('emp-message', `emp-message-${tone}`)} role={tone === 'bad' ? 'alert' : 'status'}>
-      {keepFormNames(children)}
+      {keepFormNames(text)}
     </div>
   );
 }

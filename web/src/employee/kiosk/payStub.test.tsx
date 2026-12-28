@@ -87,6 +87,11 @@ describe('pay stub request (#880)', () => {
     const notice = document.querySelector('[data-kiosk-notice]');
     expect(notice?.textContent).toContain('Your request was sent to the office.');
     expect(notice?.textContent).not.toMatch(/\$|\d{4}-\d{2}|@/);
+    // What is sent, where it goes and when, without the address itself (round 1, N1 and N2).
+    expect(notice?.textContent).toContain('a link to your latest pay stub');
+    expect(notice?.textContent).toContain('the email they have for you');
+    expect(notice?.textContent).toContain('not right away');
+    expect(notice?.textContent).toContain('No email? Ask the office.');
     // The same button in the same slot: a second tap lands on it, and the screen is still the worker's.
     expect(payStubButton()?.parentElement).toBe(before);
     expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('worker');

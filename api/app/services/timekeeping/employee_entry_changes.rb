@@ -62,7 +62,7 @@ module Timekeeping
       since = PayrollBusinessClock.today - HISTORY_DAYS
       shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id, status: "completed")
         .where(clock_in_work_date: since..).recent_first.limit(HISTORY_LIMIT)
-        .preload(:review_decisions, :corrections, :punches, :shift_exceptions, :change_requests).to_a
+        .preload({ review_decisions: :actor_user }, :corrections, :punches, :shift_exceptions, :change_requests).to_a
       split_ids = TimekeepingWorkLog.where(company_id: company.id, shift_id: shifts.map(&:id)).pluck(:shift_id).to_set
       withdrawn = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id, status: "withdrawn")
         .order(withdrawn_at: :desc, id: :desc).limit(WITHDRAWN_LIMIT).preload(:change_requests).to_a
@@ -215,13 +215,25 @@ module Timekeeping
 
       latest = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
       if latest && DECIDED_STATUSES.include?(latest.review_status)
-        return [ "change_not_allowed", "This shift was already #{latest.review_status}. Ask your manager to change it." ]
+        return [ "change_not_allowed", decided_message(latest) ]
       end
       if shift.change_requests.any? { |row| row.kind == "change" && row.status == "pending" }
         return [ "change_request_open", "A change for this shift is already waiting for review." ]
       end
 
       nil
+    end
+
+    # Why a decided day can't be changed here, and who to ask: the person who
+    # decided it when they have a name on file, and the worker's manager.
+    def decided_message(decision)
+      name = decision.actor_user&.name.presence
+      ask = name ? "#{name}, who #{decision.review_status} it, or your manager" : "your manager"
+      if decision.review_status == "approved"
+        "This day is approved, so it can't be changed here: approved time goes to payroll as it is. If something is wrong, ask #{ask} to fix it."
+      else
+        "This day was denied, so it can't be changed here. Ask #{ask} why, or to fix it."
+      end
     end
 
     private

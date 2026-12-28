@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { KioskPinHelp, KioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { KioskLockedBanner, KioskPinHelpPanel } from './KioskPinHelpPanel';
 
 // Fictional workers.
@@ -31,7 +32,10 @@ function fakeApi(data: KioskPinHelp): KioskPinHelpApi {
   };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setClerkImpersonating(false);
+});
 
 describe('KioskPinHelpPanel', () => {
   it('reports an unlock failure and a successful unlock as toasts for a time supervisor', async () => {
@@ -224,6 +228,27 @@ describe('KioskPinHelpPanel', () => {
     expect(await screen.findByText(/phone clock is paused/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Give Kai Reyes a new PIN' })).toBeNull();
     expect(screen.getByRole('button', { name: "Unlock Kai Reyes's number" })).toBeTruthy();
+  });
+
+  it('hides Unlock and New PIN during Sign in as and says why once', async () => {
+    setClerkImpersonating(true);
+    // The server also answers can_reset false in a support session.
+    render(<KioskPinHelpPanel helpApi={fakeApi(help({ can_reset: false }))} audience="staff" />);
+    expect(await screen.findByText('Kai Reyes')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Unlock|new PIN/ })).toBeNull();
+    // Not the paused-clock sentence: the clock isn't paused.
+    expect(screen.queryByText(/phone clock is paused/)).toBeNull();
+  });
+
+  it("shows the server's words when it refuses a support session", async () => {
+    const api = fakeApi(help());
+    const message = 'Exit Sign in as first. Kiosk PINs and kiosk setup codes are changed under your own sign-in.';
+    vi.mocked(api.unlock).mockRejectedValueOnce(new ApiError(message, 403, undefined, { error: message, code: 'impersonated' }));
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="staff" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')?.textContent).toContain(message));
+    expect(document.body.textContent).not.toContain('Your access to this company changed');
   });
 
   it('renders nothing when the phone clock is off for the company', async () => {

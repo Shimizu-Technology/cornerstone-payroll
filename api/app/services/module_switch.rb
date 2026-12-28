@@ -4,6 +4,9 @@ module ModuleSwitch
   # docs/certified-payroll/BUILD_PLAN.md CP-0.1. Parent switch for the
   # certified payroll add-on; demo-only until the real-client release (CP-5.3).
   CERTIFIED_PAYROLL_KEY = "payroll.certified_payroll"
+  # docs/certified-payroll/BUILD_PLAN.md CP-2.2. Child of certified payroll:
+  # per-project portal code mappings and the CSV export of a weekly report.
+  CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY = "payroll.certified_payroll.portal_exports"
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
   FIRM_OPS_KEY = "payroll.firm_ops"
   # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
@@ -94,6 +97,7 @@ module ModuleSwitch
     timekeeping.cutoff_controls
     timekeeping.clock_rules
     timekeeping.final_pay_rehearsal
+    payroll.certified_payroll.portal_exports
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -125,7 +129,8 @@ module ModuleSwitch
     "payroll.remittance_queue" => "payroll.remittance_estimates",
     "timekeeping.cutoff_controls" => "timekeeping.phone_clock",
     "timekeeping.clock_rules" => "timekeeping.cutoff_controls",
-    "timekeeping.final_pay_rehearsal" => "timekeeping.cutoff_controls"
+    "timekeeping.final_pay_rehearsal" => "timekeeping.cutoff_controls",
+    "payroll.certified_payroll.portal_exports" => "payroll.certified_payroll"
   }.freeze
 
   LABELS = KEYS.zip([
@@ -135,7 +140,7 @@ module ModuleSwitch
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
     "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
     "Timekeeping cutoff notices & reminders", "Clock rules, hours alerts & review batches",
-    "Final pay rehearsal"
+    "Final pay rehearsal", "Certified payroll portal exports"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -144,7 +149,8 @@ module ModuleSwitch
   # Phone clock and cutoff notices left this list at GA; their gates are in
   # #validate_turn_on_prerequisites!.
   DEMO_ONLY_KEY_BLOCKERS = {
-    CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
+    CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release.",
+    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Certified payroll portal exports are available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
   DEMO_SETUP_REASON = "Demo company setup"
@@ -165,7 +171,8 @@ module ModuleSwitch
   # the status shows this note until the behaviour arrives.
   NOTES = {
     LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
-    CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases."
+    CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases.",
+    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Custom CSV only for now: LCPtracker and eMars layouts arrive once sample files are confirmed."
   }.freeze
 
   PHONE_CLOCK_GO_LIVE_CHECK_KEYS = %w[workweek_and_breaks walkthrough].freeze

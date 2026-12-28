@@ -9,6 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
+import { useSupportSession } from '@/lib/support-session';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import {
   parseTimeToMinutes,
   timekeepingAssignmentsApi,
@@ -94,6 +96,8 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
   const [draft, setDraft] = useState<WorkerDraft | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Sign in as or View As: reviewer access isn't given or ended (the server refuses it).
+  const supportSession = useSupportSession();
 
   const selectedEmployeeIdRef = useRef<number | null>(null);
   const evidencePageRef = useRef(1);
@@ -476,6 +480,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
         <Card>
           <CardHeader><CardTitle>Review groups</CardTitle></CardHeader>
           <CardContent className="space-y-3">
+            {supportSession && <SupportSessionNote />}
             <form
               className="flex gap-2"
               onSubmit={(e: FormEvent) => {
@@ -534,7 +539,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
                                 className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
                               >
                                 <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
-                                {workspace.can_manage_reviewers !== false && (
+                                {workspace.can_manage_reviewers !== false && !supportSession && (
                                   <button
                                     type="button"
                                     className="text-muted-foreground hover:text-destructive"
@@ -553,7 +558,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
                             ))}
                           </div>
                         )}
-                        {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
+                        {workspace.can_manage_reviewers !== false && !supportSession && group.status === 'active' && availableReviewers.length > 0 && (
                           <div className="flex items-center gap-2 pt-1">
                             <select
                               aria-label={`Select reviewer for ${group.name}`}

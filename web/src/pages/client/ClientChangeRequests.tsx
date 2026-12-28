@@ -23,8 +23,10 @@ import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
+import { useFirmName } from '@/hooks/useFirmName';
 
 export function ClientChangeRequests() {
+  const firm = useFirmName();
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
@@ -171,7 +173,9 @@ export function ClientChangeRequests() {
   return (
     <div>
       <Header title="Change requests"
-        description={profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.'} />
+        description={viewOnly
+          ? (profileRequestsEnabled ? 'See address requests and applied contact changes.' : 'See payroll-sensitive updates and where the payroll team’s approval stands.')
+          : (profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.')} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
@@ -208,12 +212,12 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      When you add an employee, or change an employee&apos;s pay, tax withholding, SSN or retirement details, Cornerstone reviews the change before payroll uses it. Each request appears here with its status.
+                      {viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
-                    <p>
+                    {!viewOnly && <p>
                       To ask for a change, open <Link className="font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link>, choose the employee and select <strong>Edit employee</strong>.
-                    </p>
+                    </p>}
                   </div>
                 )
               ) : (
@@ -290,6 +294,16 @@ export function ClientChangeRequests() {
                     <p className="text-sm text-gray-600">{selected.employee_name}</p>
                   </div>
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
+                  {selected.people_request_kind && selected.requested_effective_on && <DetailBlock
+                    title={selected.people_request_kind === 'raise' ? 'Starts' : selected.people_request_kind === 'termination' ? 'Last day on payroll' : 'Back at work on'}
+                    value={selected.applied_effective_on && selected.applied_effective_on !== selected.requested_effective_on
+                      ? `${formatDate(selected.applied_effective_on)} (you asked for ${formatDate(selected.requested_effective_on)})`
+                      : formatDate(selected.requested_effective_on)} />}
+                  {selected.people_request_kind && <DetailBlock title="Who asked, who decided" value={[
+                    `Asked by ${selected.requested_by_name || 'someone at your company'} on ${formatGuamDateTime(selected.created_at)}`,
+                    selected.reviewed_at && `${selected.status === 'approved' ? 'Done' : 'Decided'} by ${selected.reviewed_by_name || firm} on ${formatGuamDateTime(selected.reviewed_at)}`,
+                    selected.status === 'pending' && `Waiting for ${firm}`,
+                  ].filter(Boolean).join('. ')} />}
                   {selected.request_kind === 'w4' && selected.due_on && (
                     <DetailBlock title="Apply by" value={selected.apply_by_pay_date ? formatDate(selected.apply_by_pay_date) : `Payroll paid on or after ${formatDate(selected.due_on)}`} />
                   )}
@@ -299,12 +313,12 @@ export function ClientChangeRequests() {
                   )}
                   <DetailBlock title="Request notes" value={selected.request_notes} />
                   <DetailBlock title="Review notes" value={selected.review_notes} />
-                  <ChangeComparison
+                  {selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
                     before={selected.original_values}
                     after={selected.proposed_changes}
                     requested={selected.status !== 'approved'}
                     current={selected.profile_address && selected.status === 'pending'}
-                  />
+                  />}
                   {selected.can_review && (
                     <div className="flex flex-wrap gap-2">
                       <Button onClick={() => { setReviewNotes(''); setDecision('approve'); }}>Approve</Button>
@@ -323,7 +337,7 @@ export function ClientChangeRequests() {
                   )}
                   {viewOnly && selected.status === 'pending' && <ViewOnlyNotice />}
                   {!viewOnly && profileRequestsEnabled && selected.profile_address && selected.status === 'pending' && selected.can_review === false && (
-                    <p className="text-sm text-neutral-600">Another administrator or Cornerstone must review this request.</p>
+                    <p className="text-sm text-neutral-600">Another manager or {firm} must review this request.</p>
                   )}
                 </div>
               ) : (
@@ -376,6 +390,9 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
 }
 
 function requestLabel(request: EmployeeChangeRequest) {
+  if (request.people_request_kind === 'raise') return 'Raise';
+  if (request.people_request_kind === 'termination') return 'Someone left';
+  if (request.people_request_kind === 'rehire') return 'Bring back';
   if (request.request_kind === 'w4') return 'Paper or digital W-4';
   if (request.profile_address) return 'Address change';
   return request.request_kind === 'create' ? 'New worker' : 'Employee update';

@@ -67,9 +67,10 @@ RSpec.describe "Client birth date privacy", type: :request do
 
     get "/api/v1/client/employee_change_requests/#{requests.fetch(viewer).id}", headers: headers(viewer)
     expect(response).to have_http_status(:ok), response.body
+    # A view-only user sees no pay on any request either (#1597 review 1).
     expect(response.parsed_body.fetch("data")).to include(
-      "proposed_changes" => { "date_of_birth" => "[REDACTED]", "pay_rate" => 20 },
-      "original_values" => { "date_of_birth" => "[REDACTED]", "pay_rate" => 18 },
+      "proposed_changes" => { "date_of_birth" => "[REDACTED]" },
+      "original_values" => { "date_of_birth" => "[REDACTED]" },
       "direct_changes_applied" => { "date_of_birth" => "[REDACTED]", "job_title" => "Baker" }
     )
   end

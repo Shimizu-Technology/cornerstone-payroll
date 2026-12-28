@@ -14,7 +14,7 @@ vi.mock('@/services/api', () => ({
   employeesApi: { update: mocks.adminUpdate },
   ApiError: class ApiError extends Error {},
 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Example Bakery' }, companies: [] }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Example Bakery' }, activeOrganizationName: 'Tasa Bookkeeping', companies: [] }) }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false }));
 const auth = vi.hoisted(() => ({ capabilities: [] as string[], isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -76,7 +76,7 @@ describe('Employee app rollout', () => {
       'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
-    expect(screen.getByText('No email on file. Add one to invite them. Or ask Cornerstone for a printed code.')).toBeTruthy();
+    expect(screen.getByText('No email on file. Add one to invite them. Or ask Tasa Bookkeeping for a printed code.')).toBeTruthy();
     expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
 
     await user.click(filters.getByRole('button', { name: /Needs attention/ }));
@@ -134,7 +134,7 @@ describe('Employee app rollout', () => {
     await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
     expect(dialog.getByText(/2 people will get an email at the address on file/)).toBeTruthy();
-    expect(dialog.getByText('1 person doesn’t have a usable email. Ask Cornerstone for printed sign-up codes, or add or fix their email first.')).toBeTruthy();
+    expect(dialog.getByText('1 person doesn’t have a usable email. Ask Tasa Bookkeeping for printed sign-up codes, or add or fix their email first.')).toBeTruthy();
     await user.click(dialog.getByRole('button', { name: 'Send 2 invites' }));
 
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
@@ -207,12 +207,12 @@ describe('Employee app rollout', () => {
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
     await user.click(await screen.findByRole('button', { name: 'Edit email for Restaurant Owner' }));
-    expect(screen.getByText(/This is your own employee record. Cornerstone reviews changes to your own email before they save/)).toBeTruthy();
+    expect(screen.getByText(/This is your own employee record. Tasa Bookkeeping reviews changes to your own email before they save/)).toBeTruthy();
     const input = screen.getByRole('textbox', { name: 'Email for Restaurant Owner' });
     await user.clear(input);
     await user.type(input, 'owner.new@example.test');
-    await user.click(screen.getByRole('button', { name: 'Send to Cornerstone' }));
-    expect(await screen.findByText('Sent to Cornerstone to review. The current email stays until they approve it.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    expect(await screen.findByText('Sent to Tasa Bookkeeping to review. The current email stays until they approve it.')).toBeTruthy();
   });
 
   it('shows a client viewer everyone’s status without invites, edits or settings', async () => {
@@ -232,9 +232,9 @@ describe('Employee app rollout', () => {
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
     const notice = (await screen.findByText("The employee app isn't turned on for this company yet.")).closest('[role="status"]') as HTMLElement;
-    expect(notice.textContent).toContain('Cornerstone turns the app on. You can add missing emails and mobile numbers now so invites are ready.');
+    expect(notice.textContent).toContain('Tasa Bookkeeping turns the app on. You can add missing emails and mobile numbers now so invites are ready.');
     expect(within(notice).queryByRole('link')).toBeNull();
-    expect(screen.getByText('You can invite employees once Cornerstone turns the app on.')).toBeTruthy();
+    expect(screen.getByText('You can invite employees once Tasa Bookkeeping turns the app on.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Invite everyone/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Add email for No Email Worker' })).toBeTruthy();
   });
@@ -247,7 +247,7 @@ describe('Employee app rollout', () => {
     await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
     expect(dialog.getByText('1 person doesn’t have a usable email. Print sign-up codes from their records, or add or fix their email first.')).toBeTruthy();
-    expect(dialog.queryByText(/Ask Cornerstone/)).toBeNull();
+    expect(dialog.queryByText(/Ask Tasa Bookkeeping/)).toBeNull();
   });
 
   it('links staff who can change the switch to it, and tells other staff who can', async () => {
@@ -261,7 +261,7 @@ describe('Employee app rollout', () => {
     auth.capabilities = [];
     render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
     expect(await screen.findByText('Ask an admin with access to the employee app switch to turn it on.')).toBeTruthy();
-    expect(screen.queryByText(/Cornerstone turns the app on/)).toBeNull();
+    expect(screen.queryByText(/Tasa Bookkeeping turns the app on/)).toBeNull();
   });
 
   it.each(['admin', 'client'] as const)('labels expired invites and only shows reset tasks to staff (%s)', async (audience) => {
@@ -332,5 +332,45 @@ describe('Employee app rollout', () => {
     expect(summary?.className).toContain('min-h-11');
     expect(summary?.className.split(/\s+/)).not.toContain('flex');
     expect(label.className).toContain('inline-flex');
+  });
+
+  it('puts Invite on the row of each person an invite would go to, and only them', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    mocks.post.mockResolvedValue({ data: batch({ total: 1 }) });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: 'Invite Sample One' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Invite Sample Two' })).toBeTruthy();
+    // Already invited, no email, already signed up, locked, a former worker: no row Invite.
+    for (const name of ['Waiting Worker', 'No Email Worker', 'Set Up Worker', 'Locked Worker', 'Off Worker']) {
+      expect(screen.queryByRole('button', { name: `Invite ${name}` })).toBeNull();
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Invite Sample One' }));
+    expect(await screen.findByText('Invite queued for Sample One. The email goes out in a minute or so.')).toBeTruthy();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    expect(mocks.post.mock.calls[0][0]).toBe('/client/employee_app_rollout/7/invite');
+    expect(mocks.post.mock.calls[0][1]).toMatchObject({ employee_ids: [21], delivery: 'email' });
+    // While that one goes out, the other rows wait instead of starting a second group.
+    expect((screen.getByRole('button', { name: 'Invite Sample Two' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps the Invite selected bar in view once someone is ticked', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Sample Two' }));
+    const bar = screen.getByTestId('invite-selected-bar');
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(['sticky', 'bottom-0']));
+    expect(within(bar).getByRole('button', { name: 'Invite selected (1)' })).toBeTruthy();
+  });
+
+  it('shows no row Invite to a view-only manager', async () => {
+    auth.isClientViewer = true;
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_manage_invites: false, people } });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+    await screen.findAllByText('Sample One');
+    expect(screen.queryByRole('button', { name: /^Invite Sample/ })).toBeNull();
   });
 });

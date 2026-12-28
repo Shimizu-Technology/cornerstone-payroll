@@ -1,0 +1,23 @@
+{
+  "about": "Which kinds of taxpayer number each Form W-9 line 3a classification allows (W9Digital.allowed_tin_types), and where line 3b applies (W9Digital.line3b_applicable?). The employee app filters its choices with the same table (web/src/employee/w9-contracts.ts); a Ruby spec and a web test both read this file, so the two can't drift. The server still checks every answer.",
+  "allowed_tin_types": {
+    "individual_sole_proprietor": ["ssn", "itin", "ein", "applied_for"],
+    "c_corporation": ["ein", "applied_for"],
+    "s_corporation": ["ein", "applied_for"],
+    "partnership": ["ein", "applied_for"],
+    "trust_estate": ["ein", "applied_for"],
+    "llc": ["ein", "applied_for"],
+    "other": ["ein", "applied_for"]
+  },
+  "line3b_applies": [
+    { "classification": "partnership", "llc_tax_code": null, "applies": true },
+    { "classification": "trust_estate", "llc_tax_code": null, "applies": true },
+    { "classification": "llc", "llc_tax_code": "P", "applies": true },
+    { "classification": "llc", "llc_tax_code": "C", "applies": false },
+    { "classification": "llc", "llc_tax_code": "S", "applies": false },
+    { "classification": "individual_sole_proprietor", "llc_tax_code": null, "applies": false },
+    { "classification": "c_corporation", "llc_tax_code": null, "applies": false },
+    { "classification": "s_corporation", "llc_tax_code": null, "applies": false },
+    { "classification": "other", "llc_tax_code": null, "applies": false }
+  ]
+}

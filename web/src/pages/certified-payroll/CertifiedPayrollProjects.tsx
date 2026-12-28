@@ -16,6 +16,7 @@ import {
 } from '@/services/certified-payroll';
 import { ProjectForm } from './ProjectForm';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
+import { CertifyingOfficialsCard } from './CertifyingOfficialsCard';
 import { contractorRoleLabels, projectStatusLabels, projectStatusVariants } from './labels';
 
 export function CertifiedPayrollProjects() {
@@ -70,6 +71,9 @@ export function CertifiedPayrollProjects() {
           <Link to={`/companies/${companyId}/certified-payroll/hours`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
             Certified hours
           </Link>
+          <Link to={`/companies/${companyId}/certified-payroll/reports`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
+            Weekly reports
+          </Link>
         </div>
         {error && <Alert tone="error">{error}</Alert>}
         {data === undefined && !error && <p role="status" className="text-sm text-neutral-600">Loading projects…</p>}
@@ -102,6 +106,8 @@ export function CertifiedPayrollProjects() {
                 )}
               </CardContent>
             </Card>
+
+            <CertifyingOfficialsCard companyId={companyId} canManage={data.can_manage} />
 
             {archived.length > 0 && (
               <Card>

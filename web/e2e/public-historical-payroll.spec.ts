@@ -516,6 +516,18 @@ async function browserToday(page: Page): Promise<string> {
   });
 }
 
+// Work profile dates are Guam business dates (guamBusinessDate), wherever the
+// browser is; the status transition dialogs use the browser's own date.
+async function guamToday(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+    return `${value('year')}-${value('month')}-${value('day')}`;
+  });
+}
+
 async function mockEmployeeFormDependencies(page: Page): Promise<void> {
   await page.route('**/api/v1/admin/employee_intake_settings', (route) => fulfillJson(route, {
     data: { enabled: false, can_manage: true, expires_at: null, reason: null, enabled_by_name: null },
@@ -896,7 +908,7 @@ test('uses today without an invented minimum when reactivating a migrated employ
   await expect.poll(() => submittedReactivation).toEqual({ effective_date: today });
 });
 
-test('initializes a migrated salary work profile today without inventing a hire-date minimum', async ({ page }) => {
+async function expectMigratedSalaryProfileStartsToday(page: Page, expectedToday?: string): Promise<void> {
   await mockApplicationShell(page);
   await mockEmployeeFormDependencies(page);
   const employee = {
@@ -912,7 +924,8 @@ test('initializes a migrated salary work profile today without inventing a hire-
   });
 
   await page.goto(seededEmployeeEditPath);
-  const today = await browserToday(page);
+  const today = await guamToday(page);
+  if (expectedToday) expect(today).toBe(expectedToday);
   await page.getByRole('button', { name: 'Set up profile' }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm a new salary work profile' });
   const effectiveDate = dialog.locator('input[type="date"]').first();
@@ -925,6 +938,21 @@ test('initializes a migrated salary work profile today without inventing a hire-
   await expect.poll(() => submittedProfile?.effective_on).toBe(today);
   expect(submittedProfile?.pay_basis).toBe('salary');
   expect(submittedProfile?.overtime_status).toBe('nonexempt');
+}
+
+test('initializes a migrated salary work profile today without inventing a hire-date minimum', async ({ page }) => {
+  await expectMigratedSalaryProfileStartsToday(page);
+});
+
+test.describe('when the browser date is a day behind Guam', () => {
+  test.use({ timezoneId: 'UTC' });
+
+  test('initializes a migrated salary work profile on the Guam date, not the browser date', async ({ page }) => {
+    // 15:00 UTC on Dec 24 is 01:00 on Dec 25 in Guam.
+    await page.clock.setFixedTime(new Date('2026-12-24T15:00:00Z'));
+    await expectMigratedSalaryProfileStartsToday(page, '2026-12-25');
+    expect(await browserToday(page)).toBe('2026-12-24');
+  });
 });
 
 test('keeps every historical batch reachable with simple pagination', async ({ page }) => {

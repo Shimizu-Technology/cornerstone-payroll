@@ -86,6 +86,7 @@ module PlatformModuleCatalog
     },
     "company.website.publishing" => { registry: :module_switch, owning_module: "company.website" },
     "payroll.certified_payroll" => { registry: :module_switch, owning_module: "company.certified_payroll" },
+    "payroll.certified_payroll.portal_exports" => { registry: :module_switch, owning_module: "company.certified_payroll" },
     **EMPLOYEE_APP_SWITCH_KEYS.index_with { { registry: :employee_app_switch, owning_module: "company.portals_and_hr" } },
     "client_portal_enabled" => { registry: :operating_profile, owning_module: "company.portals_and_hr" },
     "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops" },

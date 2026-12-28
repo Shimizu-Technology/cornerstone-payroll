@@ -18,6 +18,7 @@ import { statusLabels } from '@/lib/w9-status-labels';
 import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import type { FormReviewAudience } from '@/services/w4-reviews';
 import { w9ReviewsApiFor, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const sourceLabels: Record<W9ReviewRow['source'], string> = {
   contractor_esigned: 'Contractor e-signed',
@@ -53,6 +54,7 @@ export function W9ReviewsPage({ audience = 'staff' }: { audience?: FormReviewAud
 }
 
 function ReviewQueue({ audience, companyId }: { audience: FormReviewAudience; companyId: number }) {
+  const firm = useFirmName();
   const [filter, setFilter] = useState<'pending' | 'applied_for_pending_tin' | 'all'>('pending');
   const [rows, setRows] = useState<W9ReviewRow[]>();
   const [error, setError] = useState('');
@@ -76,7 +78,7 @@ function ReviewQueue({ audience, companyId }: { audience: FormReviewAudience; co
       <Header
         title="W-9s to review"
         description={audience === 'client'
-          ? 'Check each contractor W-9 and apply it to their record. Cornerstone sees every change you apply before payroll.'
+          ? `Check each contractor W-9 and apply it to their record. ${sentenceStart(firm)} sees every change you apply before payroll.`
           : 'Review contractor submissions and follow up on missing taxpayer IDs.'}
       />
       <PageContainer className="space-y-5">
@@ -146,6 +148,7 @@ function ReviewQueue({ audience, companyId }: { audience: FormReviewAudience; co
 }
 
 function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
+  const firm = useFirmName();
   const reviewsApi = w9ReviewsApiFor(audience);
   const stepUpDownload = useStepUpDownload();
   const scans = useScanDownload(audience === 'client' ? 'client' : 'staff', companyId);
@@ -555,7 +558,7 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                       <p className="font-medium text-neutral-900">Close this W-9 for everyone?</p>
                       <p className="text-neutral-700">
                         Use this when someone other than the contractor signed it. Nobody can open or apply it afterwards, and
-                        Cornerstone is told. Then fix the email address and send a new W-9.
+                        {firm} is told. Then fix the email address and send a new W-9.
                       </p>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <Button type="button" variant="danger" disabled={busy} onClick={() => void quarantine()}>

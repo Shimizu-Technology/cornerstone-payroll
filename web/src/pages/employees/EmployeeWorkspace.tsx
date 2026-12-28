@@ -1,3 +1,4 @@
+import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
@@ -45,7 +46,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import {
-  employeeStatusConfig,
+  employeeStatusBadge,
   employmentTypeLabels,
   filingStatusLabels,
   formatCurrency,
@@ -63,6 +64,7 @@ import {
   payrollItemPath,
   payRunPath,
   safeInternalReturnPath,
+  w4ReviewsPath,
   type EmployeeWorkspaceTab,
 } from '@/lib/routes';
 import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
@@ -84,6 +86,7 @@ import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4Summary
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
+import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
 type ConfigurationReviewItem = NonNullable<Employee['configuration_review_items']>[number];
@@ -334,7 +337,7 @@ export function EmployeeWorkspace(): ReactElement {
   }
 
   const employeeName = `${employee.first_name} ${employee.last_name}`;
-  const statusConfig = employeeStatusConfig[employee.status];
+  const statusBadge = employeeStatusBadge(employee);
   const history = payHistory?.history ?? [];
   const latestPay = history[0];
   const summary = payHistory?.summary ?? {};
@@ -354,6 +357,9 @@ export function EmployeeWorkspace(): ReactElement {
             <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:text-primary-800" to={returnTo}>
               <ArrowLeft className="h-4 w-4" />Back
             </Link>
+            {!readOnly && employee.employment_type !== 'contractor' && activeCompany?.w4_digital_enabled === true && (
+              <PaperW4Entry companyId={companyId} employeeId={employeeId} canEnter returnTo={currentPath} />
+            )}
             {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white transition hover:bg-primary-800" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}>
               <Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}
             </Link>}
@@ -363,15 +369,14 @@ export function EmployeeWorkspace(): ReactElement {
 
       <section ref={identityRef} tabIndex={-1} className="border-b border-neutral-200 bg-neutral-50/70 px-4 py-3 sm:px-6 lg:px-8" aria-label="Employee identity">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>
-            {statusConfig?.label || employee.status}
-          </Badge>
+          <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
           <Badge variant="default">{employee.tax_classification?.toUpperCase() || (employee.employment_type === 'contractor' ? '1099' : 'W-2')}</Badge>
           <Badge variant={employee.payment_delivery_method ? 'info' : 'warning'}>{employeePaymentDelivery(employee).label}</Badge>
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.configuration_source === 'quickbooks_history' && <Badge variant={employee.configuration_review_status === 'needs_review' ? 'warning' : 'success'}>{employee.configuration_review_status === 'needs_review' ? 'Imported setup review' : 'Imported setup reviewed'}</Badge>}
           <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
         </div>
+        <EmploymentEndedDates employee={employee} className="mt-2" />
       </section>
 
       <WorkspaceTabs
@@ -560,10 +565,7 @@ function EmployeeOverview({
               <ContextRow label="Paid by" value={employeePaymentDelivery(employee).label} />
               <p className="mt-2 text-xs leading-5 text-neutral-600">{employeePaymentDelivery(employee).detail} Each pay run can use a different method.</p>
             </div>
-            <ContextRow
-              label="Tax filing"
-              value={filingStatusLabels[employee.current_w4_election?.filing_status || employee.filing_status] || employee.current_w4_election?.filing_status || employee.filing_status}
-            />
+            <TaxFilingRow companyId={companyId} employee={employee} />
           </CardContent>
         </Card>
       </div>
@@ -1017,6 +1019,33 @@ function Metric({ icon: Icon, label, value, detail }: MetricProps): ReactElement
 interface ContextRowProps {
   label: string;
   value: string;
+}
+
+/**
+ * The filing status payroll uses today (the current W-4 election), with what
+ * is coming: a W-4 the worker sent that isn't applied yet, or an applied one
+ * that starts later. Without the hint a just-sent W-4 looks ignored.
+ */
+function TaxFilingRow({ companyId, employee }: { companyId: number; employee: Employee }): ReactElement {
+  const current = employee.current_w4_election?.filing_status || employee.filing_status;
+  const label = (status: string): string => filingStatusLabels[status as keyof typeof filingStatusLabels] || status;
+  const pending = employee.pending_w4_review;
+  const upcoming = employee.upcoming_w4_election;
+  return (
+    <div>
+      <ContextRow label="Tax filing" value={label(current)} />
+      {pending ? (
+        <p className="mt-2 text-xs leading-5 text-amber-800" data-testid="tax-filing-pending-w4">
+          W-4 received {formatDate(pending.received_on)}, not yet applied. Payroll uses this status until it is.{' '}
+          <Link className="font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900" to={w4ReviewsPath(companyId, pending.id)}>Review the W-4</Link>
+        </p>
+      ) : upcoming && upcoming.filing_status !== current ? (
+        <p className="mt-2 text-xs leading-5 text-neutral-600" data-testid="tax-filing-upcoming-w4">
+          Changes to {label(upcoming.filing_status)} on {formatDate(upcoming.effective_on)}.
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function ContextRow({ label, value }: ContextRowProps): ReactElement {

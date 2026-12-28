@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrganizationModuleSwitch } from '@/services/organization-module-switches';
 import { organizationAccess, type OrganizationRole } from './access';
 import { OrganizationSwitchesPanel } from './OrganizationSwitchesPanel';
+import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@/services/organization-module-switches', () => ({
@@ -30,7 +31,21 @@ function renderPanel(role: OrganizationRole, item: OrganizationModuleSwitch, loc
 
 describe('Website publishing card on the organization switches', () => {
   beforeEach(() => mocks.get.mockReset());
-  afterEach(() => cleanup());
+  afterEach(() => { cleanup(); setClerkImpersonating(false); });
+
+  it('shows the shared Tax login switch during Sign in as but offers no turn off, and says why once', async () => {
+    setClerkImpersonating(true);
+    renderPanel('org_admin', websiteSwitch({ key: 'org.tax_staff_shared_login', label: 'Shared Tax login', on: true, open_switch_id: 4, expected_id: 4 }));
+    expect(await screen.findByText('Shared Tax login')).toBeTruthy();
+    expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Turn (off|on)/ })).toBeNull();
+  });
+
+  it('offers turning the shared Tax login off in a normal session', async () => {
+    renderPanel('org_admin', websiteSwitch({ key: 'org.tax_staff_shared_login', label: 'Shared Tax login', on: true, open_switch_id: 4, expected_id: 4 }));
+    expect(await screen.findByRole('button', { name: 'Turn off Shared Tax login' })).toBeTruthy();
+    expect(screen.queryByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeNull();
+  });
 
   it('links to Firm website for someone who manages the switches when Website is in the plan', async () => {
     renderPanel('org_admin', websiteSwitch({}));

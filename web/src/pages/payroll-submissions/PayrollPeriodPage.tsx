@@ -2,7 +2,7 @@ import { clientPeriodState } from '@/lib/clientPeriodState';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -10,39 +10,48 @@ import { Button } from '@/components/ui/button';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { WhoToCall } from '@/components/client-portal/WhoToCall';
 import { FileRow, RevisionCard } from '@/components/payroll-submissions/PeriodParts';
 import { formatDateRange } from '@/lib/display-date';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
-import { SubmissionForm } from '@/components/payroll-submissions/SubmissionForm';
+import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submissions/SubmissionForm';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { UnsavedPayrollChangesGuard, type AddressMove } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+
+const UNSAVED_PERIOD_MESSAGE = 'What you typed or chose on this pay period is not saved or sent yet. Leave without saving?';
 
 type Audience = 'client' | 'staff';
 
-function submissionReceipt(detail: PeriodDetail, notices: string[] = []): string {
+// What the client sees right after sending. Says only what the app knows:
+// the files went, and the firm confirms receipt later.
+function submissionReceipt(detail: PeriodDetail, firm: string, notices: string[] = []): string {
   const sent = detail.submissions.find(row => row.current);
   const changed = sent?.changes.filter(row => !row.skipped).length || 0;
   const skipped = sent?.changes.filter(row => row.skipped).length || 0;
   const descriptor = detail.intake_descriptor;
+  const head = `Sent${sent ? ` ${formatGuam(sent.submitted_at)}` : ''}. ${sentenceStart(firm)} will confirm here when they have your files.`;
+  const changes = `${changed ? `${changed} ${changed === 1 ? 'change' : 'changes'}` : 'Nothing else changed'}${skipped ? ` · ${skipped} skipped this payday` : ''}`;
   if (descriptor?.key === 'cornerstone_workbook' && sent?.documents.some(doc => doc.role !== 'attachment')) {
-    // A notice means a check (the workweek) is left for Cornerstone to do by hand.
-    const checked = notices.length ? notices.join(' ') : 'Your hours workbook passed the checks, and Cornerstone will review it next.';
-    return `Sent. Revision ${detail.current_revision} is with Cornerstone. ${checked} Need to fix something? Send an update here.${changed ? ` · ${changed} ${changed === 1 ? 'change' : 'changes'}` : ''}`;
+    // A notice means a check (the workweek) is left for the firm to do by hand.
+    const checked = notices.length ? notices.join(' ') : 'Your hours workbook passed the checks.';
+    return `${head} ${checked} Need to fix something? Use Replace or Send an update. · ${changes}`;
   }
   if (descriptor && descriptor.key !== 'mosa_revel') {
     const fileLabel = descriptor.label || 'Payroll files';
     const hasFiles = Boolean(sent?.documents.some(doc => doc.role !== 'attachment'));
-    return `Sent. Revision ${detail.current_revision} is with Cornerstone. ${fileLabel} ${hasFiles ? '✓' : 'not included'} · ${changed} ${changed === 1 ? 'change' : 'changes'}${skipped ? ` · ${skipped} not this period` : ''}`;
+    return `${head} ${fileLabel} ${hasFiles ? '✓' : 'not included'} · ${changes}`;
   }
   const workbook = sent?.workbook_choice === 'none' ? 'No tips or loans'
     : sent?.changes_link_url ? 'Link sent'
-    : sent?.documents.some(doc => doc.role === 'changes_workbook') ? 'Workbook ✓' : 'Workbook not included';
-  return `Sent. Revision ${detail.current_revision} is with Cornerstone. Revel PDF ✓ · ${workbook} · ${changed} ${changed === 1 ? 'change' : 'changes'}${skipped ? ` · ${skipped} not this period` : ''}`;
+    : sent?.documents.some(doc => doc.role === 'changes_workbook') ? 'Tips & loans sheet ✓' : 'Tips & loans sheet not included';
+  return `${head} Hours report ✓ · ${workbook} · ${changes}`;
 }
 
 function DraftFiles({ draft, api, audience }: { draft: SubmissionDraft; api: typeof clientPayrollSubmissionsApi | typeof adminPayrollSubmissionsApi; audience: Audience }) {
@@ -82,17 +91,32 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const api = audience === 'client' ? clientPayrollSubmissionsApi : adminPayrollSubmissionsApi;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  // An open update belongs to one payday and the files it changes; moving to
+  // another payday, or newer files arriving, closes it. replace is the latest
+  // Replace pressed in it.
+  const editingFor = period ? `${period.start_date}_${period.end_date}:${period.submissions.find(s => s.current)?.id ?? ''}` : null;
+  const [editing, setEditing] = useState<{ belongsTo: string | null; replace?: ReplaceRequest } | null>(null);
+  // While drawing, not in an effect: an effect runs a moment after the page
+  // appears, and would close a form the person had already opened.
+  if (editing && editing.belongsTo !== editingFor) setEditing(null);
+  const firm = useFirmName();
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
   const hasConfigurationAccess = useOptionalSelectedCompanyCapability('manage_client_configuration');
   const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
+  const addressMove = useRef<AddressMove | null>(null);
   const accept = useCallback((detail: PeriodDetail) => {
     setPeriod(detail);
     // A saved period gets a stable id; keep the address on it so reloads land here.
-    if (detail.id && String(detail.id) !== ref) navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+    if (detail.id && String(detail.id) !== ref) {
+      // Still this page: anything typed in it stays, so the guard doesn't ask.
+      addressMove.current = { from: `${listPath}/${ref}`, to: `${listPath}/${detail.id}` };
+      void navigate(`${listPath}/${detail.id}${window.location.search}`, { replace: true });
+      // The guard answers during navigate, so the exception ends with this move.
+      addressMove.current = null;
+    }
   }, [listPath, navigate, ref]);
   const load = useCallback(async () => {
     try { setError(null); accept((await api.get(ref)).data); } catch (err) { setError(err instanceof Error ? err.message : 'Could not load this pay period'); }
@@ -123,6 +147,19 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
     return () => { window.removeEventListener('focus', mark); document.removeEventListener('visibilitychange', mark); };
   }, [audience, period?.id, period?.latest_client_event_id]);
 
+  // One guard for the page (a router allows one): the import box, a message
+  // being written and changed firm dates each say when they hold unsaved input.
+  const [unsavedParts, setUnsavedParts] = useState<ReadonlySet<string>>(() => new Set());
+  const reportUnsaved = useMemo(() => {
+    const report = (part: string) => (unsaved: boolean) => setUnsavedParts(parts => {
+      if (parts.has(part) === unsaved) return parts;
+      const next = new Set(parts);
+      if (unsaved) next.add(part); else next.delete(part);
+      return next;
+    });
+    return { import: report('import'), message: report('message'), dates: report('dates') };
+  }, []);
+
   if (error && !period) return <div><Header title="Pay period" /><div className="p-4 sm:p-6 lg:p-8"><p role="alert" className="rounded-lg border border-danger-200 p-4">{error}</p><Button variant="outline" className="mt-3" onClick={() => void load()}>Try again</Button></div></div>;
   if (!period) return <div><Header title="Pay period" /><p role="status" className="p-6">Loading pay period…</p></div>;
 
@@ -132,22 +169,25 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
-  const state = clientPeriodState(period);
+  const state = clientPeriodState(period, firm);
   const headerDescription = audience === 'client'
     ? period.pay_date
       ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · ${state.payDateLabel} ${formatDate(period.pay_date)}`
-      : `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date set by Cornerstone`
+      : `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date set by ${firm}`
     : period.pay_date
       ? `Pay date ${formatDate(period.pay_date)}`
       : 'Pay date set by Cornerstone';
   return (
     <div>
+      <UnsavedPayrollChangesGuard dirty={unsavedParts.size > 0} message={UNSAVED_PERIOD_MESSAGE} addressMove={addressMove} />
       <Header title={`Payroll ${formatDateRange(period.start_date, period.end_date) || period.label}`} description={headerDescription} />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
         <section aria-labelledby="period-status" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && (period.client_state || period.client_payroll_status) ? state.badge : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
+          {/* The status reads here, once, as it does on the home page. */}
+          {audience === 'client' && state.sentence && <p className="text-sm text-neutral-700">{state.sentence}</p>}
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
               {period.client_payroll_status === 'committed' ? 'View payroll' : 'Open payroll preview'}
@@ -167,7 +207,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {canSetFirmDates && <details className="rounded-lg border border-neutral-200 p-3">
             <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-800">Change dates for this period</summary>
             <div className="mt-3">
-              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date}
+              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date} onUnsavedChange={reportUnsaved.dates}
                 onSave={async dates => accept((await adminPayrollSubmissionsApi.firmDeadlines(period.id ? String(period.id) : period.ref, dates)).data)} />
             </div>
           </details>}
@@ -176,25 +216,31 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="revisions" className="text-base font-semibold text-neutral-950">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
-            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing(true)}>Send an update or replace a file</Button>}
+            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
           </div>
-          {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor} />)
+          {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
+          {/* An update opens right here, under the files it changes. */}
+          {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
+            {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)}
+              onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+          </div>}
         </section>
 
         {audience === 'staff' && <section aria-labelledby="next-step" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="next-step" className="text-base font-semibold">Next step</h2>
-          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} />
+          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} onUnsavedChange={reportUnsaved.import} />
             : <p className="text-sm text-neutral-700">{canSendFiles ? 'Client files are needed before import review.' : 'Open the payroll preview review or exchange a message below.'}</p>}
         </section>}
         <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="draft-section" className="text-base font-semibold">Payroll preview review</h2>
-          {audience === 'staff' ? (
+          {audience === 'staff' && (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
-          ) : state.sentence && (
-            <p className="text-sm text-neutral-700">{state.sentence}</p>
           )}
-          {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
+          {/* With no run, Next step shows this where Start would be. */}
+          {audience === 'staff' && period.pay_period_link_error && !(current && (companyId || activeCompanyId) && !period.pay_period_id) && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}
           {audience === 'staff' && <StaffActions busy={staffBusy} setBusy={setStaffBusy} period={period} onDone={detail => { setNotice(null); accept(detail); }} />}
 
@@ -212,9 +258,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         </section>
 
-        {audience === 'client' && canSubmit && (!current || editing) && <section className="rounded-xl border border-neutral-200 bg-white p-4">
-          <SubmissionForm period={period} current={current} onCancel={current ? () => setEditing(false) : undefined}
-            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, notices)); accept(detail); }} />
+        {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
+          <SubmissionForm period={period} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">
@@ -231,10 +276,15 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         )}
 
         {audience === 'staff' ? (
-          <PeriodConversation api={api} periodRef={period.id ? String(period.id) : period.ref} threadId={period.thread_id} onThreadCreated={() => void load()} />
+          <PeriodConversation api={api} periodRef={period.id ? String(period.id) : period.ref} threadId={period.thread_id} onThreadCreated={() => void load()} onUnsavedChange={reportUnsaved.message} />
         ) : (
           <section aria-labelledby="period-conversation-link" className="space-y-2 rounded-xl border border-neutral-200 bg-white p-4">
             <h2 id="period-conversation-link" className="text-base font-semibold text-neutral-950">Messages</h2>
+            {/* A viewer can read this payday's messages but not start or answer one. */}
+            {viewOnly ? <>
+              {period.thread_id && <Link to={`/messages?thread_id=${period.thread_id}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">Read this payday’s messages</Link>}
+              <WhoToCall question="Questions about this payday?" />
+            </> : <>
             <p className="text-sm text-neutral-600">Questions, replies, and file requests for this pay period live in Messages.</p>
             <Link
               to={period.thread_id
@@ -244,14 +294,16 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             >
               {period.thread_id ? 'Open this period’s conversation in Messages' : 'Start this period’s conversation in Messages'}
             </Link>
+            </>}
           </section>
         )}
 
         {(period.history.length > 0 || period.submissions.length > 1) && <section aria-labelledby="history" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="history" className="text-base font-semibold text-neutral-950">History</h2>
-          {period.submissions.filter(revision => !revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor} />)}
+          {period.submissions.map((revision, index) => revision.current ? null : <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor} replacedAt={period.submissions[index - 1]?.submitted_at} />)}
           <ol className="mt-2 space-y-2">{[...period.history].reverse().map(event => <li key={event.id} className="text-sm text-neutral-800">
-            <span className="font-medium">{event.to_status_label}</span> · {event.actor_name} ({event.actor_audience === 'staff' ? 'Cornerstone' : 'client'}) · <time dateTime={event.created_at}>{formatGuam(event.created_at)}</time>
+            {/* The server's label names Cornerstone; a client of another firm reads its own name. */}
+            <span className="font-medium">{audience === 'client' && event.to_status === 'submitted' ? 'Sent' : event.to_status_label}</span> · {event.actor_name} ({event.actor_audience === 'staff' ? audience === 'client' ? sentenceStart(firm) : 'Cornerstone' : 'client'}) · <time dateTime={event.created_at}>{formatGuam(event.created_at)}</time>
             {event.note && <span className="block whitespace-pre-wrap break-words text-neutral-700">{event.note}</span>}
           </li>)}</ol>
         </section>}

@@ -13,9 +13,15 @@ module ClientOperatingProfiles
     end
 
     def self.build(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)
-      ClientOperatingProfile.new(
+      profile = ClientOperatingProfile.new(
         attributes_for(company, effective_on: effective_on, active_aire_company_ids: active_aire_company_ids, schedule_on: schedule_on)
       )
+      # A client not saved yet (the New client payday preview) has no id for
+      # company_id to find, so hand the profile the company itself: settings it
+      # inherits, such as the firm's weekend and holiday rule, then resolve as
+      # they will once it is saved. A saved company already resolves by id.
+      profile.company = company if company.new_record?
+      profile
     end
 
     def self.hours_source_for(company)

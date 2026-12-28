@@ -1,0 +1,39 @@
+# BUILD_PLAN.md §6.3 j3_no_work_and_final (SPEC §8 J3, numbering part; signing is CP-1.7).
+# Synthetic data; workweek Sunday to Saturday, Pacific/Guam. PROJ-A files No Work reports.
+# Week 1 has covered Carpenter work, week 2 only private shop work, week 3 covered Laborer work and is Final.
+employee: { pay_rate: "15.00" }
+projects:
+  - code: PROJ-A
+    settings: { requires_no_work_reports: true, starts_on: "2026-06-07" }
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - number: GU20260010
+            modification: "1"
+            effective_on: "2026-05-18"
+            rates:
+              - { classification: LAB, basic: "11.45", fringe: "0.00" }
+              - { classification: CARP, basic: "17.48", fringe: "1.25" }
+classifications:
+  - { code: LAB, name: "Laborer: Common or General" }
+  - { code: CARP, name: "Carpenter (Form Work Only)" }
+runs:
+  - { key: A, start_date: "2026-06-07", end_date: "2026-06-13", pay_date: "2026-06-19" }
+  - { key: B, start_date: "2026-06-14", end_date: "2026-06-20", pay_date: "2026-06-26" }
+  - { key: C, start_date: "2026-06-21", end_date: "2026-06-27", pay_date: "2026-07-03" }
+entries:
+  - { run: A, date: "2026-06-08", hours: "8", project: PROJ-A, classification: CARP }
+  - { run: A, date: "2026-06-09", hours: "8", project: PROJ-A, classification: CARP }
+  - { run: A, date: "2026-06-10", hours: "8", project: PROJ-A, classification: CARP }
+  - { run: A, date: "2026-06-11", hours: "8", project: PROJ-A, classification: CARP }
+  - { run: B, date: "2026-06-15", hours: "8" }
+  - { run: B, date: "2026-06-16", hours: "8" }
+  - { run: B, date: "2026-06-17", hours: "8" }
+  - { run: B, date: "2026-06-18", hours: "8" }
+  - { run: B, date: "2026-06-19", hours: "8" }
+  - { run: C, date: "2026-06-22", hours: "8", project: PROJ-A, classification: LAB }
+  - { run: C, date: "2026-06-23", hours: "8", project: PROJ-A, classification: LAB }
+  - { run: C, date: "2026-06-24", hours: "8", project: PROJ-A, classification: LAB }
+  - { run: C, date: "2026-06-25", hours: "8", project: PROJ-A, classification: LAB }
+  - { run: C, date: "2026-06-26", hours: "8", project: PROJ-A, classification: LAB }

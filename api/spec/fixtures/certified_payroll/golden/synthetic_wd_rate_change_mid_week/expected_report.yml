@@ -1,0 +1,17 @@
+# CP-1.5: a mid-week modification that changes the rate (17.50 -> 18.03) gives two rows.
+# Hand-computed in expected_workings.md ("Weekly report").
+reports:
+  - week_starting_on: "2026-05-17"
+    payroll_sequence_number: 1
+    no_work_performed: false
+    final_report: false
+    wd_references: ["federal_dbra GU20260002 Mod 0", "federal_dbra GU20260002 Mod 1"]
+    rows:
+      - [CARP, false, "17.5000", ["8.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "8.0000", "0.0000", ~, "0.00", "0.00", "140.00",
+         ["federal_dbra GU20260002 Mod 0"]]
+      - [CARP, false, "18.0300", ["0.0000", "8.0000", "8.0000", "8.0000", "8.0000", "0.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "32.0000", "0.0000", ~, "0.00", "0.00", "576.96",
+         ["federal_dbra GU20260002 Mod 1"]]
+    totals: { workers: 1, rows: 2, st_hours: "40.0000", ot_hours: "0.0000", cash_in_lieu_total: "0.00", fringe_credit_total: "0.00", project_gross: "716.96" }
+    all_work_gross: ["716.96"]

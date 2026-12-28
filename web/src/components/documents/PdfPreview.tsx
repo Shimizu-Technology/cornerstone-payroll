@@ -98,7 +98,7 @@ export function PdfDocumentView({ blob, className, onPageRendered }: { blob: Blo
 
   return (
     <div className={`flex min-h-0 flex-col bg-slate-100 ${className || 'flex-1'}`}>
-      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-center gap-4 border-b border-slate-200 bg-white px-4 py-2 text-sm text-slate-700">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-center gap-4 border-b border-slate-200 bg-white px-4 py-2 text-sm text-slate-700 max-sm:flex-nowrap max-sm:gap-1 max-sm:px-1 max-sm:py-1">
         <Button variant="ghost" size="sm" className="max-sm:min-h-[44px]" disabled={!pdfDocument || pageNumber <= 1} onClick={() => setPageNumber((page) => page - 1)}>Previous</Button>
         <span role="status">{pdfDocument ? `Page ${pageNumber} of ${pdfDocument.numPages}` : loading ? 'Loading PDF…' : 'PDF preview'}</span>
         <Button variant="ghost" size="sm" className="max-sm:min-h-[44px]" disabled={!pdfDocument || pageNumber >= pdfDocument.numPages} onClick={() => setPageNumber((page) => page + 1)}>Next</Button>
@@ -107,10 +107,10 @@ export function PdfDocumentView({ blob, className, onPageRendered }: { blob: Blo
         </Button>
       </div>
       {error && <p role="alert" className="px-4 py-3 text-center text-sm text-red-700">{error}</p>}
-      <div className="min-h-0 flex-1 overflow-auto p-4 text-center sm:p-6">
+      <div className="min-h-0 flex-1 overflow-auto p-1 text-center sm:p-6">
         {rendering && <p role="status" className="text-sm text-slate-600">Rendering page…</p>}
         {loading && <p className="py-12 text-sm text-slate-600">Rendering PDF preview…</p>}
-        {pdfDocument && <canvas ref={canvasRef} aria-label={`Page ${pageNumber} preview`} aria-hidden={!pagePainted || rendering || Boolean(error)} style={{ visibility: pagePainted && !rendering && !error ? 'visible' : 'hidden' }} className={`mx-auto h-auto bg-white shadow-lg ${zoomed ? 'max-w-none' : 'max-w-full'}`} />}
+        {pdfDocument && <canvas ref={canvasRef} aria-label={`Page ${pageNumber} preview`} aria-hidden={!pagePainted || rendering || Boolean(error)} style={{ visibility: pagePainted && !rendering && !error ? 'visible' : 'hidden' }} className={`mx-auto h-auto bg-white shadow-lg ${zoomed ? 'max-w-none max-sm:w-[200%]' : 'max-w-full max-sm:w-full'}`} />}
       </div>
     </div>
   );
@@ -132,13 +132,13 @@ export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifa
   return (
     <Dialog open={Boolean(artifact)} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="dialog-wide flex h-[min(88dvh,1000px)] w-full flex-col overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-4 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
+        <DialogHeader className="shrink-0 border-b px-4 py-4 max-sm:space-y-0 max-sm:px-3 max-sm:py-2">
+          <div className="flex flex-wrap items-center justify-between gap-4 max-sm:gap-2">
+            <div className="min-w-0">
               <DialogTitle>{artifact?.title || 'PDF preview'}</DialogTitle>
-              <DialogDescription>{artifact?.note || 'Review the PDF here, then print or download a copy if needed.'}</DialogDescription>
+              <DialogDescription className="max-sm:text-xs">{artifact?.note || 'Review the PDF here, then print or download a copy if needed.'}</DialogDescription>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:[&>button]:min-h-[40px] max-sm:[&>button]:px-3">
               {actions}
               <Button variant="outline" disabled={!url} onClick={() => { if (url) window.open(url, '_blank', 'noopener,noreferrer'); }}><Printer className="mr-2 h-4 w-4" />Open to print</Button>
               <Button variant="outline" disabled={!url || !artifact} onClick={() => {

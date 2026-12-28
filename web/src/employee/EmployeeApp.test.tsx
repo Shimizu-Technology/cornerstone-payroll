@@ -611,7 +611,7 @@ describe('employee app shell', () => {
     window.history.pushState({}, '', '/taxes');
     vi.stubGlobal('fetch', respond({
       '/employee/links': () => Response.json([{ id: 3 }]),
-      '/employee/context': () => Response.json({ w2_delivery: 'mailed', features: { tax_forms: true } }),
+      '/employee/context': () => Response.json({ w2_delivery: 'mailed', features: { tax_forms: true, profile_requests: true } }),
       '/employee/tax_forms': () => Response.json({ tax_forms: [
         { id: '12', tax_year: 2026, kind: 'w2gu', status: 'withdrawn', corrected: false, posted_at: '2027-01-20T00:00:00Z',
           pdf_available: false, available_through: '2027-10-15' },
@@ -629,6 +629,29 @@ describe('employee app shell', () => {
     expect(screen.getAllByText('Your paper copy is mailed to your home address.')).toHaveLength(2);
   });
 
+  it('asks once for the Help contacts and paperless answers, however many forms are listed', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/taxes');
+    const form = (year: number) => ({ id: String(year), tax_year: year, kind: 'w2gu', status: 'posted', corrected: false, posted_at: `${year + 1}-01-20T00:00:00Z`,
+      pdf_available: true, available_through: `${year + 1}-10-15` });
+    const contacts = vi.fn(() => Response.json({ contacts: [] }));
+    const consents = vi.fn(() => Response.json({ paper_delivery_continues: true, consents: [] }));
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ features: { tax_forms: true, delivery_consent: true } }),
+      '/employee/tax_forms': () => Response.json({ tax_forms: [form(2025), form(2024), form(2023)] }),
+      '/employee/help': contacts,
+      '/employee/delivery_consents': consents,
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { name: '2023 W-2GU' })).toBeTruthy();
+    expect(screen.getAllByTestId('w2-paper-line')).toHaveLength(3);
+    await waitFor(() => expect(consents).toHaveBeenCalled());
+    expect(contacts).toHaveBeenCalledTimes(1);
+    expect(consents).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the tax forms list closed while the switch is off', async () => {
     signedIn();
     window.history.pushState({}, '', '/taxes');
@@ -639,7 +662,7 @@ describe('employee app shell', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
 
-    expect(await screen.findByText('Your tax forms will show here')).toBeTruthy();
+    expect(await screen.findByText('A W-2GU comes on paper')).toBeTruthy();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/tax_forms'))).toBe(false);
   });
 

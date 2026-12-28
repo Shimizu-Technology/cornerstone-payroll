@@ -31,12 +31,17 @@ class PayrollComponentMirrors
     end.to_set
   end
 
-  def self.resolution(item, for_reporting: false)
+  # treatments: the field treatments to resolve. A field can only have written
+  # a deduction of its own treatment (matching?), and a paycheck has one row
+  # per deduction type, so resolving only employer_contribution fields gives
+  # the employer rows the same answer whenever resolving every field does; it
+  # just doesn't stop at a pre-tax or post-tax field it can't settle.
+  def self.resolution(item, for_reporting: false, treatments: TREATMENTS.values)
     result = {}
     independent = independent_type_ids(item)
     rows = item.payroll_item_deductions.to_a
     item.payroll_field_entries_for_calculation.each do |entry|
-      next unless entry.active? && entry.amount.to_d.nonzero? && TREATMENTS.value?(entry.tax_treatment)
+      next unless entry.active? && entry.amount.to_d.nonzero? && TREATMENTS.value?(entry.tax_treatment) && treatments.include?(entry.tax_treatment)
 
       identity = entry.metadata.to_h[IDENTITY_KEY]
       candidates = rows.select { |row| matching?(entry, row) }
@@ -58,6 +63,18 @@ class PayrollComponentMirrors
       result[deduction.deduction_type_id] = entry
     end
     result.freeze
+  end
+
+  # The one row, of rows, that a field may have written, for a report reading
+  # history resolution can't settle: a matching row (the rules resolution
+  # uses), preferring the one a whole recorded identity names. A broken
+  # identity is ignored. nil when no row matches.
+  def self.possible_copy(entry, rows)
+    candidates = rows.select { |row| matching?(entry, row) }
+    identity = entry.metadata.to_h[IDENTITY_KEY]
+    named = identity.is_a?(Hash) && identity["version"] == 1 && identity["payroll_field_definition_id"] == entry.payroll_field_definition_id &&
+      identity["deduction_type_id"].present? ? identity["deduction_type_id"].to_i : nil
+    candidates.find { |row| row.deduction_type_id == named } || candidates.first
   end
 
   def self.matching?(entry, deduction)

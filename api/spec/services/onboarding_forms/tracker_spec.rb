@@ -719,6 +719,105 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
     end
   end
 
+  # The row's "whose turn" state (Row#w4_turn): every send state, app and
+  # link, with a signed W-4 waiting for review and an agency letter winning.
+  # awaiting_worker keeps its own rule (the Open request count reads it).
+  describe "whose turn a W-4 request leaves it (w4_turn)" do
+    before { allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent) }
+
+    def send!(status: "sent", channel: "invite", sent_at: 2.days.ago, invite: nil, link: nil)
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: channel,
+        wording: "please_complete", status: status, sent_at: (sent_at if status == "sent"), sent_by: staff,
+        employee_w4_invite: invite, employee_account_link: link)
+    end
+
+    def w4_link!(delivery)
+      TenantScope.with_company(company.id) do
+        EmployeeW4Invite.create!(company: company, employee: employee, invited_by: staff, recipient_email: employee.email,
+          token_digest: EmployeeW4Invite.digest_token(SecureRandom.urlsafe_base64(32)), status: "pending",
+          expires_at: 14.days.from_now).tap { |invite| invite.update_columns(delivery_status: delivery) }
+      end
+    end
+
+    it "says a queued request is still sending, not the worker's turn yet" do
+      send!(status: "queued", channel: nil)
+      expect(row(employee)).to have_attributes(w4_turn: "sending", awaiting_worker: true)
+    end
+
+    it "gives a failed or skipped send back to the sender" do
+      send!(status: "failed")
+      expect(row(employee)).to have_attributes(w4_turn: "not_delivered", awaiting_worker: false)
+
+      OnboardingFormSend.delete_all
+      send!(status: "skipped")
+      expect(row(employee)).to have_attributes(w4_turn: "not_emailed", awaiting_worker: false)
+    end
+
+    it "can't tell whether a send that stopped partway reached them" do
+      send!(status: "failed").update_columns(reason_code: "unconfirmed")
+      expect(row(employee)).to have_attributes(w4_turn: "not_confirmed", awaiting_worker: false)
+    end
+
+    it "clears a failed send's turn once a W-4 arrives after it" do
+      send!(status: "failed")
+      elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+      expect(row(employee)).to have_attributes(status: "paper_on_file", w4_turn: nil)
+    end
+
+    {
+      "sent" => "link", "captured" => "link", "delivered" => "link", "delayed" => "link",
+      "bounced" => "not_delivered", "complained" => "not_delivered", "failed" => "not_delivered",
+      "skipped" => "not_emailed", "unknown" => "not_confirmed"
+    }.each do |delivery, turn|
+      it "reads a W-4 link whose email was #{delivery} as #{turn}, and keeps the Open request count as it was" do
+        send!(channel: "w4_link", invite: w4_link!(delivery))
+        # awaiting_worker is unchanged by design: it still counts as an open request.
+        expect(row(employee)).to have_attributes(w4_turn: turn, awaiting_worker: true)
+      end
+    end
+
+    it "says the request waits in the employee app, and whether they have signed up" do
+      link = invite!(employee, actor: staff).link
+      send!(link: link)
+      expect(row(employee)).to have_attributes(w4_turn: "app_not_signed_up", awaiting_worker: true)
+
+      link.update_columns(status: "active", activated_at: 1.day.ago,
+        user_id: create(:user, role: :portal_employee, company: company).id)
+      OnboardingFormSend.delete_all
+      send!(channel: "app_request", link: link)
+      expect(row(employee)).to have_attributes(w4_turn: "app", awaiting_worker: true)
+    end
+
+    it "isn't the worker's turn while their sign-up is locked, revoked or expired" do
+      link = invite!(employee, actor: staff).link
+      send!(link: link)
+      open_invite = { status: link.status, invite_expires_at: link.invite_expires_at, activation_locked_until: nil, revoked_at: link.revoked_at }
+      [ { activation_locked_until: 1.hour.from_now }, { invite_expires_at: 1.minute.ago }, { status: "revoked", revoked_at: Time.current } ].each do |change|
+        link.update_columns(open_invite.merge(change))
+        expect(row(employee)).to have_attributes(w4_turn: nil, awaiting_worker: true), "for #{change.keys.first}"
+      end
+    end
+
+    it "has no turn once the request is past its life, cancelled, or answered" do
+      send!(sent_at: 15.days.ago)
+      expect(row(employee).w4_turn).to be_nil
+
+      OnboardingFormSend.delete_all
+      send!(status: "cancelled")
+      expect(row(employee).w4_turn).to be_nil
+    end
+
+    it "lets a signed W-4 waiting for review, or an agency letter, win over any request state" do
+      send!(channel: "w4_link", invite: w4_link!("bounced"))
+      allow_any_instance_of(described_class).to receive(:pending_w4_reviews).and_return({ employee.id => 4321 })
+      expect(row(employee)).to have_attributes(review_id: 4321, w4_turn: nil)
+
+      allow_any_instance_of(described_class).to receive(:pending_w4_reviews).and_return({})
+      allow_any_instance_of(described_class).to receive(:w4_status).and_return([ "set_by_agency", nil ])
+      expect(row(employee)).to have_attributes(status: "set_by_agency", w4_turn: nil)
+    end
+  end
+
   describe "W-9 statuses" do
     it "reads a W-9 as out of date when the TIN changed but kept its last four" do
       allow(Rails.application.credentials).to receive(:[]).and_call_original

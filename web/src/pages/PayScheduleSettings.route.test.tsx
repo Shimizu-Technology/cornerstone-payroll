@@ -56,6 +56,7 @@ vi.mock('@/services/api', () => ({
     get: mocks.get,
     update: vi.fn(),
     paydayCalendar: mocks.paydayCalendar,
+    upcomingPaydays: vi.fn(() => Promise.resolve({ upcoming_paydays: [], firm_ops_enabled: false, reason: 'No automatic pay schedule is set up.' })),
   },
 }));
 

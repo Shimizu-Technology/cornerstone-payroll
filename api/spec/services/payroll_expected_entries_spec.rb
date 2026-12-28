@@ -87,7 +87,71 @@ RSpec.describe PayrollExpectedEntries do
     PayrollStandingChange.create!(company: company, employee: owner, kind: "owner_pay", required: true)
     change_compensation!(owner, salary_type: "per_period", pay_rate: 1000)
     expect(data[:fields].last[:availability_error]).to be_present
-    expect(data[:outstanding]).to be_empty
+    # Now on a fixed salary, the owner is expected on this run like any other
+    # salaried person, and can be given their usual pay.
+    expect(data[:outstanding]).to eq([ owner.full_name ])
+    expect(data[:missing_regulars].sole).to include(employee_id: owner.id, salaried: true, usual_pay: true)
+  end
+
+  context "fixed-salary staff with no earlier runs" do
+    let(:hire) { create(:employee, :salary, company: company, first_name: "Noel", last_name: "Newhire", salary_type: "annual", pay_rate: 39_000) }
+
+    it "lists them as missing from a calculated run, offers their usual pay, and blocks approval" do
+      hire
+      create(:payroll_item, pay_period: period, employee: employee, gross_pay: 400)
+      expect(data[:missing_regulars].sole).to include(employee_id: hire.id, salaried: true, usual_pay: true, resolved: false)
+      expect(data[:people]).to include(in_run: 1, expected: 2, owed: [], no_hours_or_pay: [])
+      expect { PayPeriodLifecycleService.new(pay_period: period, actor: nil).approve! }
+        .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Noel Newhire/)
+      PayrollEntryResolution.create!(pay_period: period, employee: hire, note: "Starts next payday")
+      expect(data[:missing_regulars].sole).to include(resolved: true, usual_pay: false)
+      expect(data[:people]).to include(in_run: 1, expected: 1, owed: [], no_hours_or_pay: [])
+      expect(data[:outstanding]).to be_empty
+    end
+
+    it "is not offered for variable salary, terminated, waiting, or not-yet-hired people" do
+      create(:employee, :salary, company: company, salary_type: "variable", pay_rate: 0)
+      create(:employee, :salary, company: company, salary_type: "annual", pay_rate: 40_000, status: "terminated", termination_date: "2024-05-01")
+      create(:employee, :salary, company: company, salary_type: "annual", pay_rate: 40_000, status: "inactive")
+      create(:employee, :salary, company: company, salary_type: "annual", pay_rate: 40_000, hire_date: "2024-07-01")
+      expect(data[:missing_regulars]).to be_empty
+      expect(data[:outstanding]).to be_empty
+    end
+
+    # As on main: the pay run names them under "Not included — incomplete
+    # setup", so they don't hold up approval here.
+    it "doesn't expect them while their setup blocks pay, then offers usual pay, and stops once they're paid" do
+      hire
+      allow(PayrollReadinessPolicy).to receive(:company_has_gated_employees?).and_return(true)
+      allow(PayrollReadinessPolicy).to receive(:blocked_employee_ids_for).and_return([ hire.id ])
+      hire.update_column(:readiness_gate_enforced, true)
+      expect(data[:missing_regulars]).to be_empty
+      expect(data[:outstanding]).to be_empty
+      allow(PayrollReadinessPolicy).to receive(:blocked_employee_ids_for).and_return([])
+      expect(data[:missing_regulars].sole).to include(usual_pay: true)
+      create(:payroll_item, :salary, pay_period: period, employee: hire, gross_pay: 1500)
+      expect(data[:missing_regulars]).to be_empty
+    end
+
+    it "doesn't list or offer anyone new on a run without base salary" do
+      hire
+      period.update_columns(includes_base_salary: false)
+      expect(data[:missing_regulars]).to be_empty
+      expect(data[:outstanding]).to be_empty
+    end
+
+    it "doesn't offer usual pay on an approved run" do
+      hire
+      period.update_columns(status: "approved")
+      expect(data[:missing_regulars].sole).to include(employee_id: hire.id, usual_pay: false)
+    end
+
+    it "keeps today's first-calculation default on a draft: the calculation adds them" do
+      draft = create(:pay_period, company: company, start_date: "2024-06-01", end_date: "2024-06-14", pay_date: "2024-06-19")
+      hire
+      expect(described_class.new(draft).payload[:missing_regulars]).to be_empty
+      expect(PayPeriodDefaultRoster.new(draft).employee_ids).to include(hire.id)
+    end
   end
 
   context "salaried recent regulars" do

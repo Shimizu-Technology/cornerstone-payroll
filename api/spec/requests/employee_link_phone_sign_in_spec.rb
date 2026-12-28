@@ -121,6 +121,32 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(response.parsed_body.fetch("links").sole).to include("id" => invite.link.id, "status" => "active")
     end
 
+    it "binds nothing and activates no link under Sign in as; the worker's own text-code sign-in still does" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      expect_sign_in_phone
+      pending = invite.link.reload.user
+      phone_clerk_user!("user_phone_1")
+      keys = %w[clerk_id invitation_status pending_clerk_user_id invite_nonce_digest sign_in_phone_verified_at active]
+      before_user = pending.attributes.slice(*keys)
+      before_link = invite.link.reload.attributes
+      audits = AuditLog.count
+
+      get "/api/v1/auth/me", headers: phone_session(act: { "sub" => "user_support" })
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.body).to be_empty
+      expect(pending.reload.attributes.slice(*keys)).to eq(before_user)
+      expect(invite.link.reload.attributes).to eq(before_link)
+      expect(AuditLog.count).to eq(audits)
+      expect(clerk).not_to have_received(:fetch_user)
+
+      get "/api/v1/auth/me", headers: phone_session
+      expect(response).to have_http_status(:ok)
+      expect(pending.reload).to have_attributes(clerk_id: "user_phone_1", invitation_status: "accepted")
+      expect(invite.link.reload).to be_active
+    end
+
     it "asks for a password before any check, and passes on Clerk's reason when it refuses one" do
       invite = printed_code!(employee)
       phone_activation(employee, code: invite.code, password: nil)

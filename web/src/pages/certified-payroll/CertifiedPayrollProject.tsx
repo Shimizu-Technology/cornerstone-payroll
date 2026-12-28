@@ -22,6 +22,7 @@ import {
 } from '@/services/certified-payroll';
 import { ProjectForm } from './ProjectForm';
 import { WageDeterminationsCard } from './WageDeterminationsCard';
+import { PortalExportCard } from './PortalExportCard';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
 import { boolLabel, contractorRoleLabels, excessCashLabels, projectStatusLabels, projectStatusVariants, submissionChannelLabels, weightedOtFloorLabels } from './labels';
 
@@ -149,6 +150,11 @@ export function CertifiedPayrollProject() {
 
             <WageDeterminationsCard companyId={companyId} project={project} canManage={data.can_manage && !archived}
               onChanged={(done) => reload(done)} />
+
+            {data.portal_exports_on && (
+              <PortalExportCard companyId={companyId} projectId={project.id} canEdit={!archived}
+                onSaved={(done) => notify({ tone: 'success', message: done })} />
+            )}
           </>
         )}
       </div>

@@ -77,6 +77,7 @@ const TEMPLATE_TO_AREA: Record<string, string> = {
   '/tools/finance': 'finance',
   '/tools/finance/agent-access': 'finance',
   '/tools/expenses': 'finance',
+  '/tools/invoices/new': 'finance',
   '/tools/invoices/assistant': 'finance',
   '/tools/invoices/billing-profiles/:profileId/style': 'finance',
   '/settings/users': 'admin_users',

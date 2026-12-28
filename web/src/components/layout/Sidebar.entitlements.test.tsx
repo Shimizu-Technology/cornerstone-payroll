@@ -68,7 +68,7 @@ const staff = (overrides: Partial<StaffAuthEntitlements> = {}): StaffAuthEntitle
 function renderSidebar(entitlements: AuthEntitlements | null | undefined, path = '/app') {
   actor.entitlements = entitlements;
   const view = render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
-  // Open every folded group (Client setup, Your firm…) so each link can be checked.
+  // Open every folded group (This client's setup, Your firm…) so each link can be checked.
   for (const fold of screen.queryAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'))) {
     fireEvent.click(fold);
   }
@@ -104,7 +104,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Hours exports')?.getAttribute('href')).toBe('/companies/7/timekeeping-review?tab=report');
     expect(link('Timekeeping activity')?.getAttribute('href')).toBe('/companies/7/timekeeping-activity-history');
     expect(link('Invoices')).toBeTruthy();
-    expect(link('Payroll transmittals')).toBeTruthy();
+    expect(link('Payroll summaries for clients')).toBeTruthy();
   });
 
   it('hides Portals & HR and Timekeeping links when an enforced Base plan lacks them', () => {
@@ -135,7 +135,7 @@ describe('Sidebar entitlement adaptation', () => {
 
   it('hides Firm Operations tools only when the organization plan is enforced without them', () => {
     const view = renderSidebar(staff({ organization_enforcement_mode: 'enforced', organization_modules: [] }));
-    for (const name of ['Invoices', 'Finances overview', 'Bills & purchases', 'Payroll transmittals', 'Client profitability']) expect(link(name)).toBeNull();
+    for (const name of ['Invoices', 'Finances overview', 'Bills & purchases', 'Payroll summaries for clients', 'Client profitability']) expect(link(name)).toBeNull();
     expect(link('Scan timecards')).toBeTruthy();
     view.unmount();
     renderSidebar(staff({ organization_enforcement_mode: 'enforced', organization_modules: ['org.firm_ops', 'org.website'] }));
@@ -151,7 +151,7 @@ describe('Sidebar entitlement adaptation', () => {
     actor.organizationId = 2;
     renderSidebar(staff({ organization_id: 1, organization_enforcement_mode: 'enforced', organization_modules: [] }));
     expect(link('Invoices')).toBeTruthy();
-    expect(link('Payroll transmittals')).toBeTruthy();
+    expect(link('Payroll summaries for clients')).toBeTruthy();
   });
 
   it('never hides company links from a summary that describes a different client', () => {
@@ -200,29 +200,29 @@ describe('Sidebar entitlement adaptation', () => {
 
   it('links the selected client’s Close-out checklist under Settings only with its Client configuration grant', () => {
     const view = renderSidebar(staff());
-    expect(link('Pay-run checklist')?.getAttribute('href')).toBe('/companies/7/closeout-checklist');
+    expect(link('Payday checklist (this client)')?.getAttribute('href')).toBe('/companies/7/closeout-checklist');
     view.unmount();
     actor.clientConfiguration = false;
     renderSidebar(staff());
-    expect(link('Pay-run checklist')).toBeNull();
+    expect(link('Payday checklist (this client)')).toBeNull();
   });
 
   it('never shows a client login the Close-out checklist', () => {
     actor.role = 'client';
     renderSidebar({ company_modules: ['core.payroll'], enforcement_mode: 'advisory' });
-    expect(link('Pay-run checklist')).toBeNull();
+    expect(link('Payday checklist (this client)')).toBeNull();
   });
 
-  it('lists Firm plan & defaults and Pay-run checklist (all clients) under Your firm for those who manage organization modules', () => {
+  it('lists Firm plan & defaults and Payday checklist (all clients) under Your firm for those who manage organization modules', () => {
     actor.clientManagement = true;
     const view = renderSidebar(staff());
-    for (const name of ['Firm plan & defaults', 'Firm defaults', 'Pay-run checklist (all clients)']) expect(link(name)).toBeNull();
+    for (const name of ['Firm plan & defaults', 'Firm defaults', 'Payday checklist (all clients)']) expect(link(name)).toBeNull();
     view.unmount();
     actor.extraCapabilities = ['manage_organization_modules'];
     renderSidebar(staff());
     const firm = screen.getByRole('group', { name: 'Your firm (all clients)' });
     expect(within(firm).getByRole('link', { name: 'Firm plan & defaults' }).getAttribute('href')).toBe('/settings/organization-package');
-    expect(within(firm).getByRole('link', { name: 'Pay-run checklist (all clients)' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
+    expect(within(firm).getByRole('link', { name: 'Payday checklist (all clients)' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
     // Firm defaults is a tab of Firm plan & defaults: found in ⌘K, not a separate sidebar link.
     expect(link('Firm defaults')).toBeNull();
   });
@@ -230,12 +230,12 @@ describe('Sidebar entitlement adaptation', () => {
   it('marks only the entry for the open Organization Package tab as current', () => {
     actor.clientManagement = true;
     actor.extraCapabilities = ['manage_organization_modules'];
-    const current = (): string[] => ['Firm plan & defaults', 'Pay-run checklist (all clients)'].filter((name) => link(name)?.getAttribute('aria-current') === 'page');
+    const current = (): string[] => ['Firm plan & defaults', 'Payday checklist (all clients)'].filter((name) => link(name)?.getAttribute('aria-current') === 'page');
     let view = renderSidebar(staff(), '/settings/organization-package?tab=firm-defaults');
     expect(current()).toEqual(['Firm plan & defaults']);
     view.unmount();
     view = renderSidebar(staff(), '/settings/organization-package?tab=checklists');
-    expect(current()).toEqual(['Pay-run checklist (all clients)']);
+    expect(current()).toEqual(['Payday checklist (all clients)']);
     view.unmount();
     // Organization switches has no entry of its own, so Firm plan & defaults stays current.
     renderSidebar(staff(), '/settings/organization-package?tab=switches');

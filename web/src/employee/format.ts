@@ -30,6 +30,16 @@ export function hoursLabel(value: string | null | undefined): string | null {
   return `${hours} ${hours === '1' ? 'hour' : 'hours'}`;
 }
 
+/**
+ * The hours line on a pay stub. A 1099 contractor paid a flat amount has no
+ * hours, so it shows nothing rather than "0 hours"; a contractor paid by the
+ * hour keeps the line.
+ */
+export function stubHoursLabel(value: string | null | undefined, { contractor }: { contractor: boolean }): string | null {
+  if (contractor && (value === null || value === undefined || Number(value) === 0)) return null;
+  return hoursLabel(value);
+}
+
 export { formatDate as longDate, shortDate, weekdayDate } from '@/lib/display-date';
 
 /** Whole calendar days from `from` to `to` (both YYYY-MM-DD), or null if either isn't a date. */
@@ -123,6 +133,19 @@ export function telHref(phone: string): string {
 
 export function smsHref(phone: string): string {
   return `sms:${phone.replace(/[^\d+]/g, '')}`;
+}
+
+/**
+ * A mailto: link to exactly one address. Each side of the @ is percent-encoded,
+ * so a stray "?", "&", "," or "#" in an old or odd value can't add a
+ * recipient, subject or body.
+ */
+export function mailtoHref(email: string): string {
+  // Split at the first @: in "a@b.example?bcc=x@c.example" everything after it
+  // is one (undeliverable) domain, never a second address.
+  const at = email.indexOf('@');
+  if (at <= 0) return `mailto:${encodeURIComponent(email)}`;
+  return `mailto:${encodeURIComponent(email.slice(0, at))}@${encodeURIComponent(email.slice(at + 1))}`;
 }
 
 /** Each address line, skipping blanks: ["123 Marine Corps Dr", "Apt 4", "Tamuning, GU 96913"]. */
