@@ -72,7 +72,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
 
   return createPortal(
     <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-black/50 p-4`}>
-      <div role="dialog" aria-modal="true" aria-labelledby="reprint-check-title" className="w-full max-w-lg space-y-5 rounded-xl bg-white p-6 shadow-xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="reprint-check-title" className="max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-5 overflow-y-auto overscroll-contain rounded-xl bg-white p-4 shadow-xl sm:p-6">
         <div>
           <h2 id="reprint-check-title" className="text-lg font-semibold text-orange-800">{lost ? `Lost, stolen or damaged check #${item.check_number}` : `Reissue Check #${item.check_number}`}</h2>
           <p className="mt-1 text-sm text-gray-600">
