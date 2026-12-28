@@ -1884,7 +1884,9 @@ module Api
             json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
             json[:can_record_client_approval] = !impersonated_session? && StaffRolePolicy.allowed?(current_user, :override_client_approval)
             json[:can_override_client_approval] = json[:can_record_client_approval]
-            reviews = pay_period.payroll_review_packages.summary.includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+            reviews = pay_period.payroll_review_packages.summary
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
             # Fetch only current/shared rows in one query, preserving the detail
             # query budget even when there is no current review.
             reviews = reviews.current.or(reviews.shared_history).to_a

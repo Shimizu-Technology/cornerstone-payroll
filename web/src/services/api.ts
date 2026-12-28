@@ -2578,6 +2578,8 @@ export const clientPayPeriodsApi = {
     api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/approve_review`, data, { companyId }),
   requestChanges: (id: number, companyId: number, data: { revision_id: number; note: string }) =>
     api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/request_changes`, data, { companyId }),
+  takeBackChangeRequest: (id: number, companyId: number, data: { revision_id: number }) =>
+    api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/take_back_change_request`, data, { companyId }),
   previewPdf: (id: number, companyId: number, revisionId: number, part?: 'all_stubs') =>
     api.getBlobWithParams(`/client/pay_periods/${id}/preview_pdf`, { revision_id: revisionId, part }, { companyId }),
   receipt: (id: number, companyId?: number): Promise<{ receipt: PayrollRunReceipt }> =>

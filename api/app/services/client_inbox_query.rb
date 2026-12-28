@@ -213,25 +213,26 @@ class ClientInboxQuery
         CASE
           WHEN prp.approval_method = 'cornerstone_override' THEN 'Cornerstone approved for client · '
           WHEN prp.approved_at IS NOT NULL THEN 'Payroll approved · '
+          WHEN prp.change_request_withdrawn_at IS NOT NULL THEN 'Payroll change request taken back · '
           ELSE 'Payroll changes requested · '
         END ||
         CASE
           WHEN EXTRACT(YEAR FROM pp.start_date) <> EXTRACT(YEAR FROM pp.end_date) THEN to_char(pp.start_date, 'Mon FMDD, YYYY') || ' – ' || to_char(pp.end_date, 'Mon FMDD, YYYY')
           WHEN EXTRACT(MONTH FROM pp.start_date) <> EXTRACT(MONTH FROM pp.end_date) THEN to_char(pp.start_date, 'Mon FMDD') || ' – ' || to_char(pp.end_date, 'Mon FMDD, YYYY')
           ELSE to_char(pp.start_date, 'Mon FMDD') || '–' || to_char(pp.end_date, 'FMDD, YYYY') END,
-        COALESCE(prp.approved_at, prp.changes_requested_at),
+        COALESCE(prp.approved_at, prp.change_request_withdrawn_at, prp.changes_requested_at),
         COALESCE(decider.name, 'Former portal user'),
         FALSE,
         (prp.superseded_at IS NULL AND pp.status = 'approved')
       FROM payroll_review_packages prp
       JOIN pay_periods pp ON pp.id = prp.pay_period_id
-      LEFT JOIN users decider ON decider.id = COALESCE(prp.approved_by_id, prp.changes_requested_by_id)
+      LEFT JOIN users decider ON decider.id = COALESCE(prp.approved_by_id, prp.change_request_withdrawn_by_id, prp.changes_requested_by_id)
       WHERE prp.company_id IN (#{ids})
         AND prp.published_at IS NOT NULL
         #{review_actionable_filter}
         AND pp.correction_status IS DISTINCT FROM 'voided'
         AND (prp.approved_at IS NOT NULL OR prp.changes_requested_at IS NOT NULL)
-        AND COALESCE(prp.approved_at, prp.changes_requested_at) <= ?
+        AND COALESCE(prp.approved_at, prp.change_request_withdrawn_at, prp.changes_requested_at) <= ?
     SQL
     if @params[:kind].blank? || @params[:kind] == "employee_verification"
       sql += verification_sql(verification_ids || verification_company_ids(scoped_companies), snapshot)
@@ -271,7 +272,7 @@ class ClientInboxQuery
       AND NOT EXISTS (SELECT 1 FROM pay_periods lp WHERE lp.id = p.pay_period_id AND lp.correction_status IS DISTINCT FROM 'voided'
         AND (lp.status = 'committed' OR (lp.status = 'approved' AND EXISTS (SELECT 1 FROM payroll_review_packages rp
           WHERE rp.pay_period_id = lp.id AND rp.published_at IS NOT NULL AND rp.superseded_at IS NULL
-            AND (rp.approved_at IS NOT NULL OR rp.changes_requested_at IS NOT NULL)))))
+            AND (rp.approved_at IS NOT NULL OR #{PayrollReviewPackage.open_change_request_sql('rp')})))))
     SQL
   end
 
@@ -342,8 +343,13 @@ class ClientInboxQuery
     if (request = requests[row["id"].to_i]) && row["kind"] == "file_request"
       payload.merge!(thread_id: request.client_portal_thread_id, state: request.status, state_label: request.status_label)
     elsif (package = review_packages[row["id"].to_i]) && row["kind"] == "payroll_review"
-      state = package.approved_at.present? ? "approved" : "changes_requested"
-      state_label = if row["waiting"]
+      state = if package.approved_at.present? then "approved"
+      elsif package.change_request_withdrawn? then "change_request_withdrawn"
+      else "changes_requested"
+      end
+      state_label = if state == "change_request_withdrawn"
+        "Request taken back"
+      elsif row["waiting"]
         state == "approved" ? "Approved — ready to commit" : "Changes requested"
       else
         state == "approved" ? "Approved · Handled" : "Changes requested · Handled"

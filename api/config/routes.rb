@@ -676,6 +676,7 @@ Rails.application.routes.draw do
         resources :pay_periods, only: [ :index, :show ] do
           post :approve_review, on: :member
           post :request_changes, on: :member
+          post :take_back_change_request, on: :member
           get :preview_pdf, on: :member
           get :receipt, on: :member, to: "payroll_run_receipts#show"
           get "receipt/pdf", on: :member, to: "payroll_run_receipts#pdf"

@@ -10,7 +10,7 @@ module Api
         REVIEW_DETAILS_UNAVAILABLE = "Some pay lines can't be shown yet, so this review can't be approved. Contact Cornerstone."
 
         audit_actions :approve_review
-        before_action :set_pay_period, only: %i[show approve_review request_changes preview_pdf]
+        before_action :set_pay_period, only: %i[show approve_review request_changes take_back_change_request preview_pdf]
 
         def index
           result = PayrollHistoryQuery.new(
@@ -66,6 +66,26 @@ module Api
           package = PayrollReview::RevisionService.new(pay_period: @pay_period, actor: current_user)
             .request_changes!(revision_id: params[:revision_id], note: params[:note])
           render json: { payroll_review: PayrollReview::PackagePresenter.call(package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::StaleRevisionError => e
+          render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
+        rescue PayrollReview::RevisionService::Error => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # The client takes back their change request; the same payroll comes
+        # back for them to approve or ask about again.
+        def take_back_change_request
+          unless current_user&.client?
+            return render json: { error: "A client portal user must take back a change request." }, status: :forbidden
+          end
+
+          package = PayrollReview::RevisionService.new(pay_period: @pay_period, actor: current_user)
+            .take_back_change_request!(revision_id: params[:revision_id])
+          render json: { payroll_review: PayrollReview::PackagePresenter.call(package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::ChangeAlreadyStartedError,
+          PayrollReview::RevisionService::TimeChangedError => e
+          message = e.is_a?(PayrollReview::RevisionService::TimeChangedError) ? e.class::CLIENT_MESSAGE : e.message
+          render json: { error: message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e
@@ -180,16 +200,19 @@ module Api
           json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
           review = if pay_period.client_payroll_approval_required?
             pay_period.payroll_review_packages.summary.current.where.not(published_at: nil)
-              .includes(:generated_by, :approved_by, :approval_recorded_by).order(revision: :desc).first
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc).first
           end
           json[:payroll_review] = PayrollReview::PackagePresenter.call(review, include_notification_status: true)
           json[:can_decide_payroll_review] = pay_period.approved? &&
             PayrollReview::RevisionService.client_can_decide?(review, current_user) == true
+          json[:can_take_back_change_request] = pay_period.approved? &&
+            PayrollReview::RevisionService.client_can_take_back?(review, current_user) == true
 
           if include_items
             json[:payroll_review_history] = pay_period.payroll_review_packages.where.not(published_at: nil)
               .select(PayrollReviewPackage.column_names - %w[calculation_snapshot source_manifest])
-              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by).order(revision: :desc)
+              .includes(:generated_by, :approved_by, :approval_recorded_by, :changes_requested_by, :change_request_withdrawn_by)
+              .order(revision: :desc)
               .map { |package| PayrollReview::PackagePresenter.call(package, include_source_manifest: false) }
             json[:payroll_review_history] = [] unless pay_period.client_payroll_approval_required?
             json[:payroll_items] = items.map { |item| pay_item_summary(item, pay_period) }

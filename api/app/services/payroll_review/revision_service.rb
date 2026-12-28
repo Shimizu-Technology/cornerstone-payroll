@@ -6,6 +6,21 @@ module PayrollReview
     class Error < StandardError; end
     class StaleRevisionError < Error; end
 
+    # The client tried to take back a change request the firm has already
+    # started on (a newer draft, or the payroll is back being edited). Nothing
+    # is undone; the client is told what is true.
+    class ChangeAlreadyStartedError < Error
+      CODE = "change_already_started"
+      STARTED = "Cornerstone has already started on your change, so it can't be taken back here. " \
+        "They'll share a new draft for you to look over. To stop the change, send them a message."
+      PAYROLL_CHANGED = "This payroll changed after it was shared with you, so Cornerstone will share a new draft " \
+        "for you to look over. Your request stays with them."
+
+      def code = CODE
+    end
+
+    TAKE_BACK_VIEWER = "Only a client manager can take back a change request."
+
     # Native time changed after Cornerstone approved (p2.10). Staff recheck
     # the time; the client portal shows CLIENT_MESSAGE, never staff steps.
     class TimeChangedError < Error
@@ -101,7 +116,11 @@ module PayrollReview
       return unless pay_period.approved? && approval_required?
 
       package = pay_period.payroll_review_packages.current.first
-      notify!(package, "payroll_review_published") if package&.published_at
+      # The same payroll shared again after a take-back is not news: the
+      # client managers were told when it was first shared.
+      return if package.nil? || package.published_at.nil? || package.shared_again_after_take_back?
+
+      notify!(package, "payroll_review_published")
     end
 
     def withdraw!
@@ -114,8 +133,72 @@ module PayrollReview
     end
 
     def self.client_can_decide?(package, actor)
-      package&.pending? && !package.changes_requested_at && actor&.active? && actor.client? && !actor.client_viewer? &&
+      package&.pending? && !package.change_request_open? && actor&.active? && actor.client? && !actor.client_viewer? &&
         package.generated_by_id != actor.id && Current.view_as_grant.nil?
+    end
+
+    # The open change request on the shared draft can be taken back by a
+    # client manager, while the payroll still waits for the client.
+    def self.client_can_take_back?(package, actor)
+      package&.pending? && package.published_at.present? && package.change_request_open? &&
+        actor&.active? && actor.client? && !actor.client_viewer? && actor.can_access_company?(package.company_id) &&
+        Current.view_as_grant.nil?
+    end
+
+    # A client takes back their change request (piece 2a). The request stays
+    # on its row, with who took it back and when, and the row is retired. The
+    # same payroll (same calculation, same files) is shared again as the next
+    # row, so approving it or asking again works the usual way and each
+    # request and each take-back keeps a row of its own. A second click or a
+    # retried request finds it done and returns the same result.
+    def take_back_change_request!(revision_id:)
+      raise Error, SupportSessionRefusal::SIGNING_MESSAGE if Current.view_as_grant
+
+      shared_again = nil
+      with_decision_lock do
+        raise Error, "Client payroll review is disabled for this company." unless approval_required?
+        raise Error, TAKE_BACK_VIEWER if actor&.client_viewer?
+
+        validate_approver!(actor)
+        pay_period.reload
+        requested = pay_period.payroll_review_packages.lock.find_by(id: revision_id.to_s)
+        unless requested&.published_at
+          raise StaleRevisionError, "This draft changed. Reload the page to see the latest."
+        end
+        current = pay_period.payroll_review_packages.current.lock.order(revision: :desc).first
+
+        if requested.change_request_withdrawn?
+          if current&.shared_again_from&.id == requested.id && current.pending? && !current.change_request_open?
+            shared_again = current
+            next
+          end
+          raise Error, "This request was already taken back."
+        end
+        raise Error, "This payroll is already approved, so there's no request to take back." if requested.approved?
+        raise Error, "There's no change request to take back on this draft." unless requested.change_request_open?
+        unless pay_period.approved? && current&.id == requested.id
+          raise ChangeAlreadyStartedError, ChangeAlreadyStartedError::STARTED
+        end
+
+        begin
+          verify_current_checksum!(requested)
+        rescue StaleRevisionError
+          raise ChangeAlreadyStartedError, ChangeAlreadyStartedError::PAYROLL_CHANGED
+        end
+        verify_source_freshness!
+
+        now = Time.current
+        requested.update!(
+          status: "superseded", superseded_at: now, supersession_reason: PayrollReviewPackage::TAKE_BACK_SUPERSESSION_REASON,
+          change_request_withdrawn_at: now, change_request_withdrawn_by: actor
+        )
+        shared_again = share_again!(requested)
+        audit!(requested, "change_request_withdrawn", shared_again: shared_again)
+        notify!(requested, "payroll_review_decided", decision: "change_request_withdrawn", key_suffix: "take_back")
+      end
+      shared_again
+    rescue ActiveRecord::RecordInvalid => e
+      raise Error, e.record.errors.full_messages.join(", ")
     end
 
     def request_changes!(revision_id:, note:)
@@ -195,7 +278,7 @@ module PayrollReview
 
     def verify_required_approval!
       review_package = pay_period.payroll_review_packages.current.includes(:changes_requested_by).order(revision: :desc).first
-      if review_package&.changes_requested_at
+      if review_package&.change_request_open?
         raise Error, "#{review_package.changes_requested_by&.name || 'Client'} requested changes: #{review_package.change_request_note}. Unapprove to make changes."
       end
       return true unless approval_required?
@@ -265,14 +348,33 @@ module PayrollReview
       if revision_id.to_s != package.id.to_s
         raise StaleRevisionError, "This review revision changed. Reload the preview before deciding."
       end
-      if package.approved? || package.changes_requested_at
+      if package.approved? || package.change_request_open?
         raise Error, "This revision already has a client decision. Cornerstone must unapprove and publish a new revision."
       end
       verify_current_checksum!(package)
       package
     end
 
-    def audit!(package, event)
+    # The retired row's payroll, unchanged, as the next row: still shared,
+    # still the firm's calculation (so a preparer still can't approve it).
+    def share_again!(requested)
+      pay_period.payroll_review_packages.create!(
+        company_id: requested.company_id,
+        revision: pay_period.payroll_review_packages.maximum(:revision).to_i + 1,
+        schema_version: requested.schema_version,
+        calculation_checksum: requested.calculation_checksum,
+        source_manifest: requested.source_manifest,
+        calculation_snapshot: requested.calculation_snapshot,
+        status: "pending",
+        generated_by_id: requested.generated_by_id,
+        generated_at: requested.generated_at,
+        published_at: requested.published_at,
+        sent_for_client_approval_at: requested.sent_for_client_approval_at,
+        client_review_history_unknown: false
+      )
+    end
+
+    def audit!(package, event, shared_again: nil)
       previous_domain_audit = Current.domain_audit_recorded
       metadata = { pay_period_id: pay_period.id, revision: package.revision }
       case event
@@ -280,6 +382,9 @@ module PayrollReview
         metadata.merge!(method: package.approval_method, notes: package.approval_notes)
       when "changes_requested"
         metadata.merge!(method: "client_portal", notes: package.change_request_note)
+      when "change_request_withdrawn"
+        metadata.merge!(method: "client_portal", notes: package.change_request_note,
+          shared_again_revision: shared_again&.revision, shared_again_package_id: shared_again&.id)
       end
       if event == "overridden"
         metadata.merge!(override_reason: package.override_reason, self_override: package.self_override,
@@ -294,12 +399,14 @@ module PayrollReview
       Current.domain_audit_recorded = previous_domain_audit if event.in?(%w[published withdrawn])
     end
 
-    def notify!(package, event, decision: nil, recipient_scope: nil)
+    # key_suffix keeps a second event on the same row (a take-back after
+    # its request) from deduplicating into the first.
+    def notify!(package, event, decision: nil, recipient_scope: nil, key_suffix: nil)
       # A savepoint prevents notification failures (including SQL errors) from
       # aborting the financial transaction or leaving a partial delivery ledger.
       ApplicationRecord.transaction(requires_new: true) do
         PortalNotifications.record!(event_type: event, company: pay_period.company, actor: actor, subject: pay_period,
-          dedupe_key: [ event, package.id, recipient_scope ].compact.join(":"),
+          dedupe_key: [ event, package.id, recipient_scope, key_suffix ].compact.join(":"),
           metadata: { pay_period_id: pay_period.id, review_package_id: package.id, revision: package.revision,
                       decision: decision, recipient_scope: recipient_scope }.compact)
       end

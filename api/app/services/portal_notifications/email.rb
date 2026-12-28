@@ -741,6 +741,20 @@ module PortalNotifications
           action: { label: "Open pay run", url: url },
           privacy_line: "Amounts, employee details, and change-request notes stay behind sign-in."
         }
+      elsif single_period && period_text && decisions == [ "change_request_withdrawn" ]
+        paragraphs = [
+          "#{company_name} took back their change request on the payroll preview for the pay period #{period_text}.",
+          ("Pay date: #{pay_date_text}." if pay_date_text),
+          "The same payroll is waiting for their approval again. You don't need to change anything."
+        ].compact
+        {
+          subject: "#{demo_prefix}Change request taken back — #{company_name} (#{period_text})",
+          preheader: "#{company_name} took back their change request on payroll for #{period_text}.",
+          heading: "Client took back their change request",
+          paragraphs: paragraphs,
+          action: { label: "Open pay run", url: url },
+          privacy_line: "Amounts, employee details, and change-request notes stay behind sign-in."
+        }
       else
         period_labels = periods.filter_map { |period| format_period_range(period) }.uniq
         subject_suffix = period_text ? " (#{period_text})" : ""

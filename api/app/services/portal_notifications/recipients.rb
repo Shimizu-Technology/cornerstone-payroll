@@ -282,7 +282,7 @@ module PortalNotifications
 
         package = resolve_review_package(event, period)
         package.present? && package.published_at.present? && package.superseded_at.nil? &&
-          package.pending? && package.changes_requested_at.nil?
+          package.pending? && !package.change_request_open?
       end
 
       def resolve_review_package(event, period)

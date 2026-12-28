@@ -44,7 +44,8 @@ class PayrollHistoryQuery
       .index_by(&:id)
     warnings = compliance_warnings(native_periods)
     packages = PayrollReviewPackage.current.where(company_id: @company_id, pay_period_id: native_periods.keys)
-      .select(:pay_period_id, :status, :changes_requested_at, :published_at, :generated_by_id).index_by(&:pay_period_id)
+      .select(:pay_period_id, :status, :changes_requested_at, :change_request_withdrawn_at, :published_at, :generated_by_id)
+      .index_by(&:pay_period_id)
     rows = raw_rows.map do |row|
       period = native_periods[row.fetch("id").to_i] if row["record_type"] == "native"
       serialize(row, period, packages[period&.id], warnings.fetch(period&.id, []))
@@ -284,7 +285,7 @@ class PayrollHistoryQuery
     return {} unless @audience == :client && period&.approved? && period.client_payroll_approval_required? && package&.published_at
 
     {
-      client_review_status: package.changes_requested_at ? "changes_requested" : package.status,
+      client_review_status: package.change_request_open? ? "changes_requested" : package.status,
       can_decide_payroll_review: PayrollReview::RevisionService.client_can_decide?(package, @client_actor)
     }
   end
@@ -295,7 +296,7 @@ class PayrollHistoryQuery
     status = row.fetch("status")
     correction_status = row["correction_status"]
     editable = @audience == :staff && !imported && native_period&.can_edit?
-    client_review_ready = !current_package&.changes_requested_at &&
+    client_review_ready = !current_package&.change_request_open? &&
       (!native_period&.client_payroll_approval_required? || (current_package&.approved? && current_package.published_at.present?))
 
     {
