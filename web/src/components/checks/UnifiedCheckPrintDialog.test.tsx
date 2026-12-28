@@ -1888,6 +1888,23 @@ describe('UnifiedCheckPrintDialog', () => {
       expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).checked).toBe(false);
     });
 
+    it('shows why setup failed when the printer window was closed before the answer', async () => {
+      const user = userEvent.setup();
+      const save = deferred<{ printer_profile: typeof created }>();
+      apiMocks.createPrinterProfile.mockReturnValue(save.promise);
+      apiMocks.printQueue.mockResolvedValue(noPrinter);
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Set up a printer' }));
+      const manager = screen.getByRole('dialog', { name: 'Set up a printer' });
+      await user.click(within(manager).getByRole('button', { name: 'Set up this printer' }));
+      await user.click(within(manager).getByRole('button', { name: 'Done' }));
+      await act(async () => save.reject(Object.assign(new Error('You can’t add printers right now.'), { status: 403 })));
+
+      await user.click(screen.getByRole('button', { name: 'Set up a printer' }));
+      expect(within(screen.getByRole('dialog', { name: 'Set up a printer' })).getByRole('alert').textContent).toContain('You can’t add printers right now.');
+    });
+
     it('selects the saved printer after closing and reopening setup in Strict Mode', async () => {
       const user = userEvent.setup();
       const save = deferred<{ printer_profile: typeof created }>();

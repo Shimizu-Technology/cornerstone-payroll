@@ -465,7 +465,7 @@ module Api
               reason:, released_reason: params[:released_reason],
               confirmed_destroyed_or_unsent: params[:confirmed_destroyed_or_unsent] == true,
               expected_check_number: CheckActionReview.expected_number(params))
-            if params[:purpose] == "lost_check" && @check.liability_payment? && !recorded
+            if params[:purpose] == "lost_check" && @check.payroll_tax_payment? && !recorded
               replacement = ReplaceLiabilityCheck.call(original: @check, actor: current_user)
             end
             skip_default_audit_log! if recorded

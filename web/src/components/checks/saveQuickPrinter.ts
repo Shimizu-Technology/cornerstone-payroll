@@ -8,15 +8,26 @@ function isStandardAlignment(profile: PrinterProfile): boolean {
     && Object.keys(profile.check_layout_config ?? {}).length === 0;
 }
 
+const SAVE_LIMIT_MS = 20_000;
+
+/** Stops waiting for an answer, so a stalled request can't hold the print window. */
+function withinLimit<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The request took too long.')), SAVE_LIMIT_MS);
+  });
+  return Promise.race([request, limit]).finally(() => clearTimeout(timer));
+}
+
 export async function saveQuickPrinter(stockType: CheckStockType, name: string): Promise<PrinterProfile> {
   try {
-    const { printer_profile } = await printerProfilesApi.create({
+    const { printer_profile } = await withinLimit(printerProfilesApi.create({
       name,
       check_stock_type: stockType,
       check_offset_x: 0,
       check_offset_y: 0,
       check_layout_config: {},
-    });
+    }));
     return printer_profile;
   } catch (err) {
     const status = (err as { status?: unknown } | null)?.status;
@@ -30,7 +41,7 @@ export async function saveQuickPrinter(stockType: CheckStockType, name: string):
     // saved. Check once and use it if it matches the requested setup.
     let saved: PrinterProfile[] | null = null;
     try {
-      saved = (await printerProfilesApi.list()).printer_profiles;
+      saved = (await withinLimit(printerProfilesApi.list())).printer_profiles;
     } catch {
       // Report the uncertainty so the operator can check before trying again.
     }

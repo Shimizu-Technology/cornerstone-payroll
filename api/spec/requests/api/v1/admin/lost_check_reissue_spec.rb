@@ -219,6 +219,28 @@ RSpec.describe "Lost check reissue", :check_write_guard, type: :request do
       expect(obligation).to include("prepared_amount" => 125.0, "unreserved_amount" => 0.0)
     end
 
+    it "makes the new check for a federal income tax check that was never linked to Taxes owed" do
+      payment.update!(auto_generated_type: "fit_deposit")
+      record_package(payment)
+
+      expect { lose_payment(payment) }.to change(NonEmployeeCheck, :count).by(1)
+      expect(response).to have_http_status(:ok)
+      expect(payment.reload).to be_voided
+      replacement = NonEmployeeCheck.find(response.parsed_body.dig("replacement_check", "id"))
+      expect(replacement).to have_attributes(amount: payment.amount, payable_to: payment.payable_to, check_number: nil,
+        auto_generated_type: "fit_deposit", voided: false)
+      expect(replacement.payroll_liability_check_allocations).to be_empty
+    end
+
+    it "makes no new check for a payment that isn't a payroll tax check" do
+      vendor = NonEmployeeCheck.create!(company:, pay_period:, created_by: admin, check_number: "4060", amount: 40,
+        payable_to: "Harbor Supply Demo", check_type: "vendor", payment_method: "check")
+
+      expect { lose_payment(vendor) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).not_to have_key("replacement_check")
+    end
+
     it "keeps a replaced Auto FIT check as the pay run's FIT check, so Generate FIT check finds it" do
       item.update!(withholding_tax: 125)
       PayrollLiabilityPostingService.post!(pay_period:, actor: admin)

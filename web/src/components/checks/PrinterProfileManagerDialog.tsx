@@ -25,6 +25,7 @@ interface PrinterProfileManagerDialogProps {
   onSelected: (profile: PrinterProfile) => void;
   setupPending: boolean;
   onSetup: typeof saveQuickPrinter;
+  setupError?: string | null;
   /** Return false to stay (for example, to keep unsaved check numbers). */
   onBeforeNavigate?: () => boolean;
 }
@@ -49,6 +50,7 @@ export function PrinterProfileManagerDialog({
   onSelected,
   setupPending,
   onSetup,
+  setupError = null,
   onBeforeNavigate,
 }: PrinterProfileManagerDialogProps) {
   // One choice per opening: the first closes the dialog, and nothing else in
@@ -96,7 +98,7 @@ export function PrinterProfileManagerDialog({
                 {profile.description && <p className="mt-2 text-xs leading-5 text-slate-600"><span className="font-semibold text-slate-700">Note:</span> {profile.description}</p>}
               </div>
             ))}
-            {profiles.length === 0 && <QuickPrinterSetup stockType={stockType} disabled={busy || setupPending} onSave={onSetup} />}
+            {profiles.length === 0 && <QuickPrinterSetup stockType={stockType} disabled={busy || setupPending} onSave={onSetup} lastError={setupError} />}
           </div>
           <Link
             to={checkPrintingSetupPath(`${location.pathname}${location.search}${location.hash}`)}

@@ -88,6 +88,29 @@ it('requires a stop-payment answer for a prepared check and sends the reviewed n
   expect(calls.filter(({ method, url }) => method === 'POST' && !url.pathname.endsWith('/void_check'))).toHaveLength(0);
 });
 
+it('opens the new payment for a lost federal income tax check that Taxes owed never tracked', async () => {
+  const lost = payment(6, 'Treasurer Demo', { auto_generated_type: 'fit_deposit', prepared_at: '2026-12-20T00:00:00Z', check_status: 'prepared', list_status: 'prepared' });
+  const replacement = payment(16, 'Treasurer Demo', { auto_generated_type: 'fit_deposit', check_number: undefined });
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/6/void_check') && options?.method === 'POST') {
+      return json({ non_employee_check: { ...lost, voided: true, list_status: 'voided' }, replacement_check: replacement });
+    }
+    if (isList(url)) return json(listBody([lost]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage();
+
+  await user.click(await screen.findByRole('button', { name: 'Lost check #4006 to Treasurer Demo' }));
+  expect(screen.getByText(/The new payment is for the same amount. Add its check number/)).toBeTruthy();
+  expect(screen.queryByText(/use Taxes owed to prepare/)).toBeNull();
+  await user.click(screen.getByRole('radio', { name: 'Yes' }));
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+
+  expect(await screen.findByText(/Check voided. The new payment is for the same amount/)).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Payments', selected: true })).toBeTruthy();
+});
+
 it('asks about outside printing and offers no Lost check or Void for a cleared payment', async () => {
   handler = (url) => isList(url) ? json(listBody([
     payment(4, 'Unprinted Demo'),

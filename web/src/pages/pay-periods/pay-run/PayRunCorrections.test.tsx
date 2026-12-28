@@ -31,7 +31,9 @@ describe('PayRunCorrections', () => {
     // With tax detail shown, Correct is a button on the row; without it, it's in the More actions menu.
     expect(steps).toMatch(/Correct.*button on their row when tax detail is shown/);
     expect(steps).toMatch(/More actions.*when it isn’t/);
-    expect(screen.getByText(/For an uncashed paper check with the wrong amount, choose/).textContent).toContain("Lost check");
+    const checkSteps = screen.getByText(/For an uncashed paper check with the wrong amount, choose/).textContent ?? '';
+    expect(checkSteps).toMatch(/wrong amount, choose Replace check/);
+    expect(checkSteps).toMatch(/with the right amount goes to Lost check/);
     expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
     expect(screen.getByText(/To redo the whole payroll, void it below/)).toBeTruthy();

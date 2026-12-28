@@ -10,9 +10,12 @@ class PayrollLiabilityCheckAllocationService
     new(**options).allocate!(&block)
   end
 
-  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, recording_remittance: false)
+  # exact_amounts ({ entry_id => amount }) reserves those amounts as they are,
+  # for a payment that takes over another one's reservation.
+  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, exact_amounts: nil, recording_remittance: false)
     @non_employee_check = non_employee_check
     @line_amounts = line_amounts
+    @exact_amounts = exact_amounts
     @recording_remittance = recording_remittance
     @entry_ids = Array(entry_ids).map { |id| Integer(id) }.uniq
   rescue ArgumentError, TypeError
@@ -54,7 +57,11 @@ class PayrollLiabilityCheckAllocationService
         raise Error, "Payment exceeds the selected unreserved liability of #{format('%.2f', available)}"
       end
 
-      create_allocations!(payment, entries, amount)
+      if @exact_amounts
+        reserve_exact!(payment, entries, amount)
+      else
+        create_allocations!(payment, entries, amount)
+      end
       yield payment if block_given?
       payment.reload
     end
@@ -114,15 +121,28 @@ class PayrollLiabilityCheckAllocationService
     raise Error, "Payment recipient must be #{expected} for the selected payroll liabilities"
   end
 
-  def create_allocations!(payment, entries, requested)
-    existing_by_entry = PayrollLiabilityCheckAllocation
+  def reserve_exact!(payment, entries, requested)
+    reserved = reserved_by_entry(payment, entries)
+    raise Error, "Unable to allocate the full payment" unless @exact_amounts.keys.sort == entry_ids.sort && @exact_amounts.values.sum == requested
+
+    if entries.any? { |entry| @exact_amounts.fetch(entry.id) > entry.amount.to_d - reserved.fetch(entry.id, 0).to_d }
+      raise Error, "One or more of these tax amounts is already on another payment"
+    end
+
+    insert_allocations!(payment, @exact_amounts, "exact_replacement")
+  end
+
+  def reserved_by_entry(payment, entries)
+    PayrollLiabilityCheckAllocation
       .joins(:non_employee_check)
       .where(company_id: payment.company_id, payroll_liability_entry_id: entries.map(&:id))
       .where(non_employee_checks: { voided: false })
       .group(:payroll_liability_entry_id)
       .sum(:amount)
+  end
 
-    plan = self.class.distribute(entries, requested, existing_by_entry)
+  def create_allocations!(payment, entries, requested)
+    plan = self.class.distribute(entries, requested, reserved_by_entry(payment, entries))
     raise Error, "Unable to allocate the full payment" unless plan.values.sum == requested
 
     insert_allocations!(payment, plan, "oldest_selected_entry_first")
