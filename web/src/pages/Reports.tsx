@@ -4228,6 +4228,8 @@ type ReportCategory = 'all' | 'payroll' | 'tax-compliance' | 'people' | 'checks'
 interface ReportDefinition {
   id: ReportId;
   title: string;
+  /** An earlier name people may still search for. */
+  formerTitle?: string;
   description: string;
   category: Exclude<ReportCategory, 'all'>;
   basis: string;
@@ -4344,6 +4346,7 @@ const reports: ReportDefinition[] = [
   {
     id: 'checks-payments-register',
     title: 'Paycheck History',
+    formerTitle: 'Checks & Payments Register',
     description: 'Standalone non-pay-period checks and payments by payee, date, type, and check number.',
     category: 'checks',
     basis: 'Check date',
@@ -4570,6 +4573,7 @@ function ReportsContent() {
       const matchesCategory = activeCategory === 'all' || report.category === activeCategory;
       const matchesQuery = !needle || [
         report.title,
+        report.formerTitle ?? '',
         report.description,
         report.basis,
         report.frequency,

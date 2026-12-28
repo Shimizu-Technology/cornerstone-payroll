@@ -113,6 +113,15 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await expect(page.locator('[data-check-row="41"]').filter({ visible: true })).toBeFocused();
     });
 
+    test('after a linked lost check gets a new number, focus is on that check in the reloaded list', async ({ page }) => {
+      await mount(page, 'paychecks', { linked: true });
+      const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
+      await dialog.getByRole('radio', { name: 'Yes' }).check();
+      await dialog.getByRole('button', { name: 'Make the new check' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator('[data-check-row="41"]').filter({ visible: true })).toBeFocused();
+    });
+
     test('a read-only payment link highlights and scrolls to the named check', async ({ page }) => {
       const company = { id: 7, name: 'Harbor Finch Demo', organization_id: 4, organization_name: 'Tasa Bookkeeping',
         active: true, payroll_environment: 'live', workspace_can_write: false, demo: true };

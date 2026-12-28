@@ -125,6 +125,11 @@ function BankPaymentEvidence({ item, readOnly, onConfirm }: { item?: DirectDepos
   return <Button size="sm" variant="outline" className="max-sm:min-h-[44px]" disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)} onClick={() => onConfirm(item)}>Confirm bank payment</Button>;
 }
 
+// Phones show each check as a card and wider screens as a table row; only one is on screen.
+function visibleCheckRow(id: number): HTMLElement | undefined {
+  return Array.from(document.querySelectorAll<HTMLElement>(`[data-check-row="${id}"]`)).find((element) => element.getClientRects().length > 0);
+}
+
 export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onChecksChanged, onChangePaymentMethod, timeTrackingReviewHref, onPrintChecks, linkedCheckId = null, openLost = false, onLinkedLostOpened }: ChecksPanelProps) {
   const { notify } = useFeedback();
   const { activeCompany } = useCompany();
@@ -185,6 +190,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [voidTarget, setVoidTarget] = useState<CheckItem | null>(null);
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
   const lostReturnFocus = useRef<HTMLElement | null>(null);
+  // The check to go back to once the list has reloaded after its reissue.
+  const refocusCheckId = useRef<number | null>(null);
   const [lostTarget, setLostTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<CheckItem | null>(null);
@@ -226,6 +233,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setDepositTarget(null); setDeliveryTarget(null); setVoidTarget(null); setReverseTarget(null); setReprintTarget(null); setLostTarget(null);
     setBatchIssueOpen(false);
     listStaleAfterIssue.current = false;
+    refocusCheckId.current = null;
     previewRequest.current++;
     setCheckPreview(null);
     setPreviewItem(null);
@@ -254,7 +262,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     const item = checks.find((check) => check.id === linkedCheckId);
     if (!item) return;
     landedLink.current = key;
-    const visible = Array.from(document.querySelectorAll<HTMLElement>(`[data-check-row="${item.id}"]`)).find((element) => element.getClientRects().length > 0);
+    const visible = visibleCheckRow(item.id);
     if (visible && typeof visible.scrollIntoView === 'function') visible.scrollIntoView({ block: 'center' });
     if (openLost && !readOnly && offersLostCheck(item)) {
       lostReturnFocus.current = visible ?? null;
@@ -262,6 +270,13 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       onLinkedLostOpened?.();
     }
   }, [checks, linkedCheckId, loading, onLinkedLostOpened, openLost, readOnly, runScope]);
+
+  useEffect(() => {
+    if (loading || refocusCheckId.current === null) return;
+    const row = visibleCheckRow(refocusCheckId.current);
+    refocusCheckId.current = null;
+    row?.focus();
+  }, [checks, loading]);
 
   const isActionLoading = (id: number, action: CheckAction) =>
     actionLoading?.id === id && actionLoading.action === action;
@@ -500,6 +515,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   // ---- Reprint complete callback ----
   const handleReprintComplete = async () => {
     if (currentRunScope.current !== runScope) return;
+    if (lostTarget && lostReturnFocus.current) refocusCheckId.current = lostTarget.id;
     setReprintTarget(null);
     setLostTarget(null);
     await Promise.all([load(), onChecksChanged?.()]);

@@ -195,7 +195,7 @@ export function ClientEmployeeOverview() {
             />}
             {clientManaged && canEditContact && employee.lifecycle_edit_context?.own_record &&
               <p className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-900">
-                {ownEmployeeReviewNotice}
+                {ownEmployeeReviewNotice(firmName)}
               </p>}
             {clientManaged && <EmployeeReturnedItems key={`${companyId}:${employeeId}:returned`} employeeId={employeeId} canRespond={canEditContact} refreshVersion={lifecycleVersion} />}
             {clientManaged && employee.readiness && <EmployeeReadinessCard

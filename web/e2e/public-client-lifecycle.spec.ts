@@ -178,7 +178,7 @@ for (const width of [390, 1280]) {
 
     await page.getByRole('link', { name: 'Back', exact: true }).click();
     await page.getByRole('button', { name: 'Show employees' }).click();
-    await expect(page.getByRole('combobox', { name: 'Cornerstone review' })).toHaveValue('true');
+    await expect(page.getByRole('combobox', { name: 'Review by your payroll firm' })).toHaveValue('true');
     await page.getByRole('button', { name: 'Rowan Fixture' }).click();
     await expect(page.getByText(staffNote)).toBeVisible();
     await page.getByRole('button', { name: 'Reply to your payroll firm' }).click();

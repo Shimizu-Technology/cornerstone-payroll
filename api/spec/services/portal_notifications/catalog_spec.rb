@@ -178,7 +178,8 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
 
       review_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "immediate", events: [ review_event ])
       expect(review_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
-      expect(review_email.html).to include("Tasa Bookkeeping")
+      # The header, above the first heading, names the firm; the body does on its own.
+      expect(review_email.html.split("<h1").first).to include("Tasa Bookkeeping")
 
       # Staff emails never switch to the client's logo.
       staff_email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "digest", events: [ event ])

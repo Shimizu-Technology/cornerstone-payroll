@@ -150,7 +150,9 @@ export function usePayRunController({
   }, [payPeriod?.payroll_review?.id]);
   const [adoptingConfirmedWorkweek, setAdoptingConfirmedWorkweek] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [revelSourceChoiceRun, setRevelSourceChoiceRun] = useState<string | null>(null);
+  // The Import Revel hours window for one run. Once its files are applied it
+  // stays open until staff close the result, which names anyone skipped.
+  const [revelSourceChoice, setRevelSourceChoice] = useState<{ run: string; applied: boolean } | null>(null);
   const [activeImportDescriptorKey, setActiveImportDescriptorKey] = useState<string | null>(null);
   const [payrollIntakeImportOpen, setPayrollIntakeImportOpen] = useState(false);
   const [timeTrackingImportOpen, setTimeTrackingImportOpen] = useState(false);
@@ -1533,7 +1535,7 @@ export function usePayRunController({
     const adapter = enabledIntakeAdapters.find((candidate) => candidate.key === adapterKey);
     setActiveImportDescriptorKey(adapterKey);
     if (adapter?.key === 'mosa_revel' && canUsePayRunClientFiles(payPeriod) && !financialActionsHeld) {
-      setRevelSourceChoiceRun(`${companyId}:${payRunId}`);
+      setRevelSourceChoice({ run: `${companyId}:${payRunId}`, applied: false });
     } else if (adapter?.tracks_reviewed_hours) setImportModalOpen(true);
     else setPayrollIntakeImportOpen(true);
   };
@@ -2031,8 +2033,9 @@ export function usePayRunController({
     reports: { companyId, finalRecordRefreshToken, isCommitted, isDraft, payPeriod, payRunId, payrollItems },
     timecardHistory: { isDraft, payPeriod },
     corrections: { commitRouteGenerationRef, correctionRouteGeneration, isCommitted, isCorrection, isVoided, loadPayPeriod, payPeriod, payRunId, returnTo, setCheckPrintRefreshToken, setPayPeriod, setPayrollItems },
-    dialogs: { revelSourceChoiceOpen: revelSourceChoiceRun === `${companyId}:${payRunId}` && canUsePayRunClientFiles(payPeriod) && !financialActionsHeld,
-      closeRevelSourceChoice: () => setRevelSourceChoiceRun(null), sourceFreshness, activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
+    dialogs: { revelSourceChoiceOpen: revelSourceChoice?.run === `${companyId}:${payRunId}` && (revelSourceChoice.applied || (canUsePayRunClientFiles(payPeriod) && !financialActionsHeld)),
+      revelSourceApplied: revelSourceChoice?.applied ?? false, markRevelSourceApplied: () => setRevelSourceChoice(choice => choice && { ...choice, applied: true }),
+      closeRevelSourceChoice: () => setRevelSourceChoice(null), sourceFreshness, activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
   } };
 }
 

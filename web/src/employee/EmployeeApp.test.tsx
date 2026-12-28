@@ -488,7 +488,7 @@ describe('employee app shell', () => {
     const address = { address_line1: '100 Example Lane' };
     vi.stubGlobal('fetch', respond({
       '/employee/links': () => Response.json([{ id: 3 }]),
-      '/employee/context': () => Response.json({ w2_delivery: delivery, features: { profile_requests: true } }),
+      '/employee/context': () => Response.json({ w2_delivery: delivery, payroll_firm_name: 'Example Payroll Firm', features: { profile_requests: true } }),
       '/employee/profile': () => Response.json({
         legal_name: 'Example Worker',
         ssn_last4: '0001',
@@ -500,7 +500,7 @@ describe('employee app shell', () => {
 
     expect(await screen.findByText(`Your new address was approved. ${expectedMessage}`)).toBeTruthy();
     expect(screen.getByText('Thanks for updating your address.')).toBeTruthy();
-    expect(screen.getByText('To change these, ask your manager to put you in touch with Cornerstone.')).toBeTruthy();
+    expect(screen.getByText('To change these, ask your manager to put you in touch with Example Payroll Firm.')).toBeTruthy();
     expect(screen.queryByText('Contact Cornerstone')).toBeNull();
     expect(screen.queryByText(/0001/)).toBeNull();
   });

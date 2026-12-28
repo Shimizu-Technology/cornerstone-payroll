@@ -56,6 +56,7 @@ export function PayRunDialogs({
   loadEligibleEmployees,
   loadPayPeriod,
   loadSupplementals,
+  markRevelSourceApplied,
   payDateCorrectionDate,
   payDateCorrectionOpen,
   payDateCorrectionReason,
@@ -68,6 +69,7 @@ export function PayRunDialogs({
   recordClientApproval,
   reloadSavedSourceImport,
   replacingItem,
+  revelSourceApplied,
   revelSourceChoiceOpen,
   reviewedHoursAdapter,
   setAdditionalEmployeeIds,
@@ -105,10 +107,15 @@ export function PayRunDialogs({
         </DialogHeader>
         <PayRunClientFiles key={payPeriod.id} payPeriod={payPeriod} canEdit
           onApplied={updated => {
-            closeRevelSourceChoice();
-            if (updated) handleImportComplete(updated);
-            else void loadPayPeriod(payPeriod.id, true, true);
+            if (updated) {
+              markRevelSourceApplied();
+              handleImportComplete(updated);
+            } else {
+              closeRevelSourceChoice();
+              void loadPayPeriod(payPeriod.id, true, true);
+            }
           }}
+          onReviewClosed={() => { if (revelSourceApplied) closeRevelSourceChoice(); }}
           onChooseAnotherFile={() => {
             closeRevelSourceChoice();
             setImportModalOpen(true);

@@ -20,7 +20,7 @@ import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrol
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
-export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onChooseAnotherFile }: { payPeriod: PayPeriod; canEdit?: boolean; onChooseAnotherFile?: () => void; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
+export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onChooseAnotherFile, onReviewClosed }: { payPeriod: PayPeriod; canEdit?: boolean; onChooseAnotherFile?: () => void; onReviewClosed?: () => void; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
   const files = payPeriod.client_files;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -39,7 +39,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onCho
     <p>{!onChooseAnotherFile && <>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · </>}Sent {formatGuam(files.submitted_at)}</p>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
-      {onChooseAnotherFile ? <Button variant="outline" disabled={loading} onClick={onChooseAnotherFile}>Choose another file</Button>
+      {onChooseAnotherFile ? canUse && <Button variant="outline" disabled={loading} onClick={onChooseAnotherFile}>Choose another file</Button>
         : <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>}
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
@@ -49,7 +49,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onCho
       : period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
       These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
-    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => setPeriod(null)} />}
+    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => { setPeriod(null); onReviewClosed?.(); }} />}
   </section>;
 }
 
