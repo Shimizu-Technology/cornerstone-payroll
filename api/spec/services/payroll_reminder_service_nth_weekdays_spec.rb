@@ -64,12 +64,13 @@ RSpec.describe "PayrollReminderService with semimonthly_nth_weekdays" do
     allow(Resend::Emails).to receive(:send) { |payload| sent << payload }
 
     # Next cycle is Apr 23..May 13, 2026 (pay_date May 13).
-    # With lag 0, files_due & approval_due clamp to May 13; on May 11 (within 3 days of due_on) reminders fire.
+    # With lag 0, files_due clamps to May 13; on May 11 (within 3 days of due_on) the files reminder fires.
+    # Approve by waits for a payroll sent to the client, so none goes before the pay period exists.
     travel_to(Time.utc(2026, 5, 11, 12)) { PayrollReminderService.run_all! }
 
     logs = PayrollReminderLog.where(company_id: company.id, cycle_start_date: Date.new(2026, 4, 23),
       cycle_end_date: Date.new(2026, 5, 13))
-    expect(logs.pluck(:reminder_type)).to match_array(%w[files_due approval_due])
+    expect(logs.pluck(:reminder_type)).to match_array(%w[files_due])
     expect(logs.pluck(:scheduled_pay_date).uniq).to eq([ Date.new(2026, 5, 13) ])
   end
 end

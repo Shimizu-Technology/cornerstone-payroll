@@ -12,6 +12,8 @@ class PayrollReminderService
   # weekend/Guam-holiday shifts.
   CYCLE_LOOKAHEAD_DAYS = PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY + 21
   CYCLE_REMINDER_LABELS = { "files_due" => "Files due", "approval_due" => "Approve by" }.freeze
+  # One per pay run and Approve by date (PayrollReminderLog::RUN_APPROVAL_TYPE).
+  APPROVAL_TYPE = PayrollReminderLog::RUN_APPROVAL_TYPE
   PAY_PERIOD_NOT_READY_TYPE = "pay_period_not_ready"
   # A lost answer (the email may have gone out) as opposed to a refusal.
   DELIVERY_UNKNOWN_ERRORS = [ Net::ReadTimeout, Net::OpenTimeout, Net::WriteTimeout, Timeout::Error, Errno::ECONNRESET, EOFError ].freeze
@@ -96,7 +98,7 @@ class PayrollReminderService
                                   .where(pay_date: today..deadline)
 
         upcoming_periods.find_each do |pp|
-          send_period_reminder(config, pp, "upcoming") unless already_sent_for_period?(company.id, pp.id, "upcoming")
+          send_period_reminder(config, pp, "upcoming")
         end
       end
 
@@ -113,7 +115,7 @@ class PayrollReminderService
                                .where(pay_date: (today - 90.days)...today)
 
       overdue_periods.find_each do |pp|
-        send_period_reminder(config, pp, "overdue") unless already_sent_for_period?(company.id, pp.id, "overdue")
+        send_period_reminder(config, pp, "overdue")
       end
     end
 
@@ -140,9 +142,6 @@ class PayrollReminderService
                         .where("start_date <= ? AND end_date >= ?", expected[:end_date], expected[:start_date])
       return if existing.exists?
 
-      # Already sent this specific create reminder?
-      return if already_sent_create_reminder?(company.id, expected_pay_date)
-
       send_create_reminder(config, company, expected)
     end
 
@@ -160,40 +159,78 @@ class PayrollReminderService
     # Reminder logs are keyed by those dates, so creating the pay period,
     # editing its payday, or another cycle sharing the payday never sends a
     # second reminder for the same cycle.
+    # Files due: once per cycle while its files are still needed. Approve
+    # by: once per pay run and Approve by date while that run waits on the
+    # client, so two runs with the same dates each get their own, and a new
+    # date after the payroll is shared again gets one too. Each is sent
+    # within days_before_due of its deadline; a missed deadline is left to
+    # the overdue alert after payday.
     def check_firm_cycle_reminders(config, company, today)
       firm_cycles(company, today).each do |cycle|
-        deadlines = PayrollOperationalDeadlines.call(
-          end_date: cycle[:end_date], pay_date: cycle[:pay_date],
-          schedule: CompanyPaySchedule.for_date(company.id, cycle[:end_date]),
-          files_due_on: cycle[:override]&.files_due_on, approval_due_on: cycle[:override]&.approval_due_on
-        )
-        { "files_due" => deadlines.files_due_on, "approval_due" => deadlines.approval_due_on }.each do |reminder_type, due_on|
-          # Sent within days_before_due of the deadline; a missed deadline is
-          # left to the overdue alert after payday.
-          next unless (due_on - config.days_before_due.days..due_on).cover?(today)
-          next if already_sent_for_cycle?(company.id, reminder_type, cycle)
+        deadlines = cycle_deadlines(company, cycle)
+        if reminder_window?(config, deadlines.files_due_on, today) && files_still_needed?(cycle)
+          send_cycle_reminder(config, company, cycle, "files_due", deadlines)
+        end
 
-          send_cycle_reminder(config, company, cycle, reminder_type, deadlines)
+        cycle[:pay_periods].select(&:approved?).each do |period|
+          run = cycle.merge(pay_period: period, pay_date: period.pay_date)
+          run_deadlines = cycle_deadlines(company, run)
+          next unless reminder_window?(config, run_deadlines.approval_due_on, today)
+          next unless PayrollReview::ClientDecisionStage.waiting_on_client?(period, company: company)
+
+          send_cycle_reminder(config, company, run, APPROVAL_TYPE, run_deadlines)
         end
       end
     end
 
+    def cycle_deadlines(company, cycle)
+      PayrollOperationalDeadlines.call(
+        end_date: cycle[:end_date], pay_date: cycle[:pay_date],
+        schedule: CompanyPaySchedule.for_date(company.id, cycle[:end_date]),
+        files_due_on: cycle[:override]&.files_due_on, approval_due_on: cycle[:override]&.approval_due_on
+      )
+    end
+
+    def reminder_window?(config, due_on, today)
+      (due_on - config.days_before_due.days..due_on).cover?(today)
+    end
+
+    # A file Cornerstone asked for (a new request or "ask again") that hasn't
+    # come in is always still needed, even once the payroll is approved.
+    # Otherwise the client's files for the cycle (the run board's "files
+    # received" statuses) count as in, and so does an approved payroll.
+    def files_still_needed?(cycle)
+      submission_period = cycle[:override]
+      return true if open_file_request(submission_period)
+      return false if cycle[:pay_periods].any?(&:approved?)
+      return true unless submission_period
+
+      !FirmPayrollRunBoardQuery::FILES_RECEIVED_STATUSES.include?(submission_period.status)
+    end
+
+    def open_file_request(submission_period)
+      submission_period&.file_requests&.select { |request| request.status == "requested" }&.min_by(&:id)
+    end
+
+    # One entry per cycle dates; pay_periods holds every uncommitted run with
+    # those dates, so the approval reminder can find each one.
     def firm_cycles(company, today)
       live_periods = company.pay_periods.where(correction_status: [ nil, "correction" ])
       window = today..(today + CYCLE_LOOKAHEAD_DAYS.days)
-      cycles = live_periods.where(status: %w[draft calculated], pay_date: window).order(:pay_date, :id).map do |period|
-        { start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date, pay_period: period }
+      runs = live_periods.where(status: %w[draft calculated approved], pay_date: window).order(:pay_date, :id).to_a
+      cycles = runs.group_by { |period| [ period.start_date, period.end_date ] }.map do |(start_date, end_date), periods|
+        { start_date: start_date, end_date: end_date, pay_date: periods.first.pay_date, pay_period: periods.first, pay_periods: periods }
       end
 
       expected_firm_cycles(company, today, live_periods, window).each do |expected|
         next unless window.cover?(expected[:pay_date])
         next if live_periods.where("start_date <= ? AND end_date >= ?", expected[:end_date], expected[:start_date]).exists?
 
-        cycles << expected.merge(pay_period: nil)
+        cycles << expected.merge(pay_period: nil, pay_periods: [])
       end
 
       cycles = cycles.uniq { |cycle| [ cycle[:start_date], cycle[:end_date] ] }
-      overrides = PayrollSubmissionPeriod.where(company_id: company.id, start_date: cycles.map { |c| c[:start_date] },
+      overrides = PayrollSubmissionPeriod.includes(:file_requests).where(company_id: company.id, start_date: cycles.map { |c| c[:start_date] },
         end_date: cycles.map { |c| c[:end_date] }).index_by { |period| [ period.start_date, period.end_date ] }
       cycles.each { |cycle| cycle[:override] = overrides[[ cycle[:start_date], cycle[:end_date] ]] }
     end
@@ -285,180 +322,232 @@ class PayrollReminderService
     # Sending helpers
     # -----------------------------------------------------------------------
 
-    # Insert the log FIRST as a distributed lock, then deliver email.
-    # If email delivery fails, delete the log so the next run can retry.
     def send_period_reminder(config, pay_period, reminder_type)
       company = config.company
-      # A demo with no allow-listed recipient sends nothing and logs nothing.
-      recipients = allowed_recipients(config)
-      return if recipients.empty?
-      return if already_sent_for_period?(company.id, pay_period.id, reminder_type)
-
-      log = PayrollReminderLog.create!(
-        company_id: company.id,
-        pay_period_id: pay_period.id,
-        reminder_type: reminder_type,
-        recipients_snapshot: recipients,
-        sent_at: Time.current
-      )
-
-      case reminder_type
-      when "overdue"
-        html = overdue_html(company: company, pay_period: pay_period)
-        subject = "⚠️ Overdue: Payroll for #{company.name} (#{pay_period.period_description})"
+      rows = [ [ "Period:", plain_range(pay_period.start_date, pay_period.end_date) ], [ "Pay date:", plain_date(pay_period.pay_date) ] ]
+      plain = if reminder_type == "overdue"
+        { subject: "Payroll reminder: past its pay date (#{pay_period.pay_date.strftime('%b %-d')})", heading: "Payroll past its pay date",
+          lead: "A payroll on this reminder list is past its pay date and isn't finished yet.", rows: rows }
       else
-        html = upcoming_html(company: company, pay_period: pay_period, days_before: config.days_before_due)
-        subject = "📋 Reminder: Payroll due for #{company.name} (#{pay_period.period_description})"
+        { subject: "Payroll reminder: pay date #{pay_period.pay_date.strftime('%b %-d')}", heading: "Payroll due soon",
+          lead: "A payroll on this reminder list isn't finished yet, and its pay date is close.", rows: rows }
       end
+      existing = -> { PayrollReminderLog.find_by(company_id: company.id, pay_period_id: pay_period.id, reminder_type: reminder_type) }
 
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, pay_period: pay_period, recipients: recipients))
-
-      Rails.logger.info("[PayrollReminder] Sent #{reminder_type} for company=#{company.id} pay_period=#{pay_period.id}") unless StagingOutboundPolicy.staging?
-    rescue ActiveRecord::RecordNotUnique
-      Rails.logger.info("[PayrollReminder] Duplicate #{reminder_type} skipped for company=#{company.id} pay_period=#{pay_period.id}") unless StagingOutboundPolicy.staging?
-    rescue StandardError => e
-      log&.destroy! if StagingOutboundPolicy.staging?
-      Rails.logger.error("[PayrollReminder] Failed #{reminder_type} for company=#{company.id} pay_period=#{pay_period.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+      deliver_reminder(config, company, reminder_type, existing, { pay_period_id: pay_period.id }, pay_period: pay_period) do |recipient|
+        if !recipient.login?
+          [ plain[:subject], plain_html(plain) ]
+        elsif reminder_type == "overdue"
+          [ "⚠️ Overdue: Payroll for #{company.name} (#{pay_period.period_description})", overdue_html(company: company, pay_period: pay_period) ]
+        else
+          [ "📋 Reminder: Payroll due for #{company.name} (#{pay_period.period_description})",
+            upcoming_html(company: company, pay_period: pay_period, days_before: config.days_before_due) ]
+        end
+      end
     end
 
     def send_create_reminder(config, company, expected)
-      recipients = allowed_recipients(config)
-      return if recipients.empty?
-      return if already_sent_create_reminder?(company.id, expected[:pay_date])
-
-      log = PayrollReminderLog.create!(
-        company_id: company.id,
-        pay_period_id: nil,
-        reminder_type: "create_payroll",
-        expected_pay_date: expected[:pay_date],
-        recipients_snapshot: recipients,
-        sent_at: Time.current
-      )
-
-      html = create_payroll_html(company: company, expected: expected)
       freq_label = company.pay_frequency.gsub("semimonthly", "semi-monthly").capitalize
-      subject = "📅 Time to create #{freq_label} payroll for #{company.name}"
+      plain = { subject: "Payroll reminder: next pay period (pay date #{expected[:pay_date].strftime('%b %-d')})", heading: "Next pay period coming up",
+                lead: "The next pay period on this reminder list isn't set up yet.",
+                rows: [ [ "Period:", plain_range(expected[:start_date], expected[:end_date]) ], [ "Pay date:", plain_date(expected[:pay_date]) ] ] }
+      existing = lambda do
+        PayrollReminderLog.find_by(company_id: company.id, pay_period_id: nil, reminder_type: "create_payroll", expected_pay_date: expected[:pay_date])
+      end
 
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, recipients: recipients))
+      deliver_reminder(config, company, "create_payroll", existing, { expected_pay_date: expected[:pay_date] }) do |recipient|
+        next [ plain[:subject], plain_html(plain) ] unless recipient.login?
 
-      Rails.logger.info("[PayrollReminder] Sent create_payroll for company=#{company.id} expected_pay_date=#{expected[:pay_date]}") unless StagingOutboundPolicy.staging?
-    rescue ActiveRecord::RecordNotUnique
-      Rails.logger.info("[PayrollReminder] Duplicate create_payroll skipped for company=#{company.id} expected_pay_date=#{expected[:pay_date]}") unless StagingOutboundPolicy.staging?
-    rescue StandardError => e
-      log&.destroy! if StagingOutboundPolicy.staging?
-      Rails.logger.error("[PayrollReminder] Failed create_payroll for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+        [ "📅 Time to create #{freq_label} payroll for #{company.name}", create_payroll_html(company: company, expected: expected) ]
+      end
     end
 
-    # expected_pay_date stays nil so idx_reminder_logs_create_unique never
-    # collides when two cycles share a payday; scheduled_pay_date keeps the
-    # payday this reminder was sent for, even if the pay period changes later.
+    # Files due: once per cycle. Approve by: once per pay run and Approve by
+    # date, whatever happens to the run's dates in between; an "Approve by"
+    # sent before each run had its own (approval_due) counts for its dates.
+    # A client manager and the firm's staff each get their own words and
+    # page; view-only logins get neither, since they can't send files or
+    # approve.
     def send_cycle_reminder(config, company, cycle, reminder_type, deadlines)
-      recipients = allowed_recipients(config)
-      return if recipients.empty?
-      return if already_sent_for_cycle?(company.id, reminder_type, cycle)
+      period = cycle[:pay_period]
+      files_due = reminder_type == "files_due"
+      due_on = files_due ? deadlines.files_due_on : deadlines.approval_due_on
+      dates = { company_id: company.id, cycle_start_date: cycle[:start_date], cycle_end_date: cycle[:end_date] }
+      existing = lambda do
+        if files_due
+          (PayrollReminderLog.find_by(company_id: company.id, pay_period_id: period.id, reminder_type: "files_due") if period) ||
+            PayrollReminderLog.find_by(dates.merge(reminder_type: "files_due"))
+        else
+          PayrollReminderLog.where(dates.merge(reminder_type: "approval_due")).find_by(pay_period_id: [ nil, period.id ]) ||
+            PayrollReminderLog.where(company_id: company.id, reminder_type: APPROVAL_TYPE)
+              .find_by("recipients_snapshot ->> 'pay_period_id' = ? AND recipients_snapshot ->> 'due_on' = ?", period.id.to_s, due_on.iso8601)
+        end
+      end
+      # expected_pay_date stays nil so idx_reminder_logs_create_unique never
+      # collides when two cycles share a payday; scheduled_pay_date keeps the
+      # payday this reminder was sent for. An Approve by row keeps its run and
+      # date in its delivery record (pay_period_id stays nil, so a run shared
+      # again with a new date can have a second row).
+      attributes = dates.except(:company_id).merge(pay_period_id: (period&.id if files_due), expected_pay_date: nil,
+        scheduled_pay_date: deadlines.pay_date, delivery: { "due_on" => due_on.iso8601, "pay_period_id" => (period.id unless files_due) }.compact)
+      key_date = files_due ? "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}" : "#{period.id}_#{due_on.iso8601}"
 
-      log = PayrollReminderLog.create!(
-        company_id: company.id,
-        pay_period_id: cycle[:pay_period]&.id,
-        reminder_type: reminder_type,
-        expected_pay_date: nil,
-        cycle_start_date: cycle[:start_date],
-        cycle_end_date: cycle[:end_date],
-        scheduled_pay_date: deadlines.pay_date,
-        recipients_snapshot: recipients,
-        sent_at: Time.current
-      )
-
-      html = cycle_reminder_html(company: company, cycle: cycle, reminder_type: reminder_type, deadlines: deadlines)
-      due_on = reminder_type == "files_due" ? deadlines.files_due_on : deadlines.approval_due_on
-      subject = "#{reminder_type == 'files_due' ? '📁 Payroll files due' : '✅ Payroll approval due'} " \
-        "#{due_on.strftime('%b %-d')} for #{company.name}"
-
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, html, log: log, recipients: recipients,
-        reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}"))
-
-      Rails.logger.info("[PayrollReminder] Sent #{reminder_type} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]}") unless StagingOutboundPolicy.staging?
-    rescue ActiveRecord::RecordNotUnique
-      Rails.logger.info("[PayrollReminder] Duplicate #{reminder_type} skipped for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]}") unless StagingOutboundPolicy.staging?
-    rescue StandardError => e
-      log&.destroy! if StagingOutboundPolicy.staging?
-      Rails.logger.error("[PayrollReminder] Failed #{reminder_type} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+      deliver_reminder(config, company, reminder_type, existing, attributes, viewers: false, reminder_date: key_date,
+        still_needed: -> { current_cycle(company, cycle, reminder_type) }) do |recipient, current|
+        copy = if recipient.kind == "no_login"
+          plain_cycle_copy(cycle: current, reminder_type: reminder_type, deadlines: deadlines)
+        else
+          cycle_reminder_copy(company: company, cycle: current, reminder_type: reminder_type, deadlines: deadlines, client: recipient.kind == "manager")
+        end
+        [ copy[:subject], copy[:plain] ? plain_html(copy) : cycle_reminder_html(copy: copy, cycle: current, deadlines: deadlines, company: company) ]
+      end
     end
 
-    # One claim per period and company, keyed by the period's dates, and one
-    # send attempt per recipient. The in-app warning is the primary signal;
-    # this email is best effort. A failed send is recorded as not delivered,
-    # a lost answer as delivery unknown, and neither is ever resent: once a
-    # period has a claim, later runs skip it whatever its status.
+    # One per period, keyed by the period's dates. The in-app warning is the
+    # primary signal; this email is best effort, and each send uses the
+    # period's alert as it stands then.
     def send_pay_period_not_ready_reminder(config, company, alert)
-      recipients = normalized_recipients(config)
-      return if recipients.empty?
-
       cycle = { start_date: Date.iso8601(alert[:start_date]), end_date: Date.iso8601(alert[:end_date]) }
-      # No unique index covers this type, so the company row lock serializes
-      # the lookup and the claim across overlapping reminder runs.
-      log = company.with_lock do
-        claim = PayrollReminderLog.find_by(company_id: company.id, reminder_type: PAY_PERIOD_NOT_READY_TYPE,
+      existing = lambda do
+        PayrollReminderLog.find_by(company_id: company.id, reminder_type: PAY_PERIOD_NOT_READY_TYPE,
           cycle_start_date: cycle[:start_date], cycle_end_date: cycle[:end_date])
-        next if claim
+      end
+      attributes = { pay_period_id: alert[:pay_period_id], expected_pay_date: nil, cycle_start_date: cycle[:start_date],
+        cycle_end_date: cycle[:end_date], scheduled_pay_date: Date.iso8601(alert[:pay_date]) }
 
-        PayrollReminderLog.create!(
-          company_id: company.id,
-          pay_period_id: alert[:pay_period_id],
-          reminder_type: PAY_PERIOD_NOT_READY_TYPE,
-          expected_pay_date: nil,
-          cycle_start_date: cycle[:start_date],
-          cycle_end_date: cycle[:end_date],
-          scheduled_pay_date: Date.iso8601(alert[:pay_date]),
-          recipients_snapshot: { "attempted" => recipients }.merge(PayrollReminderLog::OUTCOMES.index_with { [] }),
-          sent_at: Time.current
-        )
+      deliver_reminder(config, company, PAY_PERIOD_NOT_READY_TYPE, existing, attributes, still_needed: -> { current_alert(company, cycle) },
+        reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}") do |recipient, current|
+        cutoff = Time.iso8601(current[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
+        if recipient.login?
+          [ pay_period_not_ready_subject(company, current, cutoff), pay_period_not_ready_html(company: company, alert: current, cutoff: cutoff) ]
+        else
+          plain = { subject: "Payroll reminder: next pay period not ready (cutoff #{cutoff.strftime('%b %-d')})", heading: "Next pay period not ready",
+                    lead: "The next pay period on this reminder list isn't ready for its time cutoff.",
+                    rows: [ [ "Period:", plain_range(cycle[:start_date], cycle[:end_date]) ], [ "Cutoff:", cutoff.strftime("%B %-d, %Y at %-l:%M %p Guam time") ],
+                            [ "Pay date:", plain_date(Date.iso8601(current[:pay_date])) ] ] }
+          [ plain[:subject], plain_html(plain) ]
+        end
+      end
+    end
+
+    # Every reminder is sent this way. Its log row is claimed once, under the
+    # company's row lock, with the people it is for: each address on the list
+    # that may get it now, one per mailbox. Then each person gets one try:
+    # marked tried, their place on the list, their access and whether the
+    # reminder is still needed read again, sent, and the result recorded.
+    #   - A rerun after a restart reaches only the people not tried yet.
+    #   - Someone whose email may have gone out is never sent it again.
+    #   - One failed send never costs anyone else theirs.
+    #   - A list where nobody may be emailed claims and sends nothing.
+    #   - A row from before per-person sends (a plain list of addresses)
+    #     counts as finished.
+    # The block gets the person (PayrollReminderRecipients::Recipient) and
+    # what still_needed returned, and returns [subject, html].
+    def deliver_reminder(config, company, reminder_type, existing, attributes, viewers: true, still_needed: -> { true }, **key)
+      may_get = ->(recipient) { recipient.sendable? && (viewers || recipient.kind != "viewer") }
+      log = company.with_lock do
+        found = existing.call
+        next(found.delivery ? found : nil) if found
+
+        planned = sendable_recipients(config).select(&may_get).map { |recipient| recipient.email.downcase }
+        next if planned.empty?
+
+        delivery = attributes.fetch(:delivery, {}).merge("recipients" => planned, "attempted" => []).merge(PayrollReminderLog::OUTCOMES.index_with { [] })
+        PayrollReminderLog.create!(attributes.except(:delivery).merge(company_id: company.id, reminder_type: reminder_type,
+          recipients_snapshot: delivery, sent_at: Time.current))
       end
       return unless log
 
-      recipients.each do |email|
-        # Readiness, recipients and the reminder switch can change while
-        # earlier sends are in flight, so each send uses a fresh alert.
-        current = current_alert(company, cycle)
-        unless current
-          record_outcome(log, "skipped_not_needed", email)
-          next
-        end
-        config.reload
-        unless config.enabled? && normalized_recipients(config).include?(email)
-          record_outcome(log, "skipped_removed", email)
-          next
-        end
+      tally = Hash.new(0)
+      (Array(log.delivery["recipients"]) - Array(log.delivery["attempted"])).each do |email|
+        next unless claim_recipient!(log, email)
 
-        cutoff = Time.iso8601(current[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
-        subject = pay_period_not_ready_subject(company, current, cutoff)
-        html = pay_period_not_ready_html(company: company, alert: current, cutoff: cutoff)
-        _email, response = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ],
-          reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}").first
-        # Staging capture or suppression sends nothing, so it isn't delivered.
-        # A local production copy's capture is recorded as captured instead.
-        sent = !(response.is_a?(Hash) && (response["staging_failed"] || response["staging_captured"] || response["suppressed"]))
-        captured = response.is_a?(Hash) && response["local_captured"]
-        record_outcome(log, captured ? PayrollReminderLog::LOCAL_CAPTURED : (sent ? "delivered" : "not_delivered"), email)
-      rescue *DELIVERY_UNKNOWN_ERRORS => e
-        record_outcome(log, "unknown", email)
-        Rails.logger.error("[PayrollReminder] #{PAY_PERIOD_NOT_READY_TYPE} answer lost for company=#{company.id}; not resending: #{e.class}")
-      rescue StandardError => e
-        record_outcome(log, "not_delivered", email)
-        Rails.logger.error("[PayrollReminder] #{PAY_PERIOD_NOT_READY_TYPE} not delivered for company=#{company.id}; not resending: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+        response = nil
+        outcome = begin
+          config.reload
+          recipient = PayrollReminderRecipients.for(company, [ email ]).first
+          needed = still_needed.call
+          if !config.enabled? || normalized_recipients(config).exclude?(email) then "skipped_removed"
+          elsif !may_get.call(recipient) then "skipped_no_access"
+          elsif !needed then "skipped_not_needed"
+          else
+            subject, html = yield(recipient, needed)
+            _email, response = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ], **key).first
+            delivery_outcome(response)
+          end
+        rescue *DELIVERY_UNKNOWN_ERRORS => e
+          Rails.logger.error("[PayrollReminder] #{reminder_type} answer lost for company=#{company.id}; not resending: #{e.class}")
+          "unknown"
+        rescue StandardError => e
+          Rails.logger.error("[PayrollReminder] #{reminder_type} not delivered for company=#{company.id}; not resending: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+          "not_delivered"
+        end
+        record_outcome(log, outcome, email)
+        tally[outcome] += 1
+        %w[staging_captured staging_failed].each { |flag| tally[flag] += 1 if response.is_a?(Hash) && response[flag] }
       end
 
-      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]} delivered=#{log.delivered_recipients.size}/#{recipients.size}") unless StagingOutboundPolicy.staging?
+      if StagingOutboundPolicy.staging?
+        Rails.logger.info("[PayrollReminder] STAGING captured=#{tally['staging_captured']} sent=#{tally['delivered']} failed=#{tally['staging_failed']} " \
+          "company=#{company.id} pay_period=#{log.pay_period_id} reminder_type=#{reminder_type}; content redacted")
+      else
+        Rails.logger.info("[PayrollReminder] Sent #{reminder_type} for company=#{company.id} log=#{log.id} delivered=#{tally['delivered']}/#{tally.values.sum}")
+      end
     rescue ActiveRecord::RecordNotUnique
-      Rails.logger.info("[PayrollReminder] Duplicate #{PAY_PERIOD_NOT_READY_TYPE} skipped for company=#{company.id}") unless StagingOutboundPolicy.staging?
+      Rails.logger.info("[PayrollReminder] Duplicate #{reminder_type} skipped for company=#{company.id}") unless StagingOutboundPolicy.staging?
     rescue StandardError => e
-      Rails.logger.error("[PayrollReminder] Failed #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+      Rails.logger.error("[PayrollReminder] Failed #{reminder_type} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+    end
+
+    # Marks the person tried, under the log row's lock. False when they (or
+    # their mailbox) were already tried.
+    def claim_recipient!(log, email)
+      mailbox = PortalNotificationRecipient.canonical_email(email)
+      log.with_lock do
+        attempted = Array(log.recipients_snapshot["attempted"])
+        next false if attempted.any? { |tried| PortalNotificationRecipient.canonical_email(tried) == mailbox }
+
+        log.update!(recipients_snapshot: log.recipients_snapshot.merge("attempted" => attempted + [ email ]))
+        true
+      end
     end
 
     # Allowed recipients, stripped and compared case-insensitively, so one
     # address is never sent twice.
     def normalized_recipients(config)
       allowed_recipients(config).map { |email| email.to_s.strip.downcase }.uniq
+    end
+
+    # The allowed recipients who may see this company's reminders
+    # (PayrollReminderRecipients), one address per mailbox: never a login
+    # that is off, whose access ended, or that can't open the company.
+    def sendable_recipients(config)
+      PayrollReminderRecipients.for(config.company, allowed_recipients(config), one_per_mailbox: true).select(&:sendable?)
+    end
+
+    # Staging capture or suppression sends nothing, so it isn't delivered.
+    # A local production copy's capture is recorded as captured instead.
+    def delivery_outcome(response)
+      sent = !(response.is_a?(Hash) && (response["staging_failed"] || response["staging_captured"] || response["suppressed"]))
+      captured = response.is_a?(Hash) && response["local_captured"]
+      captured ? PayrollReminderLog::LOCAL_CAPTURED : (sent ? "delivered" : "not_delivered")
+    end
+
+    # The cycle as of now, or nil once its reminder isn't needed: the files
+    # came in, the client approved, or the payroll was finished in between.
+    def current_cycle(company, cycle, reminder_type)
+      if reminder_type == APPROVAL_TYPE
+        period = company.pay_periods.find_by(id: cycle[:pay_period].id)
+        cycle.merge(pay_period: period) if period && PayrollReview::ClientDecisionStage.waiting_on_client?(period, company: company)
+      else
+        dates = cycle.slice(:start_date, :end_date)
+        all_runs = company.pay_periods.where(correction_status: [ nil, "correction" ]).where(dates).order(:pay_date, :id).to_a
+        runs = all_runs.select { |run| run.status.in?(%w[draft calculated approved]) }
+        return if runs.empty? && (all_runs.any? || cycle[:pay_periods].any?)
+
+        now = cycle.merge(pay_periods: runs, override: PayrollSubmissionPeriod.includes(:file_requests).find_by(dates.merge(company_id: company.id)))
+        now if files_still_needed?(now)
+      end
     end
 
     # The period's alert as of now, or nil once the period no longer warns.
@@ -468,9 +557,12 @@ class PayrollReminderService
       end
     end
 
-    # Written per recipient, so an interruption leaves every finished send recorded.
+    # Written per recipient, under the row's lock, so an interruption leaves
+    # every finished send recorded.
     def record_outcome(log, outcome, email)
-      log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome => Array(log.recipients_snapshot[outcome]) | [ email ]))
+      log.with_lock do
+        log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome => Array(log.recipients_snapshot[outcome]) | [ email ]))
+      end
       LocalDeployment::MailEvents.record("skipped", recipient: email, reason: outcome) if LocalDeployment::MailEvents.enabled? && outcome.start_with?("skipped_")
     end
 
@@ -529,52 +621,6 @@ class PayrollReminderService
         Rails.logger.error("[PayrollReminder] Failed company=#{log.company_id} pay_period=#{log.pay_period_id} reminder_type=#{log.reminder_type}: #{e.class}; content redacted")
         [ email, { "staging_failed" => true } ]
       end
-    end
-
-    def record_delivery_outcome(log, outcomes)
-      return unless StagingOutboundPolicy.staging?
-
-      sent = outcomes.flat_map { |_email, response| response["staging_captured"] || response["staging_failed"] || response["suppressed"] ? [] : response.fetch("staging_recipients") }.uniq
-      captured = outcomes.count { |_email, response| response["staging_captured"] }
-      failed = outcomes.count { |_email, response| response["staging_failed"] }
-      if sent.empty?
-        log.destroy!
-      else
-        log.update!(recipients_snapshot: sent)
-      end
-      Rails.logger.info("[PayrollReminder] STAGING captured=#{captured} sent=#{sent.size} failed=#{failed} company=#{log.company_id} pay_period=#{log.pay_period_id} reminder_type=#{log.reminder_type};#{" no email was sent;" if sent.empty?} content redacted")
-    end
-
-    # -----------------------------------------------------------------------
-    # Dedup checks
-    # -----------------------------------------------------------------------
-
-    def already_sent_for_period?(company_id, pay_period_id, reminder_type)
-      PayrollReminderLog.exists?(
-        company_id: company_id,
-        pay_period_id: pay_period_id,
-        reminder_type: reminder_type
-      )
-    end
-
-    def already_sent_for_cycle?(company_id, reminder_type, cycle)
-      return true if cycle[:pay_period] && already_sent_for_period?(company_id, cycle[:pay_period].id, reminder_type)
-
-      PayrollReminderLog.exists?(
-        company_id: company_id,
-        reminder_type: reminder_type,
-        cycle_start_date: cycle[:start_date],
-        cycle_end_date: cycle[:end_date]
-      )
-    end
-
-    def already_sent_create_reminder?(company_id, expected_pay_date)
-      PayrollReminderLog.exists?(
-        company_id: company_id,
-        pay_period_id: nil,
-        reminder_type: "create_payroll",
-        expected_pay_date: expected_pay_date
-      )
     end
 
     # -----------------------------------------------------------------------
@@ -807,41 +853,104 @@ class PayrollReminderService
       end
     end
 
-    def cycle_reminder_html(company:, cycle:, reminder_type:, deadlines:)
+    # What each reminder asks of its reader and where its button goes. A
+    # client is asked to act in the portal; the firm's staff are told what is
+    # still out and sent to their own page for the cycle.
+    def cycle_reminder_copy(company:, cycle:, reminder_type:, deadlines:, client:)
       files_due = reminder_type == "files_due"
       due_on = files_due ? deadlines.files_due_on : deadlines.approval_due_on
-      link = cycle[:pay_period] ? "#{frontend_url}/pay-periods/#{cycle[:pay_period].id}" : "#{frontend_url}/pay-periods"
-      heading = files_due ? "Payroll Files Due" : "Payroll Approval Due"
-      body = if files_due
-        "Payroll files for <strong style=\"color: #111827;\">#{h(company.name)}</strong> are due " \
-          "<strong style=\"color: #111827;\">#{h(due_on.strftime('%B %d, %Y'))}</strong>."
-      else
-        "The payroll for <strong style=\"color: #111827;\">#{h(company.name)}</strong> needs client approval by " \
-          "<strong style=\"color: #111827;\">#{h(due_on.strftime('%B %d, %Y'))}</strong>."
-      end
-      rows = [
-        [ "Period:", "#{cycle[:start_date].strftime('%m/%d/%Y')} – #{cycle[:end_date].strftime('%m/%d/%Y')}" ],
-        [ "Files due:", deadlines.files_due_on.strftime("%B %d, %Y") ],
-        [ "Approve by:", deadlines.approval_due_on.strftime("%B %d, %Y") ],
-        [ "Pay date:", deadlines.pay_date.strftime("%B %d, %Y") ]
-      ]
+      due_label = due_on.strftime("%B %-d, %Y")
+      period = PayrollSubmissions::PeriodLabel.call(cycle[:start_date], cycle[:end_date])
+      firm = company.organization&.name.presence || "your payroll firm"
+      name = "<strong style=\"color: #111827;\">#{h(company.name)}</strong>"
+      due = "<strong style=\"color: #111827;\">#{h(due_label)}</strong>"
+      paid = "everyone is paid #{h(deadlines.pay_date.strftime('%B %-d, %Y'))}"
+      submission_period = cycle[:override]
+      asked_again = open_file_request(submission_period)
+      # Every link names the company, so it opens there whichever company the
+      # reader last had open. A period page is linked only once the period
+      # exists; before that, the page where files are sent.
+      base = "#{frontend_url}/companies/#{company.id}"
+      saved = submission_period&.persisted?
+      run_link = "#{base}/pay-runs/#{cycle[:pay_period].id}" if cycle[:pay_period]
 
+      if files_due && client
+        link, label = if asked_again
+          [ "#{base}/messages?#{{ thread_id: asked_again.client_portal_thread_id, request: asked_again.id }.to_query}", "Send the requested file" ]
+        elsif company.portal_payroll_files_enabled?
+          [ saved ? "#{base}/payroll-files/#{submission_period.id}" : "#{base}/payroll-files", "Send payroll files" ]
+        end
+        body = if asked_again
+          "#{h(firm)} is still waiting on a file it asked you for: #{h(asked_again.title)}, for #{name}'s payroll for #{h(period)}. " \
+            "Send it by #{due}, so #{paid}."
+        else
+          "Send #{h(firm)} the payroll files for #{name} for #{h(period)} by #{due}, so #{paid}.#{' Send them the way you usually do.' unless link}"
+        end
+        {
+          subject: "📁 Send payroll files by #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: asked_again ? "Send the file you were asked for" : "Send your payroll files",
+          body: body,
+          link: link, label: label, badge: "Files due #{due_on.strftime('%b %-d')}"
+        }
+      elsif files_due
+        {
+          subject: "📁 Payroll files due #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Payroll files not in yet",
+          body: (asked_again ? "#{name} still owes a file you asked for, for #{h(period)}: #{h(asked_again.title)}. " : "#{name} hasn't sent its payroll files for #{h(period)} yet. ") +
+            "Files are due #{due}. Check with the client if they don't come in.",
+          link: saved ? "#{base}/payroll-submissions/#{submission_period.id}" : "#{base}/payroll-submissions",
+          label: "Open pay period files", badge: "Files due #{due_on.strftime('%b %-d')}"
+        }
+      elsif client
+        {
+          subject: "✅ Please approve payroll by #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Payroll is ready for your approval",
+          body: "#{h(firm)} sent the payroll for #{name} for #{h(period)}. Review it, then approve it or ask for a change by #{due}, so #{paid}.",
+          link: run_link, label: "Review and approve payroll", badge: "Approve by #{due_on.strftime('%b %-d')}"
+        }
+      else
+        {
+          subject: "✅ Payroll approval due #{due_on.strftime('%b %-d')} for #{company.name}",
+          heading: "Waiting on the client's approval",
+          body: "The payroll for #{name} for #{h(period)} is waiting on the client's approval, due #{due}. " \
+            "Follow up with the client if they haven't answered.",
+          link: run_link, label: "Open the pay run", badge: "Approve by #{due_on.strftime('%b %-d')}"
+        }
+      end.merge(firm: firm)
+    end
+
+    # An address with no login: the deadline and dates, nothing else.
+    def plain_cycle_copy(cycle:, reminder_type:, deadlines:)
+      files_due = reminder_type == "files_due"
+      due_on = files_due ? deadlines.files_due_on : deadlines.approval_due_on
+      {
+        plain: true,
+        subject: "Payroll reminder: #{files_due ? 'files' : 'approval'} due #{due_on.strftime('%b %-d')}",
+        heading: files_due ? "Payroll files due" : "Payroll approval due",
+        lead: files_due ? "Payroll files are due for a payroll on this reminder list." : "A payroll on this reminder list is waiting for approval.",
+        rows: [ [ "Period:", plain_range(cycle[:start_date], cycle[:end_date]) ],
+                [ files_due ? "Files due:" : "Approve by:", plain_date(due_on) ], [ "Pay date:", plain_date(deadlines.pay_date) ] ]
+      }
+    end
+
+    def plain_date(date)
+      date.strftime("%B %-d, %Y")
+    end
+
+    def plain_range(start_date, end_date)
+      "#{start_date.strftime('%m/%d/%Y')} – #{end_date.strftime('%m/%d/%Y')}"
+    end
+
+    # For an address no login uses: no company, firm or person names, no
+    # amounts and no request titles. copy: subject, heading, lead, rows.
+    def plain_html(copy)
       email_wrapper do
         <<~CONTENT
-          <!-- Badge -->
-          <tr>
-            <td style="padding: 28px 32px 0 32px; text-align: center;">
-              <span style="display: inline-block; padding: 4px 12px; background-color: #dbeafe; color: #1e40af; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 9999px;">
-                #{h(CYCLE_REMINDER_LABELS.fetch(reminder_type))} #{h(due_on.strftime('%b %-d'))}
-              </span>
-            </td>
-          </tr>
-
           <!-- Heading -->
           <tr>
-            <td style="padding: 20px 32px 0 32px; text-align: center;">
+            <td style="padding: 28px 32px 0 32px; text-align: center;">
               <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
-                #{h(heading)}
+                #{h(copy[:heading])}
               </h1>
             </td>
           </tr>
@@ -850,7 +959,81 @@ class PayrollReminderService
           <tr>
             <td style="padding: 16px 32px 0 32px; text-align: center;">
               <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
-                #{body}
+                #{h(copy[:lead])} No login uses this email address, so this reminder leaves out company names and details.
+                To see them, ask your payroll firm for a login with this address.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Dates box -->
+          <tr>
+            <td style="padding: 20px 32px 0 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;">
+                <tr>
+                  <td style="padding: 16px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                      #{copy[:rows].map { |label, value| %(<tr><td style="padding: 4px 0; font-size: 13px; color: #6b7280; width: 50%;">#{h(label)}</td><td style="padding: 4px 0; font-size: 13px; color: #111827; font-weight: 600;">#{h(value)}</td></tr>) }.join("\n")}
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        CONTENT
+      end
+    end
+
+    def cycle_reminder_html(copy:, cycle:, deadlines:, company:)
+      rows = [
+        [ "Period:", "#{cycle[:start_date].strftime('%m/%d/%Y')} – #{cycle[:end_date].strftime('%m/%d/%Y')}" ],
+        [ "Files due:", deadlines.files_due_on.strftime("%B %d, %Y") ],
+        [ "Approve by:", deadlines.approval_due_on.strftime("%B %d, %Y") ],
+        [ "Pay date:", deadlines.pay_date.strftime("%B %d, %Y") ]
+      ]
+      cta = if copy[:link]
+        <<~CTA
+          <!-- CTA -->
+          <tr>
+            <td style="padding: 24px 32px 0 32px;" align="center">
+              <table role="presentation" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="border-radius: 6px; background-color: #2563eb;">
+                    <a href="#{h(copy[:link])}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
+                      #{h(copy[:label])}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        CTA
+      end
+
+      email_wrapper do
+        <<~CONTENT
+          <!-- Badge -->
+          <tr>
+            <td style="padding: 28px 32px 0 32px; text-align: center;">
+              <span style="display: inline-block; padding: 4px 12px; background-color: #dbeafe; color: #1e40af; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 9999px;">
+                #{h(copy[:badge])}
+              </span>
+            </td>
+          </tr>
+
+          <!-- Heading -->
+          <tr>
+            <td style="padding: 20px 32px 0 32px; text-align: center;">
+              <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
+                #{h(copy[:heading])}
+              </h1>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding: 16px 32px 0 32px; text-align: center;">
+              <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
+                #{copy[:body]}
               </p>
             </td>
           </tr>
@@ -868,25 +1051,12 @@ class PayrollReminderService
                 </tr>
               </table>
               <p style="margin: 8px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280;">
-                These are Cornerstone's working deadlines for this payroll, not tax deposit due dates.
+                These are #{h(copy[:firm])}'s working deadlines for this payroll, not tax deposit due dates.
               </p>
             </td>
           </tr>
 
-          <!-- CTA -->
-          <tr>
-            <td style="padding: 24px 32px 0 32px;" align="center">
-              <table role="presentation" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td style="border-radius: 6px; background-color: #2563eb;">
-                    <a href="#{h(link)}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
-                      #{cycle[:pay_period] ? "Open Pay Period" : "Go to Pay Periods"}
-                    </a>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
+          #{cta}
         CONTENT
       end
     end

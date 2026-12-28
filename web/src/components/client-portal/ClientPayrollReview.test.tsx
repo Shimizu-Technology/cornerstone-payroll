@@ -45,6 +45,14 @@ it('lets a client viewer open the preview but not approve or request changes', (
   expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
 });
+it('says the firm is on it, with no Approve, when the firm must act before the client can approve', () => {
+  render(<ClientPayrollReview payPeriod={{ ...period, can_decide_payroll_review: false, waiting_on_firm: true }} companyId={3} onDone={onDone} />);
+  expect(screen.getByText('Your payroll firm needs to check this payroll again before you can approve it.')).toBeTruthy();
+  expect(screen.getByText('Your payroll firm is on it. You don’t need to do anything yet.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'View draft' })).toBeTruthy();
+});
 it('requires acknowledgement for approval and binds it to the displayed revision', async () => {
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   const approve = screen.getByRole('button', { name: 'Approve this payroll' }) as HTMLButtonElement;

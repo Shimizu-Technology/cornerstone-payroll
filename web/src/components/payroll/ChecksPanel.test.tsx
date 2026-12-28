@@ -127,7 +127,7 @@ describe('ChecksPanel recording many checks as issued', () => {
 
     // By text, not role: working out the accessible name of every button in 102 rows takes most of the test.
     const button = await screen.findByText('Record all as issued (100)', { selector: 'button' });
-    expect(screen.getByText('101 printed checks are ready to record as issued.')).toBeTruthy();
+    expect(screen.getByText("101 checks are prepared. Record a check as issued only after it's printed and handed out.")).toBeTruthy();
     expect(screen.getByText('Up to 100 are recorded at a time; record the rest after.')).toBeTruthy();
     expect(screen.getByText('Not included: #9999 Held Example (Time tracking hours need review).')).toBeTruthy();
 
@@ -135,6 +135,23 @@ describe('ChecksPanel recording many checks as issued', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Record 100 checks as issued' });
     await within(dialog).findByRole('list', { name: 'Checks to record' });
     expect(apiMocks.issueReview).toHaveBeenCalledWith(8, ready.slice(0, 100).map((item) => item.id));
+  });
+
+  // Firm tools retest: "14 printed checks are ready" sat under "14 prepared · 0 printed".
+  it.each([
+    [['prepared', 'prepared'], "2 checks are prepared. Record a check as issued only after it's printed and handed out."],
+    [['prepared'], "1 check is prepared. Record a check as issued only after it's printed and handed out."],
+    [['printed', 'prepared', 'prepared'], "3 checks: 1 printed, 2 prepared. Record a check as issued only after it's printed and handed out."],
+    [['printed', 'printed'], '2 printed checks are ready to record as issued.'],
+    [['printed'], '1 printed check is ready to record as issued.'],
+  ] as const)('calls only printed checks printed (%j)', async (statuses, text) => {
+    vi.clearAllMocks();
+    const rows = statuses.map((status, index) => ({ ...check, id: 3000 + index, check_number: String(7000 + index), employee_name: `Employee ${index}`, check_status: status }));
+    apiMocks.list.mockResolvedValue({ checks: rows, direct_deposit_items: [], meta: { ...meta, total: rows.length } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByText(/printed checks? (is|are) ready/)).toBe(statuses.every((status) => status === 'printed') ? screen.getByText(text) : null);
   });
 });
 

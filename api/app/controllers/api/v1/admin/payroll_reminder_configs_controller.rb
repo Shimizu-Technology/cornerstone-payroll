@@ -46,12 +46,25 @@ module Api
           failures = []
           captured = 0
           sent = 0
-          config.recipients.each do |email|
+          # The test goes where reminders go: not to a login that is off,
+          # whose access ended, or that can't open this company, and once per
+          # mailbox. An address with no login gets it without the company name.
+          recipients = PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true).reject(&:same_mailbox_as)
+          recipients.each do |recipient|
+            email = recipient.email
+            # Read again right before this send, past the request's query cache:
+            # access can end while earlier ones go out.
+            recipient = User.uncached { PayrollReminderRecipients.for(current_company, [ email ]).first }
+            unless recipient.sendable?
+              failures << { email: email, error: PayrollReminderRecipients.note(recipient, firm_ops: false) }
+              next
+            end
+            company_name = current_company.name if recipient.login?
             payload = {
               from: from_email,
               to: email,
-              subject: "Test: Payroll Reminder for #{current_company.name}",
-              html: test_email_html
+              subject: company_name ? "Test: Payroll Reminder for #{company_name}" : "Test: Payroll Reminder",
+              html: test_email_html(company_name)
             }
             # Resolve content before the final permission check. Release the
             # short authorization transaction before calling the provider.
@@ -83,15 +96,15 @@ module Api
               "Test email sent to #{sent} recipient(s); #{captured} captured in staging; #{failures.size} failed."
             end
             return render json: { message: message, sent: sent, captured: captured, failed: failures.size },
-                          status: failures.size == config.recipients.size ? :unprocessable_entity : :ok
+                          status: failures.size == recipients.size ? :unprocessable_entity : :ok
           end
 
-          if failures.size == config.recipients.size
+          if failures.size == recipients.size
             render json: { error: "Failed to send test email: #{failures.first[:error]}" }, status: :unprocessable_entity
           elsif failures.any?
-            render json: { message: "Test email sent to #{config.recipients.size - failures.size} of #{config.recipients.size} recipient(s). #{failures.size} failed." }
+            render json: { message: "Test email sent to #{recipients.size - failures.size} of #{recipients.size} recipient(s). #{failures.size} failed." }
           else
-            render json: { message: "Test email sent to #{config.recipients.size} recipient(s)" }
+            render json: { message: "Test email sent to #{recipients.size} recipient(s)" }
           end
         end
 
@@ -101,6 +114,9 @@ module Api
                                 .includes(:pay_period)
                                 .order(sent_at: :desc)
                                 .limit(50)
+          # An approval reminder keeps its pay run in its delivery record.
+          run_ids = logs.filter_map { |log| log.reminded_pay_period_id unless log.pay_period_id }
+          runs = current_company.pay_periods.where(id: run_ids).index_by(&:id)
 
           render json: {
             logs: logs.map { |log|
@@ -120,13 +136,14 @@ module Api
                 cycle_end_date: log.cycle_end_date
               }
 
-              if log.pay_period
+              pay_period = log.pay_period || runs[log.reminded_pay_period_id.to_i]
+              if pay_period
                 entry[:pay_period] = {
-                  id: log.pay_period.id,
-                  start_date: log.pay_period.start_date,
-                  end_date: log.pay_period.end_date,
-                  pay_date: log.pay_period.pay_date,
-                  status: log.pay_period.status
+                  id: pay_period.id,
+                  start_date: pay_period.start_date,
+                  end_date: pay_period.end_date,
+                  pay_date: pay_period.pay_date,
+                  status: pay_period.status
                 }
               end
 
@@ -142,20 +159,36 @@ module Api
         end
 
         def serialize(config)
+          firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
+          # Read the way the reminder job reads it (PayrollReminderRecipients).
+          recipients = PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true)
           {
             id: config.id,
             enabled: config.enabled,
             recipients: config.recipients || [],
+            # Why an address gets less than the full reminder, or nothing.
+            recipient_notes: recipients.filter_map do |recipient|
+              note = PayrollReminderRecipients.note(recipient, firm_ops: firm_ops)
+              note && { email: recipient.email, note: note, gets_nothing: !recipient.sendable? || (firm_ops && recipient.kind == "viewer") }
+            end,
+            # Said at the top of the page when nobody on the list gets them.
+            reach_warning: PayrollReminderRecipients.reach_warning(recipients, firm_ops: firm_ops),
             days_before_due: config.days_before_due,
             send_overdue_alerts: config.send_overdue_alerts,
             # Files due / Approve by replace Create payroll / Upcoming while on.
-            firm_ops_enabled: ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY),
+            firm_ops_enabled: firm_ops,
             created_at: config.created_at,
             updated_at: config.updated_at
           }
         end
 
-        def test_email_html
+        # company_name nil: an address with no login, told nothing about the company.
+        def test_email_html(company_name)
+          purpose = if company_name
+            "payroll reminders are properly configured for <strong style=\"color: #111827;\">#{CGI.escapeHTML(company_name)}</strong>."
+          else
+            "payroll reminders reach this address."
+          end
           <<~HTML
             <!doctype html>
             <html>
@@ -172,7 +205,7 @@ module Api
                             <h1 style="margin: 0 0 12px 0; color: #111827; font-size: 22px; font-weight: 700;">Payroll Reminders Are Working</h1>
                             <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
                               This is a test email from <strong style="color: #111827;">Cornerstone Payroll</strong> confirming that
-                              payroll reminders are properly configured for <strong style="color: #111827;">#{CGI.escapeHTML(current_company.name)}</strong>.
+                              #{purpose}
                             </p>
                           </td>
                         </tr>

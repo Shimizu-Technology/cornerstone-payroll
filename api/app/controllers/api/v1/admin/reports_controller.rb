@@ -2405,7 +2405,22 @@ module Api
           return "Calculate payroll" if period.draft?
           return "Review calculated payroll" if period.calculated?
 
-          "Commit approved payroll"
+          # An approved run follows the client's answer, the same answer the
+          # run board and the client portal read.
+          package = PayrollReview::ClientDecisionStage.current_package(period)
+          case PayrollReview::ClientDecisionStage.call(period, package)
+          in [ "changes_requested", _ ] then "Unapprove to make changes"
+          in [ "awaiting_approval", "approver" ] then "Waiting on client approval"
+          in [ "awaiting_approval", _ ]
+            case PayrollReview::ClientDecisionStage.staff_step(period, package)
+            when :time_changed then "Recheck the changed time before the client approves"
+            when :payroll_changed then "Unapprove and recalculate before the client approves"
+            when :details_unavailable then "Fix the pay lines the client can't see before they approve"
+            when :portal_off then "Record the client's approval"
+            else "Get client approval before commit"
+            end
+          else "Commit approved payroll"
+          end
         end
 
         def last_payroll_summary(regular:)

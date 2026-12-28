@@ -153,8 +153,8 @@ RSpec.describe "Client management delayed request revocation", type: :request do
       end
 
       it "does not dispatch or audit after revocation while preparing email content" do
-        allow_any_instance_of(Api::V1::Admin::PayrollReminderConfigsController).to receive(:test_email_html).and_wrap_original do |original|
-          html = original.call
+        allow_any_instance_of(Api::V1::Admin::PayrollReminderConfigsController).to receive(:test_email_html).and_wrap_original do |original, *args|
+          html = original.call(*args)
           assignment.update!(client_management: false)
           html
         end

@@ -2071,6 +2071,8 @@ export interface PayPeriod {
   can_override_client_approval?: boolean;
   payroll_review?: PayrollReviewPackage | null;
   can_decide_payroll_review?: boolean;
+  /** Shared, but the firm must act before the client's approval is accepted (no Approve). */
+  waiting_on_firm?: boolean;
   can_take_back_change_request?: boolean;
   payroll_review_history?: PayrollReviewPackage[];
   /** Client pay period page: the run's totals from the server (the commit receipt's numbers). */

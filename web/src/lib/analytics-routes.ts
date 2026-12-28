@@ -107,6 +107,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'documents' },
       { path: 'change-requests' },
       { path: 'payroll-files' },
+      { path: 'payroll-files/:ref' },
       { path: 'client-documents' },
       { path: 'client-messages' },
       { path: 'payroll-submissions' },

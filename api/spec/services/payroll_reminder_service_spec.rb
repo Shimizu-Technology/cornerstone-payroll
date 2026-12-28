@@ -6,6 +6,11 @@ RSpec.describe PayrollReminderService do
   include ActiveSupport::Testing::TimeHelpers
   before { ensure_verified_test_tax_years(2024, 2026) }
   let(:company) { create(:company, name: "Test Corp", pay_frequency: "biweekly") }
+  # Reminder addresses that belong to firm staff logins, so they get the full
+  # email (an address with no login gets a plain copy).
+  let!(:reminder_logins) do
+    %w[boss@test.com acct@test.com].map { |email| create(:user, company: company, organization: company.organization, role: "admin", email: email) }
+  end
 
   before do
     allow(ENV).to receive(:[]).and_call_original
@@ -80,7 +85,7 @@ RSpec.describe PayrollReminderService do
         expect(log).to be_present
         expect(log.reminder_type).to eq("upcoming")
         expect(log.pay_period_id).to eq(pay_period.id)
-        expect(log.recipients_snapshot).to eq([ "boss@test.com" ])
+        expect(log.delivered_recipients).to eq([ "boss@test.com" ])
       end
 
       it "does not send duplicate reminders" do

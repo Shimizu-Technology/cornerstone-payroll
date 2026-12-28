@@ -88,7 +88,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
 
   def package!(period, status: "pending", published: true, changes_requested: false, approver: nil)
     attributes = { company: period.company, pay_period: period, revision: 1, schema_version: "v1",
-      calculation_checksum: SecureRandom.hex(32), generated_at: 1.day.ago, status: status,
+      calculation_checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum), generated_at: 1.day.ago, status: status,
       published_at: (published ? 1.day.ago : nil) }
     if changes_requested
       attributes.merge!(changes_requested_at: 2.hours.ago, changes_requested_by: approver, change_request_note: "Fix overtime")
@@ -229,6 +229,10 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       package!(approved, status: "approved", approver: client)
       bounced = create(:pay_period, :approved, company: portal_co, **period_dates(8))
       package!(bounced, changes_requested: true, approver: client)
+      # Shared, then the payroll changed: the client's approval would be
+      # refused, so staff act first, as the reminder and Client overview say.
+      changed = create(:pay_period, :approved, company: portal_co, **period_dates(12))
+      package!(changed).update_column(:calculation_checksum, "0" * 64)
       manual_draft = create(:pay_period, company: manual_co, **period_dates(9))
       manual_ready = create(:pay_period, :approved, company: manual_co, **period_dates(10))
       manual_waiting = PayrollSubmissionPeriod.create!(source: "schedule", company: manual_co, **period_dates(11))
@@ -242,6 +246,9 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(stage_of(body, "pay_period:#{pending.id}")).to eq(%w[awaiting_approval approver])
       expect(stage_of(body, "pay_period:#{approved.id}")).to eq(%w[ready_to_commit cornerstone])
       expect(stage_of(body, "pay_period:#{bounced.id}")).to eq(%w[changes_requested cornerstone])
+      expect(stage_of(body, "pay_period:#{changed.id}")).to eq(%w[awaiting_approval cornerstone])
+      expect(body.fetch("data").find { |row| row["key"] == "pay_period:#{changed.id}" }.fetch("blockers").pluck("kind"))
+        .not_to include("pending_client_review")
       expect(stage_of(body, "pay_period:#{manual_draft.id}")).to eq(%w[draft cornerstone])
       expect(stage_of(body, "pay_period:#{manual_ready.id}")).to eq(%w[ready_to_commit cornerstone])
       # Portal payroll files off: Cornerstone gathers the hours.
@@ -258,9 +265,10 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(pending_row.fetch("blockers").map { |blocker| blocker["kind"] }).to include("pending_client_review")
 
       summary = body.fetch("summary")
-      expect(summary).to include("total_active_runs" => 11, "awaiting_files_count" => 2, "changes_requested_count" => 2,
-        "draft_count" => 3, "awaiting_approval_count" => 2, "ready_to_commit_count" => 2, "waiting_on_client_count" => 2,
-        "overdue_count" => 0, "unassigned_count" => 11)
+      # The changed run counts as awaiting approval, not as waiting on the client.
+      expect(summary).to include("total_active_runs" => 12, "awaiting_files_count" => 2, "changes_requested_count" => 2,
+        "draft_count" => 3, "awaiting_approval_count" => 3, "ready_to_commit_count" => 2, "waiting_on_client_count" => 2,
+        "overdue_count" => 0, "unassigned_count" => 12)
     end
 
     it "follows correction runs that replace voided regular runs and ignores off-cycle runs" do
@@ -321,6 +329,38 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
         "stage" => "awaiting_files", "next_owner" => "cornerstone", "files_open" => false, "pay_period_id" => nil,
         "key" => "cycle:#{company_a.id}:2026-11-29_2026-12-12")
       expect(rows.sole.dig("links", "primary")).to eq("/companies/#{company_a.id}/payroll-submissions/2026-11-29_2026-12-12")
+    end
+  end
+
+  describe "a shared run whose clock time changed after staff approved" do
+    include PayrollSourceFreshnessFixture
+
+    def stage(key)
+      board.fetch("data").find { |row| row.fetch("key") == key }&.values_at("stage", "next_owner")
+    end
+
+    it "is staff's turn, read from the real time, not the client's" do
+      ensure_verified_test_tax_years(2026)
+      company = native_company!(organization: org, name: "Clock Change Cafe", client_payroll_approval_required: true)
+      scheduled_board_company!(company)
+      actor = create(:user, company: company, organization: org, role: "admin")
+      activation = native_activation!(company, actor)
+      employee = native_employee!(company)
+      subject_row = clock_subject!(company, employee)
+      native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 12, 1))
+      period = TenantScope.with_company(company.id) do
+        create(:pay_period, company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12),
+          pay_date: Date.new(2026, 12, 18), status: "draft").tap do |run|
+          run.payroll_items.create!(company: company, employee: employee, employment_type: employee.employment_type,
+            pay_rate: employee.pay_rate, hours_worked: 8, payment_delivery_method: "paper_check").calculate!
+          run.update!(status: "calculated", calculated_at: Time.current, calculated_by_id: actor.id)
+          lifecycle(run, actor).approve!
+        end
+      end
+      expect(stage("pay_period:#{period.id}")).to eq(%w[awaiting_approval approver])
+
+      native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 12, 2))
+      expect(stage("pay_period:#{period.id}")).to eq(%w[awaiting_approval cornerstone])
     end
   end
 
@@ -587,6 +627,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       create(:company_assignment, user: staff, company: company)
       PortalNotificationRecipient.create!(company: company, user: staff, team_role: "lead")
       approved = create(:pay_period, :approved, company: company, start_date: Date.new(2026, 12, 20), end_date: Date.new(2026, 12, 21), pay_date: Date.new(2026, 12, 28))
+      2.times { create(:payroll_item, company: company, pay_period: approved, employee: create(:employee, company: company)) }
       package!(approved)
       PayrollSubmissionPeriod.create!(source: "schedule", company: company, status: "submitted", status_changed_at: 3.days.ago,
         start_date: Date.new(2026, 12, 22), end_date: Date.new(2026, 12, 23), pay_date: Date.new(2026, 12, 29))
@@ -596,16 +637,43 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       company
     end
 
-    it "uses the same number of queries for one company as for several" do
+    # Checking that a waiting run's client approval would still be accepted
+    # reads that run's payroll, as approving it does (ClientDecisionStage
+    # .staff_step). It runs for real, once per waiting run, with real pay
+    # lines; everything outside it stays flat.
+    it "checks each waiting run for real, and uses the same number of other queries for one company as for several" do
+      checks = 0
+      inside = false
+      allow(PayrollReview::ClientDecisionStage).to receive(:staff_step).and_wrap_original do |original, *args, **kwargs|
+        checks += 1
+        inside = true
+        original.call(*args, **kwargs)
+      ensure
+        inside = false
+      end
+      other_queries = lambda do
+        count = 0
+        counter = lambda do |*, payload|
+          next if inside || payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name])
+
+          count += 1 unless payload[:sql].match?(/\A\s*(SAVEPOINT|RELEASE|ROLLBACK|BEGIN|COMMIT|SET)/i)
+        end
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { board }
+        count
+      end
+
       busy_company!("Query One Foods")
       board # warm schema and type caches
-      one = board_queries
+      one = other_queries.call
       busy_company!("Query Two Foods")
       busy_company!("Query Three Foods")
+      three = other_queries.call
+      checks = 0
       payload = board
-      three = board_queries
       expect(payload.dig("summary", "total_active_runs")).to eq(9)
       expect(payload.fetch("data")).to all(satisfy { |row| row.fetch("blockers").any? { |b| b["kind"] == "overdue_agency_notices" } })
+      expect(checks).to eq(3)
+      expect(payload.fetch("data").count { |row| row.values_at("stage", "next_owner") == %w[awaiting_approval approver] }).to eq(3)
       expect(three).to eq(one)
     end
 

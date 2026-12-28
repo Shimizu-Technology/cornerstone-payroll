@@ -440,6 +440,87 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       )
     end
 
+    # Firm tools retest: after the client asked for a change, the overview
+    # still said "Next: Commit approved payroll" while Commit was blocked.
+    describe "next step for an approved run follows the client's answer" do
+      include UnreadablePayLineFixture
+
+      let(:client) { create(:user, company: company, role: "client", email: "approver-#{company.id}@example.com") }
+      let(:period) do
+        create(:pay_period, company: company, status: "approved", start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-31")
+      end
+
+      def review!(status: "pending", published: true, changes_requested: false,
+        checksum: PayrollReview::CalculationSnapshot.new(pay_period: period).call.fetch(:checksum))
+        attributes = { company: company, pay_period: period, revision: 1, schema_version: "v1", calculation_checksum: checksum,
+          generated_at: 1.day.ago, status: status, published_at: (published ? 1.day.ago : nil) }
+        attributes.merge!(changes_requested_at: 1.hour.ago, changes_requested_by: client, change_request_note: "Add an hour") if changes_requested
+        if status == "approved"
+          attributes.merge!(approved_at: 1.hour.ago, approved_by: client, approval_recorded_by: client, approval_method: "client_portal",
+            approval_acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT)
+        end
+        PayrollReviewPackage.create!(attributes)
+      end
+
+      def next_action
+        get "/api/v1/admin/reports/dashboard"
+        expect(response).to have_http_status(:ok)
+        response.parsed_body.dig("stats", "current_pay_period", "next_action")
+      end
+
+      before { company.update!(client_payroll_approval_required: true) }
+
+      it "asks staff to unapprove when the client asked for a change, as the run page does" do
+        review!(changes_requested: true)
+        expect(next_action).to eq("Unapprove to make changes")
+      end
+
+      it "waits on the client while the payroll is with them" do
+        review!
+        expect(next_action).to eq("Waiting on client approval")
+      end
+
+      it "asks staff to recalculate when the payroll changed after it was shared" do
+        review!(checksum: "0" * 64)
+        expect(next_action).to eq("Unapprove and recalculate before the client approves")
+      end
+
+      it "asks staff to recheck the time when it changed after staff approved" do
+        review!
+        allow_any_instance_of(PayrollSourceFreshness).to receive(:client_approval_problem)
+          .and_return(PayrollSourceFreshness::StaleError.new("payroll_source_changed", "Time changed"))
+        expect(next_action).to eq("Recheck the changed time before the client approves")
+      end
+
+      it "asks staff to fix the pay lines the client can't see" do
+        unreadable_pay_line!(period)
+        review!
+        expect(next_action).to eq("Fix the pay lines the client can't see before they approve")
+      end
+
+      it "asks for the client's approval when it was never shared" do
+        review!(published: false)
+        expect(next_action).to eq("Get client approval before commit")
+      end
+
+      it "offers commit once the client approved" do
+        review!(status: "approved")
+        expect(next_action).to eq("Commit approved payroll")
+      end
+
+      it "offers commit when the client doesn't approve payroll" do
+        company.update!(client_payroll_approval_required: false)
+        period
+        expect(next_action).to eq("Commit approved payroll")
+      end
+
+      it "names the same stage the firm run board shows" do
+        package = review!(changes_requested: true)
+        expect(PayrollReview::ClientDecisionStage.call(period, package)).to eq(%w[changes_requested cornerstone])
+        expect(next_action).to eq("Unapprove to make changes")
+      end
+    end
+
     %w[calculated approved].each do |status|
       it "uses current-state coverage copy for an acknowledged manual #{status} run" do
         period = create(:pay_period, company: company, status: status,
