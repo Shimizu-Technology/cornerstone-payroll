@@ -9,6 +9,7 @@ class ReplaceLiabilityCheck
     auto_generated_type
   ].freeze
   LINE_FIELDS = %w[position description reference_number service_period amount].freeze
+  VOID_INSTEAD = "To void this check without making a new one, choose Void."
 
   def self.call(original:, actor:)
     if original.pay_period_id && original.pay_period.voided?
@@ -54,9 +55,13 @@ class ReplaceLiabilityCheck
     return unless period && period.payroll_liability_postings.source_postings.where.not(id: reversed).exists?
 
     PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: replacement, pay_period: period, actor:)
-  rescue PayrollLiabilityCheckAllocationService::Error
+    # The payroll's taxes are posted, with no income tax among them to pay.
+    raise PayrollLiabilityCheckAllocationService::InsufficientBalanceError if replacement.payroll_liability_check_allocations.none?
+  rescue PayrollLiabilityCheckAllocationService::InsufficientBalanceError
     raise ArgumentError, "Nothing was changed. The tax on this check is already on another payment, or the payroll owes less than this check. " \
-      "Look at this payroll on Taxes owed first. To void this check without making a new one, choose Void."
+      "Look at this payroll on Taxes owed first. #{VOID_INSTEAD}"
+  rescue PayrollLiabilityCheckAllocationService::Error => e
+    raise ArgumentError, "Nothing was changed. #{e.message.delete_suffix(".")}. #{VOID_INSTEAD}"
   end
   private_class_method :link_posted_taxes!
 end
