@@ -42,6 +42,23 @@ RSpec.describe PayrollLiabilityCheckAllocationService do
     }.to raise_error(described_class::Error, /no unreserved balance/)
   end
 
+  it "reserves the exact amounts it is given, even when an earlier entry has more open" do
+    first, second = posting.entries.where(authority: PayrollLiabilityPostingService::US_TREASURY).order(:id).to_a
+    exact = { first.id => BigDecimal("10"), second.id => BigDecimal("62") }
+    check = payment(amount: 72)
+
+    described_class.allocate!(non_employee_check: check, entry_ids: exact.keys, exact_amounts: exact)
+    expect(check.payroll_liability_check_allocations.pluck(:payroll_liability_entry_id, :amount).to_h).to eq(exact)
+
+    taken = { first.id => BigDecimal("51"), second.id => BigDecimal("1") }
+    expect {
+      described_class.allocate!(non_employee_check: payment(amount: 52), entry_ids: taken.keys, exact_amounts: taken)
+    }.to raise_error(described_class::Error, /already on another payment/)
+    expect {
+      described_class.allocate!(non_employee_check: payment(amount: 40), entry_ids: [ first.id ], exact_amounts: { first.id => BigDecimal("41") })
+    }.to raise_error(described_class::Error, /Unable to allocate the full payment/)
+  end
+
   it "rejects tenant crossings and mixed recipients" do
     other_company = create(:company)
     other_check = create(:non_employee_check, company: other_company, amount: 100)

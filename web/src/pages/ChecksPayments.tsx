@@ -881,7 +881,7 @@ export function ChecksPayments() {
         ...(check.confirm_destroyed_or_unsent ? { confirmed_destroyed_or_unsent: lost ? bankAnswer === 'destroyed_or_never_left' : confirmedUnsent } : {}),
       });
       notify({ tone: 'success', message: response.replacement_check
-        ? 'Check voided. The new payment reserves the same tax amounts. Add its check number before printing.'
+        ? `Check voided. ${check.liability_payment ? 'The new payment reserves the same tax amounts.' : 'The new payment is for the same amount.'} Add its check number before printing.`
         : 'Check voided.' });
       handleSavedCheck(response.non_employee_check, { refresh: false });
       closeVoid();
@@ -1114,8 +1114,8 @@ export function ChecksPayments() {
                 </p>
                 <StopPaymentQuestion checkNumber={reviewed.check_number} value={bankAnswer} onChange={setBankAnswer} disabled={busyId === check.id} />
                 <p className="text-sm text-neutral-700">
-                  {taxCheck && check.liability_payment && !reviewed.remittance_settlement_id && !reviewed.confirm_destroyed_or_unsent
-                    ? 'The new payment reserves the same tax amounts. Add its check number before printing.'
+                  {taxCheck && !reviewed.remittance_settlement_id && !reviewed.confirm_destroyed_or_unsent
+                    ? `${check.liability_payment ? 'The new payment reserves the same tax amounts.' : 'The new payment is for the same amount.'} Add its check number before printing.`
                     : taxCheck
                       ? 'After you void this check, use Taxes owed to prepare a payment for the same tax amounts.'
                       : 'When you confirm, you can review the details for the new payment.'}

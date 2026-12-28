@@ -1,14 +1,14 @@
 import { formatGuamDateTime } from '@/lib/utils';
-import { ACTION_OVERLAY_LAYERS, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 /**
  * CPR-66: ReprintCheckModal
  * Confirms reissue: voids the old physical check number, assigns a new one in-place.
  */
 import { useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { BankStopPaymentAnswer, CheckItem } from '@/types';
 import { checksApi } from '@/services/api';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { lostCheckState } from '@/components/checks/lostCheck';
@@ -75,12 +75,12 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
     }
   };
 
-  return createPortal(
-    <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-black/50 p-4`}>
-      <div role="dialog" aria-modal="true" aria-labelledby="reprint-check-title" className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl bg-white shadow-xl">
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !loading) onClose(); }} dismissOnEscape={!loading}>
+      <DialogContent className="flex max-h-[92dvh] flex-col overflow-hidden p-0! sm:mx-0!">
         <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6">
           <div>
-            <h2 id="reprint-check-title" className="text-lg font-semibold text-orange-800">{lost ? `Lost, stolen or damaged check #${item.check_number}` : `Reissue Check #${item.check_number}`}</h2>
+            <DialogTitle className="leading-snug text-orange-800">{lost ? `Lost, stolen or damaged check #${item.check_number}` : `Reissue Check #${item.check_number}`}</DialogTitle>
             <p className="mt-1 text-sm text-gray-600">
               Employee: <span className="font-medium">{item.employee_name}</span> &mdash;{' '}
               Net pay:{' '}
@@ -102,7 +102,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
               {lostState.kind === 'no_print_record' && (
                 <div className="mt-2">
                   <p>Payroll has no record of this check being printed or issued. Was it printed outside Payroll? If it was never printed, use Print checks for the same number.</p>
-                  {onPrintChecks && !readOnly && <Button variant="outline" className="mt-2" onClick={() => { onClose(); onPrintChecks(); }}>Print checks</Button>}
+                  {onPrintChecks && !readOnly && <Button variant="outline" className="mt-2" disabled={loading} onClick={() => { onClose(); onPrintChecks(); }}>Print checks</Button>}
                 </div>
               )}
               {lostState.kind === 'replace' && !lostState.handedOver && <p className="mt-2">Payroll has a record of this check being prepared or printed. It may already be on paper.</p>}
@@ -193,8 +193,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
             {loading ? 'Processing…' : lost ? 'Make the new check' : 'Reissue Check'}
           </Button>
         </div>
-      </div>
-    </div>,
-    document.body
+      </DialogContent>
+    </Dialog>
   );
 }

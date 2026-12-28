@@ -110,6 +110,22 @@ describe('Lost check on the pay period check list', () => {
     expect(apiMocks.reprint).not.toHaveBeenCalled();
   });
 
+  it('holds the window, Print checks and Escape while the new check is being made', async () => {
+    let fail: (reason: Error) => void = () => undefined;
+    apiMocks.reprint.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }], { onPrintChecks: vi.fn() });
+    fireEvent.click((await lostButtons())[0]);
+    const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Yes' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Make the new check' }));
+
+    expect((within(dialog).getByRole('button', { name: 'Print checks' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' })).toBeTruthy();
+    fail(new Error('This check was already replaced by #8150.'));
+    expect(await screen.findByText('This check was already replaced by #8150.')).toBeTruthy();
+  });
+
   it('explains a cleared check and points to the register, without reissuing', async () => {
     renderPanel([{ ...base, check_status: 'delivered', reconciliation_status: 'cleared' }]);
     fireEvent.click((await lostButtons())[0]);

@@ -200,6 +200,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [printerProfiles, setPrinterProfiles] = useState<PrinterProfile[]>([]);
   const [profileManagerOpen, setProfileManagerOpen] = useState(false);
   const [quickSetupPending, setQuickSetupPending] = useState(false);
+  const [quickSetupError, setQuickSetupError] = useState<string | null>(null);
   const quickSetupRef = useRef<Promise<PrinterProfile> | null>(null);
   const setupPayPeriodRef = useRef<number | null>(null);
   useEffect(() => {
@@ -1042,6 +1043,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const runQuickSetup: typeof saveQuickPrinter = (stockType, name) => {
     if (quickSetupRef.current) return quickSetupRef.current;
     setQuickSetupPending(true);
+    setQuickSetupError(null);
     const request = saveQuickPrinter(stockType, name).then(async (profile) => {
       if (setupPayPeriodRef.current !== payPeriodId) return profile;
       setProfileManagerOpen(false);
@@ -1049,6 +1051,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       setPrinterProfiles((current) => current.some((entry) => entry.id === profile.id) ? current : [...current, profile]);
       await runPrinterSwitch({ kind: 'select', profile });
       return profile;
+    }).catch((err: unknown) => {
+      setQuickSetupError(err instanceof Error ? err.message : 'The printer was not saved.');
+      throw err;
     }).finally(() => {
       quickSetupRef.current = null;
       setQuickSetupPending(false);
@@ -1453,7 +1458,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       </Dialog>
 
       {/* Mounted only while open: closing releases Escape and focus at once, and each opening is a new form. */}
-      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} setupPending={quickSetupPending} onSetup={runQuickSetup} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
+      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} setupPending={quickSetupPending} onSetup={runQuickSetup} setupError={quickSetupError} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
 
       <Dialog open={previewExpanded && Boolean(previewUrl)} onOpenChange={setPreviewExpanded} dismissOnEscape={!downloading}>
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">

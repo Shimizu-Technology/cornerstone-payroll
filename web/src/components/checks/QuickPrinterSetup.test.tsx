@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QuickPrinterSetup } from './QuickPrinterSetup';
+import { saveQuickPrinter } from './saveQuickPrinter';
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn() }));
 vi.mock('@/services/api', () => ({ printerProfilesApi: mocks }));
@@ -133,4 +134,18 @@ it('offers no setup to someone who cannot add printers, and points them to who c
 it('waits while the print window is busy', () => {
   render(<QuickPrinterSetup stockType="bottom_check" disabled onCreated={vi.fn()} />);
   expect((screen.getByRole('button', { name: 'Set up this printer' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('stops waiting when neither the save nor the check gets an answer, and says it is unsure', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.create.mockReturnValue(new Promise(() => undefined));
+    mocks.list.mockReturnValue(new Promise(() => undefined));
+    const outcome = saveQuickPrinter('bottom_check', 'Office printer (bottom check)').catch((err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await outcome).toContain("couldn't check your printers");
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

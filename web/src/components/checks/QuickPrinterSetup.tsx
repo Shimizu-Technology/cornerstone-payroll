@@ -20,6 +20,8 @@ interface QuickPrinterSetupProps {
   /** Called once with the saved printer, to use it straight away. */
   onCreated?: (profile: PrinterProfile) => void;
   onSave?: typeof saveQuickPrinter;
+  /** Why the last try failed, when it failed after this form was closed. */
+  lastError?: string | null;
 }
 
 /**
@@ -27,11 +29,11 @@ interface QuickPrinterSetupProps {
  * for the first time someone prints on this paper. Lining it up comes later,
  * on the Check printing setup page.
  */
-export function QuickPrinterSetup({ stockType, disabled = false, onCreated, onSave = saveQuickPrinter }: QuickPrinterSetupProps) {
+export function QuickPrinterSetup({ stockType, disabled = false, onCreated, onSave = saveQuickPrinter, lastError = null }: QuickPrinterSetupProps) {
   const auth = useOptionalAuth();
   const [name, setName] = useState(() => defaultPrinterName(stockType));
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(lastError);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;

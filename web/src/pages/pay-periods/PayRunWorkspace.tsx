@@ -602,7 +602,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
           </div>
         )}
         <CardContent className="p-0">
-          {payRun.status === 'committed' && !isRehearsal ? <details className="border-t border-neutral-100">
+          {payRun.status === 'committed' && !isRehearsal ? <details className="border-t border-neutral-100" open={(readOnly && linkedCheck.linkedCheckId !== null) || undefined}>
             <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-primary-700 sm:px-6">Review payment methods and amounts</summary>
             {paymentRecords}
           </details> : paymentRecords}
