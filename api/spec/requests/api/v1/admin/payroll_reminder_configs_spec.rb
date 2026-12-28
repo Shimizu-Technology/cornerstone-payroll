@@ -126,15 +126,17 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
     end
 
     it "sends one test to an address listed twice, and none to a login turned off while earlier tests go out" do
-      owner = client_login!("owner@client.test")
+      owner = client_login!("owner@gmail.com")
       accountant.update!(role: "admin")
-      create(:payroll_reminder_config, company: company, enabled: true, recipients: [ accountant.email, accountant.email, "owner@client.test" ])
+      create(:payroll_reminder_config, company: company, enabled: true,
+        recipients: [ accountant.email, accountant.email, accountant.email.upcase, "owner@gmail.com" ])
       allow(StagingMailTransport).to receive(:available?).and_return(true)
       allow(ENV).to receive(:[]).and_call_original
       allow(ENV).to receive(:[]).with("RESEND_FROM_EMAIL").and_return("payroll@test.com")
       sent = []
       allow(Resend::Emails).to receive(:send) do |payload, **|
-        owner.update!(active: false)
+        # As another request would: this request's query cache isn't cleared.
+        User.connection.raw_connection.exec("UPDATE users SET active = false WHERE id = #{owner.id}")
         sent << payload[:to]
         { "id" => "x" }
       end

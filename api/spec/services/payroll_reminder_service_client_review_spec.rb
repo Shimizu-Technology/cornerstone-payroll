@@ -349,6 +349,28 @@ RSpec.describe PayrollReminderService do
       expect(logs("files_due").sole.delivery["skipped_not_needed"].size).to eq(1)
     end
 
+    it "keeps reaching people when a new run for the same dates still needs a file" do
+      period = submission_period!("received")
+      file_request!(period, status: "requested")
+      first = run!
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        first.update_column(:status, "committed")
+        run!(status: "draft", run_purpose: "bonus") if company.pay_periods.where(status: "draft").none?
+      end
+      run_on(Date.new(2026, 12, 13))
+      expect(sent_to.size).to eq(2)
+    end
+
+    it "stops reaching people once a run is created and approved while it goes out" do
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        run!
+      end
+      run_on(Date.new(2026, 12, 13))
+      expect(sent_to.size).to eq(1)
+    end
+
     it "is sent when Cornerstone asked for a file again after the files came in" do
       period = submission_period!("received")
       request = file_request!(period, status: "requested")

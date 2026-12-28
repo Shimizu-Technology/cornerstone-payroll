@@ -541,8 +541,9 @@ class PayrollReminderService
         cycle.merge(pay_period: period) if period && PayrollReview::ClientDecisionStage.waiting_on_client?(period, company: company)
       else
         dates = cycle.slice(:start_date, :end_date)
-        runs = company.pay_periods.where(id: cycle[:pay_periods].map(&:id), status: %w[draft calculated approved]).order(:pay_date, :id).to_a
-        return if cycle[:pay_periods].any? && runs.empty?
+        all_runs = company.pay_periods.where(correction_status: [ nil, "correction" ]).where(dates).order(:pay_date, :id).to_a
+        runs = all_runs.select { |run| run.status.in?(%w[draft calculated approved]) }
+        return if runs.empty? && (all_runs.any? || cycle[:pay_periods].any?)
 
         now = cycle.merge(pay_periods: runs, override: PayrollSubmissionPeriod.includes(:file_requests).find_by(dates.merge(company_id: company.id)))
         now if files_still_needed?(now)

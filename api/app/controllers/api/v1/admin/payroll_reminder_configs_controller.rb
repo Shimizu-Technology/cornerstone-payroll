@@ -49,11 +49,12 @@ module Api
           # The test goes where reminders go: not to a login that is off,
           # whose access ended, or that can't open this company, and once per
           # mailbox. An address with no login gets it without the company name.
-          recipients = PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true)
+          recipients = PayrollReminderRecipients.for(current_company, config.recipients, one_per_mailbox: true).reject(&:same_mailbox_as)
           recipients.each do |recipient|
             email = recipient.email
-            # Read again right before this send: access can end while earlier ones go out.
-            recipient = PayrollReminderRecipients.for(current_company, [ email ]).first if recipient.sendable?
+            # Read again right before this send, past the request's query cache:
+            # access can end while earlier ones go out.
+            recipient = User.uncached { PayrollReminderRecipients.for(current_company, [ email ]).first }
             unless recipient.sendable?
               failures << { email: email, error: PayrollReminderRecipients.note(recipient, firm_ops: false) }
               next
