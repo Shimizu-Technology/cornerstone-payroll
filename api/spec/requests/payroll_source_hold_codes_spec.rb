@@ -81,6 +81,27 @@ RSpec.describe "Payroll time hold codes on the check lists", type: :request do
     %w[off on].each { |mode| with_rule(mode) { expect_lists(period, nil, nil) } }
   end
 
+  it "puts the run's hold on a tax check when the run has no employee paper checks" do
+    period = committed_run!
+    check = TenantScope.with_company(company.id) do
+      period.payroll_items.update_all(check_number: nil, payment_delivery_method: "direct_deposit")
+      create(:non_employee_check, :with_check_number, company: company, pay_period: period)
+    end
+
+    with_rule("on") do
+      get "/api/v1/admin/pay_periods/#{period.id}/check_print_queue"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("items").sole).to include("source_id" => check.id, "eligible" => true)
+
+      shift!(Date.new(2026, 11, 10))
+      get "/api/v1/admin/pay_periods/#{period.id}/check_print_queue"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("items").sole).to include(
+        "source_id" => check.id, "eligible" => false, "hold_code" => "payroll_source_unconfirmed",
+        "disabled_reason" => PayrollSourceFreshness::UNCONFIRMED_RELEASE_MESSAGE)
+    end
+  end
+
   it "keeps today's unsealed sentence with the setting off and adds its code; the new rule sends unconfirmed" do
     period = committed_run!
     shift!(Date.new(2026, 11, 10))

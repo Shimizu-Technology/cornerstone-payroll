@@ -75,7 +75,11 @@ module Api
           unless data.bytesize == @run.byte_size && Digest::SHA256.hexdigest(data) == @run.sha256
             return render json: { error: "The generated check package failed its integrity check" }, status: :unprocessable_entity
           end
-          release_ready!(locked: true) if guarded || @run.manifest.any? { |entry| entry["source_type"] == "non_employee_check" }
+          # Time can change during storage reads for any package. Only the
+          # detached-correction and non-employee paths need the extra write
+          # lock outside the release fence.
+          locked_release = guarded || @run.manifest.any? { |entry| entry["source_type"] == "non_employee_check" }
+          ApplicationRecord.uncached { release_ready!(locked: locked_release) }
 
           send_data data,
                     filename: @run.filename,
@@ -104,16 +108,8 @@ module Api
         # under the native-time release fence (p2.10). locked: under the check
         # write lock, taken before the fence, with every guarded paycheck of
         # the manifest matched to its locked row, so a detach and reissue
-        # committed during the storage read refuses the download. Read past
-        # the query cache, which still holds what was read before the
-        # download.
+        # committed during the storage read refuses the download.
         def release_ready!(locked: false)
-          return ApplicationRecord.uncached { release_ready_once!(locked: true) } if locked
-
-          release_ready_once!(locked: false)
-        end
-
-        def release_ready_once!(locked:)
           policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
           @run.reload if locked
           ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
