@@ -216,6 +216,20 @@ export function ClientDocuments() {
       title: files.length === 1 ? prev.title : '',
     }));
   };
+  // After picking files, the list under the drop area pushes Upload below
+  // the screen's edge, on a phone and on a laptop: bring it back into view.
+  const uploadRowRef = useRef<HTMLDivElement | null>(null);
+  const revealUpload = useRef(false);
+  const pickFiles = (files: File[]) => {
+    revealUpload.current = files.length > 0;
+    setSelectedFiles(files);
+  };
+  useEffect(() => {
+    if (!revealUpload.current || selectedFileCount === 0) return;
+    revealUpload.current = false;
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    uploadRowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
+  }, [selectedFiles, selectedFileCount]);
 
   const removeSelectedFile = (targetName: string) => {
     const nextFiles = selectedFiles.filter((file) => `${file.name}-${file.size}` !== targetName);
@@ -312,7 +326,7 @@ export function ClientDocuments() {
                   accept={ACCEPTED_UPLOAD_TYPES}
                   multiple
                   className="hidden"
-                  onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
+                  onChange={(e) => pickFiles(Array.from(e.target.files || []))}
                 />
                 <button
                   type="button"
@@ -328,7 +342,7 @@ export function ClientDocuments() {
                   onDrop={(e) => {
                     e.preventDefault();
                     setIsDragActive(false);
-                    setSelectedFiles(Array.from(e.dataTransfer.files || []));
+                    pickFiles(Array.from(e.dataTransfer.files || []));
                   }}
                   className={`mx-auto flex w-full max-w-2xl flex-col items-center justify-center rounded-2xl border border-dashed px-5 py-9 text-center transition-all ${
                     isDragActive
@@ -391,7 +405,7 @@ export function ClientDocuments() {
                 />
               </div>
 
-              <div className="md:col-span-2 flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-neutral-50/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div ref={uploadRowRef} className="md:col-span-2 flex scroll-mb-4 flex-col gap-3 rounded-2xl border border-neutral-200 bg-neutral-50/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-sm text-neutral-600">
                   Uploaded files stay with your company and can be previewed or downloaded again whenever needed.
                 </p>

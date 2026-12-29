@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ClientDocument } from '@/services/api';
 import { ClientDocuments } from './ClientDocuments';
@@ -61,4 +61,27 @@ it('names every upload field by its label', async () => {
   const dropZone = screen.getByRole('button', { name: 'File Drag and drop files here, or click to browse' });
   const note = document.getElementById(dropZone.getAttribute('aria-describedby') ?? '');
   expect(note?.textContent).toMatch(/^Accepted: PDF.*25 MB each/);
+});
+
+it('brings Upload into view once files are picked, so it is never left below the screen', async () => {
+  const scrolled: Element[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
+  try {
+    const { container } = render(<ClientDocuments />);
+    expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
+    expect(scrolled).toEqual([]);
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'w4-signed.pdf', { type: 'application/pdf' })] } });
+    expect(await screen.findByText('w4-signed.pdf')).toBeTruthy();
+    expect(scrolled).toHaveLength(1);
+    expect(scrolled[0].contains(screen.getByRole('button', { name: /Upload Document/ }))).toBe(true);
+
+    // Removing the file doesn't move the page.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove w4-signed.pdf' }));
+    expect(scrolled).toHaveLength(1);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
 });
