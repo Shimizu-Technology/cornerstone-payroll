@@ -1,5 +1,5 @@
 import { captureReasonDialog, confirmTwice } from './reason-dialog';
-import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 
 // Piece 2a: a client manager takes back a change request on a payroll draft,
 // then can approve it; the firm sees that it was taken back. 390 and 1280 px,
@@ -233,22 +233,14 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
-// The shortcut only works once the page is up, which can take a moment on a busy machine.
-async function openSearch(page: Page): Promise<Locator> {
-  const search = page.getByRole('dialog', { name: 'Find a page or client' });
-  await expect(page.getByRole('button', { name: /Find a page or client/ }).first()).toBeVisible();
-  await expect(async () => {
-    if (!await search.isVisible()) await page.keyboard.press('Control+k');
-    await expect(search).toBeVisible({ timeout: 1000 });
-  }).toPass();
-  return search;
-}
-
 test('staff search and the phone client picker open the existing add client form', async ({ page }) => {
   await mockFirm(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/companies/97/pay-runs/702/work');
-  const search = await openSearch(page);
+  // The shortcut only works once the page has loaded.
+  await expect(page.getByRole('button', { name: /Find a page or client/ })).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('dialog', { name: 'Find a page or client' });
   await search.getByRole('textbox').fill('Add a client');
   await search.getByRole('button', { name: /Add a client/ }).click();
   await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toBeVisible();
@@ -264,7 +256,10 @@ test('staff search and the phone client picker open the existing add client form
 test('staff who cannot add clients cannot find or open the new client form', async ({ page }) => {
   await mockFirm(page, () => staffPeriod, 'accountant');
   await page.goto('/companies/97/pay-runs/702/work');
-  const search = await openSearch(page);
+  // The shortcut only works once the page has loaded.
+  await expect(page.getByRole('button', { name: /Find a page or client/ })).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('dialog', { name: 'Find a page or client' });
   await search.getByRole('textbox').fill('Add a client');
   await expect(search.getByRole('button', { name: /Add a client/ })).toHaveCount(0);
   await page.goto('/settings/clients?add=1');
