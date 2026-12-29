@@ -46,7 +46,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Adding a new hire', () => {
-  it('marks the W-4 effective date required and uses the hire date only after staff accept it', async () => {
+  it('marks the W-4 effective date required and follows the hire date until it is changed by hand', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     expect(w4EffectiveDate().required).toBe(true);
@@ -54,22 +54,26 @@ describe('Adding a new hire', () => {
     expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
 
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    expect(w4EffectiveDate().value).toBe('');
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     expect(w4EffectiveDate().value).toBe('2026-11-02');
+    fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
+    expect(w4EffectiveDate().value).toBe('2026-11-03');
     expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
 
-    // A later hire date change never moves an accepted effective date.
-    fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-02');
-    expect(screen.getByRole('button', { name: 'Use hire date (2026-11-03)' })).toBeTruthy();
+    // Once changed by hand, a later hire date change never moves it.
+    fireEvent.change(w4EffectiveDate(), { target: { value: '2026-11-09' } });
+    fireEvent.change(hireDate(), { target: { value: '2026-11-04' } });
+    expect(w4EffectiveDate().value).toBe('2026-11-09');
+    // Use hire date puts it back on the hire date, and it follows again.
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-04)' }));
+    expect(w4EffectiveDate().value).toBe('2026-11-04');
+    fireEvent.change(hireDate(), { target: { value: '2026-11-05' } });
+    expect(w4EffectiveDate().value).toBe('2026-11-05');
   });
 
   it('asks for an effective date on or after the signed date before saving', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     expect(screen.queryByText(/when this W-4 was signed/)).toBeNull();
 
     fireEvent.change(w4SignedDate(), { target: { value: '2026-11-09' } });
@@ -92,7 +96,6 @@ describe('Adding a new hire', () => {
     const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
     for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     fireEvent.submit(document.getElementById('employee-form')!);
 
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());

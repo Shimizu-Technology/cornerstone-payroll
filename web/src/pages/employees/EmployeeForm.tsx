@@ -364,6 +364,8 @@ export function EmployeeForm() {
   const [paperScan, setPaperScan] = useState<File | null>(null);
   const [paperScanLegible, setPaperScanLegible] = useState(false);
   const w4DatePrefilled = useRef(false);
+  // A new person's W-4 effective date follows the hire date until it's changed by hand.
+  const w4EffectiveChosen = useRef(false);
   const [employeeStatus, setEmployeeStatus] = useState<string>('active');
   // Bringing back a terminated worker is a rehire, which stays with client configuration.
   const canReactivateLoadedWorker = canChangeEmployeeStatus && (employeeStatus !== 'terminated' || canManageClientConfiguration);
@@ -580,6 +582,7 @@ export function EmployeeForm() {
 
   useEffect(() => {
     payFrequencyTouchedRef.current = false;
+    w4EffectiveChosen.current = false;
     setLoadedEmployee(null);
     loadedProfileRef.current = null;
     setContactRecord(null);
@@ -690,7 +693,15 @@ export function EmployeeForm() {
 
   const handleChange = (field: keyof typeof form, value: string | number | boolean | null): void => {
     if (field === 'pay_frequency') payFrequencyTouchedRef.current = true;
-    setForm((prev) => ({ ...prev, [field]: value }));
+    if (field === 'w4_effective_on') w4EffectiveChosen.current = true;
+    // New hires only, where the date is typed on this form: a saved W-4 never
+    // moves with the hire date, and digital W-4 dates come from paper entry.
+    const followHireDate = field === 'hire_date' && !isEditing && !w4DigitalEnabled && !w4EffectiveChosen.current;
+    setForm((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(followHireDate && (prev.w4_effective_on || '') === (prev.hire_date || '') ? { w4_effective_on: String(value || '') } : {}),
+    }));
     if (isEditing && contactRecord && isContactField(field)) {
       setContactDrafts((prev) => editRowDraft(prev, contactRecord, field, String(value ?? '')));
       setContactConflict(null);
@@ -1412,7 +1423,8 @@ export function EmployeeForm() {
                 w4_change_reason: staffPaperW4.w4_change_reason.trim() || undefined,
                 w4_corrects_election_id: staffPaperW4.w4_corrects_election_id ?? undefined,
               }
-            : {}
+            // The form's own date isn't shown here; on create it's never a W-4 (W4IntakeCoordinator).
+            : !isEditing ? { w4_effective_on: '' } : {}
           : {
               w4_election_received: w4ElectionReceived || undefined,
               w4_change_reason: (w4HasChanged || w4ElectionReceived) ? w4ChangeReason.trim() : undefined,
@@ -2878,9 +2890,9 @@ export function EmployeeForm() {
                     <p className="mt-1 text-xs text-gray-500">{clientManaged && isEditing && loadedEmployee?.readiness
                       ? `Defaults to the next open payday, ${formatDate(loadedEmployee.readiness.w4_on)}.`
                       : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : isClient ? w4Help.effective_date : 'Record the date this withholding election became effective.'}</p>
-                    {/* Staff accept the hire date explicitly; a silent default could date the election before the W-4 was signed. */}
+                    {/* A new person's date starts on the hire date and follows it; a date before the W-4 was signed is refused. */}
                     {!isEditing && form.hire_date && form.w4_effective_on !== form.hire_date && (
-                      <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => handleChange('w4_effective_on', form.hire_date)}>
+                      <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => { handleChange('w4_effective_on', form.hire_date); w4EffectiveChosen.current = false; }}>
                         Use hire date ({form.hire_date})
                       </button>
                     )}
