@@ -25,7 +25,9 @@ export function CantSignIn(): ReactElement {
       <summary>Can't sign in?</summary>
       <div className="space-y-2 pt-2 text-neutral-700">
         <p>Forgot your password? Choose <strong>Forgot password?</strong> on the sign-in screen and we'll email you a code.</p>
+        {brand.phoneSignIn === true && <p>Sign in with your phone number? There's no password reset by text. Ask your manager{brand.isFallback ? '' : ` at ${brand.name}`} for a new sign-up code.</p>}
         <p>On a new phone or computer, we'll email you a code to check it's you.</p>
+        <p>Lost the phone your two-step codes go to? Sign in with one of your backup codes.</p>
         <p>{askManager(brand, 'Still stuck? Ask your manager')}</p>
         {brand.mainPhone && !brand.isFallback && (
           <p><a className="emp-link" href={telHref(brand.mainPhone)}>Call {formatPhone(brand.mainPhone)}</a></p>
@@ -46,6 +48,7 @@ export function HelpTab(): ReactElement {
   const company = brand.isFallback ? (contractor ? 'the company' : 'your employer') : brand.name;
   const questions = helpQuestions({
     features: session.info.features, contractor, company, who, readOnly: readOnly === true, taxFormsDue: session.info.taxFormsDue,
+    phoneSignIn: brand.phoneSignIn === true,
   });
   return (
     <Page title="Help">
