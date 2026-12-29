@@ -617,13 +617,14 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   {
     id: 'portal-payroll-files',
     label: 'Pay period files',
-    description: 'Upload and track payroll files for each pay period.',
+    description: 'Send payroll files for each pay period, and see when they’re due and when to approve.',
     group: 'client_portal',
     scope: 'client',
     href: () => '/payroll-files',
     visible: (ctx) => ctx.isClient,
     icon: FileSpreadsheet,
-    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads'],
+    // Clients ask "when is it due?" in their own words (wave 6 retest).
+    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff'],
   },
   {
     id: 'portal-messages',
