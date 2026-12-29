@@ -5,11 +5,16 @@ import {
 } from '@/services/employee-app-rollout-api';
 
 const POLL_MS = 3_000;
+/** How long the row says "Sending" while the group can't be read before it says so instead. */
+export const UNCONFIRMED_AFTER_MS = 120_000;
 
 export type RowInviteStep =
   | { kind: 'idle' }
   | { kind: 'starting' }
-  | { kind: 'queued'; batchId: number }
+  /** readAt: when the group was last read (or started); the row stops saying "Sending" if it can't be read for a while. */
+  | { kind: 'queued'; batchId: number; readAt: number }
+  /** The group couldn't be read for UNCONFIRMED_AFTER_MS: the row says so and offers a check. */
+  | { kind: 'unconfirmed'; batchId: number; checking: boolean }
   | { kind: 'done'; text: string; problem: boolean }
   | { kind: 'error'; text: string };
 
@@ -22,6 +27,8 @@ export interface RowInvites {
   /** Someone's row invite has been tapped on this page (the row keeps its result after the reload drops Invite). */
   used: (personId: number) => boolean;
   invite: (personId: number) => Promise<void>;
+  /** Read an unconfirmed invite's group once more. */
+  checkAgain: (personId: number) => Promise<void>;
   /** A row invite is starting or its email is still going out. */
   busy: boolean;
 }
@@ -78,7 +85,7 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     try {
       const { data } = await employeeAppRolloutApi(companyId, audience).startGroup('invite', [personId], key);
       callbacks.current.onStarted?.(data);
-      if (!settle(personId, data)) put(personId, { kind: 'queued', batchId: data.id });
+      if (!settle(personId, data)) put(personId, { kind: 'queued', batchId: data.id, readAt: Date.now() });
     } catch (caught) {
       put(personId, { kind: 'error', text: caught instanceof Error ? caught.message : 'Could not start this invite. Try again.' });
     } finally {
@@ -99,7 +106,8 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
         const people = queued.filter(([, id]) => id === batchId).map(([personId]) => personId);
         try {
           const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId, signal);
-          for (const personId of people) settle(personId, data);
+          const readAt = Date.now();
+          for (const personId of people) if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt });
         } catch (caught) {
           if (!groupGone(caught)) throw caught;
           for (const personId of people) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
@@ -109,10 +117,52 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     },
   });
 
+  // A queued invite whose group hasn't been read for UNCONFIRMED_AFTER_MS stops saying "Sending".
+  const oldestRead = useMemo(() => {
+    const reads = [...steps.values()].flatMap((value) => value.kind === 'queued' ? [value.readAt] : []);
+    return reads.length ? Math.min(...reads) : null;
+  }, [steps]);
+  useEffect(() => {
+    if (oldestRead === null) return;
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setSteps((previous) => {
+        let changed = false;
+        const next = new Map(previous);
+        for (const [personId, value] of previous) {
+          if (value.kind === 'queued' && now - value.readAt >= UNCONFIRMED_AFTER_MS) {
+            next.set(personId, { kind: 'unconfirmed', batchId: value.batchId, checking: false });
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
+      });
+    }, Math.max(0, oldestRead + UNCONFIRMED_AFTER_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [oldestRead]);
+
+  const checkAgain = useCallback(async (personId: number) => {
+    const current = steps.get(personId);
+    if (current?.kind !== 'unconfirmed' || current.checking) return;
+    const { batchId } = current;
+    put(personId, { kind: 'unconfirmed', batchId, checking: true });
+    try {
+      const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId);
+      if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt: Date.now() });
+    } catch (caught) {
+      if (groupGone(caught)) {
+        put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+        callbacks.current.onFinished?.();
+      } else {
+        put(personId, { kind: 'unconfirmed', batchId, checking: false });
+      }
+    }
+  }, [audience, companyId, put, settle, steps]);
+
   const step = useCallback((personId: number) => steps.get(personId) ?? IDLE, [steps]);
   const used = useCallback((personId: number) => steps.has(personId), [steps]);
   const busy = useMemo(() => [...steps.values()].some((value) => value.kind === 'starting' || value.kind === 'queued'), [steps]);
-  return useMemo(() => ({ step, used, invite, busy }), [busy, invite, step, used]);
+  return useMemo(() => ({ step, used, invite, checkAgain, busy }), [busy, checkAgain, invite, step, used]);
 }
 
 /** The row's invite has been tapped and its email isn't out yet: the row reads "Sending the invite". */

@@ -82,6 +82,47 @@ describe('RowInvite', () => {
     expect(mocks.get).toHaveBeenCalledTimes(1);
   });
 
+  it('stops saying Sending when the status can’t be read for about 2 minutes, and offers a check', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const onFinished = vi.fn();
+    mocks.post.mockResolvedValue({ data: batch() });
+    mocks.get.mockRejectedValue(Object.assign(new Error('Network down'), { status: 503 }));
+    renderRow({ onFinished });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole('button', { name: 'Invite Sample One' }));
+    await screen.findByText(/Sending the invite to Sample One/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(110_000); });
+    expect(screen.getByText(/Sending the invite to Sample One/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    expect(screen.queryByText(/Sending the invite/)).toBeNull();
+    expect(screen.getByText('We couldn’t confirm this was sent. Refresh the page to check.')).toBeTruthy();
+    const polls = mocks.get.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.get).toHaveBeenCalledTimes(polls);
+
+    // A check that still fails keeps the message and the button.
+    await user.click(screen.getByRole('button', { name: 'Check again whether the invite to Sample One was sent' }));
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(polls + 1));
+    expect(await screen.findByText('We couldn’t confirm this was sent. Refresh the page to check.')).toBeTruthy();
+
+    mocks.get.mockResolvedValue({ data: batch({ state: 'finished', done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] }) });
+    await user.click(screen.getByRole('button', { name: 'Check again whether the invite to Sample One was sent' }));
+    expect(await screen.findByText('Invite email sent.')).toBeTruthy();
+    expect(onFinished).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps saying Sending while the group can be read and is still going out', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.post.mockResolvedValue({ data: batch() });
+    mocks.get.mockResolvedValue({ data: batch() });
+    renderRow();
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Invite Sample One' }));
+    await screen.findByText(/Sending the invite to Sample One/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(150_000); });
+    expect(screen.getByText(/Sending the invite to Sample One/)).toBeTruthy();
+    expect(screen.queryByText(/couldn’t confirm/)).toBeNull();
+  });
+
   it('starts one invite for two quick taps', async () => {
     let resolve: (value: { data: InviteBatch }) => void = () => {};
     mocks.post.mockImplementation(() => new Promise((done) => { resolve = done; }));

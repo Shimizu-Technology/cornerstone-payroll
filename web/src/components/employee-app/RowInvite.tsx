@@ -13,6 +13,17 @@ export function RowInvite({ personId, personName, invites, disabled = false }: {
   if (step.kind === 'queued') {
     return <p role="status" className="text-sm text-neutral-700">Sending the invite to {personName}. The email goes out in a minute or so.</p>;
   }
+  if (step.kind === 'unconfirmed') {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p role="status" className="text-sm text-warning-800">We couldn’t confirm this was sent. Refresh the page to check.</p>
+        <Button type="button" size="sm" variant="outline" loading={step.checking}
+          aria-label={`Check again whether the invite to ${personName} was sent`} onClick={() => void invites.checkAgain(personId)}>
+          Check again
+        </Button>
+      </div>
+    );
+  }
   if (step.kind === 'done') {
     return <p role="status" className={`text-sm ${step.problem ? 'text-danger-700' : 'text-success-800'}`}>{step.text}</p>;
   }
