@@ -11,7 +11,7 @@ module PayrollSubmissions
       "extra_hours" => { employee: :required, fields: {} },
       "owner_pay" => { employee: :required, fields: { "amount" => :money } },
       "paid_leave" => { employee: :required, fields: { "hours" => :hours } },
-      "new_hire" => { employee: :none, fields: { "name" => :name, "starting_wage" => :money, "wage_unit" => :wage_unit, "start_date" => :optional_date } },
+      "new_hire" => { employee: :none, fields: { "name" => :name, "starting_wage" => :money, "wage_unit" => :wage_unit, "start_date" => :optional_date, "hours" => :optional_hours } },
       "wage_change" => { employee: :required, fields: { "new_wage" => :money, "wage_unit" => :wage_unit, "effective_date" => :optional_date } },
       "deduction" => { employee: :required, fields: { "deduction_action" => :deduction_action, "description" => :name, "amount" => :optional_money } },
       "direct_deposit_addition" => { employee: :required, fields: {} }
@@ -293,6 +293,7 @@ module PayrollSubmissions
       text = value.to_s.strip
       case type
       when :hours then decimal(text, max: 1000, required: true, money: false)
+      when :optional_hours then text.empty? ? nil : decimal(text, max: 1000, required: true, money: false)
       when :money then decimal(text, max: 10_000_000, required: true, money: true)
       when :optional_money then text.empty? ? nil : decimal(text, max: 10_000_000, required: true, money: true)
       when :basis then BASES.include?(text) ? text : :invalid
@@ -327,7 +328,7 @@ module PayrollSubmissions
 
     def field_message(field, type)
       case type
-      when :hours then "enter hours greater than zero"
+      when :hours, :optional_hours then "enter hours greater than zero"
       when :money, :optional_money then "enter an amount greater than zero"
       when :basis then "choose whether the amount is the total or for each owner"
       when :wage_unit then "choose hourly or salary"

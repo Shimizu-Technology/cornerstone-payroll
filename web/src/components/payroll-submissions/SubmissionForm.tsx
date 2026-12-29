@@ -769,7 +769,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
                 {row.availability_error && !row.skipped && <p role="alert" className="mb-2 text-sm text-danger-700">{row.availability_error}</p>}
                 <p className="mb-2 text-xs text-neutral-600">{hint}</p>
-                {row.kind === 'extra_hours' && !row.standing_change_id && <p className="mb-2 text-xs text-neutral-600">Only people paid by the hour are listed. For someone on a salary or a flat fee, write what to pay in the note.</p>}
+                {row.kind === 'extra_hours' && !row.standing_change_id && <p className="mb-2 text-xs text-neutral-600">Only people paid by the hour are listed. For someone on a salary or a flat fee, write what to pay in the note. Someone added today who is waiting for {firm}’s approval isn’t listed yet: put their hours on a New hire row.</p>}
                 <fieldset disabled={row.skipped} className="grid min-w-0 gap-3 sm:grid-cols-2">
                   {['owner_pay', 'extra_hours', 'paid_leave', 'wage_change', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
                   {row.kind === 'paid_leave' && <Input label="Hours" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })} />}
@@ -840,6 +840,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                     <Input label="Starting wage ($)" inputMode="decimal" value={row.starting_wage || ''} onChange={e => update(row.key, { starting_wage: e.target.value })} />
                     <Select label="Wage type" value={row.wage_unit || 'hourly'} onChange={e => update(row.key, { wage_unit: e.target.value as 'hourly' | 'salary' })}><option value="hourly">Hourly</option><option value="salary">Salary</option></Select>
                     <Input label="Start date (optional)" type="date" value={row.start_date || ''} onChange={e => update(row.key, { start_date: e.target.value })} />
+                    {/* Shown to the firm with the new hire; staff put them on payroll once the person is approved. */}
+                    <Input label="Hours worked this payday (optional)" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })}
+                      helperText={`${firm} adds these to payroll once they approve the new hire.`} />
                   </>}
                   {row.kind === 'wage_change' && <>
                     <Input label="New wage ($)" inputMode="decimal" value={row.new_wage || ''} onChange={e => update(row.key, { new_wage: e.target.value })} />

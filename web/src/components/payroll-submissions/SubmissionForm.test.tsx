@@ -7,6 +7,7 @@ import { webcrypto } from 'node:crypto';
 import { DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR, DEFAULT_MOSA_DESCRIPTOR } from '@/lib/importSources';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { SubmissionForm } from './SubmissionForm';
+import { changeSummary } from '@/lib/payrollSubmissionFormat';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
 
@@ -470,6 +471,27 @@ it('offers the regular pay rate for an hourly person with no saved job, and send
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
   expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, rate_source: 'regular', regular_hours: '4', overtime_hours: '0' });
+});
+
+it('sends a new hire’s hours on the New hire row and tells the client where hours for them go', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.getByText(/waiting for Tasa Bookkeeping’s approval isn’t listed yet: put their hours on a New hire row/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Extra or manual hours' }));
+  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'new_hire' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Paul Sample' } });
+  fireEvent.change(screen.getByLabelText('Starting wage ($)'), { target: { value: '15' } });
+  fireEvent.change(screen.getByLabelText('Hours worked this payday (optional)'), { target: { value: '14' } });
+  expect(screen.getByText('Tasa Bookkeeping adds these to payroll once they approve the new hire.')).toBeTruthy();
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([
+    { kind: 'new_hire', name: 'Paul Sample', starting_wage: '15', wage_unit: 'hourly', hours: '14' },
+  ]);
+  expect(changeSummary({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.00', wage_unit: 'hourly', hours: '14' })).toBe('Paul Sample, starting at $15.00 per hour · 14 hours worked this payday');
 });
 
 it('asks which workweek for biweekly computed-overtime periods and auto-selects for weekly single-workweek periods', async () => {

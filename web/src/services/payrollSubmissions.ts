@@ -197,7 +197,7 @@ export const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] =
   { kind: 'extra_hours', label: 'Extra or manual hours', hint: 'Hours not in your payroll files' },
   { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
   { kind: 'paid_leave', label: 'Paid leave', hint: 'Leave hours to add' },
-  { kind: 'new_hire', label: 'New hire', hint: 'Name and starting wage' },
+  { kind: 'new_hire', label: 'New hire', hint: 'Name, starting wage, and any hours they worked this payday' },
   { kind: 'wage_change', label: 'Wage change', hint: 'New wage for an employee' },
   { kind: 'deduction', label: 'Deduction', hint: 'Start, continue or stop a deduction' },
   { kind: 'direct_deposit_addition', label: 'Direct deposit addition', hint: 'Employee newly on direct deposit. Send bank details on the signed form, not here.' },
