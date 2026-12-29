@@ -17,10 +17,13 @@ import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
-// What a person types in a change; the kind and the default wage type aren't typing.
-const FILLED_FIELDS: (keyof ChangeRow)[] = ['employee_id', 'hours', 'regular_hours', 'overtime_hours', 'amount', 'name', 'starting_wage', 'new_wage', 'start_date', 'effective_date', 'deduction_action', 'description', 'note'];
-const typedText = (row: ChangeRow): string => FILLED_FIELDS.some(field => String(row[field] ?? '').trim() !== '') ? JSON.stringify(FILLED_FIELDS.map(field => row[field] ?? '')) : '';
 const blankRow = (kind: ChangeKind): DraftRow => ({ key: crypto.randomUUID(), kind, ...(kind === 'new_hire' || kind === 'wage_change' ? { wage_unit: 'hourly' } : {}) });
+// Everything in a change, as one string to compare: every field the client
+// can set (a field added later included), with blanks left out. Only the
+// form's own row key is not part of it.
+const rowContent = (row: ChangeRow): string => JSON.stringify(Object.entries(row)
+  .filter(([field, value]) => field !== 'key' && value != null && (Array.isArray(value) ? value.length > 0 : String(value).trim() !== ''))
+  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
 function resolveExtraHoursConfig(period: PeriodDetail, descriptor: PayrollIntakeDescriptor): ExtraHoursConfig {
   if (period.extra_hours_config) return period.extra_hours_config;
@@ -233,7 +236,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
   });
   // Each change as it came from the last send, to tell it from one typed now.
-  const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, typedText(row)])));
+  const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, rowContent(row)])));
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
     // A first send starts on Attach, so the file button is there at once.
     current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : current ? '' : 'attach')
@@ -495,7 +498,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     if (!noChanges && !rows.some(row => !row.skipped)) { block({ changes: ['Add what changed, or answer No to “Anything else changed?”'] }); return; }
     // Answering No hides the changes below it but keeps them; never drop one that has something typed in it.
     // Changes carried from the last send, untouched, are what No takes back.
-    const filled = rows.filter(row => !row.standing_change_id).findIndex(row => typedText(row) !== '' && typedText(row) !== carriedRows.get(row.key));
+    // A row counts as filled once anything in it differs from how it started:
+    // a carried row from the last send, a new one from a blank row of its kind.
+    const filled = rows.filter(row => !row.standing_change_id).findIndex(row => rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind))));
     if (noChanges && filled >= 0) {
       block({ changes: [`You answered No to “Anything else changed?”, but change ${filled + 1} is filled in. Answer Yes to send it, or remove it`] });
       return;

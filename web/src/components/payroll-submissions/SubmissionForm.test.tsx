@@ -559,6 +559,58 @@ it('never drops a change typed now when the client answers No, and keeps every w
   expect((screen.getByLabelText('Notes for Tasa Bookkeeping (optional)') as HTMLTextAreaElement).value).toBe('Call me about Ken');
 });
 
+it.each([
+  ['the workweek', () => fireEvent.click(screen.getByRole('button', { name: 'Week 2 (Jun 21–27)' }))],
+  ['the job', () => fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '8' } })],
+  ['the person', () => fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } })],
+])('never drops a carried change when only %s was edited and the client answers No', async (_what, edit) => {
+  mocks.employees.mockResolvedValue([
+    { id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }, { id: 8, label: 'Bar', rate: '16.0' }] },
+    { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] },
+  ]);
+  const biweekly: PeriodDetail = { ...period, start_date: '2026-06-14', end_date: '2026-06-27', extra_hours_config: { mode: 'workweek', overtime_mode: 'weekly_split', workweeks: [
+    { index: 1, start_date: '2026-06-14', end_date: '2026-06-20', label: 'Jun 14–20' },
+    { index: 2, start_date: '2026-06-21', end_date: '2026-06-27', label: 'Jun 21–27' },
+  ] } };
+  const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', workweek: 1, hours_mode: 'workweek' as const };
+  const onSent = vi.fn();
+  render(<SubmissionForm period={biweekly} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={onSent} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  edit();
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(fieldError().textContent).toBe('You answered No to “Anything else changed?”, but change 1 is filled in. Answer Yes to send it, or remove it');
+});
+
+it('never drops a carried regular-rate change switched to a saved job when the client answers No', async () => {
+  mocks.employees.mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  const carried = { kind: 'extra_hours' as const, employee_id: 180, employee_name: 'Ken Sample', rate_source: 'regular' as const, wage_rate_label: 'Regular pay rate', wage_rate: '18.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
+  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  await waitFor(() => expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).options.length).toBe(2));
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '9' } });
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(fieldError().textContent).toBe('You answered No to “Anything else changed?”, but change 1 is filled in. Answer Yes to send it, or remove it');
+});
+
+it('still lets No take back a carried change left as it was', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
+  const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
+  const onSent = vi.fn();
+  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={onSent} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  // Typing a value and putting it back leaves the change as it was.
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '5' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
+  expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([]);
+});
+
 it('keeps the typed notes after a refused send and a refused file', async () => {
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
   mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': ['Extra or manual hours: enter hours greater than zero'] } } }))
