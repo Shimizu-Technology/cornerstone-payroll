@@ -301,8 +301,15 @@ class PayrollHistoryQuery
     return {} unless @include_client_files_status
 
     open_runs = periods.select do |period|
-      period.status.in?(%w[draft calculated approved]) && period.portal_submission_run? && period.company.portal_payroll_files_enabled?
+      period.status.in?(FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES) && period.company.portal_payroll_files_enabled?
     end
+    return {} if open_runs.empty?
+
+    # The payrolls that take client files, as on FirmPayrollRunBoardQuery:
+    # regular ones and the corrections that replace a voided regular one.
+    file_runs = PayPeriod.where(FirmPayrollRunBoardQuery::REGULAR_FAMILY_SUBQUERY, [ @company_id ])
+    file_run_ids = file_runs.where(id: open_runs.map(&:id)).pluck(:id).to_set
+    open_runs = open_runs.select { |period| file_run_ids.include?(period.id) }
     return {} if open_runs.empty?
 
     portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id)
@@ -312,11 +319,10 @@ class PayrollHistoryQuery
     shared_dates = {}
     if unlinked_runs.any?
       dates = unlinked_runs.map { |period| [ period.start_date, period.end_date ] }.uniq
-      # The same rule as FirmPayrollRunBoardQuery: files match a payroll by date
+      # The board's rule again: files match a payroll by date
       # only when no other open payroll has those dates. Counted in the
       # database, because the other payroll may be on another page.
-      shared_dates = PayPeriod.where(company_id: @company_id, status: FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES,
-        [ :start_date, :end_date ] => dates).where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+      shared_dates = file_runs.where(status: FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES, [ :start_date, :end_date ] => dates).where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
         .group(:start_date, :end_date).having("COUNT(*) > 1").count
       matched = portal_periods.where([ :start_date, :end_date ] => dates).left_joins(:pay_period)
         .where("pay_periods.id IS NULL OR pay_periods.correction_status = 'voided'")
@@ -326,10 +332,11 @@ class PayrollHistoryQuery
     open_runs.each_with_object({}) do |period, result|
       dates = [ period.start_date, period.end_date ]
       files = linked[period.id] || matched[dates]
+      status = statuses.for(files, pay_period_id: period.id)
       # Files are here but could belong to either payroll: say nothing instead of guessing.
-      next if files && !linked.key?(period.id) && shared_dates.key?(dates)
+      next if status != "not_sent" && !linked.key?(period.id) && shared_dates.key?(dates)
 
-      result[period.id] = statuses.for(files, pay_period_id: period.id)
+      result[period.id] = status
     end
   end
 

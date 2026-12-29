@@ -361,6 +361,38 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
     expect(response.parsed_body.fetch("data").to_h { |row| row.values_at("id", "client_files_status") }.fetch(second.id)).to eq("waiting")
   end
 
+  it "gives a correction the files of the voided payroll it replaces, and ignores payrolls that take no files" do
+    company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+    dates = { start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-18" }
+    statuses = lambda do
+      get "/api/v1/admin/payroll_history"
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("data").to_h { |row| row.values_at("id", "client_files_status") }
+    end
+    original = create(:pay_period, :committed, company:, **dates)
+    files = PayrollSubmissionPeriod.create!(company:, pay_period: original, source: "pay_period", **dates)
+    original.update_columns(correction_status: "voided", voided_at: Time.current, void_reason: "Synthetic void")
+    correction = create(:pay_period, company:, correction_status: "correction", run_purpose: "correction",
+      run_purpose_source: "system_correction", source_pay_period: original, **dates)
+    original.update_columns(superseded_by_id: correction.id)
+    bonus = create(:pay_period, company:, run_purpose: "bonus", **dates)
+    second = create(:pay_period, company:, **dates)
+    files.update_columns(pay_period_id: original.id)
+
+    # Nothing sent yet, so there is nothing to guess about.
+    expect(statuses.call.slice(correction.id, second.id, bonus.id))
+      .to eq(correction.id => "not_sent", second.id => "not_sent", bonus.id => nil)
+
+    files.submissions.create!(company:, revision: 1, submitted_at: Time.current,
+      content_fingerprint: "synthetic-content", request_fingerprint: "synthetic-request")
+    files.reload.update_columns(pay_period_id: original.id)
+    expect(statuses.call.slice(correction.id, second.id, bonus.id)).to eq(correction.id => nil, second.id => nil, bonus.id => nil)
+
+    second.destroy!
+    files.reload.update_columns(pay_period_id: original.id)
+    expect(statuses.call.slice(correction.id, bonus.id)).to eq(correction.id => "waiting", bonus.id => nil)
+  end
+
   context "when the current staff member is an accountant" do
     let(:current_actor) { create(:user, company: company, organization: company.organization, role: "accountant") }
 
