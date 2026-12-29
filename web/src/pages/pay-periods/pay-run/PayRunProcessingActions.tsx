@@ -218,5 +218,20 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
     {(!header || !reviewConnection || (primarySource && primarySource !== 'connected_app')) && (isDraft || isCalculated) && <PayrollCalculateAction props={props} primary={header && !primaryFile && !reviewPrimaryConnection && (!needsHours || Boolean(primarySource && primarySource !== 'connected_app'))} describedBy={header ? undefined : 'hours-required-reason'} />}
   </div>;
   if (step === 'results') return isCalculated ? <div className={header ? 'contents' : undefined}><Button variant={variant} loading={approving} loadingLabel={sendsToClient ? 'Approving and sending…' : 'Approving…'} onClick={handleApprove} disabled={processing || financialActionsHeld || !!standaloneLoanConflicts.length || !!approvalReason} title={approvalReason} aria-describedby={approvalReason ? `${header ? 'header-' : ''}approval-required-reason` : undefined}>{sendsToClient ? 'Approve and send to client' : 'Approve'}</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={approving}>{sendsToClient ? 'Approving payroll and sending it to the client…' : 'Approving payroll…'}</BusyStatus>{approvalReason && visibleReason(approvalReason, 'approval')}</div> : isCommitted ? <Link className={`inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-semibold ${header ? 'bg-primary-700 text-white' : 'border border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`} to={payRunPath(props.companyId, payPeriod.id, 'checks', { returnTo: props.returnTo })}>Paychecks</Link> : isDraft ? <Button disabled variant="outline" title="Calculate payroll before reviewing employee results">Review results</Button> : null;
-  return <div className={header ? 'contents' : undefined}><Button variant={variant} loading={committing} loadingLabel="Committing…" onClick={() => setCommitPeriodId(payPeriod.id)} disabled={!!props.sourceHold || !!clientCommitReason || !!expectedReason || !isApproved || processing || financialActionsHeld || payPeriod.parallel_run || props.isVoided || staleCalculation} title={commitReason} aria-describedby={commitReason ? `${header ? 'header-' : ''}commit-required-reason` : undefined}>Commit</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={committing}>Committing payroll…</BusyStatus>{commitReason && !isCommitted && visibleReason(commitReason, 'commit')}</div>;
+  const commitHelpId = `${header ? 'header-' : ''}commit-help`;
+  const commitDescription = commitReason && !isCommitted
+    ? `${commitHelpId} ${header ? 'header-' : ''}commit-required-reason` : commitHelpId;
+  return (
+    <div className={header ? 'contents' : undefined}>
+      <div className={header ? 'min-w-0 grow' : undefined}>
+        <Button className={header ? 'w-full' : undefined} variant={variant} loading={committing} loadingLabel="Committing…"
+          onClick={() => setCommitPeriodId(payPeriod.id)}
+          disabled={!!props.sourceHold || !!clientCommitReason || !!expectedReason || !isApproved || processing || financialActionsHeld || payPeriod.parallel_run || props.isVoided || staleCalculation}
+          title={commitReason} aria-describedby={commitDescription}>Commit</Button>
+        <p id={commitHelpId} className="mt-1 text-sm text-neutral-600">Commit locks this payroll in.</p>
+      </div>
+      <BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={committing}>Committing payroll…</BusyStatus>
+      {commitReason && !isCommitted && visibleReason(commitReason, 'commit')}
+    </div>
+  );
 }
