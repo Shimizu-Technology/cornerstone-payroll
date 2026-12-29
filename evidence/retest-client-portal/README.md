@@ -16,3 +16,21 @@ Made-up firm (Tasa Bookkeeping), restaurant and people, with every API call mock
 | 11 | Row invite: Sending the invite, never Not invited beside it | [390](before-390-row-invite.png) · [1280](before-1280-row-invite.png) | [390](after-390-row-invite.png) · [1280](after-1280-row-invite.png) |
 
 Items 5 (one paper W-4 makes one request) and 10 (the year cost line) are checked by request specs and screen tests, not pictures.
+
+## Round 2
+
+"Before" is the first push of this PR (`5dfe1e6065`), "after" is this head. Same made-up data, every API call mocked.
+
+| Item | Screen | Before | After |
+| --- | --- | --- | --- |
+| 7 | Approved by a coworker: names them, never "You approved" | [390](r2-before-390-approved-by-coworker.png) · [1280](r2-before-1280-approved-by-coworker.png) | [390](r2-after-390-approved-by-coworker.png) · [1280](r2-after-1280-approved-by-coworker.png) |
+| 7 | Approved by the firm for the client: says so | [390](r2-before-390-approved-by-firm.png) · [1280](r2-before-1280-approved-by-firm.png) | [390](r2-after-390-approved-by-firm.png) · [1280](r2-after-1280-approved-by-firm.png) |
+| 7 | Payday already past: no promise about it | [390](r2-before-390-approved-past-payday.png) · [1280](r2-before-1280-approved-past-payday.png) | [390](r2-after-390-approved-past-payday.png) · [1280](r2-after-1280-approved-past-payday.png) |
+| 10 | Row invite whose status can't be read for 2 minutes: says so, with Check again | [390](r2-before-390-row-invite-unreadable.png) · [1280](r2-before-1280-row-invite-unreadable.png) | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) |
+| 11 | Year cost, schedule can't tell the first payday: "Counts paydays from" | [390](r2-before-390-year-cost-no-schedule.png) · [1280](r2-before-1280-year-cost-no-schedule.png) | [390](r2-after-390-year-cost-no-schedule.png) · [1280](r2-after-1280-year-cost-no-schedule.png) |
+| 11 | Year cost, first payday counted after the schedule's first (Jan 13 vs Jan 2): no fixed Jan 14 cutoff | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r2-after-390-year-cost-late-start.png) · [1280](r2-after-1280-year-cost-late-start.png) |
+| 12 | More below sits flush at the bottom (staff menu, phone drawer) | [390](r2-before-390-menu-tag.png) · [1280](r2-before-1280-menu-tag.png) | [390](r2-after-390-menu-tag.png) · [1280](r2-after-1280-menu-tag.png) |
+| 12 | Keyboard focus down the menu: the focused link is never under the tag | [390](r2-before-390-menu-focus.png) · [1280](r2-before-1280-menu-focus.png) | [390](r2-after-390-menu-focus.png) · [1280](r2-after-1280-menu-focus.png) |
+| 13 | Send a message with a file request waiting: reply box open, cursor in it | [390](r2-before-390-compose-with-request.png) · [1280](r2-before-1280-compose-with-request.png) | [390](r2-after-390-compose-with-request.png) · [1280](r2-after-1280-compose-with-request.png) |
+
+At 200% zoom on a 1280x800 laptop the menu box is about 110px tall, too short for the tag without covering the focused link, so the tag doesn't show there (the browser test checks every focused link stays wholly in view).
