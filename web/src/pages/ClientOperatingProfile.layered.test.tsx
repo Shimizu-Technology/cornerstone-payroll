@@ -135,7 +135,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     open();
     const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
     const links = nav.getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Own time approval', 'Version history']);
+    expect(links.map((link) => link.textContent)).toEqual(['What this client can do', 'Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Own time approval', 'Version history']);
     for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
   });
 

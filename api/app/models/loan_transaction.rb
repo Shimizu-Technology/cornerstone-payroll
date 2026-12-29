@@ -4,6 +4,7 @@ class LoanTransaction < ApplicationRecord
   include CompanyFromParent
   TYPES = %w[payment addition adjustment].freeze
   SOURCES = %w[opening_balance payroll manual].freeze
+  PAYOFF_UNDONE_LABEL = "payoff undone"
 
   belongs_to :employee_loan
   inherit_company_from :employee_loan
@@ -25,7 +26,11 @@ class LoanTransaction < ApplicationRecord
 
   scope :payments, -> { where(transaction_type: "payment") }
   scope :additions, -> { where(transaction_type: "addition") }
-  scope :chronological, -> { order(transaction_date: :asc, created_at: :asc) }
+  scope :chronological, -> { order(transaction_date: :asc, created_at: :asc, id: :asc) }
+
+  def manual_payoff_reversal?
+    transaction_type == "adjustment" && source == "manual" && reverses_transaction_id.present?
+  end
 
   private
 

@@ -57,8 +57,9 @@ module LoanSchedules
 
       if !LoanSchedules.applies?(loan)
         [ { code: "carried_on_every_payday",
-            message: "#{loan.name} has #{LoanSchedules.money(owed)} carried from a voided payroll, but it now deducts every payday, " \
-              "so the carried amount isn't collected. Waive it, or switch the loan back to the second payday to collect it." } ]
+            message: "#{loan.name} has #{LoanSchedules.money(owed)} carried from earlier paydays. Every-payday payrolls take only the regular deduction, not the carried amount. " \
+              "If the balance falls below the carried amount, the carried amount drops to match. " \
+              "Waive it, or switch the loan back to the second payday to collect it." } ]
       elsif !loan.active?
         [ { code: "carried_not_eligible",
             message: "#{loan.name} has #{LoanSchedules.money(owed)} carried. It isn't collected while the loan is #{loan.status.humanize.downcase}." } ]

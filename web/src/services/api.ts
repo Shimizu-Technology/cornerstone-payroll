@@ -5330,6 +5330,8 @@ export interface CompanyListItem {
   payroll_intake_source_types?: string[];
   payroll_intake_primary_portal_source?: string | null;
   portal_payroll_files_enabled?: boolean;
+  /** The current client portal switch, when an operating profile is saved. */
+  client_portal_enabled?: boolean | null;
   payroll_intake_adapters?: PayrollIntakeDescriptor[];
   client_capabilities?: string[];
   client_management?: boolean;
@@ -6318,10 +6320,12 @@ export const employeeLoansApi = {
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/record_addition`, { amount, date, notes }),
   markPaidOff: (id: number, date?: string, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/mark_paid_off`, { date, notes }),
+  undoPaidOff: (id: number, status: import('@/types').LoanPayoffUndoStatus, reason: string, version: string) =>
+    api.post<{ loan: EmployeeLoan; affected_payrolls: import('@/types').LoanRecalculationPayroll[] | null }>(`/admin/employee_loans/${id}/undo_paid_off`, { status, reason, expected_version: version }),
   suspend: (id: number, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/suspend`, { notes }),
   reactivate: (id: number, notes?: string) =>
-    api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/reactivate`, { notes }),
+    api.post<{ loan: EmployeeLoan; affected_payrolls: import('@/types').LoanRecalculationPayroll[] | null }>(`/admin/employee_loans/${id}/reactivate`, { notes }),
   stop: (id: number, reason: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/stop`, { reason }),
 };

@@ -1,7 +1,7 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Info, LockKeyhole, RotateCcw } from 'lucide-react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
 import { useOptionalAuth } from '@/contexts/AuthContext';
@@ -35,6 +35,9 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
+import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, payrollFileFormatsNote, payrollFileFormatsPath } from '@/lib/clientFileSending';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
+import type { CompanyListItem } from '@/services/api';
 
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
@@ -405,9 +408,53 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
   return warnings;
 }
 
+/**
+ * What this client can do, at the top of the page: the switches people look
+ * for by name (Dec 29 blind test: "let a client send payroll files").
+ */
+function ClientCanDo({ company, companyId, portalEnabled, canEditFormats, supportSession }: {
+  company: CompanyListItem | undefined; companyId: number; portalEnabled: boolean; canEditFormats: boolean; supportSession: boolean;
+}) {
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const planAllowsPortal = permitsCompanyModule(CLIENT_PORTAL_MODULE, companyId);
+  const files = clientFileSending({ ...company, client_portal_enabled: portalEnabled }, planAllowsPortal);
+  const editorNote = canEditFormats || !portalEnabled || !planAllowsPortal || files.on ? undefined : payrollFileFormatsNote(company, supportSession);
+  const card = useRef<HTMLDivElement>(null);
+  const { hash, key } = useLocation();
+  // Page search and Pay period files link here.
+  useEffect(() => {
+    if (hash !== `#${CLIENT_CAN_DO_ID}`) return;
+    card.current?.scrollIntoView?.({ block: 'start' });
+    card.current?.focus({ preventScroll: true });
+  }, [hash, key]);
+  return (
+    <Card id={CLIENT_CAN_DO_ID} ref={card} tabIndex={-1} className="scroll-mt-24 lg:scroll-mt-44">
+      <CardHeader><CardTitle>What this client can do</CardTitle></CardHeader>
+      <CardContent>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1 text-sm text-neutral-700">
+            <h3 className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
+              Send payroll files here
+              <Badge variant={files.on ? 'success' : 'outline'}>{files.on ? 'On' : 'Off'}</Badge>
+            </h3>
+            {files.on
+              ? <p>The client sends {files.format ? `the ${files.format}` : 'payroll files'} in Pay period files, and you see it in Pay period files and the Inbox.</p>
+              : <>
+                <ul className="list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>
+              </>}
+            <p>Only a client manager with a portal login can send files. Viewers can see files.</p>
+            {editorNote && <p>{editorNote}</p>}
+          </div>
+          {canEditFormats && portalEnabled && planAllowsPortal && <Link className={`${INLINE_LINK} shrink-0`} to={payrollFileFormatsPath(companyId)}>{files.on ? 'Change payroll file formats' : 'Turn on in Payroll file formats'}</Link>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfileResponse; companyId: number; date: string | undefined }) {
   const setup = profile.workbook_setup;
-  const fileFormats = `/settings/clients?edit=${companyId}`;
+  const fileFormats = payrollFileFormatsPath(companyId);
   const draft = date ? setup?.drafts[date] : undefined;
   const enabled = profile.payroll_intake_source_types?.includes('cornerstone_workbook');
   let portalStatus = <><Link className="underline" to={fileFormats}>Choose the hours workbook as the portal format</Link> if clients will upload it.</>;
@@ -441,7 +488,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [selfApprovalForbiddenFor, setSelfApprovalForbiddenFor] = useState<number | null>(null);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
-  const { refreshCompanies, activeCompany } = useCompany();
+  const { refreshCompanies, activeCompany, companies } = useCompany();
+  const thisCompany = (companies ?? []).find(company => company.id === companyId) ?? (activeCompany?.id === companyId ? activeCompany : undefined);
+  const canEditFormats = canChangePayrollFileFormats(thisCompany, supportSession, Boolean(auth?.isAdmin || auth?.hasCapability('manage_client_configuration')));
   const baseline = draftFor(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
   const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
@@ -542,6 +591,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   // Who reviews time and whether approvers may approve their own: Client management.
   const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy && selfApprovalForbiddenFor !== companyId;
   const jumpLinks = [
+    { id: CLIENT_CAN_DO_ID, label: 'What this client can do' },
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),
     ...sections.map(({ id }) => ({ id: `profile-section-${id}`, label: sectionLabels[id] ?? settingLabel(id) })),
@@ -639,7 +689,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         description="Configure this client’s payroll workflow, portal access, and filing defaults." />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         <SectionJumpLinks links={jumpLinks} />
-        <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={`/settings/clients?edit=${companyId}`}>Edit Client</Link>.</p>
+        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} supportSession={supportSession} />
+        {canEditFormats && <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
           {editingScheduled && <Badge variant="outline">Editing scheduled version {latest.version}</Badge>}

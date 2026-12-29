@@ -67,6 +67,46 @@ RSpec.describe EmployeeLoan, :postgres_concurrency, type: :model do
     )
   end
 
+  it "writes one reversal and one audit event for two overlapping undo requests" do
+    actor = create(:user, company: company, organization: organization, role: "admin")
+    controller = Api::V1::Admin::EmployeeLoansController
+    allow_any_instance_of(controller).to receive(:current_user).and_return(actor)
+    allow_any_instance_of(controller).to receive(:current_company_id).and_return(company.id)
+    allow_any_instance_of(controller).to receive(:current_company).and_return(company)
+    loan.mark_paid_off!(recorded_by: actor)
+    payment = loan.loan_transactions.sole
+    version = loan.updated_at.iso8601(6)
+    ready, release = pause_first_update
+    results, second_pid = Queue.new, Queue.new
+
+    first = undo_thread(version, results)
+    Timeout.timeout(10) { ready.pop }
+    second = undo_thread(version, results, second_pid)
+    pid = Timeout.timeout(10) { second_pid.pop }
+    Timeout.timeout(10) do
+      loop do
+        break if ActiveRecord::Base.connection.select_value("SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(pid)}") == "Lock"
+
+        sleep 0.01
+      end
+    end
+    release << true
+    [ first, second ].each { |thread| Timeout.timeout(10) { thread.join } }
+
+    expect(2.times.map { results.pop }).to contain_exactly(200, 422)
+    expect(loan.reload.current_balance).to eq(500.to_d)
+    expect(loan.loan_transactions.where(transaction_type: "adjustment").sole).to have_attributes(
+      amount: 500.to_d, reverses_transaction: payment)
+    expect(AuditLog.where(action: "employee_loans#undo_paid_off", record_id: loan.id).count).to eq(1)
+  ensure
+    release << true if release
+    [ first, second ].compact.each { |thread| Timeout.timeout(10) { thread.join } }
+    if actor
+      with_audit_log_owner_escape_hatch { AuditLog.where(user_id: actor.id).delete_all }
+      actor.destroy!
+    end
+  end
+
   [ :assignment, :definition ].each do |source|
     it "serializes a #{source} default edit behind payroll posting" do
       loan.update!(payment_amount: nil)
@@ -183,6 +223,20 @@ RSpec.describe EmployeeLoan, :postgres_concurrency, type: :model do
   end
 
   private
+
+  def undo_thread(version, results, backend_pid = nil)
+    Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        backend_pid&.push(connection.select_value("SELECT pg_backend_pid()"))
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.post("/api/v1/admin/employee_loans/#{loan.id}/undo_paid_off",
+          params: { status: "active", reason: "Wrong worker selected", expected_version: version }, as: :json)
+        results << session.response.status
+      rescue StandardError => e
+        results << e
+      end
+    end
+  end
 
   def pause_first_update
     ready = Queue.new

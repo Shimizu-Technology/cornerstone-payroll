@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EmployeeLoan, EmployeeLoanScheduleDetail } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail, LoanRecalculationPayroll } from '@/types';
+import { ApiError } from '@/services/api';
 import EmployeeLoans from './EmployeeLoans';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) =>
+  rtlRender(<MemoryRouter><FeedbackProvider>{ui}</FeedbackProvider></MemoryRouter>, options);
+
+const approvedPayroll: LoanRecalculationPayroll = {
+  id: 92, company_id: 17, status: 'approved', start_date: '2026-11-16', end_date: '2026-11-30',
+};
 
 const apiMocks = vi.hoisted(() => ({
   listLoans: vi.fn(),
@@ -13,13 +20,16 @@ const apiMocks = vi.hoisted(() => ({
   createLoan: vi.fn(),
   updateLoan: vi.fn(),
   recordPayment: vi.fn(),
+  recordAddition: vi.fn(),
   waiveScheduledCarry: vi.fn(),
   reactivate: vi.fn(),
+  undoPaidOff: vi.fn(),
   suspend: vi.fn(),
   listEmployees: vi.fn(),
 }));
 
-vi.mock('@/services/api', () => ({
+vi.mock('@/services/api', async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import('@/services/api')>()).ApiError,
   employeeLoansApi: {
     list: apiMocks.listLoans,
     get: apiMocks.getLoan,
@@ -27,8 +37,10 @@ vi.mock('@/services/api', () => ({
     create: apiMocks.createLoan,
     update: apiMocks.updateLoan,
     recordPayment: apiMocks.recordPayment,
+    recordAddition: apiMocks.recordAddition,
     waiveScheduledCarry: apiMocks.waiveScheduledCarry,
     reactivate: apiMocks.reactivate,
+    undoPaidOff: apiMocks.undoPaidOff,
     suspend: apiMocks.suspend,
   },
   employeesApi: { list: apiMocks.listEmployees },
@@ -403,7 +415,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
 
     const dialog = screen.getByRole('dialog', { name: 'Resume?' });
-    expect(dialog.textContent).toContain('Truck loan has $60.00 carried from earlier paydays. It is added to the next scheduled deduction.');
+    expect(dialog.textContent).toContain('Truck loan has $60.00 carried from earlier paydays. It can be collected on an eligible scheduled payday.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(apiMocks.reactivate).not.toHaveBeenCalled();
   });
@@ -415,7 +427,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
     apiMocks.suspend.mockResolvedValue({ loan: pausedLoan });
-    apiMocks.reactivate.mockResolvedValue({ loan: activeLoan });
+    apiMocks.reactivate.mockResolvedValue({ loan: activeLoan, affected_payrolls: [approvedPayroll] });
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
@@ -427,9 +439,39 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
 
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume?' })).getByRole('button', { name: 'Resume' }));
-    expect(await screen.findByText('Truck loan resumed. It applies after the next recalculation.')).toBeTruthy();
+    expect(await screen.findByText('Deductions restarted for Alex Rivera · Truck loan.')).toBeTruthy();
+    expect(screen.queryByText('Failed to resume deduction')).toBeNull();
+    expect((await screen.findByRole('link', { name: 'Nov 16 – 30, 2026' })).getAttribute('href')).toBe('/companies/17/pay-runs/92/work');
+    expect(screen.getByText(/was approved without this deduction/)).toBeTruthy();
+
+    // Pausing again makes "recalculate to include it" untrue, so the notice goes.
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Pause?' })).getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Payrolls to recalculate' })).toBeNull());
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
+  });
+
+  it('says the payrolls could not be checked when the deduction restarted but the check failed', async () => {
+    const pausedLoan = { id: 6, employee_id: 10, employee_name: 'Alex Rivera', name: 'Truck loan', tracking_mode: 'balance_tracked', status: 'suspended',
+      opening_balance: 1000, current_balance: 900, payment_amount: 100, scheduled: false, carried_amount: '0', transactions: [] } as unknown as EmployeeLoan;
+    const activeLoan = { ...pausedLoan, status: 'active' } as unknown as EmployeeLoan;
+    apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.reactivate.mockResolvedValue({ loan: activeLoan, affected_payrolls: null });
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume?' })).getByRole('button', { name: 'Resume' }));
+
+    const notice = within(await screen.findByRole('status', { name: 'Payrolls to recalculate' }));
+    expect(notice.getByText('Deductions restarted for Alex Rivera · Truck loan.')).toBeTruthy();
+    expect(notice.getByText(/couldn’t check this client’s open payrolls/)).toBeTruthy();
     expect(screen.queryByText('Failed to resume deduction')).toBeNull();
   });
 
@@ -468,5 +510,167 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
     expect(screen.queryByText('Could not load employee loans')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('undoing a paid-off loan', () => {
+  const paidLoan: EmployeeLoan = {
+    id: 51, employee_id: 10, employee_name: 'Alex Rivera', name: 'Tool loan',
+    tracking_mode: 'balance_tracked', status: 'paid_off', original_amount: 400,
+    current_balance: 0, principal_amount_known: true, carried_amount: '0.00',
+    created_at: '2026-11-01', updated_at: '2026-11-20',
+    transactions: [{
+      id: 301, transaction_type: 'payment', source: 'manual', amount: 287.10,
+      transaction_date: '2026-11-20', created_at: '2026-11-20',
+    }],
+    payoff_undo: {
+      allowed: true, kind: 'recorded_payment', payoff_date: '2026-11-20',
+      balance_to_restore: '287.10', carry_to_restore: '45.25', version: 'payoff-version',
+    },
+  };
+
+  const openLoan = async (loan = paidLoan) => {
+    apiMocks.listLoans.mockResolvedValue({ loans: [loan] });
+    apiMocks.getLoan.mockResolvedValue({ loan });
+    render(<EmployeeLoans />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter loans by status' }), { target: { value: 'paid_off' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera.*Tool loan/ }));
+  };
+
+  const openDialog = async () => {
+    await openLoan();
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo paid off' }));
+    return within(await screen.findByRole('dialog', { name: 'Undo paid off?' }));
+  };
+
+  it('shows the worker, loan, exact balance and carry, and requires a choice and reason', async () => {
+    const dialog = await openDialog();
+    expect(dialog.getByText(/Alex Rivera · Tool loan.*takes back the \$287\.10 payment recorded for Nov 20, 2026/)).toBeTruthy();
+    expect(dialog.getByText(/The balance goes back to \$287\.10.*\$45\.25 carried/)).toBeTruthy();
+    expect(dialog.getByText(/Every-payday payrolls take only the regular deduction, not the carried amount/)).toBeTruthy();
+    expect(dialog.queryByText(/Mark Paid Off action/)).toBeNull();
+    const start = dialog.getByRole('radio', { name: /Start taking deductions again/ }) as HTMLInputElement;
+    const pause = dialog.getByRole('radio', { name: /Keep deductions paused/ }) as HTMLInputElement;
+    expect([start.checked, pause.checked]).toEqual([false, false]);
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+    expect(dialog.getByRole('alert').textContent).toBe('Choose what happens to deductions.');
+    fireEvent.click(start);
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+    expect(dialog.getByRole('alert').textContent).toBe('Enter a reason.');
+    expect(apiMocks.undoPaidOff).not.toHaveBeenCalled();
+  });
+
+  it('names Mark Paid Off when the server identified that action', async () => {
+    await openLoan({
+      ...paidLoan,
+      payoff_undo: { allowed: true, kind: 'marked_paid_off', payoff_date: '2026-11-20',
+        balance_to_restore: '287.10', carry_to_restore: '0.00', version: 'payoff-version' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo paid off' }));
+    expect(screen.getByText(/This undoes the Mark Paid Off action from Nov 20, 2026/)).toBeTruthy();
+  });
+
+  it.each([
+    ['active', /Start taking deductions again/, /Deductions restarted for Alex Rivera · Tool loan/],
+    ['suspended', /Keep deductions paused/, /Deductions are paused/],
+  ] as const)('submits the explicit %s choice and refreshes the visible loan', async (status, choice, message) => {
+    apiMocks.getLoanSchedule.mockResolvedValue({ loan_schedule: {} });
+    const dialog = await openDialog();
+    const reopened: EmployeeLoan = { ...paidLoan, status, current_balance: 287.10, payoff_undo: undefined };
+    const affected_payrolls = status === 'active' ? [approvedPayroll, {
+      ...approvedPayroll, id: 91, status: 'calculated', start_date: '2026-11-01', end_date: '2026-11-15',
+    }] : [];
+    apiMocks.undoPaidOff.mockResolvedValue({ loan: reopened, affected_payrolls });
+    apiMocks.listLoans.mockResolvedValue({ loans: [reopened] });
+
+    fireEvent.click(dialog.getByRole('radio', { name: choice }));
+    fireEvent.change(dialog.getByLabelText('Reason (required)'), { target: { value: ' Wrong worker ' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(apiMocks.undoPaidOff).toHaveBeenCalledExactlyOnceWith(51, status, 'Wrong worker', 'payoff-version');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect((screen.getByRole('combobox', { name: 'Filter loans by status' }) as HTMLSelectElement).value).toBe(status);
+    expect(await screen.findByRole('button', { name: /Alex Rivera.*Tool loan/ })).toBeTruthy();
+    if (status === 'active') {
+      const notice = within(screen.getByRole('status', { name: 'Payrolls to recalculate' }));
+      expect(notice.getByRole('link', { name: 'Nov 16 – 30, 2026' }).getAttribute('href')).toBe('/companies/17/pay-runs/92/work');
+      expect(notice.getByText(/was approved without this deduction.*Unapprove and recalculate/)).toBeTruthy();
+      expect(notice.getByText(/was calculated without this deduction.*Recalculate/)).toBeTruthy();
+      fireEvent.click(notice.getByRole('button', { name: 'Dismiss' }));
+    }
+    expect(screen.queryByRole('status', { name: 'Payrolls to recalculate' })).toBeNull();
+  });
+
+  it('refreshes the loan detail and list when another staff member already undid the payoff', async () => {
+    const dialog = await openDialog();
+    const reopened: EmployeeLoan = { ...paidLoan, status: 'active', current_balance: 287.10, payoff_undo: undefined };
+    apiMocks.undoPaidOff.mockRejectedValue(new ApiError('This loan is no longer paid off.', 422, undefined, {
+      code: 'loan_no_longer_paid_off',
+    }));
+    apiMocks.getLoan.mockResolvedValue({ loan: reopened });
+    apiMocks.listLoans.mockResolvedValue({ loans: [reopened] });
+
+    fireEvent.click(dialog.getByRole('radio', { name: /Start taking deductions again/ }));
+    fireEvent.change(dialog.getByLabelText('Reason (required)'), { target: { value: 'Wrong worker' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+
+    expect(await screen.findByText('This loan is no longer paid off.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMocks.getLoan).toHaveBeenCalledTimes(2);
+    expect(apiMocks.listLoans).toHaveBeenLastCalledWith({ status: 'active' });
+    expect((await screen.findByRole('button', { name: /Alex Rivera.*Tool loan/ })).textContent).toContain('Balance: $287.10');
+    expect(screen.queryByRole('button', { name: 'Undo paid off' })).toBeNull();
+  });
+
+  it.each([
+    ['Payment amount', 'Record Payment', 'recordPayment'],
+    ['Addition amount', 'Add to Loan', 'recordAddition'],
+  ] as const)('disables Undo while %s is being saved', async (inputLabel, buttonLabel, method) => {
+    const active: EmployeeLoan = { ...paidLoan, id: 52, name: 'Active loan', status: 'active', payoff_undo: undefined, current_balance: 100 };
+    apiMocks.listLoans.mockResolvedValue({ loans: [active, paidLoan] });
+    apiMocks.getLoan.mockImplementation(async (id: number) => ({ loan: id === paidLoan.id ? paidLoan : active }));
+    let finish: (value: unknown) => void = () => {};
+    apiMocks[method].mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    render(<EmployeeLoans />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter loans by status' }), { target: { value: '' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera.*Active loan/ }));
+    fireEvent.change(await screen.findByLabelText(inputLabel), { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: buttonLabel }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Alex Rivera.*Tool loan/ }));
+    const undo = await screen.findByRole('button', { name: 'Undo paid off' }) as HTMLButtonElement;
+    expect(undo.disabled).toBe(true);
+    finish({ loan: active, amount_applied: 50 });
+    await waitFor(() => expect(apiMocks.listLoans).toHaveBeenCalledTimes(3));
+  });
+
+  it('sends one request on a double click and keeps the reason and choice after an error', async () => {
+    let rejectRequest: (error: Error) => void = () => {};
+    apiMocks.undoPaidOff.mockReturnValue(new Promise((_resolve, reject) => { rejectRequest = reject; }));
+    const dialog = await openDialog();
+    const reason = dialog.getByLabelText('Reason (required)') as HTMLTextAreaElement;
+    const choice = dialog.getByRole('radio', { name: /Keep deductions paused/ }) as HTMLInputElement;
+    fireEvent.click(choice);
+    fireEvent.change(reason, { target: { value: 'Wrong worker' } });
+
+    const button = dialog.getByRole('button', { name: 'Undo paid off' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(apiMocks.undoPaidOff).toHaveBeenCalledTimes(1);
+    rejectRequest(new Error('This loan changed after the payoff.'));
+
+    expect((await dialog.findByRole('alert')).textContent).toBe('This loan changed after the payoff.');
+    expect(reason.value).toBe('Wrong worker');
+    expect(choice.checked).toBe(true);
+  });
+
+  it('shows the server explanation in place of the Undo button when payroll paid it off', async () => {
+    const explanation = 'Payroll paid off this loan. Void or correct that payroll to restore the balance.';
+    await openLoan({ ...paidLoan, payoff_undo: { allowed: false, reason: explanation } });
+    expect(await screen.findByText(explanation)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo paid off' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete Accidental Loan' })).toBeNull();
   });
 });

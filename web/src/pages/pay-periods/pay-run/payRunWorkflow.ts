@@ -24,10 +24,10 @@ export function payRunSteps(period: PayPeriod, sourceHold?: string) {
 
 // The header's next step when nothing needs attention. It follows the saved
 // status, so it moves on as soon as an approve or unapprove response lands.
-export function payRunNextStep(status: PayPeriod['status'], sourceHold?: string): { text: string; hash: string } {
+export function payRunNextStep(status: PayPeriod['status'], sourceHold?: string, sendsToClient = false): { text: string; hash: string } {
   if (status === 'draft') return { text: 'Enter or review pay, then calculate', hash: '#payroll-results' };
   if (status === 'approved' && sourceHold) return { text: 'Commit is on hold. Review the time notice.', hash: '#payroll-source-freshness' };
   if (status === 'approved') return { text: 'Approved. Commit when you\'re ready.', hash: '#payroll-commit' };
   if (status === 'committed') return { text: 'Committed. Review checks and reports.', hash: '#payroll-results' };
-  return { text: 'Review employee pay, then approve', hash: '#payroll-results' };
+  return { text: sendsToClient ? 'Review employee pay, then approve and send to the client' : 'Review employee pay, then approve', hash: '#payroll-results' };
 }

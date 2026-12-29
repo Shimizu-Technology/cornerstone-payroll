@@ -1116,6 +1116,18 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['operating profile', 'how this client runs', 'modules', 'switches'],
   },
   {
+    id: 'client-sends-files',
+    label: 'Let this client send payroll files',
+    description: 'Whether this client can send payroll files here in the portal, and how to turn it on. On How this client runs.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => `${ctx.activeCompanyId ? companyOperatingProfilePath(ctx.activeCompanyId) : '/operating-profile'}#client-can-do`,
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
+    icon: FileSpreadsheet,
+    keywords: ['send files', 'payroll files', 'client files', 'upload files', 'file uploads', 'portal files', 'payroll file formats', 'what this client can do'],
+    searchOnly: true,
+  },
+  {
     id: 'company-package',
     label: 'Client plan & features',
     formerLabel: 'Company package',

@@ -156,7 +156,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
 
     await screen.findAllByText('Taylor Tax');
     const table = screen.getByRole('table');
-    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
 
     const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
@@ -204,7 +204,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
 
     await screen.findAllByText('Taylor Tax');
     const table = screen.getByRole('table');
-    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
 
     const nameInput = within(table).getByDisplayValue('Taylor Tax');
@@ -271,7 +271,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
 
     await screen.findAllByText('Taylor Tax');
     const table = screen.getByRole('table');
-    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
 
     const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
@@ -331,7 +331,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
 
     await screen.findAllByText('Taylor Tax');
     const table = screen.getByRole('table');
-    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
     await user.selectOptions(within(table).getByRole('combobox', { name: 'Tax staff role' }), 'employee');
     await user.click(within(table).getByRole('button', { name: /Save/ }));
@@ -352,7 +352,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     const table = screen.getByRole('table');
-    const row = within(table).getAllByRole('row').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
+    const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
     expect(within(table).queryByRole('combobox', { name: 'Tax staff role' })).toBeNull();
     expect(within(table).queryByLabelText('Tax User ID')).toBeNull();

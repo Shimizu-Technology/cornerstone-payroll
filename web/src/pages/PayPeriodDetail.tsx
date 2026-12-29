@@ -19,6 +19,7 @@ import type { PayPeriodDetailProps } from './pay-periods/pay-run/payRunSupport';
 import { applySavedPayPeriodMetadata } from './pay-periods/pay-run/payRunSupport';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { payRunNextStep } from './pay-periods/pay-run/payRunWorkflow';
+import { FIRM_APPROVED_TEXT, WAITING_FOR_CLIENT_TEXT } from '@/lib/payrollClientCommitReason';
 import { SourceCoverageDialog } from './pay-periods/pay-run/SourceCoverageDialog';
 import { HighHoursDialog } from '@/components/payroll/HighHoursDialog';
 import { PayRunReviewDialogs } from './pay-periods/pay-run/PayRunReviewDialogs';
@@ -149,7 +150,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   // Once approved, missing time tracking hours can't be added without
   // unapproving, so the approved next step leads.
   const coverageNote = payPeriod.status !== 'approved' && needsSourceCoverageAcknowledgement(payPeriod);
-  const nextStep = coverageNote ? { text: 'Time tracking hours have not been added', hash: '#time-tracking-sync' } : payRunNextStep(payPeriod.status, sections.processing.sourceHold);
+  const nextStep = coverageNote ? { text: 'Time tracking hours have not been added', hash: '#time-tracking-sync' } : payRunNextStep(payPeriod.status, sections.processing.sourceHold, payPeriod.client_payroll_approval_required === true);
   const preparedChecks = sections.processing.payrollItems.filter(item => !item.voided && item.effective_payment_delivery_method !== 'direct_deposit' && Number(item.net_pay) > 0 && ['prepared', 'printed'].includes(item.check_status || '')).length;
   const attention = [
     ...(payPeriod.intake_stale_at ? [{ text: 'Source changed · review required', href: route('work', '#payroll-blockers') }] : []),
@@ -160,7 +161,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     ...(payPeriod.correction_status === 'voided' ? [{ text: 'Review voided payroll and correction history', href: route('activity', '#payroll-corrections') }] : []),
     ...(sections.processing.hasPendingCalculationChanges ? [{ text: 'Recalculate to include your changes', href: route('work', '#payroll-blockers') }] : []),
     ...(sections.feedback.calculationFailures.length ? [{ text: `${sections.feedback.calculationFailures.length} calculation error${sections.feedback.calculationFailures.length === 1 ? '' : 's'}`, href: route('work', '#payroll-calculation-issues') }] : []),
-    ...(payPeriod.status === 'approved' && payPeriod.client_payroll_approval_required && payPeriod.payroll_review?.status !== 'approved' ? [{ text: payPeriod.payroll_review?.status === 'changes_requested' ? 'Client requested changes' : 'Client approval pending', href: route('work', '#payroll-commit') }] : []),
+    ...(payPeriod.status === 'approved' && payPeriod.client_payroll_approval_required && payPeriod.payroll_review?.status !== 'approved' ? [{ text: payPeriod.payroll_review?.status === 'changes_requested' ? 'Client requested changes' : `${FIRM_APPROVED_TEXT} · ${WAITING_FOR_CLIENT_TEXT}`, href: route('work', '#payroll-commit') }] : []),
     ...(exclusions.action ? [{ text: exclusions.action, href: route('work', '#time-tracking-sync') }] : []),
     ...(unclassifiedExclusions ? [{ text: 'Review entries outside this payroll', href: route('work', '#time-tracking-sync') }] : []),
     ...(payPeriod.status === 'committed' && payPeriod.correction_status !== 'voided' ? [{ text: preparedChecks ? `${preparedChecks} check${preparedChecks === 1 ? '' : 's'} prepared, not issued` : 'Review check preparation and payment delivery', href: route('checks') }] : []),

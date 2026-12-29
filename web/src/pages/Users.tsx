@@ -4,7 +4,7 @@ import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/a
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { inviteEmailClash, type ExistingLogin } from '@/lib/invite-email-clash';
-import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
+import { useState, useEffect, useCallback, useId, useRef, type Dispatch, type SetStateAction } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
@@ -1209,13 +1209,12 @@ export function Users() {
                   <TableHead>Role</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Last Active</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
+                {/* One row group per person: their details, then their actions on a full-width line. */}
                 {users.map((user) => (
-                  <Fragment key={user.id}>
-                    <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}>
+                  <TableBody key={user.id} aria-label={user.name} className="divide-y-0 border-b border-neutral-200 last:border-b-0">
+                    <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={`border-b-0 ${personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}`}>
                       <TableCell className="min-w-[11rem] whitespace-normal">
                         {editingId === user.id ? (
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
@@ -1256,19 +1255,22 @@ export function Users() {
                           </time>
                         ) : '\u2014'}
                       </TableCell>
-                      <TableCell className="text-right">
+                    </TableRow>
+                    {/* Row actions get the row's full width, so none is cut off at 1280 (Dec 29 blind test). */}
+                    <TableRow className={personInView === user.id ? 'bg-primary-50' : 'hover:bg-transparent'}>
+                      <TableCell colSpan={4} className="whitespace-normal pt-0">
                         {editingId === user.id ? (
-                          <div className="flex justify-end gap-2">
+                          <div className="flex flex-wrap gap-2">
                             <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>
                               <Check className="w-4 h-4 mr-1" />
                               {isSavingEdit ? 'Saving...' : 'Save'}
                             </Button>
                             <Button size="sm" variant="ghost" aria-label={`Cancel editing ${user.name} (${user.email})`} onClick={handleCancelEdit} disabled={isSavingEdit}>
-                              <X className="w-4 h-4" />
+                              <X className="w-4 h-4 mr-1" />Cancel
                             </Button>
                           </div>
                         ) : (
-                          <div className="ml-auto flex min-w-[15rem] max-w-[24rem] flex-wrap justify-end gap-1.5 [&_button]:text-xs">
+                          <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
                             <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
@@ -1301,7 +1303,7 @@ export function Users() {
                                   {deletingId === user.id ? (
                                     <div className="w-4 h-4 animate-spin rounded-full border-2 border-red-300 border-t-red-600" />
                                   ) : (
-                                    <span className="flex items-center text-danger-700"><Trash2 className="w-4 h-4" /></span>
+                                    <span className="flex items-center text-danger-700"><Trash2 className="w-4 h-4 mr-1" />Delete</span>
                                   )}
                                 </Button>
                               </>
@@ -1317,7 +1319,7 @@ export function Users() {
                     {/* Inline edit details row */}
                     {editingId === user.id && (
                       <TableRow>
-                        <TableCell colSpan={5} className="bg-neutral-50 p-0">
+                        <TableCell colSpan={4} className="bg-neutral-50 p-0">
                           <div className="space-y-4 px-6 py-4">
                             {renderTaxGrantEditPanel(user)}
                             {user.practice_company_id ? renderPracticeLoginPanel(user) : needsClientAssignment(editRole) ? (
@@ -1342,9 +1344,8 @@ export function Users() {
                         </TableCell>
                       </TableRow>
                     )}
-                  </Fragment>
+                  </TableBody>
                 ))}
-              </TableBody>
               </Table>
             </Card>
           </>

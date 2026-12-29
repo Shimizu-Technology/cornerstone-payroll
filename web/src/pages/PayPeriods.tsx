@@ -85,6 +85,8 @@ interface PayPeriodMobileCardProps {
   onDelete: () => void;
   onRun: () => void;
   onApprove: () => void;
+  /** Approving also sends the payroll to the client to approve. */
+  approveSendsToClient?: boolean;
   onCommit: () => void;
   onEnterHours: () => void;
 }
@@ -100,6 +102,7 @@ function PayPeriodMobileCard({
   onDelete,
   onRun,
   onApprove,
+  approveSendsToClient = false,
   onCommit,
   onEnterHours,
 }: PayPeriodMobileCardProps): ReactElement {
@@ -156,7 +159,7 @@ function PayPeriodMobileCard({
         {!readOnly && period.capabilities.run && period.status === 'calculated' && (
           <>
             <Button variant="outline" size="sm" onClick={onRun} disabled={stale || actionInFlight !== null}>Recalculate</Button>
-            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={stale || actionInFlight !== null}>Approve</Button>}
+            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={stale || actionInFlight !== null}>{approveSendsToClient ? 'Approve and send to client' : 'Approve'}</Button>}
           </>
         )}
         {!readOnly && !commitBlocked && period.capabilities.commit && <Button size="sm" onClick={onCommit} disabled={stale || actionInFlight !== null}>Commit</Button>}
@@ -176,6 +179,8 @@ export function PayPeriods() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const trainingReplayWorkspace = activeCompany?.test_workspace_purpose === 'training_replay';
+  // When the client must approve, staff approval also sends the payroll to them.
+  const approveSendsToClient = activeCompany?.client_payroll_approval_required === true;
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
   const canChangeCheckNumber = canManageCheckSettings && !readOnlyWorkspace;
   const returnTo = currentAppPath(location.pathname, location.search);
@@ -1234,6 +1239,7 @@ export function PayPeriods() {
                     onDelete={() => openDeleteDialog(period.id)}
                     onRun={() => handleRunPayroll(period.id)}
                     onApprove={() => handleApprove(period.id)}
+                    approveSendsToClient={approveSendsToClient}
                     onCommit={() => handleCommit(period.id)}
                   />
                 ))}
@@ -1365,7 +1371,7 @@ export function PayPeriods() {
                                   {period.capabilities.approve && <Button disabled={actionInFlight !== null} onClick={() => {
                                     setActionPeriodKey(null);
                                     void handleApprove(period.id);
-                                  }}>Approve</Button>}
+                                  }}>{approveSendsToClient ? 'Approve and send to client' : 'Approve'}</Button>}
                                 </>}
                                 {!commitBlocked && period.capabilities.commit && <Button disabled={actionInFlight !== null} onClick={() => {
                                   setActionPeriodKey(null);

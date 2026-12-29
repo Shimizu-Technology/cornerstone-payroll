@@ -28,6 +28,60 @@ RSpec.describe "Staff Client Inbox", type: :request do
     response.parsed_body.fetch("data")
   end
 
+  it "counts an unread client message after another staff member replies" do
+    thread = message_for(company)
+    responder = create(:user, company: company, organization: org, role: "manager")
+    create(:client_portal_message, company: company, client_portal_thread: thread, author: responder)
+
+    get "/api/v1/admin/client_inbox/counts"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("data")).to include("unread_count" => 1, "unread_not_waiting" => 1, "waiting_count" => 0)
+  end
+
+  def file_requested_from(target)
+    thread = create(:client_portal_thread, company: target, created_by: staff)
+    PortalFileRequest.create!(company: target, client_portal_thread: thread, title: "Weekly timesheet", category: "payroll_source", status: "requested")
+  end
+
+  def waiting_on_client(**params)
+    get "/api/v1/admin/client_inbox/counts", params: { include_waiting_on_client: "true", **params }
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body.fetch("waiting_on_client")
+  end
+
+  it "only shows requests from the user's firm and assigned clients" do
+    assigned = file_requested_from(company)
+    unassigned = file_requested_from(second)
+    other_firm = file_requested_from(create(:company, organization: create(:organization)))
+
+    expect(waiting_on_client.map { |item| item["company_id"] }).to contain_exactly(assigned.company_id, unassigned.company_id)
+    expect(waiting_on_client(company_id: other_firm.company_id)).to be_empty
+
+    manager = create(:user, company: company, organization: org, role: "manager")
+    create(:company_assignment, user: manager, company: company)
+    allow_any_instance_of(Api::V1::Admin::ClientInboxController).to receive(:current_user).and_return(manager)
+
+    expect(waiting_on_client).to contain_exactly(include("company_id" => company.id))
+    expect(waiting_on_client(company_id: second.id)).to be_empty
+    expect(waiting_on_client(company_id: other_firm.company_id)).to be_empty
+  end
+
+  it "uses the same company labels for work sent to practice copies and legacy demos as for Inbox rows" do
+    workspace = { organization: org, payroll_environment: "migration_rehearsal",
+      migration_rehearsal_status: "ready", migration_source_company: company }
+    practice = create(:company, **workspace, test_workspace_purpose: "sandbox", test_workspace_expires_at: 30.days.from_now)
+    demo = create_demo_company(organization: org)
+    file_requested_from(practice)
+    file_requested_from(demo)
+
+    labels = %w[company_id demo practice_copy]
+    expect(waiting_on_client.map { |item| item.slice(*labels) }).to match_array(rows(kind: "file_request", status: "all").map { |row| row.slice(*labels) })
+    expect(waiting_on_client).to contain_exactly(
+      include("company_id" => practice.id, "practice_copy" => true, "demo" => false),
+      include("company_id" => demo.id, "practice_copy" => false, "demo" => true)
+    )
+  end
+
   it "keeps confirmed client files waiting until they're used in a payroll or set aside" do
     period = PayrollSubmissionPeriod.create!(company: company, source: "pay_period", start_date: Date.new(2026, 12, 14),
       end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31))
