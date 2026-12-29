@@ -293,7 +293,7 @@ for (const width of retestWidths) {
 const pendingLastDay = { ...leaving, id: 81, employee_id: 501, employee_name: 'Rowan Fixture', requested_effective_on: '2026-12-25' };
 const lastDayNotice = `Last day Dec 25, 2026 sent. ${FIRM} will take them off payroll after that day.`;
 
-async function pagedLastDays(page: Page, rowsOnPage: (pageNumber: number) => unknown[], employeeStatus = 'active') {
+async function pagedLastDays(page: Page, rowsOnPage: (pageNumber: number) => unknown[], employeeStatus = 'active'): Promise<void> {
   await mockClient(page, { asked: [], waiting: null, viewer: true });
   await page.route('**/api/v1/client/employees/501', route => json(route, { data: { ...worker, status: employeeStatus } }));
   // Strict Mode can restart the first read in development. Track which pages were requested.

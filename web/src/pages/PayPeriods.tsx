@@ -72,41 +72,16 @@ const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   adjustment: 'Adjustment',
 };
 
-type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus; clientApproval?: string };
+type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus };
 
-function canShowClientReview(period: PayRunListRecord): boolean {
-  return period.record_type === 'native' && period.status === 'approved' && period.correction_status !== 'voided';
-}
-
-function loadClientReviews(
-  periods: PayRunListRecord[],
-  companyId: number,
-  signal: AbortSignal,
-  onReview: (id: number, label: string | undefined) => void,
-) {
-  const approved = periods.filter(canShowClientReview);
-  let next = 0;
-  async function readReviews() {
-    while (!signal.aborted && next < approved.length) {
-      const { id } = approved[next++];
-      try {
-        const review = await payPeriodsApi.clientReview(id, companyId, signal);
-        if (!signal.aborted) onReview(id, staffClientApprovalStatus({
-          status: 'approved',
-          client_payroll_approval_required: review.client_approval_required,
-          payroll_review: review.payroll_review,
-        }));
-      } catch {
-        // This supplementary read can be retried on the next refresh.
-      }
-    }
+function clientApprovalLabel(period: PayRunListRecord): string | undefined {
+  if (period.record_type === 'native' && period.correction_status !== 'voided') {
+    return staffClientApprovalStatus(period);
   }
-  for (let worker = 0; worker < Math.min(approved.length, 4); worker += 1) void readReviews();
 }
 
-function payPeriodListStatus(period: PayRunListRecord) {
+function payPeriodListStatus(period: PayRunListRecord): string {
   if (period.correction_status === 'voided') return 'Voided';
-  if (period.clientApproval) return period.clientApproval;
   return period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
 }
 
@@ -143,7 +118,7 @@ function PayPeriodMobileCard({
   onCommit,
   onEnterHours,
 }: PayPeriodMobileCardProps): ReactElement {
-
+  const clientApproval = clientApprovalLabel(period);
 
   return (
     <div role="group" aria-label={`Pay period ${formatDateRange(period.start_date, period.end_date)}`}>
@@ -155,7 +130,7 @@ function PayPeriodMobileCard({
             Pay date {formatDate(period.pay_date, { includeWeekday: true })}
           </p>
         </div>
-        <div className="flex min-w-0 flex-col items-end gap-1 text-right">
+        <div className="flex min-w-0 flex-col items-end gap-2 text-right">
           <Badge className="whitespace-normal"
             variant={
               period.correction_status === 'voided' ? 'danger' :
@@ -164,9 +139,9 @@ function PayPeriodMobileCard({
                     period.status === 'calculated' ? 'warning' : 'default'
             }
           >
-            {payPeriodListStatus(period)}
+            {clientApproval ?? payPeriodListStatus(period)}
           </Badge>
-          {period.clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
+          {clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
@@ -294,7 +269,6 @@ export function PayPeriods() {
   };
   const [searchText, setSearchText] = useUrlSearchText('search');
   const loadRequestIdRef = useRef(0);
-  const clientReviewsRef = useRef<AbortController | null>(null);
   const activeCompanyIdRef = useRef(activeCompanyId);
   const payPeriodViewKeyRef = useRef(payPeriodViewKey);
   const payPeriodCompanyIdRef = useRef<number | null>(null);
@@ -309,7 +283,6 @@ export function PayPeriods() {
 
   useLayoutEffect(() => () => {
     loadRequestIdRef.current += 1;
-    clientReviewsRef.current?.abort();
   }, [activeCompanyId, payPeriodViewKey]);
 
   // A filter, sort or page change keeps this client's rows on screen, marked as
@@ -402,7 +375,6 @@ export function PayPeriods() {
       requestedCompanyId !== activeCompanyIdRef.current
       || requestedViewKey !== payPeriodViewKeyRef.current
     ) return;
-    clientReviewsRef.current?.abort();
     const requestId = ++loadRequestIdRef.current;
     const isCurrentRequest = (): boolean => (
       requestId === loadRequestIdRef.current
@@ -434,13 +406,7 @@ export function PayPeriods() {
         source: sourceFilter,
       }, requestedCompanyId);
       if (options?.signal?.aborted || !isCurrentRequest()) return;
-      setPayPeriods(current => {
-        const existingLabels = new Map(current.filter(period =>
-          period.company_id === requestedCompanyId && canShowClientReview(period),
-        ).map(period => [period.id, period.clientApproval]));
-        return response.data.map(period => canShowClientReview(period)
-          ? { ...period, clientApproval: existingLabels.get(period.id) } : period);
-      });
+      setPayPeriods(response.data);
       setStatusCounts(response.meta.statuses);
       setTotalPages(response.meta.total_pages);
       setYears(response.meta.years);
@@ -451,15 +417,6 @@ export function PayPeriods() {
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
 
-      // Review badges arrive independently of the list and its actions.
-      const reviews = new AbortController();
-      clientReviewsRef.current = reviews;
-      loadClientReviews(response.data, requestedCompanyId, reviews.signal, (id, label) => {
-        if (reviews.signal.aborted || !isCurrentRequest()) return;
-        setPayPeriods(current => reviews.signal.aborted || !isCurrentRequest() ? current
-          : current.map(period => period.id === id && period.company_id === requestedCompanyId && canShowClientReview(period)
-            ? { ...period, clientApproval: label } : period));
-      });
     } catch (err) {
       if (options?.signal?.aborted || !isCurrentRequest()) return;
       if (background) {
@@ -1323,6 +1280,7 @@ export function PayPeriods() {
               </TableHeader>
               <TableBody>
                 {visiblePayPeriods.map((period, index) => {
+                  const clientApproval = clientApprovalLabel(period);
                   const rowTone = index % 2 === 0 ? 'bg-white' : 'bg-neutral-100';
                   const periodReadOnly = readOnlyWorkspace || period.test_workspace_role === 'baseline';
                   const commitBlocked = trainingReplayWorkspace || Boolean(period.parallel_run);
@@ -1376,9 +1334,9 @@ export function PayPeriods() {
                               'default'
                             }
                           >
-                            {payPeriodListStatus(period)}
+                            {clientApproval ?? payPeriodListStatus(period)}
                           </Badge>
-                          {period.clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
+                          {clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
                           {period.correction_status === 'correction' && (
                             <Badge variant="warning">Correction</Badge>
                           )}

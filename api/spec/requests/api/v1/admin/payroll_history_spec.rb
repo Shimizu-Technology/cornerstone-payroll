@@ -135,6 +135,28 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
     )
   end
 
+  it "returns the staff approval summary only on approved native runs" do
+    company.update!(client_payroll_approval_required: true)
+    period = create(:pay_period, :approved, company: company)
+    now = Time.current.change(usec: 0)
+    period.payroll_review_packages.create!(company: company, revision: 1, schema_version: 1,
+      calculation_checksum: "a" * 64, calculation_snapshot: {}, source_manifest: {}, generated_at: now, published_at: now)
+    locked = create_batch(company: company, status: "locked", suffix: "approval")
+    create_historical_period(batch: locked, suffix: "approval", pay_date: Date.new(2024, 2, 2))
+
+    get "/api/v1/admin/payroll_history"
+
+    expect(response).to have_http_status(:ok), response.body
+    records = response.parsed_body.fetch("data")
+    native = records.find { |row| row["record_type"] == "native" }
+    expect(native).to include("client_payroll_approval_required" => true)
+    expect(native.fetch("payroll_review")).to eq(
+      "status" => "pending", "published_at" => now.as_json, "approval_method" => nil, "change_request_open" => false
+    )
+    imported = records.find { |row| row["record_type"] == "imported" }
+    expect(imported.keys).not_to include("client_payroll_approval_required", "payroll_review")
+  end
+
   it "filters and paginates the union on the server" do
     batch = create_batch(company: company, status: "locked", suffix: "filters")
     first = create_historical_period(batch: batch, suffix: "Alpha", pay_date: Date.new(2023, 12, 22))

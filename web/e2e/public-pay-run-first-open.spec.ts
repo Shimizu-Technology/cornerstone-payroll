@@ -9,7 +9,7 @@ const item = { id: 3, employee_id: 7, employee_name: 'Casey Example', company_id
 const payPeriod = { id: 2, company_id: 1, start_date: '2026-10-16', end_date: '2026-10-31', pay_date: '2026-11-15', status: 'committed',
   cycle: 'regular', run_purpose: 'regular', payroll_items: [item] };
 
-async function fixture(page: Page, run: object = payPeriod, reviewWarning?: (body: { warning_key: string; reason: string }) => unknown, loans = false) {
+async function fixture(page: Page, run: object = payPeriod, reviewWarning?: (body: { warning_key: string; reason: string }) => unknown, loans = false): Promise<void> {
   const reads: string[] = [];
   page.on('console', message => { if (message.type() === 'error') console.log(`console error: ${message.text()}`); });
   await page.route('**/api/v1/**', async route => {

@@ -2170,6 +2170,8 @@ export interface PayrollReviewPackage {
   notification_status?: 'queued' | 'sent' | 'not_sent' | null;
 }
 
+export type PayrollReviewApproval = Pick<PayrollReviewPackage, 'status' | 'published_at' | 'approval_method' | 'change_request_open'>;
+
 export type PayrollLiabilityReconciliationStatus =
   | 'not_applicable'
   | 'legacy_unposted'

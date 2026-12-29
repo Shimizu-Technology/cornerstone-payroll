@@ -48,7 +48,7 @@ const setSearchParams = vi.fn();
 
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
-  useLocation: () => ({ hash: window.location.hash, search: window.location.search, key: 'test' }),
+  useLocation: () => ({ hash: window.location.hash, search: window.location.search, key: window.history.state?.key ?? 'test' }),
   useSearchParams: () => [emptySearchParams, setSearchParams],
   Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
 }));
@@ -1005,12 +1005,117 @@ describe('Client payroll file formats', () => {
     apiMocks.update.mockResolvedValue({ company: target });
   });
 
-  async function openEditor() {
+  async function openEditor(): Promise<{ user: ReturnType<typeof userEvent.setup>; formats: ReturnType<typeof within> }> {
     const user = userEvent.setup();
     render(<Clients />);
     await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
     return { user, formats: within(await screen.findByRole('group', { name: 'Payroll file formats' })) };
   }
+
+  describe('opening an editor', () => {
+    const second = { ...target, id: 44, name: 'Other Example Client' };
+
+    function editButton(name: string): HTMLElement {
+      return within(screen.getByRole('row', { name: new RegExp(name) })).getByRole('button', { name: 'Edit' });
+    }
+
+    beforeEach(() => {
+      apiMocks.list.mockResolvedValue({ companies: [target, second] });
+    });
+
+    it.each([false, true])('keeps the latest client when the older edit settles last (failed: %s)', async failed => {
+      let finishFirst!: () => void;
+      let finishSecond!: () => void;
+      apiMocks.get.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finishFirst = () => {
+          if (failed) reject(new Error('Old edit failed'));
+          else resolve({ company: details });
+        };
+      })).mockImplementationOnce(() => new Promise(resolve => {
+        finishSecond = () => resolve({ company: { ...details, ...second } });
+      }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      fireEvent.click(editButton(second.name));
+
+      await act(async () => finishSecond());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', second.name);
+      await act(async () => finishFirst());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', second.name);
+      expect(screen.queryByText('Old edit failed')).toBeNull();
+    });
+
+    it('ignores the cancelled edit and leaves a newer request loading', async () => {
+      let finishCancelled!: (result: { company: typeof details }) => void;
+      let finishNew!: (result: { company: typeof details }) => void;
+      apiMocks.get.mockResolvedValueOnce({ company: details })
+        .mockReturnValueOnce(new Promise(resolve => { finishCancelled = resolve; }))
+        .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve; }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      await screen.findByRole('heading', { name: 'Edit Client' });
+      fireEvent.click(editButton(second.name));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(editButton(target.name));
+
+      await act(async () => finishCancelled({ company: { ...details, ...second } }));
+      expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+      const row = screen.getByRole('row', { name: new RegExp(target.name) });
+      expect(within(row).getByRole('button', { name: 'Loading...' })).toHaveProperty('disabled', true);
+      await act(async () => finishNew({ company: details }));
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+    });
+
+    it.each([false, true])('does not open on refresh after the linked client was unavailable (read-only: %s)', async readOnly => {
+      const url = window.location.href;
+      window.history.replaceState({}, '', `?edit=${target.id}`);
+      vi.useFakeTimers();
+      try {
+        const pending = { ...rehearsal, migration_rehearsal_status: 'pending' };
+        apiMocks.list.mockResolvedValueOnce({ companies: readOnly ? [{ ...target, test_workspace_read_only: true }, pending] : [pending] })
+          .mockResolvedValue({ companies: [target] });
+        render(<Clients />);
+        await act(async () => {});
+        await act(async () => vi.advanceTimersByTimeAsync(3000));
+
+        expect(editButton(target.name)).toBeTruthy();
+        expect(apiMocks.list).toHaveBeenCalledTimes(2);
+        expect(apiMocks.get).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        window.history.replaceState({}, '', url);
+      }
+    });
+
+    it('keeps the typed form when Back returns to an edit link', async () => {
+      const url = window.location.href;
+      window.history.replaceState({ key: 'edit-link' }, '', `?edit=${second.id}#payroll-file-formats`);
+      window.history.pushState({ key: 'client-list' }, '', url);
+      try {
+        const { rerender } = render(<Clients />);
+        await screen.findByRole('row', { name: new RegExp(target.name) });
+        fireEvent.click(editButton(target.name));
+        const name = await screen.findByRole('textbox', { name: /client name/i });
+        fireEvent.change(name, { target: { value: 'Typed client name' } });
+
+        await act(async () => new Promise<void>(resolve => {
+          window.addEventListener('popstate', () => resolve(), { once: true });
+          window.history.back();
+        }));
+        rerender(<Clients />);
+        expect(window.location.search).toBe(`?edit=${second.id}`);
+        expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', 'Typed client name');
+        expect(apiMocks.get).toHaveBeenCalledExactlyOnceWith(target.id);
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+        expect(apiMocks.get).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, '', url);
+      }
+    });
+  });
 
   it('focuses a client-upload checkbox from the file formats link when no format is selected', async () => {
     const url = window.location.href;

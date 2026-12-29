@@ -1,4 +1,4 @@
-import type { PayPeriod, PayrollReviewPackage } from '@/types';
+import type { PayPeriod, PayrollReviewApproval } from '@/types';
 
 /**
  * Is there an open change request on this review? The server decides
@@ -6,7 +6,7 @@ import type { PayPeriod, PayrollReviewPackage } from '@/types';
  * draft not already retired by the firm);
  * status "changes_requested" is the same answer from older payloads.
  */
-export function hasOpenChangeRequest(review?: PayrollReviewPackage | null): boolean {
+export function hasOpenChangeRequest(review?: Pick<PayrollReviewApproval, 'change_request_open' | 'status'> | null): boolean {
   if (!review) return false;
   if (typeof review.change_request_open === 'boolean') return review.change_request_open;
   return review.status === 'changes_requested';
@@ -17,7 +17,11 @@ export function hasOpenChangeRequest(review?: PayrollReviewPackage | null): bool
 export const FIRM_APPROVED_TEXT = 'Approved by your firm';
 export const WAITING_FOR_CLIENT_TEXT = 'Waiting for the client to approve';
 export const ASK_FIRM_ADMIN_TEXT = 'Did the client say yes by phone or email? You can’t record it yourself. Ask your firm admin.';
-export function staffClientApprovalStatus(period: Pick<PayPeriod, 'status' | 'client_payroll_approval_required' | 'payroll_review'>): string | undefined {
+export function staffClientApprovalStatus(period: {
+  status: PayPeriod['status'] | 'locked';
+  client_payroll_approval_required?: boolean;
+  payroll_review?: PayrollReviewApproval | null;
+}): string | undefined {
   if (period.status !== 'approved' || !period.client_payroll_approval_required) return;
   const review = period.payroll_review;
   if (hasOpenChangeRequest(review)) return 'Client asked for changes';

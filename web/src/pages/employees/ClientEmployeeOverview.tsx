@@ -11,7 +11,7 @@ import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4Summary
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -44,12 +44,12 @@ const LAST_DAY_SEARCH_MAX_PAGES = 5;
 
 // View-only profiles omit the manager’s waiting request but can read the
 // same pending leaving in Change requests. Match the ID even for namesakes.
-function VisibleLastDay({ employee, firmName }: { employee: Employee; firmName: string }) {
+function VisibleLastDay({ employee, firmName }: { employee: Employee; firmName: string }): ReactElement | null {
   const [date, setDate] = useState<string | null>(null);
   const { id, first_name: firstName, last_name: lastName } = employee;
   useEffect(() => {
     let current = true;
-    async function loadLastDay() {
+    async function loadLastDay(): Promise<void> {
       for (let page = 1; current && page <= LAST_DAY_SEARCH_MAX_PAGES; page += 1) {
         const { data, meta } = await clientEmployeeChangeRequestsApi.list({
           status: 'pending', search: `${firstName} ${lastName}`.trim(), page,

@@ -8,11 +8,13 @@ const company = {
 const run = {
   id: 12, company_id: 11, key: 'native:12', record_type: 'native', status: 'approved',
   start_date: '2026-12-06', end_date: '2026-12-19', pay_date: '2026-12-24', run_purpose: 'regular',
+  client_payroll_approval_required: true,
+  payroll_review: { status: 'approved', published_at: '2026-12-21T01:00:00Z', approval_method: 'client_portal', change_request_open: false },
   includes_base_salary: true, employee_count: 1, total_gross: 500, total_net: 430,
   source: { label: 'Cornerstone', system: 'cornerstone', locked: false }, capabilities: { view: true },
 } as const;
 
-async function mockStaff(page: Page) {
+async function mockStaff(page: Page): Promise<void> {
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
     let body: unknown = { data: [] };
@@ -34,11 +36,8 @@ async function mockStaff(page: Page) {
         body = { data: [], meta: { lead_days: 5 } };
         break;
       case '/admin/payroll_history':
-        body = { data: [run], meta: { statuses: { approved: 1 }, total_pages: 1, years: [2026] } };
-        break;
-      case '/admin/pay_periods/12/client_review':
         expect(route.request().headers()['x-company-id']).toBe(String(company.id));
-        body = { client_approval_required: true, payroll_review: { status: 'approved', published_at: '2026-12-21T01:00:00Z', approval_method: 'client_portal' } };
+        body = { data: [run], meta: { statuses: { approved: 1 }, total_pages: 1, years: [2026] } };
         break;
     }
     await route.fulfill({ json: body });

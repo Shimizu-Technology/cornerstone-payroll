@@ -212,7 +212,8 @@ export function Clients() {
   const [editingCompanyType, setEditingCompanyType] = useState<'client' | 'demo' | null>(null);
   const [editingCanAdminister, setEditingCanAdminister] = useState(false);
   const [editingIsTestWorkspace, setEditingIsTestWorkspace] = useState(false);
-  const autoOpenedEditRef = useRef<string | null>(null);
+  const handledEditNavigationRef = useRef<string | null>(null);
+  const editRequestRef = useRef(0);
   const canEditField = (field: keyof CompanyFormData) => editableFields ? editableFields.includes(field) : canManageClients || ['phone', 'email', 'address_line1', 'address_line2', 'city', 'state', 'zip'].includes(field);
   const canEditCore = canEditField('bank_name') || canEditField('check_stock_type') || canEditField('simple_payroll_register_enabled');
   const [form, setForm] = useState<CompanyFormData>({ ...emptyForm });
@@ -224,16 +225,15 @@ export function Clients() {
   const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
   const fileFormatsJumpRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!showForm || !editingId || editingId !== editCompanyId || hash !== '#payroll-file-formats'
-      || fileFormatsJumpRef.current === locationKey) return;
+    if (!showForm || fileFormatsJumpRef.current !== locationKey) return;
     const fieldset = payrollFileFormatsRef.current;
     if (!fieldset) return;
-    fileFormatsJumpRef.current = locationKey;
+    fileFormatsJumpRef.current = null;
     const control = fieldset.querySelector<HTMLElement>('select:not(:disabled)')
       ?? fieldset.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
     fieldset.scrollIntoView?.({ block: 'start' });
     control?.focus({ preventScroll: true });
-  }, [editCompanyId, editingId, formatOptions.length, hash, locationKey, showForm]);
+  }, [editingId, formatOptions.length, locationKey, showForm]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -249,6 +249,11 @@ export function Clients() {
   const [paydayPreview, setPaydayPreview] = useState<PaydayPreviewState>({ status: 'idle' });
   const [createdClient, setCreatedClient] = useState<{ id: number; name: string; paydays: PreviewPayday[] | null } | null>(null);
   const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
+  const cancelPendingEdit = useCallback((): void => {
+    editRequestRef.current += 1;
+    fileFormatsJumpRef.current = null;
+    setLoadingEditId(null);
+  }, []);
   const [workspaceBuilderOpen, setWorkspaceBuilderOpen] = useState(false);
   const [workspaceBuilderSourceId, setWorkspaceBuilderSourceId] = useState<number | null>(null);
   const [workspacePreview, setWorkspacePreview] = useState<TestWorkspacePreview | null>(null);
@@ -512,6 +517,7 @@ export function Clients() {
   };
 
   const handleAddNew = useCallback(() => {
+    cancelPendingEdit();
     setWorkspaceBuilderOpen(false);
     handleCloseRehearsal();
     handleClosePromotion();
@@ -535,7 +541,7 @@ export function Clients() {
     }).catch(() => {
       if (capacityRequestRef.current === requestId) setCapacityStatus('unavailable');
     });
-  }, [handleCloseRehearsal, handleClosePromotion, setFormError]);
+  }, [cancelPendingEdit, handleCloseRehearsal, handleClosePromotion, setFormError]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
@@ -549,6 +555,7 @@ export function Clients() {
   }, [searchParams, setSearchParams, canManageClients, handleAddNew]);
 
   const handleOpenWorkspaceBuilder = () => {
+    cancelPendingEdit();
     setShowForm(false);
     handleCloseRehearsal();
     handleClosePromotion();
@@ -643,13 +650,16 @@ export function Clients() {
 
   const workspaceBuilderSource = productionCompanies.find(company => company.id === workspaceBuilderSourceId);
 
-  const handleEdit = async (id: number) => {
+  const handleEdit = async (id: number, jumpKey: string | null = null): Promise<void> => {
+    const requestId = ++editRequestRef.current;
+    fileFormatsJumpRef.current = null;
     handleCloseWorkspaceBuilder();
     handleCloseRehearsal();
     handleClosePromotion();
     setLoadingEditId(id);
     try {
       const data = await companiesApi.get(id);
+      if (requestId !== editRequestRef.current) return;
       const c = data.company;
       setEditingCompanyDetails(c);
       setEditableFields(c.editable_fields ?? null);
@@ -683,23 +693,25 @@ export function Clients() {
       setSavedClientApprovalRequired(c.client_payroll_approval_required === true);
       setEditingId(id);
       setFormError(null);
+      fileFormatsJumpRef.current = jumpKey;
       setShowForm(true);
     } catch (err) {
+      if (requestId !== editRequestRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load client details');
     } finally {
-      setLoadingEditId(null);
+      if (requestId === editRequestRef.current) setLoadingEditId(null);
     }
   };
   const handleEditRef = useRef(handleEdit);
   handleEditRef.current = handleEdit;
 
   useEffect(() => {
-    if (autoOpenedEditRef.current === locationKey || loading || !editCompanyId) return;
+    if (handledEditNavigationRef.current === locationKey || loading) return;
+    handledEditNavigationRef.current = locationKey;
+    if (showForm || !editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
-    if (!match) return;
-    autoOpenedEditRef.current = locationKey;
-    void handleEditRef.current(match.id);
-  }, [companies, loading, editCompanyId, locationKey]);
+    if (match) void handleEditRef.current(match.id, hash === '#payroll-file-formats' ? locationKey : null);
+  }, [companies, loading, editCompanyId, hash, locationKey, showForm]);
 
   const handleOpenRename = (client: CompanyListItem) => {
     if (!canRenameClient(client) || client.migration_rehearsal_status === 'pending' || renameBusyRef.current) return;
@@ -764,6 +776,7 @@ export function Clients() {
   };
 
   const handleCancel = () => {
+    cancelPendingEdit();
     capacityRequestRef.current += 1;
     setCapacity(null);
     setCapacityStatus('idle');

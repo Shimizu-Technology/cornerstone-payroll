@@ -1,6 +1,6 @@
 
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { AlertTriangle, Loader2, MailCheck, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -23,7 +23,7 @@ import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrol
 
 const approvalAdminList = new Intl.ListFormat('en', { type: 'disjunction' });
 
-function ClientApprovalRecordingNote({ companyId, guidance }: { companyId?: number; guidance: string }) {
+function ClientApprovalRecordingNote({ companyId, guidance }: { companyId?: number; guidance: string }): ReactElement {
   const canReadTeam = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
   const nameAdmins = guidance === ASK_FIRM_ADMIN_TEXT && canReadTeam;
   const [admins, setAdmins] = useState<{ companyId: number; names: string[] } | null>(null);

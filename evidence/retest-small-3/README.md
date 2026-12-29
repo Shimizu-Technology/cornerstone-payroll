@@ -39,6 +39,6 @@ Chromium ran the public Playwright project against fictional businesses, people,
 
 ## Round-two review
 
-The 12 new unit cases and 7 new Chromium cases exposed their respective regressions on `a24aeaf319`. The file-format screenshots were retaken at both widths. They show the heading below the sticky header and the portal format checkbox focused. The tax and last-day captures were also refreshed to show the updated wording.
+Ten new unit cases and seven new Chromium cases exposed their respective regressions on `a24aeaf319`. The two same-payday estimate cases passed there and now cover the later rule that a staff-entered date replaces the estimate for that payment. The file-format screenshots were retaken at both widths. They show the heading below the sticky header and the portal format checkbox focused. The tax and last-day captures were also refreshed to show the updated wording.
 
 TypeScript and ESLint passed. Vitest passed all 741 files with 9,642 passing tests and five expected failures. The public Chromium run and the pagination rerun together passed all 73 affected cases. All 178 Python quality checks passed.

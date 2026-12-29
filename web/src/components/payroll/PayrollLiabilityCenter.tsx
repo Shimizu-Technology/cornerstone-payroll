@@ -1,7 +1,7 @@
-import { RemittanceEstimatePanel } from './RemittanceEstimatePanel';
+import { RemittanceEstimatePanel, type RemittanceEstimateFirstPage } from './RemittanceEstimatePanel';
 import { formatDate, formatDateRange, parseDay } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { AlertTriangle, CalendarClock, CheckCircle2, ReceiptText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -71,13 +71,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
   const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
-  const [firstPage, setFirstPage] = useState<{ companyId: number; rows: RemittanceEstimateRow[] } | null>(null);
+  const [firstPage, setFirstPage] = useState<RemittanceEstimateFirstPage | null>(null);
   const showEstimates = center && center.remittance_estimates_enabled !== false &&
     (selectedCompanyId === null || selectedCompanyId === center.company_id);
+  const activeFirstPage = showEstimates && firstPage?.companyId === center.company_id ? firstPage : null;
   const estimateByObligation = useMemo(() => new Map(
-    (showEstimates && firstPage && firstPage.companyId === center?.company_id ? firstPage.rows : [])
-      .map(row => [`${row.pay_period_id}:${row.authority}`, row]),
-  ), [center?.company_id, firstPage, showEstimates]);
+    activeFirstPage?.rows.map(row => [`${row.pay_period_id}:${row.authority}`, row]),
+  ), [activeFirstPage]);
 
   const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
   const unpaidByMonth = useMemo(() => {
@@ -194,7 +194,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                   <div>
                     <h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3>
                     <p className="mt-2 text-sm text-neutral-600">{balanceText(outstanding)} across all unpaid paydays.</p>
-                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} estimatesLoaded={Boolean(showEstimates && firstPage?.companyId === center.company_id)} asOf={center.as_of} />
+                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} hasMoreEstimates={activeFirstPage?.pagination.next_page != null} asOf={center.as_of} />
                   </div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
@@ -275,12 +275,12 @@ function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label
 
 const paydayMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 
-function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, asOf }: {
+function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, asOf }: {
   obligations: PayrollLiabilityCenterObligation[];
   estimateByObligation: Map<string, RemittanceEstimateRow>;
-  estimatesLoaded: boolean;
+  hasMoreEstimates: boolean;
   asOf: string;
-}) {
+}): ReactElement | null {
   if (obligations.every(row => row.outstanding_amount <= 0)) return null;
 
   const typedDates: string[] = [];
@@ -297,7 +297,7 @@ function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, as
       typedDates.push(row.due_date);
       continue;
     }
-    if (estimatesLoaded && !estimate) missingEstimates = true;
+    if (hasMoreEstimates && !estimate) missingEstimates = true;
     if (deposit?.draft) {
       hasDraft = true;
       if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
@@ -312,7 +312,7 @@ function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, as
   const nextTyped = typedDates.find(date => date >= asOf);
   const nextEstimated = estimatedDates.find(date => date >= asOf);
   const overdue = typedDates.find(date => date < asOf);
-  const pastEstimate = estimatedDates.find(date => date < asOf);
+  const pastEstimates = estimatedDates.filter(date => date < asOf);
   const useEstimate = nextEstimated && (!nextTyped || nextEstimated < nextTyped);
   const nextDate = useEstimate ? nextEstimated : nextTyped;
   const draft = draftDates.sort()[0];
@@ -321,8 +321,10 @@ function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, as
       {useEstimate ? 'Next estimated due date' : 'Next due date'} {formatDate(nextDate)}
     </p>}
     {overdue && <p className="mt-1 text-sm font-medium text-warning-900">Earliest overdue date {formatDate(overdue)}</p>}
-    {pastEstimate && <p className="mt-1 text-sm text-neutral-700">The estimated due date of {formatDate(pastEstimate)} has passed.</p>}
-    {!nextDate && !overdue && !pastEstimate && !hasDraft && !missingEstimates &&
+    {pastEstimates.length > 0 && <p className="mt-1 text-sm text-neutral-700">
+      {pastEstimates.length > 1 ? 'Earliest estimated due date' : 'The estimated due date of'} {formatDate(pastEstimates[0])} has passed.
+    </p>}
+    {typedDates.length === 0 &&
       <p className="mt-1 text-sm font-medium text-neutral-950">No staff-entered due date</p>}
     {hasDraft && <p className="mt-1 text-sm text-warning-900">
       {draft ? `Draft due date ${formatDate(draft)}. ` : ''}Guam DRT hasn’t confirmed the draft rule yet.
@@ -331,7 +333,7 @@ function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, as
   </>;
 }
 
-function balanceText(amount: number) {
+function balanceText(amount: number): string {
   return amount < 0 ? `Overpaid by ${formatCurrency(-amount)}` : `Still owed ${formatCurrency(amount)}`;
 }
 

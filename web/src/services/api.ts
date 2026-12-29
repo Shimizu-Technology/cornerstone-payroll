@@ -2316,12 +2316,12 @@ export const payPeriodsApi = {
     api.get<{ payroll_field_inputs: PayPeriodPayrollFieldInputs }>(`/admin/pay_periods/${id}/payroll_field_inputs`),
   comparison: (id: number) =>
     api.get<PayPeriodComparisonResponse>(`/admin/pay_periods/${id}/comparison`),
-  clientReview: (id: number, companyId?: number, signal?: AbortSignal) =>
+  clientReview: (id: number, companyId?: number) =>
     api.get<{
       payroll_review: import('@/types').PayrollReviewPackage | null;
       client_approval_required: boolean;
       authorized_client_approvers: Array<{ id: number; name: string; email: string }>;
-    }>(`/admin/pay_periods/${id}/client_review`, undefined, { companyId, signal, ...(signal && { notifyMfa: false, notifyMaintenance: false }) }),
+    }>(`/admin/pay_periods/${id}/client_review`, undefined, { companyId }),
   liabilities: (id: number) =>
     api.get<{ payroll_liability_reconciliation: PayrollLiabilityReconciliation }>(
       `/admin/pay_periods/${id}/payroll_liabilities`
@@ -8118,6 +8118,8 @@ export interface PayrollHistoryRecord {
   status: 'draft' | 'calculated' | 'approved' | 'committed' | 'locked';
   client_review_status?: string;
   can_decide_payroll_review?: boolean;
+  client_payroll_approval_required?: boolean;
+  payroll_review?: import('@/types').PayrollReviewApproval | null;
   cycle?: 'regular' | 'supplemental' | null;
   run_purpose: import('@/types').PayRunPurpose;
   includes_base_salary: boolean;

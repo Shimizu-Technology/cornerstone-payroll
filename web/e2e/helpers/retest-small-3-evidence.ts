@@ -4,12 +4,12 @@ const evidenceDir = process.env.RETEST_SMALL_3_EVIDENCE;
 export const retestBaseline = process.env.RETEST_SMALL_3_BASELINE === '1';
 export const retestWidths = [390, 1280];
 
-export async function retestViewport(page: Page, width: number) {
+export async function retestViewport(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
 }
 
-export async function retestShot(page: Page, area: Locator, name: string, width: number) {
+export async function retestShot(page: Page, area: Locator, name: string, width: number): Promise<void> {
   await expect(area).toBeVisible();
   await area.scrollIntoViewIfNeeded();
   if (!retestBaseline) {

@@ -44,9 +44,7 @@ class PayrollHistoryQuery
       .where(company_id: @company_id, id: raw_rows.filter_map { |row| row["id"] if row["record_type"] == "native" })
       .index_by(&:id)
     warnings = compliance_warnings(native_periods)
-    packages = PayrollReviewPackage.current.where(company_id: @company_id, pay_period_id: native_periods.keys)
-      .select(:pay_period_id, :revision, :status, :changes_requested_at, :change_request_withdrawn_at, :superseded_at, :published_at, :generated_by_id,
-        :calculation_checksum)
+    packages = PayrollReviewPackage.current.summary.where(company_id: @company_id, pay_period_id: native_periods.keys)
       .index_by(&:pay_period_id)
     files_status = client_files_status(native_periods.values)
     rows = raw_rows.map do |row|
@@ -340,6 +338,15 @@ class PayrollHistoryQuery
     end
   end
 
+  def staff_approval_fields(period, package)
+    return {} unless @include_client_files_status && period&.approved? && !period.voided?
+
+    {
+      client_payroll_approval_required: period.client_payroll_approval_required?,
+      payroll_review: PayrollReview::PackagePresenter.approval_status(package)
+    }
+  end
+
   def serialize(row, native_period, current_package, warnings)
     imported = row.fetch("record_type") == "imported"
     parallel_run = !imported && native_period&.parallel_run?
@@ -379,6 +386,7 @@ class PayrollHistoryQuery
         locked: ActiveModel::Type::Boolean.new.cast(row.fetch("source_locked"))
       },
       **client_review_fields(native_period, current_package),
+      **staff_approval_fields(native_period, current_package),
       capabilities: {
         view: true,
         edit: editable,

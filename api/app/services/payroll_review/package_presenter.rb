@@ -11,14 +11,12 @@ module PayrollReview
         schema_version: review_package.schema_version,
         calculation_checksum: review_package.calculation_checksum,
         checksum_short: review_package.calculation_checksum.first(12),
-        status: review_package.change_request_open? && review_package.pending? ? "changes_requested" : review_package.status,
-        published_at: review_package.published_at,
+        **approval_status(review_package),
         superseded_at: review_package.superseded_at,
         supersession_reason: review_package.supersession_reason,
         changes_requested_at: review_package.changes_requested_at,
         changes_requested_by_name: review_package.changes_requested_by&.name,
         change_request_note: review_package.change_request_note,
-        change_request_open: review_package.change_request_open?,
         change_request_withdrawn_at: review_package.change_request_withdrawn_at,
         change_request_withdrawn_by_name: review_package.change_request_withdrawn_by&.name,
         generated_at: review_package.generated_at,
@@ -27,7 +25,6 @@ module PayrollReview
         approved_by_id: review_package.approved_by_id,
         approved_by_name: review_package.approved_by&.name,
         approval_recorded_by_name: review_package.approval_recorded_by&.name,
-        approval_method: review_package.approval_method,
         override_reason: review_package.override_reason,
         self_override: review_package.self_override,
         approval_notes: review_package.approval_notes,
@@ -41,6 +38,18 @@ module PayrollReview
           payload[:notification_queued] = notification_status.nil? ? nil : notification_status == "queued"
         end
       end
+    end
+
+    def self.approval_status(review_package)
+      return nil unless review_package
+
+      change_request_open = review_package.change_request_open?
+      {
+        status: change_request_open && review_package.pending? ? "changes_requested" : review_package.status,
+        published_at: review_package.published_at,
+        approval_method: review_package.approval_method,
+        change_request_open: change_request_open
+      }
     end
 
     ENQUEUE_SKIP_REASONS = %w[email_delivery_disabled email_not_configured recipient_not_allowed].freeze
