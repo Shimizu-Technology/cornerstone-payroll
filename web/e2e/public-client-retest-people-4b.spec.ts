@@ -141,9 +141,12 @@ for (const viewport of VIEWPORTS) {
       await expect(page).toHaveURL(/\/reports#staff-w2s/);
       const card = page.locator('#staff-w2s');
       await expect(card.getByRole('heading', { name: 'Your staff’s W-2s' })).toBeVisible();
-      await expect(card).toContainText(`${FIRM} makes your staff’s W-2GU forms`);
+      // Search moves keyboard focus to the card, not only the scroll.
+      await expect(card).toBeFocused();
+      await expect(card).toBeInViewport();
+      await expect(card).toContainText(`${FIRM} prepares them from the payroll it runs for you, unless you agreed on something else.`);
       await expect(card).toContainText('The 2026 forms are due to your staff by');
-      await expect(card).toContainText('In the employee app, under Tax forms.');
+      await expect(card).toContainText('In the employee app, under Tax forms, if your company shows tax forms there.');
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
       await shot(page, 'reports-staff-w2s', viewport.width);
     });
