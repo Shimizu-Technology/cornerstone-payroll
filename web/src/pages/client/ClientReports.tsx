@@ -18,6 +18,7 @@ import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { useFirmName } from '@/hooks/useFirmName';
 import { clientUnconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
 import { ANNUAL_TOTALS_ANCHOR, ClientYearPayrollCost } from './ClientYearPayrollCost';
+import { ClientStaffW2s } from './ClientStaffW2s';
 
 function clientSourceStatement(firm: string, statement?: string | null): string {
   if (!statement || statement.includes('QuickBooks source values remain authoritative')) {
@@ -421,6 +422,8 @@ export function ClientReports() {
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         <ClientYearPayrollCost years={annualSummary?.years ?? null} currentYear={annualYear ?? currentYear} failed={annualFailed} />
+
+        <ClientStaffW2s />
 
         {loading ? (
           <>

@@ -36,3 +36,26 @@ it.each(['deadline', 'due', 'schedule', 'when'])('sends a client searching "%s" 
   await user.click(first!);
   expect(screen.getByText('Pay period files page')).toBeTruthy();
 });
+
+it.each(['W-2', 'w2', 'W-2GU'])('answers "%s" with where the staff W-2s are, in Reports', async (query) => {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <Routes>
+        <Route path="/" element={<CommandPalette open onOpenChange={vi.fn()} />} />
+        <Route path="/reports" element={<p>Reports page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  expect(screen.queryByText('Nothing matches')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /Where are my staff's W-2s\?/ }));
+  expect(screen.getByText('Reports page')).toBeTruthy();
+});
+
+it('suggests words that find something for a client', async () => {
+  const user = userEvent.setup();
+  renderPalette();
+  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'zzqx');
+  expect(screen.getByText('Try another word, like payroll, W-2, or deadline.')).toBeTruthy();
+});
