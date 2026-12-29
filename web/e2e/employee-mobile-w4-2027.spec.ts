@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { context, employeeBaseUrl, json, mockEmployeeApi, signIn, tenantQuery } from './employee-fixtures';
 import { W4_STEPS, type W4Draft, type W4Entries, type W4Step } from '../src/employee/w4-contracts';
 
@@ -14,10 +14,11 @@ const jurisdiction = { ...context, features: { ...context.features, withholding:
 const identity = { first_name: 'Tala', middle_initial: 'M', last_name: 'Reyes', address_line1: '100 Example Rd', city: 'Tamuning', state: 'GU', zip: '96913' };
 const evidenceDir = process.env.W4_EVIDENCE_DIR;
 
-async function mockDraft(page: Page): Promise<void> {
+async function mockDraft(page: Page, filing = false): Promise<{ saves: number }> {
+  const calls = { saves: 0 };
   let draft: W4Draft = {
-    id: '270', year: 2027, ssn_verified: true, steps: ['identity', 'filing', 'jobs'],
-    entries: { ...identity, nonresident_alien: false, exempt_intent: false, filing_status: 'single', w4_step2_multiple_jobs: false },
+    id: '270', year: 2027, ssn_verified: true, steps: filing ? ['identity'] : ['identity', 'filing', 'jobs'],
+    entries: { ...identity, nonresident_alien: false, exempt_intent: false, ...(filing ? {} : { filing_status: 'single' }), w4_step2_multiple_jobs: false },
   };
   await mockEmployeeApi(page, { context: jurisdiction });
   await page.route('**/api/v1/employee/w4**', async (route) => {
@@ -36,17 +37,29 @@ async function mockDraft(page: Page): Promise<void> {
       ],
     });
     expect(path).toBe('w4/draft');
+    calls.saves++;
+    if (filing && calls.saves === 1) return json(route, { code: 'w4_invalid_entries', error: 'Check your filing status and try again.' }, 422);
+    if (filing && calls.saves === 2) return json(route, { code: 'w4_draft_changed', error: 'This draft has expired or changed. Reopen Withholding to continue.' }, 409);
     const { step, w4_entries } = request.postDataJSON() as { step: W4Step; w4_entries: W4Entries };
     const steps = W4_STEPS.slice(0, W4_STEPS.indexOf(step) + 1);
     draft = { ...draft, entries: { ...draft.entries, ...w4_entries }, steps };
     return json(route, draft);
   });
+  return calls;
 }
 
 async function shoot(page: Page, name: string, width: number): Promise<void> {
   if (!evidenceDir) return;
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: join(evidenceDir, `w4-2027-${name}-${width}.png`) });
+  await page.screenshot({ path: join(evidenceDir, `after-${width}-w4-${name}.png`), scale: 'css' });
+}
+
+async function fitsAboveTabBar(button: Locator, width: number): Promise<void> {
+  await expect(button).toBeInViewport({ ratio: 1 });
+  if (width !== 390) return;
+  expect(await button.evaluate(element => {
+    const tabs = document.querySelector('.emp-nav')?.getBoundingClientRect();
+    return !!tabs && element.getBoundingClientRect().bottom <= tabs.top;
+  })).toBe(true);
 }
 
 for (const width of [390, 1280]) {
@@ -73,16 +86,20 @@ for (const width of [390, 1280]) {
     await expect(page.locator('#w4-irs-page-5')).toBeFocused();
     await expect(page.locator('#w4-irs-page-5')).toHaveText('Credits Worksheet (pages 5 and 6)');
     expect(await page.locator('main').evaluate((main) => main.scrollWidth <= main.clientWidth)).toBe(true);
-    await shoot(page, 'step3', width);
 
     await page.getByLabel('Step 3(a) · Qualifying children amount', { exact: true }).fill('4600');
     await expect(page.getByLabel('Step 3 · Total credits', { exact: true })).toHaveValue('4600.00');
-    const next = page.getByRole('button', { name: 'Continue', exact: true });
-    await expect(next).toBeVisible();
+    const top = page.getByRole('form', { name: 'Step 3 · Credits' }).getByRole('button', { name: 'Continue', exact: true });
+    const next = page.getByRole('button', { name: 'Continue after instructions', exact: true });
+    await expect(top).toBeVisible();
+    await expect(next).toHaveAttribute('form', 'employee-w4-step');
     expect(await worksheet.evaluate((element) => {
-      const submit = document.querySelector<HTMLButtonElement>('button[type="submit"][form="employee-w4-step"]');
+      const submit = document.querySelector('button[data-after-instructions]');
       return !!submit && !!(element.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING);
     })).toBe(true);
+    await next.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await fitsAboveTabBar(next, width);
+    await shoot(page, 'step3', width);
     await next.focus();
     await next.press('Enter');
 
@@ -96,10 +113,61 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('heading', { level: 1, name: 'Exempt from withholding' })).toBeVisible();
     await expect(page.getByText('I claim exemption from withholding for 2027, and I certify that I meet both of the conditions for exemption for 2027. See Exemption from withholding on page 3. I understand I will need to submit a new Form W-4 for 2028')).toBeVisible();
     await expect(page.getByText('Exempt from withholding means your employer would take no income tax out of your pay.')).toBeVisible();
+    const exemptContinue = page.getByRole('form', { name: 'Exempt from withholding' }).getByRole('button', { name: 'Continue', exact: true });
+    await exemptContinue.evaluate(element => element.scrollIntoView({ block: 'nearest' }));
+    await fitsAboveTabBar(exemptContinue, width);
+    await shoot(page, 'exempt', width);
     await page.getByRole('link', { name: 'page 3' }).click();
     await expect(page.locator('#w4-irs-page-3')).toBeFocused();
     await expect(page.locator('#w4-irs-page-3')).toHaveText('Form W-4 instructions (pages 3 and 4)');
     await expect(page.getByText(/You will need to submit a new Form W-4 by February 15, 2028\.$/)).toBeVisible();
-    await shoot(page, 'exempt', width);
   });
+
+  test(`filing has a shortcut and returns focus after a refused save at ${width} px`, async ({ page, browserName }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page);
+    const calls = await mockDraft(page, true);
+    await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+
+    const form = page.getByRole('form', { name: /Filing status/ });
+    const single = form.getByRole('radio', { name: 'Single or Married filing separately', exact: true });
+    const top = form.getByRole('button', { name: 'Continue', exact: true });
+    const bottom = page.getByRole('button', { name: 'Continue after instructions', exact: true });
+    const instructions = page.locator('#w4-irs-page-3').locator('..');
+    await expect(single).toBeVisible();
+    await expect(top).toBeVisible();
+    await expect(form.getByText('The official instructions for this step are below.')).toBeVisible();
+    await expect(instructions).toHaveJSProperty('open', true);
+    await fitsAboveTabBar(top, width);
+    await shoot(page, 'filing', width);
+
+    await bottom.click();
+    await expect(single).toBeFocused();
+    expect(calls.saves).toBe(0);
+    await single.check();
+    await bottom.click();
+
+    const error = form.getByRole('alert');
+    await expect(error).toHaveText('Check your filing status and try again.');
+    await expect(error).toBeFocused();
+    await expect(error).toBeInViewport({ ratio: 1 });
+    await shoot(page, 'refused', width);
+    await bottom.click();
+    await expect(error).toHaveText('This draft has expired or changed. Reopen Withholding to continue.');
+    await expect(error).toBeFocused();
+    await expect(error).toBeInViewport({ ratio: 1 });
+    expect(await error.evaluate(element =>
+      element.getBoundingClientRect().top >= (document.querySelector('.emp-top')?.getBoundingClientRect().bottom ?? 0),
+    )).toBe(true);
+    const reload = form.getByRole('button', { name: 'Reload draft' });
+    await expect(reload).toBeInViewport();
+    await expect(top).toBeDisabled();
+    await expect(bottom).toBeDisabled();
+    await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    await expect(reload).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(form.getByRole('alert')).toHaveCount(0);
+    await expect(top).toBeEnabled();
+  });
+
 }
