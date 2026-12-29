@@ -118,7 +118,7 @@ RSpec.describe "Pay-period catalog and change rows" do
       rate = employee.employee_wage_rates.create!(label: "Regular", rate: 15, is_primary: true)
       standing = PayrollStandingChange.create!(company: company, employee: employee, employee_wage_rate: rate, kind: "extra_hours")
       { "kind" => "extra_hours", "standing_change_id" => standing.id, "employee_id" => employee.id,
-        "employee_wage_rate_id" => rate.id, "hours" => "8" }
+        "employee_wage_rate_id" => rate.id, "hours" => "8", "shown_rate" => "15.0" }
     end
 
     queries = compensation_read_queries("employees") do

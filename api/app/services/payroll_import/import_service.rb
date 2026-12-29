@@ -241,39 +241,26 @@ module PayrollImport
     end
 
     # Everything a source row writes besides hours and period pay.
-    # keep_saved_amounts: no file row came for the person, only a client
-    # change, so tips, tips paid out, loan, bonus and one-time items on the
-    # saved paycheck are not the import's to replace.
-    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:, preserve_source: false, keep_saved_amounts: false)
-      unless keep_saved_amounts
-        # Set tips from Excel — reported_tips is the taxable tip source of truth.
-        # Legacy `tips` is cleared to prevent historical double counting.
-        payroll_item.reported_tips = row[:total_tips].to_f
-        row_tips_paid_out = if row[:tips_already_paid].nil?
-          tips_paid_out_from_tips
-        else
-          row[:tips_already_paid]
-        end
-        payroll_item.tips_paid_out = row_tips_paid_out ? row[:total_tips].to_f : 0.0
-        payroll_item.tips = 0.0  # Reset to avoid double-counting
-        payroll_item.tip_pool = row[:tip_pool] if row[:tip_pool]
-        payroll_item.loan_deduction = row[:loan_deduction].to_f if row[:loan_deduction]
-        PayrollBonusInput.import!(payroll_item, row[:bonus])
+    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:, preserve_source: false)
+      # Set tips from Excel — reported_tips is the taxable tip source of truth.
+      # Legacy `tips` is cleared to prevent historical double counting.
+      payroll_item.reported_tips = row[:total_tips].to_f
+      row_tips_paid_out = if row[:tips_already_paid].nil?
+        tips_paid_out_from_tips
+      else
+        row[:tips_already_paid]
       end
+      payroll_item.tips_paid_out = row_tips_paid_out ? row[:total_tips].to_f : 0.0
+      payroll_item.tips = 0.0  # Reset to avoid double-counting
+      payroll_item.tip_pool = row[:tip_pool] if row[:tip_pool]
+      payroll_item.loan_deduction = row[:loan_deduction].to_f if row[:loan_deduction]
+      PayrollBonusInput.import!(payroll_item, row[:bonus])
       unless preserve_source
         payroll_item.import_source = "mosa_revel"
         payroll_item.import_origin = "intake"
       end
       payroll_item.sync_default_payroll_adjustments!(employee)
-      apply_imported_components!(payroll_item, row[:payroll_components]) unless keep_saved_amounts
-    end
-
-    def saved_regular_rate_refusal(payroll_item, employee, row)
-      inputs = Array(row[:client_extra_hours_list].presence || [ row[:client_extra_hours] ].compact)
-      return unless inputs.any? { |input| PayrollSubmissions::RegularPayRate.regular?(input) }
-
-      rate = PayrollSubmissions::RegularPayRate.for(employee, pay_period.end_date)
-      PayrollSubmissions::RegularPayRate.saved_paycheck_refusal(payroll_item, employee, rate)
+      apply_imported_components!(payroll_item, row[:payroll_components])
     end
 
     # What an earlier import wrote, or no hours at all when none did.
@@ -385,16 +372,19 @@ module PayrollImport
             next
           end
 
-          # The client's change is all this import has for the person: their
-          # hours go on top of the saved paycheck, whose own amounts stay.
-          client_change_only = row[:payroll_setup_only] == true && row[:client_change_evidence].present? && payroll_item.persisted?
+          # Client extra hours on a row that brings no hours of its own (the
+          # person is in neither file, or only in the tips sheet) land on the
+          # saved paycheck. Decided before anything is rewritten
+          # (PayrollSubmissions::SavedPaycheck): staff's paycheck refuses, one
+          # an earlier import wrote is rebuilt from this import.
+          saved = (row[:client_extra_hours].present? || row[:client_extra_hours_list].present?) && row[:workbook_only] &&
+            PayrollSubmissions::SavedPaycheck.classify(payroll_item, pay_period: pay_period)
 
           begin
             applied = PayrollItem.transaction(requires_new: true) do
-              # Before anything is rewritten: the paycheck as staff saved it.
-              if client_change_only && (refusal = saved_regular_rate_refusal(payroll_item, employee, row))
-                raise ArgumentError, refusal
-              end
+              raise ArgumentError, PayrollSubmissions::SavedPaycheck.refusal(employee) if saved == :saved
+
+              PayrollSubmissions::SavedPaycheck.clear_imported!(payroll_item) if saved == :imported
               if row[:workbook_only]
                 # A workbook can supply adjustments without owning the worked hours.
                 payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"
@@ -450,7 +440,7 @@ module PayrollImport
               )
 
               apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips,
-                preserve_source: retained_hours, keep_saved_amounts: client_change_only)
+                preserve_source: retained_hours)
               TimeTracking::SourceEarningsConservation.validate!(payroll_item) if retained_hours
 
               # Calculate payroll (taxes, deductions, net pay)

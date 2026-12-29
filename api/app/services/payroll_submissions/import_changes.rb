@@ -25,13 +25,16 @@ module PayrollSubmissions
         previous = existing&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
         source = source_rows.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
         pay = pay_state(existing, source)
+        saved = saved_paycheck(row, employee, existing, source)
         extra_context = if row["kind"] == "extra_hours"
           PayrollIntake::ExtraHoursPolicy.proposal_context(
             employee: employee,
             pay_period: @period,
             period_config: period_config,
             source_row: source,
-            existing_item: existing,
+            # A paycheck an earlier import wrote is rebuilt from this import,
+            # so the client's hours start from nothing.
+            existing_item: saved == :imported ? nil : existing,
             change_row: row,
             rate: rate
           )
@@ -42,7 +45,7 @@ module PayrollSubmissions
           standing_change_id: row["standing_change_id"], revision: @submission.revision, rate_source: row["rate_source"],
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
           wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"),
-          error: availability_error(row, employee) || saved_paycheck_error(row, employee, existing, source, rate),
+          error: availability_error(row, employee) || (SavedPaycheck.refusal(employee) if saved == :saved),
           overwrite_required: overwrite_required?(existing),
           saved_regular_hours: previous["kind"] == "extra_hours" ? previous["baseline_regular_hours"] : existing&.hours_worked&.to_s("F"),
           saved_overtime_hours: (previous["kind"] == "extra_hours" && previous.key?("baseline_overtime_hours")) ? previous["baseline_overtime_hours"] : existing&.overtime_hours&.to_s("F"),
@@ -637,11 +640,15 @@ module PayrollSubmissions
 
     # Regular-rate hours for someone in neither file go on top of their saved
     # paycheck, so preview says so when that paycheck isn't at the regular rate.
-    def saved_paycheck_error(row, employee, existing, source, rate)
-      return unless row["kind"] == "extra_hours" && RegularPayRate.regular?(row) && employee
-      return if source && !source[:payroll_setup_only]
+    # Extra hours whose row brings no hours of its own (the person is in
+    # neither file, or only in the tips sheet) land on the saved paycheck:
+    # SavedPaycheck says whether that is allowed. nil when the row's own
+    # hours come from this import.
+    def saved_paycheck(row, employee, existing, source)
+      return unless row["kind"] == "extra_hours" && employee
+      return if source && !source[:workbook_only]
 
-      RegularPayRate.saved_paycheck_refusal(existing, employee, rate)
+      SavedPaycheck.classify(existing, pay_period: @period)
     end
 
     def regular_rate_error(employee, row)

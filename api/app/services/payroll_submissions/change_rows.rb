@@ -158,14 +158,14 @@ module PayrollSubmissions
           @errors[key] << RegularPayRate.refusal(employee, @rates_on)
         elsif !(employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?)
           @errors[key] << "Choose an active employee and their saved job and rate for extra hours."
-        elsif (moved = shown_rate_refusal(row, employee, rate, regular))
-          @errors[key] << moved
         else
           # Same keys in the same order as before for a saved job, so a
           # resent row still matches what was sent (content fingerprint).
           result.merge!(regular ? { "rate_source" => RegularPayRate::SOURCE } : { "employee_wage_rate_id" => rate.id })
           result.merge!("wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
           normalize_extra_hours!(row, result, compensation, key)
+          moved = shown_rate_refusal(row, employee, rate, regular)
+          @errors[key] << moved if moved
         end
       end
       spec[:fields].each do |field, type|
@@ -182,15 +182,16 @@ module PayrollSubmissions
       result
     end
 
-    # The form sends the rate it showed (shown_rate). The server's own rate is
-    # the one stored and paid; when they differ the client never saw what
-    # would be paid, so the row is refused. shown_rate itself is never
-    # stored, so stored rows and their fingerprints don't change. A form
-    # that doesn't send it (an older open tab) is checked as before.
+    # Every extra-hours row sends the rate the form showed beside it
+    # (shown_rate). The server's own rate is the one stored and paid; a row
+    # without a rate, or with one that differs, is refused, so the client
+    # never sends hours at a rate they didn't see. shown_rate itself is never
+    # stored, so stored rows and their fingerprints don't change.
     def shown_rate_refusal(row, employee, rate, regular)
-      return nil unless row.key?("shown_rate") && row["shown_rate"].present?
+      text = row["shown_rate"].to_s.strip
+      return "Reload this page and check the rate for #{employee.full_name}, then send again." if text.empty?
 
-      shown = BigDecimal(row["shown_rate"].to_s.strip, exception: false)
+      shown = BigDecimal(text, exception: false)
       return nil if shown && shown == rate.rate
 
       what = regular ? "regular pay rate" : "#{rate.label} rate"

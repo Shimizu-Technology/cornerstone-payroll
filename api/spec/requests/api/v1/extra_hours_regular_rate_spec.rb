@@ -6,6 +6,8 @@ require "csv"
 # Extra hours at the regular pay rate, for an hourly person with no saved job.
 # Made-up people and companies only.
 RSpec.describe "Extra hours at the regular pay rate", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization) }
   let(:stored_objects) { {} }
   let(:storage) do
@@ -62,7 +64,7 @@ RSpec.describe "Extra hours at the regular pay rate", type: :request do
     rows ||= [ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: hours, workweek: workweek }.merge(extra) ]
     post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
       params: { payroll_workbook: workbook(week1: "45.00", week2: "35.00"), no_changes: rows.empty?.to_s,
-        changes: rows.to_json, based_on_revision: based_on }.compact
+        changes: with_shown_rates(rows, end_date: pay_period.end_date).to_json, based_on_revision: based_on }.compact
     expect(response).to have_http_status(:created), response.body
     response.parsed_body.dig("data", "submissions", 0, "id")
   end
@@ -217,17 +219,28 @@ RSpec.describe "Extra hours at the regular pay rate", type: :request do
       expect(PayrollSubmission.count).to eq(0)
     end
 
-    it "stores the same row, with the same fingerprint, whether or not the rate shown is sent; an older tab still works" do
+    it "refuses a row sent with no rate, as from an older open tab, and stores nothing" do
       post_rows([ row ])
-      expect(response).to have_http_status(:created), response.body
-      stored = PayrollSubmission.sole
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "changes.1")).to eq([ "Reload this page and check the rate for Ken Sample, then send again." ])
+      post_rows([ row.merge(shown_rate: " ") ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(PayrollSubmission.count).to eq(0)
+    end
 
-      post_rows([ row.merge(shown_rate: "18.00") ], based_on: stored.revision)
-      expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body["outcome"]).to eq("duplicate")
-      expect(PayrollSubmission.count).to eq(1)
-      expect(PayrollSubmission.sole.change_rows).to eq(stored.change_rows)
-      expect(PayrollSubmission.sole.change_rows.sole).not_to have_key("shown_rate")
+    it "never stores the rate shown: the same row and fingerprint however it was written" do
+      # Frozen time keeps the workbook bytes the same, so only the shown rate's spelling differs.
+      freeze_time do
+        post_rows([ row.merge(shown_rate: "18.0") ])
+        expect(response).to have_http_status(:created), response.body
+        stored = PayrollSubmission.sole
+        expect(stored.change_rows.sole).not_to have_key("shown_rate")
+
+        post_rows([ row.merge(shown_rate: "18.00") ], based_on: stored.revision)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["outcome"]).to eq("duplicate")
+        expect(PayrollSubmission.count).to eq(1)
+      end
     end
   end
 
@@ -238,14 +251,14 @@ RSpec.describe "Extra hours at the regular pay rate", type: :request do
       stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, viewer, company)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
         params: { payroll_workbook: workbook(week1: "40", week2: "40"), no_changes: "false",
-          changes: [ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "1", workweek: 1 } ].to_json }
+          changes: with_shown_rates([ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "1", workweek: 1 } ], end_date: pay_period.end_date).to_json }
       expect(response).to have_http_status(:forbidden)
 
       outsider = create(:employee, first_name: "Other", last_name: "Place", pay_rate: 18.00)
       stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, client_user, company)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
         params: { payroll_workbook: workbook(week1: "40", week2: "40"), no_changes: "false",
-          changes: [ { kind: "extra_hours", employee_id: outsider.id, rate_source: "regular", hours: "1", workweek: 1 } ].to_json }
+          changes: with_shown_rates([ { kind: "extra_hours", employee_id: outsider.id, rate_source: "regular", hours: "1", workweek: 1 } ], end_date: pay_period.end_date).to_json }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("details", "changes.1").join).to include("choose an employee from this company")
 
@@ -253,7 +266,7 @@ RSpec.describe "Extra hours at the regular pay rate", type: :request do
       stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, worker, company)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
         params: { payroll_workbook: workbook(week1: "40", week2: "40"), no_changes: "false",
-          changes: [ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "1", workweek: 1 } ].to_json }
+          changes: with_shown_rates([ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "1", workweek: 1 } ], end_date: pay_period.end_date).to_json }
       expect(response).to have_http_status(:forbidden)
       expect(PayrollSubmission.where(company: company)).to be_empty
     end

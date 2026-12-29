@@ -14,7 +14,7 @@ RSpec.describe PayrollSubmissions::RegularPayRate do
   end
 
   def normalize(*rows)
-    normalizer.normalize!(rows, company_id: company.id, rates_on: period_end, extra_hours_config: { mode: "split", workweeks: [] })
+    normalizer.normalize!(with_shown_rates(rows, end_date: period_end), company_id: company.id, rates_on: period_end, extra_hours_config: { mode: "split", workweeks: [] })
   end
 
   it "resolves the person's own hourly rate on the period end date, never one the browser sent" do
@@ -79,7 +79,7 @@ RSpec.describe PayrollSubmissions::RegularPayRate do
     EmployeeCompensationChangeService.new(employee: no_job, actor: staff, source: "spec", effective_on: Date.new(2026, 12, 20), pay_rate: 20.00).call!
     EmployeeCompensationChangeService.new(employee: no_job, actor: staff, source: "spec", effective_on: Date.new(2027, 1, 3), pay_rate: 22.00).call!
     expect(normalize(regular_row(no_job.reload)).sole["wage_rate"]).to eq("20.0")
-    expect(normalizer.normalize!([ regular_row(no_job) ], company_id: company.id, rates_on: Date.new(2026, 12, 12),
+    expect(normalizer.normalize!(with_shown_rates([ regular_row(no_job) ], end_date: Date.new(2026, 12, 12)), company_id: company.id, rates_on: Date.new(2026, 12, 12),
       extra_hours_config: { mode: "split", workweeks: [] }).sole["wage_rate"]).to eq("18.0")
   end
 

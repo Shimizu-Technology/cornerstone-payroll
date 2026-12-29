@@ -709,7 +709,10 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(own_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"))
     end
 
-    it "asks before a client change replaces a POS-imported row for someone absent from the workbook" do
+    # This used to ask before replacing the row, then put the client's 2 hours on top (40 -> 42, then 43 after a
+    # revised send). The paycheck was not written by an import of this payroll's files that the app can show, so
+    # the row is now refused under every confirmation and staff add the hours by hand.
+    it "refuses a client change for someone absent from the workbook whose POS-imported paycheck is already saved" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
       employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 20.00)
       rate_02 = employee_02.employee_wage_rates.find_by(is_primary: true) ||
@@ -726,7 +729,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
-                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ].to_json }
+                     changes: with_shown_rates([ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ], end_date: pay_period.end_date).to_json }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
 
@@ -734,53 +737,18 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
       expect(response).to have_http_status(:ok), response.body
       change = response.parsed_body.dig("client_change_prefill", "rows").sole
-      expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => true)
-      original_package_id = response.parsed_body.dig("source_package", "package_id")
+      expect(change["error"]).to eq("Employee 02 already has a paycheck saved on this payroll. Add these hours there by hand, or decline with a reason.")
       import_id = response.parsed_body.fetch("import_id")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
       reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
                    reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
 
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(force_overwrite: true), as: :json
-      expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
-      expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
-
-      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
+      [ { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(confirmation), as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
-        expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_02.id ])
+        expect(response.parsed_body.to_json).to include("Employee 02 already has a paycheck saved on this payroll")
         expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
       end
-
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: reviewed.merge(force_overwrite: true, overwrite_employee_ids: [ employee_02.id ]), as: :json
-      expect(response).to have_http_status(:ok), response.body
-      expect(pos_item.reload.hours_worked).to eq(BigDecimal("42"))
-
-      # On main, the client-only row had MoSa's import marker even when the
-      # submission was a universal workbook. A new revision is the same adjustment.
-      pos_item.update_columns(hours_source_key: nil)
-      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
-           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
-                     notes: "Revised extra hours", based_on_revision: "1",
-                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "3.00", workweek: 1 } ].to_json }
-      expect(response).to have_http_status(:created), response.body
-      revised_id = response.parsed_body.dig("data", "submissions", 0, "id")
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import",
-           params: { submission_id: revised_id, offer_replacement: true, supersedes_package_id: original_package_id,
-                     supersession_reason: "Updated client adjustment" }, as: :json
-      expect(response).to have_http_status(:ok), response.body
-      revision = response.parsed_body
-      change = revision.dig("client_change_prefill", "rows").sole
-      expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => false)
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: revision.fetch("import_id"), portal_source_id: revision.dig("portal_source", "selection_id"),
-                     confirm_client_changes: true,
-                     reviewed_changes: [ { change_index: change.fetch("change_index"), regular_hours: "3", overtime_hours: "0",
-                                           preview_token: change.fetch("preview_token"), decision: "apply" } ] }, as: :json
-      expect(response).to have_http_status(:ok), response.body
-      expect(pos_item.reload.hours_worked).to eq(BigDecimal("43"))
     end
 
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do
@@ -798,7 +766,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
            params: {
              payroll_workbook: upload,
              no_changes: "false",
-             changes: [
+             changes: with_shown_rates([
                {
                  kind: "extra_hours",
                  employee_id: employee_01.id,
@@ -806,7 +774,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
                  hours: "6.50",
                  workweek: 2
                }
-             ].to_json
+             ], end_date: pay_period.end_date).to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -913,9 +881,9 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
            params: {
              payroll_workbook: portal_hours_upload(rev1_csv, period: pay_period, name: "rev1.xlsx"),
              no_changes: "false",
-             changes: [
+             changes: with_shown_rates([
                { kind: "extra_hours", employee_id: employee_01.id, employee_wage_rate_id: primary_rate.id, hours: "3.25", workweek: 2 }
-             ].to_json
+             ], end_date: pay_period.end_date).to_json
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")

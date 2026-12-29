@@ -186,7 +186,7 @@ RSpec.describe "Pay-period submissions", type: :request do
       ]
       employee_before = employee.reload.attributes
       expect do
-        send_package(changes: changes.to_json, notes: "Thanks!", changes_workbook: synthetic_workbook,
+        send_package(changes: with_shown_rates(changes, end_date: pay_period.end_date).to_json, notes: "Thanks!", changes_workbook: synthetic_workbook,
           attachments: [ synthetic_pdf("timesheet.pdf") ], idempotency_key: "send-1")
       end.to change(PayrollSubmission, :count).by(1).and change(ClientDocument, :count).by(3)
         .and change { PortalNotificationEvent.where(event_type: "payroll_submission_sent").count }.by(1)

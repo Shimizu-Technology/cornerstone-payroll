@@ -3,11 +3,14 @@
 require "rails_helper"
 require "csv"
 
-# Extra hours for a person who is in neither file: the client's change is all
-# the import has for them, so it goes on top of their saved paycheck. Staff's
-# own rate, job lines, tips, loan and bonus on that paycheck stay. Made-up
-# people and companies only.
+# Extra hours for a person who is in neither file (universal workbook path).
+# The client's hours land on the paycheck already saved on this payroll, so
+# where it came from decides (PayrollSubmissions::SavedPaycheck): none or an
+# empty one works; one an earlier import wrote is rebuilt from this import; a
+# paycheck staff saved is refused and nothing on it changes. Made-up people
+# and companies only.
 RSpec.describe "Extra hours for someone in neither file", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
   let(:organization) { create(:organization) }
   let(:stored_objects) { {} }
   let(:storage) do
@@ -54,23 +57,29 @@ RSpec.describe "Extra hours for someone in neither file", type: :request do
     stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
   end
 
-  def workbook
+  # Each person's workbook row: [regular hours each week, tips, loan, one-time item].
+  def workbook(rows = { ann => [ "40.00", "40.00" ] })
     csv_body = CSV.generate do |csv|
       csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
-      csv << [ ann.id, ann.full_name, "40.00", "40.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      rows.each do |person, (week1, week2, tips, loan, item)|
+        csv << [ person.id, person.full_name, week1, week2, "", "", "", "", tips, tips ? "NO" : "", "",
+          item ? "REIMBURSEMENT" : "", item ? "Uniform" : "", item, loan, "" ]
+      end
     end
     portal_hours_upload(csv_body, period: pay_period, name: "hours.xlsx")
   end
 
-  def send_rows(rows)
+  def send_rows(rows, file: workbook, based_on: nil)
     post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
-      params: { payroll_workbook: workbook, no_changes: "false", changes: rows.to_json }
+      params: { payroll_workbook: file, no_changes: rows.empty?.to_s, changes: with_shown_rates(rows, end_date: pay_period.end_date).to_json, based_on_revision: based_on }.compact
     expect(response).to have_http_status(:created), response.body
     response.parsed_body.dig("data", "submissions", 0, "id")
   end
 
-  def preview(submission_id)
-    post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+  def preview(submission_id, replaces: nil)
+    params = { submission_id: submission_id }
+    params.merge!(supersedes_package_id: replaces.dig("source_package", "package_id"), supersession_reason: "Client sent an update") if replaces
+    post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: params, as: :json
     expect(response).to have_http_status(:ok), response.body
     response.parsed_body
   end
@@ -88,61 +97,97 @@ RSpec.describe "Extra hours for someone in neither file", type: :request do
       as: :json
   end
 
-  def saved_paycheck(employee, **attributes)
+  def staff_paycheck(employee, **attributes)
     create(:payroll_item, pay_period: pay_period, employee: employee, company: company, import_source: nil,
-      employment_type: "hourly", hours_worked: 10, overtime_hours: 0, **attributes)
+      employment_type: "hourly", hours_worked: 0, overtime_hours: 0, **attributes).tap(&:calculate!)
   end
 
-  it "stops, in preview and on apply, when Ken's saved paycheck pays his hours at a rate staff set by hand; nothing changes" do
-    item = saved_paycheck(ken, pay_rate: 22.00, reported_tips: 100)
-    item.calculate!
-    before = item.reload.attributes.slice("hours_worked", "pay_rate", "reported_tips", "gross_pay")
-    submission_id = send_rows([ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "6.50", workweek: 2 } ])
-
-    body = preview(submission_id)
-    message = "Ken Sample's saved paycheck pays 10.00 hours at $22.00, not the regular pay rate of $18.00."
-    expect(body.dig("client_change_prefill", "rows").sole["error"]).to include(message)
-    apply(body, employee: ken)
-    expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body.to_json).to include("saved paycheck pays 10.00 hours at $22.00")
-    expect(item.reload.attributes.slice("hours_worked", "pay_rate", "reported_tips", "gross_pay")).to eq(before)
-  end
-
-  it "stops when Ken's saved paycheck has job lines" do
-    item = saved_paycheck(ken, pay_rate: 18.00, wage_rate_hours: [ { label: "Catering", rate: 20.0, regular_hours: 10, overtime_hours: 0 } ])
-    submission_id = send_rows([ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "6.50", workweek: 2 } ])
-    expect(preview(submission_id).dig("client_change_prefill", "rows").sole["error"]).to include("saved paycheck has hours on job lines")
-    expect(item.reload.hours_worked).to eq(BigDecimal("10"))
-  end
-
-  it "adds Ken's hours at $18.00 and keeps his saved tips, tips paid out, loan and bonus" do
-    item = saved_paycheck(ken, pay_rate: 18.00, reported_tips: 100, tips_paid_out: 40, loan_deduction: 25, bonus: 50, bonus_source: "manual")
-    submission_id = send_rows([ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "6.50", workweek: 2 } ])
-    body = preview(submission_id)
-    expect(body.dig("client_change_prefill", "rows").sole).not_to have_key("error")
-    apply(body, employee: ken)
-    expect(response).to have_http_status(:ok), response.body
-
+  # Everything the review promises not to touch on a refused paycheck.
+  def snapshot(item)
     item.reload
-    expect([ item.hours_worked, item.overtime_hours, item.pay_rate ]).to eq([ BigDecimal("16.50"), BigDecimal("0"), BigDecimal("18.00") ])
-    expect([ item.reported_tips, item.tips_paid_out, item.loan_deduction, item.bonus ]).to eq([ BigDecimal("100"), BigDecimal("40"), BigDecimal("25"), BigDecimal("50") ])
-    # Ann came from the workbook: her row is built from it as before.
-    expect(pay_period.payroll_items.find_by!(employee: ann).hours_worked).to eq(BigDecimal("80"))
+    [ item.attributes.except("updated_at", "created_at"), item.payroll_item_field_entries.map(&:attributes),
+      item.payroll_item_deductions.map(&:attributes) ]
   end
 
-  # Main had this too: a saved-job extra-hours row for someone in neither
-  # file zeroed the saved tips and tips paid out and replaced the loan.
-  it "keeps the saved tips, tips paid out and loan when the hours are for a saved job" do
+  let(:refusal) { "Ken Sample already has a paycheck saved on this payroll. Add these hours there by hand, or decline with a reason." }
+  let(:ken_hours) { [ { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "2.00", workweek: 2 } ] }
+
+  def expect_refused(item, rows: ken_hours, regular: "2.00", employee: ken)
+    before = snapshot(item)
+    body = preview(send_rows(rows))
+    expect(body.dig("client_change_prefill", "rows").sole["error"]).to eq(refusal.sub("Ken Sample", employee.full_name))
+    apply(body, employee: employee, regular: regular)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.to_json).to include("already has a paycheck saved on this payroll")
+    expect(snapshot(item)).to eq(before)
+  end
+
+  it "puts the hours on when there is no saved paycheck" do
+    apply(preview(send_rows(ken_hours)), employee: ken, regular: "2.00")
+    expect(response).to have_http_status(:ok), response.body
+    item = pay_period.payroll_items.find_by!(employee: ken)
+    expect([ item.hours_worked, item.pay_rate, item.gross_pay ]).to eq([ BigDecimal("2"), BigDecimal("18"), BigDecimal("36") ])
+  end
+
+  it "refuses a paycheck staff saved at Ken's own rate, with tips, and changes nothing" do
+    expect_refused(staff_paycheck(ken, pay_rate: 18.00, hours_worked: 10, reported_tips: 100))
+  end
+
+  it "refuses PTO at a hand-set $22.00 with no worked hours" do
+    expect_refused(staff_paycheck(ken, pay_rate: 22.00, pto_hours: 8))
+  end
+
+  it "refuses no hours at a hand-set $22.00" do
+    expect_refused(staff_paycheck(ken, pay_rate: 22.00))
+  end
+
+  it "refuses a saved-job row on top of 10 hours staff entered at $22.00 with no job line" do
     mara = create(:employee, company: company, first_name: "Mara", last_name: "Example", pay_rate: 16.00)
     kitchen = create(:employee_wage_rate, employee: mara, label: "Kitchen", rate: 16.00, is_primary: true)
-    item = saved_paycheck(mara, pay_rate: 16.00, reported_tips: 100, tips_paid_out: 40, loan_deduction: 25,
-      wage_rate_hours: [ { employee_wage_rate_id: kitchen.id, label: "Kitchen", rate: 16.0, regular_hours: 10, overtime_hours: 0, is_primary: true, active: true } ])
-    submission_id = send_rows([ { kind: "extra_hours", employee_id: mara.id, employee_wage_rate_id: kitchen.id, hours: "2.00", workweek: 2 } ])
-    apply(preview(submission_id), employee: mara, regular: "2.00")
-    expect(response).to have_http_status(:ok), response.body
+    expect_refused(staff_paycheck(mara.reload, pay_rate: 22.00, hours_worked: 10), employee: mara,
+      rows: [ { kind: "extra_hours", employee_id: mara.id, employee_wage_rate_id: kitchen.id, hours: "2.00", workweek: 2 } ])
+  end
 
+  it "rebuilds Ken's paycheck from this import when an earlier import wrote it, and withdrawal brings nothing back" do
+    # Revision 1: Ken's workbook row has 10 hours, $100 tips, a $25 loan and a $40 item.
+    first = preview(send_rows([], file: workbook(ann => [ "40.00", "40.00" ], ken => [ "10.00", "0.00", "100.00", "25.00", "40.00" ])))
+    apply(first, employee: ken)
+    expect(response).to have_http_status(:ok), response.body
+    item = pay_period.payroll_items.find_by!(employee: ken)
+    expect([ item.hours_worked, item.reported_tips, item.loan_deduction ]).to eq([ BigDecimal("10"), BigDecimal("100"), BigDecimal("25") ])
+    expect(item.payroll_item_field_entries.where(source: "import").sum(:amount)).to eq(BigDecimal("40"))
+
+    # Revision 2: no file row for Ken, and 2 client hours.
+    second = preview(send_rows(ken_hours, based_on: 1), replaces: first)
+    expect(second.dig("client_change_prefill", "rows").sole).not_to have_key("error")
+    apply(second, employee: ken, regular: "2.00")
+    expect(response).to have_http_status(:ok), response.body
     item.reload
-    expect(item.hours_worked).to eq(BigDecimal("12"))
-    expect([ item.reported_tips, item.tips_paid_out, item.loan_deduction ]).to eq([ BigDecimal("100"), BigDecimal("40"), BigDecimal("25") ])
+    expect([ item.hours_worked, item.overtime_hours, item.pto_hours, item.reported_tips, item.tips_paid_out, item.loan_deduction, item.bonus ])
+      .to eq([ BigDecimal("2"), 0, 0, 0, 0, 0, 0 ])
+    expect(item.payroll_item_field_entries.where(source: "import")).to be_empty
+    expect(item.gross_pay).to eq(BigDecimal("36"))
+
+    # Revision 3 withdraws the client's hours: none of revision 1's amounts come back.
+    apply(preview(send_rows([], based_on: 2), replaces: second), employee: ken)
+    expect(response).to have_http_status(:ok), response.body
+    item.reload
+    expect([ item.hours_worked, item.reported_tips, item.loan_deduction ]).to eq([ 0, 0, 0 ])
+    expect(item.payroll_item_field_entries.where(source: "import")).to be_empty
+  end
+
+  it "refuses once staff changed a paycheck an earlier import wrote" do
+    first = preview(send_rows([], file: workbook(ann => [ "40.00", "40.00" ], ken => [ "10.00", "0.00", "100.00" ])))
+    apply(first, employee: ken)
+    expect(response).to have_http_status(:ok), response.body
+    item = pay_period.payroll_items.find_by!(employee: ken)
+    travel_to(1.minute.from_now) { item.update!(reported_tips: 120) }
+
+    before = snapshot(item)
+    second = preview(send_rows(ken_hours, based_on: 1), replaces: first)
+    expect(second.dig("client_change_prefill", "rows").sole["error"]).to eq(refusal)
+    apply(second, employee: ken, regular: "2.00")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(snapshot(item)).to eq(before)
   end
 end
