@@ -5,11 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { EmployeeForm } from './EmployeeForm';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), departments: vi.fn(), fields: vi.fn(), assignments: vi.fn(),
-  intake: { settings: { enabled: false } as { enabled: boolean } | null, loading: false } }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), departments: vi.fn(), fields: vi.fn(), assignments: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { company_id: 1 }, isClient: false, isSuperAdmin: true, isManager: true }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies: async () => {}, activeCompanyId: 1 }) }));
-vi.mock('@/hooks/useEmployeeIntakeSettings', () => ({ useEmployeeIntakeSettings: () => mocks.intake }));
+vi.mock('@/hooks/useEmployeeIntakeSettings', () => ({ useEmployeeIntakeSettings: () => ({ settings: { enabled: false }, loading: false }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/employees/EmployeeDocumentsPanel', () => ({ EmployeeDocumentsPanel: () => <p>Document manager open</p> }));
 vi.mock('@/components/employees/EmployeeClassificationTransitionDialog', () => ({ EmployeeClassificationTransitionDialog: () => null }));
@@ -28,27 +27,26 @@ const employee = { id: 7, company_id: 1, first_name: 'Juniper', last_name: 'Moss
   zip: '96910', status: 'active', default_payroll_adjustments: [], default_custom_earnings: [], wage_rates: [],
   document_readiness: { total: 2, required: 2, satisfied: 0, ready_for_payroll: false, missing: ['Identity and work authorization', 'Signed withholding election'] } };
 
-function tree(path: string) {
-  return <MemoryRouter initialEntries={[path]}><FeedbackProvider><Routes>
+function view(path: string) {
+  return render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><Routes>
     <Route path="/companies/:companyId/employees/new" element={<EmployeeForm />} />
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
     <Route path="/companies/:companyId/employees/:id/overview" element={<p>Employee overview</p>} />
-  </Routes></FeedbackProvider></MemoryRouter>;
+  </Routes></FeedbackProvider></MemoryRouter>);
 }
-function view(path: string) { return render(tree(path)); }
 function w4EffectiveDate() { return document.querySelector<HTMLInputElement>('[name="w4_effective_on"]')!; }
 function w4SignedDate() { return screen.getByLabelText(/Signed date on source W-4/) as HTMLInputElement; }
 function hireDate() { return document.querySelector<HTMLInputElement>('[name="hire_date"]')!; }
 
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.get.mockResolvedValue({ data: employee }); mocks.intake = { settings: { enabled: false }, loading: false };
+  vi.clearAllMocks(); mocks.get.mockResolvedValue({ data: employee });
   mocks.departments.mockResolvedValue({ data: [] }); mocks.fields.mockResolvedValue({ payroll_fields: [] }); mocks.assignments.mockResolvedValue({ employee_payroll_fields: [] });
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 afterEach(cleanup);
 
 describe('Adding a new hire', () => {
-  it('marks the W-4 effective date required and follows the hire date until it is changed by hand', async () => {
+  it('marks the W-4 effective date required and uses the hire date only after staff accept it', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     expect(w4EffectiveDate().required).toBe(true);
@@ -56,73 +54,22 @@ describe('Adding a new hire', () => {
     expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
 
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-02');
-    fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-03');
-    expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
-
-    // Once changed by hand, a later hire date change never moves it.
-    fireEvent.change(w4EffectiveDate(), { target: { value: '2026-11-09' } });
-    fireEvent.change(hireDate(), { target: { value: '2026-11-04' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-09');
-    // Use hire date puts it back on the hire date, and it follows again.
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-04)' }));
-    expect(w4EffectiveDate().value).toBe('2026-11-04');
-    fireEvent.change(hireDate(), { target: { value: '2026-11-05' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-05');
-  });
-
-  it('with incomplete entry on, leaves the W-4 date blank until staff enter it, and saves it blank', async () => {
-    mocks.intake = { settings: { enabled: true }, loading: false };
-    mocks.create.mockResolvedValue({ data: { ...employee, id: 32, w4_effective_on: null } });
-    view('/companies/1/employees/new');
-    await screen.findByText('W-4 Tax Withholding');
-    expect(w4EffectiveDate().required).toBe(false);
-    expect(screen.getByText('Effective date', { selector: 'label' }).textContent).not.toContain('*');
-    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
     expect(w4EffectiveDate().value).toBe('');
-    // Use hire date is still there for staff who have the form.
     fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     expect(w4EffectiveDate().value).toBe('2026-11-02');
-    fireEvent.change(w4EffectiveDate(), { target: { value: '' } });
+    expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
+
+    // A later hire date change never moves an accepted effective date.
     fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
-    expect(w4EffectiveDate().value).toBe('');
-
-    fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
-    fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
-    fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
-    fireEvent.submit(document.getElementById('employee-form')!);
-    await waitFor(() => expect(mocks.create).toHaveBeenCalled());
-    expect(mocks.create.mock.calls[0][0].hire_date).toBe('2026-11-03');
-    expect(mocks.create.mock.calls[0][0].w4_effective_on || null).toBeNull();
-  });
-
-  it('takes out a date it filled itself when the date may be left blank after all, but never one staff typed', async () => {
-    // The intake setting is still loading when the hire date is typed.
-    mocks.intake = { settings: null, loading: true };
-    const page = view('/companies/1/employees/new');
-    await screen.findByText('W-4 Tax Withholding');
-    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
     expect(w4EffectiveDate().value).toBe('2026-11-02');
-    mocks.intake = { settings: { enabled: true }, loading: false };
-    page.rerender(tree('/companies/1/employees/new'));
-    await waitFor(() => expect(w4EffectiveDate().value).toBe(''));
-    // Back to required: it follows the hire date again.
-    mocks.intake = { settings: { enabled: false }, loading: false };
-    page.rerender(tree('/companies/1/employees/new'));
-    await waitFor(() => expect(w4EffectiveDate().value).toBe('2026-11-02'));
-
-    fireEvent.change(w4EffectiveDate(), { target: { value: '2026-11-09' } });
-    mocks.intake = { settings: { enabled: true }, loading: false };
-    page.rerender(tree('/companies/1/employees/new'));
-    fireEvent.change(hireDate(), { target: { value: '2026-11-04' } });
-    expect(w4EffectiveDate().value).toBe('2026-11-09');
+    expect(screen.getByRole('button', { name: 'Use hire date (2026-11-03)' })).toBeTruthy();
   });
 
   it('asks for an effective date on or after the signed date before saving', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     expect(screen.queryByText(/when this W-4 was signed/)).toBeNull();
 
     fireEvent.change(w4SignedDate(), { target: { value: '2026-11-09' } });
@@ -145,6 +92,7 @@ describe('Adding a new hire', () => {
     const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
     for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
     fireEvent.submit(document.getElementById('employee-form')!);
 
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
@@ -152,6 +100,25 @@ describe('Adding a new hire', () => {
     const link = await screen.findByRole('link', { name: 'Open documents' });
     expect(link.getAttribute('href')).toBe('/companies/1/employees/31/documents?return_to=%2Fcompanies%2F1%2Femployees');
     expect(link.parentElement?.textContent).toContain('upload and verify: Identity and work authorization, Signed withholding election.');
+  });
+
+  it('saves no withholding election when only the hire date is typed, in required mode', async () => {
+    view('/companies/1/employees/new');
+    await screen.findByText('W-4 Tax Withholding');
+    expect(w4EffectiveDate().required).toBe(true);
+    fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
+    fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
+    fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
+    const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
+    for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
+    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    // The W-4 date stays the person's own to type, or to set with Use hire date.
+    expect(w4EffectiveDate().value).toBe('');
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    await screen.findByText('Enter the date this W-4 became effective');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(w4EffectiveDate().value).toBe('');
   });
 
   it('keeps the hire date year to 4 digits and refuses a half-typed date in words beside the box', async () => {

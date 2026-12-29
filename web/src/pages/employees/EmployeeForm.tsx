@@ -79,9 +79,9 @@ import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 const isContactField = (field: string): field is ContactField =>
   (CONTACT_FIELDS as readonly string[]).includes(field);
 
-// Both the staff and client update endpoints accept baselines for these fields.
 const INCOMPLETE_HIRE_DATE = 'This isn’t a full, real date. Enter the month, day and a 4-digit year.';
 
+// Both the staff and client update endpoints accept baselines for these fields.
 const PROFILE_BASELINE_FIELDS = ['first_name', 'middle_name', 'name_suffix', 'last_name', 'job_title'] as const;
 
 function unsubmittedContactDrafts(drafts: RowFieldDrafts | undefined, conflict: RowConflictState): RowFieldDrafts {
@@ -367,10 +367,6 @@ export function EmployeeForm() {
   const [paperScanLegible, setPaperScanLegible] = useState(false);
   const w4DatePrefilled = useRef(false);
   const hireDateInput = useRef<HTMLInputElement>(null);
-  // Where a new person's W-4 effective date came from: 'auto' is one this form
-  // filled from the hire date (taken out again if the date may be left blank),
-  // 'hire' is Use hire date, 'typed' is staff's own. Only 'typed' stops it following.
-  const w4EffectiveOrigin = useRef<'none' | 'auto' | 'hire' | 'typed'>('none');
   const [employeeStatus, setEmployeeStatus] = useState<string>('active');
   // Bringing back a terminated worker is a rehire, which stays with client configuration.
   const canReactivateLoadedWorker = canChangeEmployeeStatus && (employeeStatus !== 'terminated' || canManageClientConfiguration);
@@ -587,7 +583,6 @@ export function EmployeeForm() {
 
   useEffect(() => {
     payFrequencyTouchedRef.current = false;
-    w4EffectiveOrigin.current = 'none';
     setLoadedEmployee(null);
     loadedProfileRef.current = null;
     setContactRecord(null);
@@ -698,7 +693,6 @@ export function EmployeeForm() {
 
   const handleChange = (field: keyof typeof form, value: string | number | boolean | null): void => {
     if (field === 'pay_frequency') payFrequencyTouchedRef.current = true;
-    if (field === 'w4_effective_on') w4EffectiveOrigin.current = 'typed';
     setForm((prev) => ({ ...prev, [field]: value }));
     if (isEditing && contactRecord && isContactField(field)) {
       setContactDrafts((prev) => editRowDraft(prev, contactRecord, field, String(value ?? '')));
@@ -1061,28 +1055,6 @@ export function EmployeeForm() {
     return importedProfileAllowsBlank(loadedEmployee, field)
       || intakeAllowsBlank(loadedEmployee, field, !isEditing && Boolean(intake.settings?.enabled));
   };
-  // New hires only, where the date is typed on this form: a saved W-4 never
-  // moves with the hire date, and digital W-4 dates come from paper entry.
-  // The date follows the hire date only where saving without one is refused.
-  // Where it may be left blank (no withholding election yet), it stays blank
-  // until staff type it or press Use hire date: a filled date is a W-4 on file.
-  // A date this form filled itself is taken out again if the mode changes
-  // (the intake setting loading late, say); one staff typed never is.
-  const w4FollowsHireDate = !isEditing && !w4DigitalEnabled && form.employment_type !== 'contractor' && !allowsUnverifiedBlank('withholding_election');
-  useEffect(() => {
-    if (isEditing || w4DigitalEnabled) return;
-    const origin = w4EffectiveOrigin.current;
-    if (origin === 'typed') return;
-    const hire = form.hire_date || '';
-    if (origin === 'hire' || w4FollowsHireDate) {
-      if (origin === 'none') w4EffectiveOrigin.current = 'auto';
-      setForm((prev) => ((prev.w4_effective_on || '') === hire ? prev : { ...prev, w4_effective_on: hire }));
-    } else if (origin === 'auto') {
-      w4EffectiveOrigin.current = 'none';
-      setForm((prev) => (prev.w4_effective_on ? { ...prev, w4_effective_on: '' } : prev));
-    }
-  }, [form.hire_date, isEditing, w4DigitalEnabled, w4FollowsHireDate]);
-
   const businessNameRequired = !(clientManaged || readinessGatedEdit) || !allowsUnverifiedBlank('business_name');
 
   const validateForm = (): boolean => {
@@ -1445,8 +1417,7 @@ export function EmployeeForm() {
                 w4_change_reason: staffPaperW4.w4_change_reason.trim() || undefined,
                 w4_corrects_election_id: staffPaperW4.w4_corrects_election_id ?? undefined,
               }
-            // The form's own date isn't shown here; on create it's never a W-4 (W4IntakeCoordinator).
-            : !isEditing ? { w4_effective_on: '' } : {}
+            : {}
           : {
               w4_election_received: w4ElectionReceived || undefined,
               w4_change_reason: (w4HasChanged || w4ElectionReceived) ? w4ChangeReason.trim() : undefined,
@@ -2924,9 +2895,9 @@ export function EmployeeForm() {
                     <p className="mt-1 text-xs text-gray-500">{clientManaged && isEditing && loadedEmployee?.readiness
                       ? `Defaults to the next open payday, ${formatDate(loadedEmployee.readiness.w4_on)}.`
                       : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : isClient ? w4Help.effective_date : 'Record the date this withholding election became effective.'}</p>
-                    {/* A new person's date starts on the hire date and follows it; a date before the W-4 was signed is refused. */}
+                    {/* Staff accept the hire date explicitly; a silent default could date the election before the W-4 was signed. */}
                     {!isEditing && form.hire_date && form.w4_effective_on !== form.hire_date && (
-                      <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => { handleChange('w4_effective_on', form.hire_date); w4EffectiveOrigin.current = 'hire'; }}>
+                      <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => handleChange('w4_effective_on', form.hire_date)}>
                         Use hire date ({form.hire_date})
                       </button>
                     )}
