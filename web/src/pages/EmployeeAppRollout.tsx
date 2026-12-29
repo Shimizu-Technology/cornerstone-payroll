@@ -42,6 +42,8 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
   // The group this person just started, until the rollout reload carries it.
   const [started, setStarted] = useState<InviteBatch | null>(null);
   const [hiddenGroup, setHiddenGroup] = useState<number | null>(null);
+  // The progress panel couldn't read the running group, so the list stops saying it's going out.
+  const [groupUnconfirmed, setGroupUnconfirmed] = useState(false);
   const activeDemo = useCompany().activeCompany?.demo;
   const firm = useFirmName();
   const getRollout = useCallback(() => employeeAppRolloutApi(companyId, audience).get(), [companyId, audience]);
@@ -99,9 +101,9 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
             </CardHeader>
             <CardContent className="space-y-4">
               {shownGroup && <InviteGroupProgress batch={shownGroup} companyId={companyId} audience={audience} recordPath={recordPath}
-                onFinished={(batch) => { setStarted(batch); refresh(); }} onHide={() => setHiddenGroup(shownGroup.id)} />}
+                onFinished={(batch) => { setStarted(batch); refresh(); }} onUnconfirmed={setGroupUnconfirmed} onHide={() => setHiddenGroup(shownGroup.id)} />}
               <InviteList people={rollout.people ?? []} companyId={companyId} audience={audience} enabled={rollout.enabled}
-                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} recordPath={recordPath} refresh={refresh}
+                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} groupUnconfirmed={groupUnconfirmed} recordPath={recordPath} refresh={refresh}
                 onStarted={(batch) => { setStarted(batch); setHiddenGroup(null); }} />
             </CardContent>
           </Card>

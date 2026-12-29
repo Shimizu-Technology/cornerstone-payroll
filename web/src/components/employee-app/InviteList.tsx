@@ -85,13 +85,15 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
 
 type Pending = { operation: InviteBatch['operation']; ids: number[]; scope: 'everyone' | 'selected'; key: string };
 
-export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, recordPath, refresh, onStarted }: {
+export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, groupUnconfirmed, recordPath, refresh, onStarted }: {
   people: RolloutPerson[];
   companyId: number;
   audience: 'admin' | 'client';
   enabled: boolean;
   canManage: boolean;
   groupRunning: boolean;
+  /** The running group couldn't be read for a while, so nothing here says it's still going out. */
+  groupUnconfirmed?: boolean;
   recordPath: (employeeId: number) => string;
   refresh: () => void;
   onStarted: (batch: InviteBatch) => void;
@@ -171,7 +173,9 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
               Resend to everyone still pending ({resendable.length})
             </Button>
           </div>
-          {groupRunning && <p className="text-sm text-neutral-600">Invites are going out now. These buttons come back when they finish.</p>}
+          {groupRunning && <p className="text-sm text-neutral-600">{groupUnconfirmed
+            ? 'These buttons stay off until we can confirm the invites above.'
+            : 'Invites are going out now. These buttons come back when they finish.'}</p>}
         </div>
       )}
 

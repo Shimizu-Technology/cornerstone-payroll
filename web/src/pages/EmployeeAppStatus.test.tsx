@@ -299,6 +299,32 @@ describe('Employee app status report', () => {
       expect(rolloutLoads()).toBe(2);
     });
 
+    it('stops saying invites are going out when the group can’t be read for about 2 minutes, and recovers by itself', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let failing = true;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: group({ id: 80, total: 5 }),
+            people: [{ id: 3, name: 'Cy Placeholder', can_invite: true, state: 'not_invited' }] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/80') {
+          if (failing) throw Object.assign(new Error('Unavailable'), { status: 503 });
+          return { data: group({ id: 80, total: 5 }) };
+        }
+        return { data: report([ben, cy, ana]) };
+      });
+      openPage();
+      await screen.findByText('Invites are going out now. Invite comes back on each row when they finish.');
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+      expect(screen.queryByText(/Invites are going out now/)).toBeNull();
+      expect(screen.getByText('We couldn’t confirm these invites were sent. Refresh the page to check. Invite stays off on each row until we can.')).toBeTruthy();
+      expect(inviteButtons().every((button) => button.disabled)).toBe(true);
+
+      failing = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      await waitFor(() => expect(screen.getByText('Invites are going out now. Invite comes back on each row when they finish.')).toBeTruthy());
+    });
+
     it('keeps Invite off after the group ends until who can be invited has loaded again', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       let release: () => void = () => {};

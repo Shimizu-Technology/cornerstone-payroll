@@ -264,6 +264,10 @@ for (const width of [390, 1280]) {
     await expect(sending).toHaveCount(0);
     const unconfirmed = page.getByText('We couldn’t confirm this was sent. Refresh the page to check.');
     await expect(unconfirmed).toBeVisible();
+    // Nothing else on the page still says the invites are going out.
+    await expect(page.getByText('These buttons stay off until we can confirm the invites above.')).toBeVisible();
+    await expect(page.getByText(/Invites are going out now/)).toHaveCount(0);
+    await shot(page, '14b-rollout-unconfirmed-page', width, true);
     const check = page.getByRole('button', { name: 'Check again whether the invite to Avery Synthetic was sent' });
     await check.scrollIntoViewIfNeeded();
     await shot(page, '14-rollout-row-invite-unconfirmed', width);

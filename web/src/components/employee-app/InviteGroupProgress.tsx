@@ -16,12 +16,14 @@ const problem = (outcome: InviteBatch['results'][number]['outcome']) => outcome 
 // reloads so everyone's status is current. If the group can't be read for
 // UNCONFIRMED_AFTER_MS it stops saying "Sending", by the same rule as a row
 // invite (useRowInvites), so the row and this panel never disagree.
-export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onHide }: {
+export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onUnconfirmed, onHide }: {
   batch: InviteBatch;
   companyId: number;
   audience: 'admin' | 'client';
   recordPath: (employeeId: number) => string;
   onFinished: (batch: InviteBatch) => void;
+  /** The group couldn't be read for a while (true), or was read again (false), so the page around it says the same. */
+  onUnconfirmed?: (unconfirmed: boolean) => void;
   onHide: () => void;
 }) {
   const [batch, setBatch] = useState(initial);
@@ -74,6 +76,7 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
   const sentShown = others.length < batch.sent ? `${others.length} most recent shown` : null;
   const percent = batch.total ? Math.round((batch.done / batch.total) * 100) : 100;
   const stillUnread = unconfirmed && batch.state === 'running';
+  useEffect(() => { onUnconfirmed?.(stillUnread); }, [onUnconfirmed, stillUnread]);
   const heading = stillUnread
     ? (resend ? 'We couldn’t confirm these resends' : 'We couldn’t confirm these invites')
     : batch.state === 'running'

@@ -146,6 +146,29 @@ describe('Employee app rollout', () => {
     expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
   });
 
+  it('stops saying invites are going out once the group can’t be read, and says it again after a good check', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let failing = true;
+    mocks.get.mockImplementation((path: string) => {
+      if (!path.includes('/batches/')) return Promise.resolve({ data: { ...rollout, people, invite_batch: batch() } });
+      return failing ? Promise.reject(Object.assign(new Error('Unavailable'), { status: 503 })) : Promise.resolve({ data: batch() });
+    });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+    const progress = within(await screen.findByRole('region', { name: 'Invite progress' }));
+    expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+    expect(progress.getByRole('heading', { name: 'We couldn’t confirm these invites' })).toBeTruthy();
+    expect(screen.queryByText(/Invites are going out now/)).toBeNull();
+    expect(screen.getByText('These buttons stay off until we can confirm the invites above.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (2)' })).toHaveProperty('disabled', true);
+
+    failing = false;
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(progress.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(progress.getByRole('heading', { name: 'Sending invites' })).toBeTruthy());
+    expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
+  });
+
   it('polls a running group until it finishes, then reloads everyone’s status', async () => {
     const running = batch({ done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
     const finished = batch({ state: 'finished', total: 3, done: 3, sent: 1, problems: 1, already_sent: 1, finished_at: '2026-12-12T01:01:00Z', results: [
