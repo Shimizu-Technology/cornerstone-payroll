@@ -262,3 +262,23 @@ test('staff who cannot add clients cannot find or open the new client form', asy
   await expect(page.getByRole('heading', { name: 'All clients' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toHaveCount(0);
 });
+
+for (const height of [720, 560]) {
+  test(`the last client in the menu can be picked on a ${height}px tall screen`, async ({ page }) => {
+    await mockFirm(page);
+    const others = Array.from({ length: 12 }, (_, i) => ({ ...company, id: 200 + i, name: `Reef Shop ${i + 1}` }));
+    await page.route(/\/api\/v1\/(admin\/)?companies(\?|$)/, route => json(route, {
+      companies: [company, ...others], current_company_id: 97, can_switch_company: true,
+    }));
+    await page.setViewportSize({ width: 1280, height });
+    await page.goto('/companies/97/pay-runs/702/work');
+    const menu = page.getByRole('navigation', { name: 'Main menu' });
+    await menu.getByRole('button', { name: /Harbor Finch Kitchen/ }).click();
+    const list = page.getByRole('group', { name: 'Payroll clients' });
+    await expect(list.getByRole('link', { name: 'Add a client' })).toBeInViewport({ ratio: 1 });
+    await list.getByRole('button', { name: 'Reef Shop 12' }).scrollIntoViewIfNeeded();
+    await shot(page, `client-list-${height}-tall`, 1280);
+    await list.getByRole('button', { name: 'Reef Shop 12' }).click({ timeout: 5000 });
+    await expect(page).toHaveURL(/\/companies\/211\//);
+  });
+}

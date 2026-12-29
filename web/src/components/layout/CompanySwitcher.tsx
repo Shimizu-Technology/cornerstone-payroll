@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useId } from 'react';
+import { useState, useRef, useEffect, useId, useLayoutEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { useCompany } from '@/contexts/CompanyContext';
 import { DemoBadge } from '@/components/ui/demo-badge';
@@ -7,6 +7,10 @@ import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { addClientPath } from '@/lib/routes';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { clientLabels, isTestWorkspace, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
+
+const TALLEST_PANEL = 364;
+/** Room for the search box and about two clients. */
+const COMFORTABLE_PANEL = 264;
 
 interface CompanySwitcherProps {
   /** Small heading above the client name, e.g. "Working on". */
@@ -22,6 +26,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
   const [query, setQuery] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const dropdownId = useId();
   const searchId = useId();
   const organizationCompanies = organizationClients(companies, activeOrganizationId);
@@ -43,6 +48,26 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
     document.addEventListener('click', handleClickOutside);
     return () => document.removeEventListener('click', handleClickOutside);
   }, []);
+
+  // The open panel lives inside the scrolling menu, which cuts off whatever runs
+  // past its bottom edge. Fit the panel to the room there so the last client can
+  // always be reached, moving the switcher to the top of the menu when it's tight.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const fitPanel = (): void => {
+      const panel = panelRef.current;
+      const menu = panel?.closest('nav');
+      if (!panel || !menu || !dropdownRef.current) return;
+      const roomBelow = (): number => menu.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8;
+      if (roomBelow() < COMFORTABLE_PANEL) {
+        menu.scrollTop += Math.max(0, dropdownRef.current.getBoundingClientRect().top - menu.getBoundingClientRect().top);
+      }
+      panel.style.maxHeight = `${Math.min(TALLEST_PANEL, Math.max(96, roomBelow()))}px`;
+    };
+    fitPanel();
+    window.addEventListener('resize', fitPanel);
+    return () => window.removeEventListener('resize', fitPanel);
+  }, [isOpen]);
 
   const toggleOpen = (): void => {
     setQuery('');
@@ -126,14 +151,14 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
       </button>
 
       {isOpen && (
-        <div id={dropdownId} role="group" aria-label="Payroll clients" onKeyDown={event => {
+        <div id={dropdownId} ref={panelRef} role="group" aria-label="Payroll clients" onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
             setIsOpen(false);
             triggerRef.current?.focus();
           }
-        }} className="absolute left-1 right-1 z-50 mt-1 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg">
+        }} className="absolute left-1 right-1 z-50 mt-1 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
           <div className="border-b border-neutral-100 p-2">
             <label htmlFor={searchId} className="sr-only">Search clients</label>
             <input
@@ -156,7 +181,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
           </div>
           {canAddClient && <Link to={addClientPath} onClick={() => setIsOpen(false)}
             className="flex min-h-11 items-center border-b border-neutral-100 px-4 text-sm font-semibold text-primary-700">Add a client</Link>}
-          <div className="max-h-64 overflow-y-auto">
+          <div>
           {productionCompanies.length === 0 && testWorkspaces.length === 0 && (
             <p className="px-4 py-4 text-sm text-neutral-700">No clients match “{query.trim()}”.</p>
           )}
@@ -165,7 +190,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
             { label: 'Test workspaces', items: testWorkspaces },
           ].filter(group => group.items.length > 0).map(group => (
             <div key={group.label}>
-              <div className="sticky top-0 z-10 border-y border-neutral-100 bg-neutral-50/95 px-4 py-2 text-xs font-bold text-neutral-600 first:border-t-0">
+              <div className="sticky top-0 z-10 border-y border-neutral-100 bg-neutral-50 px-4 py-2 text-xs font-bold text-neutral-600 first:border-t-0">
                 {group.label}
               </div>
               {group.items.map(company => {
