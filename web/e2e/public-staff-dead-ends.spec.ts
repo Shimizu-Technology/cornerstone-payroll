@@ -251,6 +251,21 @@ for (const viewport of VIEWPORTS) {
       if (after) expect(settledY).toBe(firstY);
     });
 
+    test('reopening a saved bonus draft restores the amount without focusing or scrolling', async ({ page }) => {
+      await fixture(page);
+      await page.route('**/api/v1/admin/pay_periods/5', route => json(route, { pay_period: {
+        ...bonusRun, worksheet_draft_enabled: true, worksheet_draft: {
+          lock_version: 1, payload: { employees: { 71: { bonus: 125 } }, additional_employee_ids: [71] },
+        },
+      } }));
+      await page.goto('/companies/1/pay-runs/5/work');
+      const amount = page.getByRole('textbox', { name: 'Bonus this payroll for Jordan Sample' });
+      await expect(amount).toHaveValue('125.00');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(amount).not.toBeFocused();
+      expect(await page.evaluate(() => Math.max(window.scrollY, ...Array.from(document.querySelectorAll('main'), node => node.scrollTop)))).toBe(0);
+    });
+
     test('agency letters with the module off say who turns it on and where', async ({ page }) => {
       await fixture(page);
       await page.goto('/app/agency-notices');

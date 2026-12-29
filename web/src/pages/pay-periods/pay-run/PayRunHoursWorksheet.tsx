@@ -3,7 +3,7 @@
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
 import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
-import { Fragment, useContext, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, useContext, useLayoutEffect, useState, type MouseEvent } from 'react';
 
 import { UNSAFE_DataRouterContext, Link } from 'react-router';
 
@@ -110,35 +110,28 @@ export function PayRunHoursWorksheet({
   updateWageRateHours,
   restoreSavedHours,
   worksheetDraftBar,
-  worksheetPayrollFields
-}: PayRunSectionProps<'hours'>) {
+  worksheetPayrollFields,
+  bonusFocusId,
+  onBonusFocusHandled,
+}: PayRunSectionProps<'hours'> & { bonusFocusId?: number; onBonusFocusHandled?: () => void }) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   // Applying Payroll time rewrites hours and reloads the run, so the worksheet
   // takes no edits until that finishes; none can be lost to the reload.
   const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
-  const previouslyAdded = useRef(additionalEmployeeIds);
   useLayoutEffect(() => {
-    const previous = previouslyAdded.current;
-    previouslyAdded.current = additionalEmployeeIds;
-    if (payPeriod.run_purpose !== 'bonus') return;
+    if (bonusFocusId === undefined) return;
 
-    const added = [...additionalEmployeeIds].find(id => !previous.has(id));
-    if (added === undefined) return;
-
-    setHoursTableOpen(true);
-    setDepartmentFilter('all');
-    setEmployeeTypeFilter('all');
-    setSearchTerm('');
-    // Roster and worksheet share the added IDs. Wait for the row and any
-    // newly opened worksheet to render, then focus the input for this layout.
+    // The Enter pay handler opens the worksheet and clears the filters in
+    // the same render. Focus the amount input for the visible layout.
     const frame = requestAnimationFrame(() => {
-      const inputs = document.querySelectorAll<HTMLInputElement>(`input[data-bonus-employee="${added}"]`);
+      const inputs = document.querySelectorAll<HTMLInputElement>(`input[data-bonus-employee="${bonusFocusId}"]`);
       const input = Array.from(inputs).find(candidate => candidate.getClientRects().length > 0);
       input?.scrollIntoView({ block: 'center', inline: 'nearest' });
       input?.focus({ preventScroll: true });
+      onBonusFocusHandled?.();
     });
     return () => cancelAnimationFrame(frame);
-  }, [additionalEmployeeIds, payPeriod.run_purpose, setDepartmentFilter, setEmployeeTypeFilter, setHoursTableOpen, setSearchTerm]);
+  }, [bonusFocusId, onBonusFocusHandled]);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   // A bonus or commission run pays amounts, not hours: put the amount first and
   // name the worksheet for what is typed into it (round 1, O2).
