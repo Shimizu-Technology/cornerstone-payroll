@@ -59,7 +59,7 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
 
     rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
     expect(rows.fetch("8201")).to include("source_type" => "non_employee_check", "check_type" => "grt")
-    expect(rows.fetch("8200")).to include("source_type" => "payroll_item", "check_type" => nil)
+    expect(rows.fetch("8200")).to include("source_type" => "payroll_item", "check_type" => nil, "committed_payroll" => true)
   end
 
   it "counts only cleared checks as reconciled, never voided ones" do
@@ -150,17 +150,19 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(row.fetch("status")).to eq("voided")
   end
 
-  it "does not expose another company's checks" do
-    foreign_company = create(:company)
-    foreign_period = create(:pay_period, company: foreign_company)
-    foreign_employee = create(:employee, company: foreign_company)
-    foreign_item = create(:payroll_item, :with_check, company: foreign_company,
-      pay_period: foreign_period, employee: foreign_employee, check_number: "9999")
+  it "does not expose checks from another client or firm" do
+    [ company.organization, create(:organization) ].each_with_index do |organization, index|
+      other_company = create(:company, organization:)
+      other_period = create(:pay_period, :committed, company: other_company, start_date: period.start_date,
+        end_date: period.end_date, pay_date: period.pay_date)
+      create(:payroll_item, :with_check, company: other_company, pay_period: other_period,
+        employee: create(:employee, company: other_company), check_number: (9998 + index).to_s, net_pay: 200)
+    end
 
-    get "/api/v1/admin/check_register", headers:, params: { from: "2026-01-01", to: "2026-12-31" }
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
 
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.dig("check_register", "rows").map { |row| row.fetch("check_number") }).not_to include(foreign_item.check_number)
+    expect(response.parsed_body.dig("check_register", "rows").pluck("check_number")).to match_array(%w[8200 8201])
   end
 
   it "shows an unpaid payment as planned, or printed, and only a paid one as issued" do
@@ -259,11 +261,13 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
   end
 
-  it "rejects client users" do
-    client = create(:user, company:, organization: company.organization, role: "client")
-    get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),
-      params: { from: "2026-08-01", to: "2026-08-31" }
-
-    expect(response).to have_http_status(:forbidden)
+  it "rejects view-only clients and employees" do
+    client = create(:user, company:, organization: company.organization, role: "client", client_access_level: "viewer")
+    worker = create(:user, company:, organization: company.organization, role: "employee")
+    [ client, worker ].each do |user|
+      get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => user.email),
+        params: { from: "2026-08-01", to: "2026-08-31" }
+      expect(response).to have_http_status(:forbidden)
+    end
   end
 end
