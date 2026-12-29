@@ -348,6 +348,7 @@ export function usePayRunController({
     silent = false,
     preserveInputs = false,
     preserveLocalDelta?: { baseline: PayRunWorksheetDraftPayload; omitHoursForEmployeeId?: string; conflictMessage?: string },
+    requireWholeWorksheet = false,
   ): Promise<'loaded' | 'superseded' | 'failed'> => {
     // A late input-preserving reload for a run the user has left must not
     // supersede the current run's load or touch any state.
@@ -356,7 +357,7 @@ export function usePayRunController({
     // Saved check, correction and payment changes invalidate the final record
     // even if the surrounding pay-run reload subsequently fails.
     setFinalRecordRefreshToken(token => token + 1);
-    const requiresSavedSourceWorksheet = savedImportReloadRequiredRef.current;
+    const requiresSavedSourceWorksheet = requireWholeWorksheet || savedImportReloadRequiredRef.current;
     const retainInputs = preserveInputs && !requiresSavedSourceWorksheet;
     const isCurrentRequest = (): boolean => loadRequestIdRef.current === requestId;
 
@@ -1470,7 +1471,9 @@ export function usePayRunController({
       : [...previous, updated]);
     // The worksheet would otherwise calculate from the hours it had before this save.
     setHoursMap(previous => ({ ...previous, ...worksheetHoursOf(updated) }));
-    if (payPeriod) void loadPayPeriod(payPeriod.id, true).then(result => {
+    // The whole worksheet has to load: without its loans and fields, the next
+    // calculation would leave them out.
+    if (payPeriod) void loadPayPeriod(payPeriod.id, true, false, undefined, true).then(result => {
       if (result !== 'failed') return;
       savedImportReloadRequiredRef.current = true;
       setSavedImportReloadRequired(true);

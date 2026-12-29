@@ -59,7 +59,7 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
     tempfile&.unlink
   end
 
-  def legacy_header_workbook(c2:, c3:, f2: nil, f3: nil)
+  def legacy_header_workbook(c2:, c3:, f2: nil, f3: nil, amount: 20.00)
     tempfile = Tempfile.new([ "mosa-template", ".xlsx" ])
     package = Axlsx::Package.new
     package.workbook.add_worksheet(name: described_class::LOANS_SHEET) do |sheet|
@@ -67,7 +67,7 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       sheet.add_row([ "PAY PERIOD ENDING", nil, c2, nil, nil, f2 ])
       sheet.add_row([ "PAY DAY", nil, c3, nil, nil, f3 ])
       sheet.add_row([ nil, "Nickname", "Last Name", "First Name", "Dept", "Amount" ])
-      sheet.add_row([ 1, nil, "Parker", "Jordan", "Hourly Maintenance", 20.00 ])
+      sheet.add_row([ 1, nil, "Parker", "Jordan", "Hourly Maintenance", amount ], types: [ nil, nil, nil, nil, nil, (:string if amount.is_a?(String)) ])
     end
     package.serialize(tempfile.path)
     tempfile
@@ -80,6 +80,18 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       .to include(period_end: Date.new(2026, 11, 1), pay_date: Date.new(2026, 11, 5))
   ensure
     tempfile&.unlink
+  end
+
+  it "refuses a typed amount whose comma is in the wrong place, and still reads a grouped one" do
+    bad = legacy_header_workbook(c2: Date.new(2026, 10, 31), c3: Date.new(2026, 11, 5), amount: "1,00")
+    good = legacy_header_workbook(c2: Date.new(2026, 10, 31), c3: Date.new(2026, 11, 5), amount: "$1,000.50")
+
+    expect { described_class.parse(bad.path) }
+      .to raise_error(described_class::InvalidWorkbook, /#{Regexp.escape(described_class::LOANS_SHEET)} row 5: \u201C1,00\u201D has a comma in the wrong place/)
+    expect(described_class.parse(good.path)).to contain_exactly(include(recurring_loan_deduction: 1000.5))
+  ensure
+    bad&.unlink
+    good&.unlink
   end
 
   it "uses F2/F3 when C2/C3 hold a month label instead of a date" do

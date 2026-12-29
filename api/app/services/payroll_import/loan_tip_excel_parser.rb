@@ -31,6 +31,11 @@ module PayrollImport
   # - installment_row_count (integer): installment rows merged into this person
   class LoanTipExcelParser
     class InvalidWorkbook < ArgumentError; end
+    # An amount typed with a comma in the wrong place, such as "1,00".
+    class MalformedAmount < InvalidWorkbook; end
+
+    # "1,000", "$12,345.67": commas only between groups of three digits.
+    GROUPED_AMOUNT = /\A[-+]?\$?\s*[-+]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?\z/
 
     TIPS_BOH_SHEET = "TIPS - BOH"
     TIPS_FOH_SHEET = "TIPS - FOH"
@@ -271,7 +276,7 @@ module PayrollImport
           employee[:notes] = sheet.cell(row_num, 8).to_s.strip.presence
         else
           bonus = sheet.cell(row_num, 7)
-          employee[:bonus] = PayrollBonusInput.amount(bonus.to_s.delete("$,")) unless bonus.blank?
+          employee[:bonus] = PayrollBonusInput.amount(plain_amount(bonus)) unless bonus.blank?
           deduction = to_decimal(sheet.cell(row_num, 8))
           employee[:one_payroll_deduction] += deduction
           employee[:loan_deduction] += deduction
@@ -468,7 +473,11 @@ module PayrollImport
     end
 
     def positive_decimal!(value, label)
-      number = BigDecimal(value.to_s.delete("$,"), exception: false)
+      number = begin
+        BigDecimal(plain_amount(value), exception: false)
+      rescue MalformedAmount => e
+        raise InvalidWorkbook, "#{label}: #{e.message}"
+      end
       raise InvalidWorkbook, "#{label} must be a positive amount." unless number&.finite? && number.positive?
 
       number.round(2)
@@ -612,7 +621,7 @@ module PayrollImport
         raise InvalidWorkbook, "Duplicate bonus row for #{first_name} #{last_name}." if employee.key?(:bonus)
 
         employee[:bonus] = begin
-          PayrollBonusInput.amount(value.to_s.delete("$,"))
+          PayrollBonusInput.amount(plain_amount(value))
         rescue ArgumentError => e
           raise InvalidWorkbook, e.message
         end
@@ -626,20 +635,38 @@ module PayrollImport
       when Numeric
         value.to_f.round(2)
       when String
-        clean = value.gsub(/[$,]/, "")
-        Float(clean).round(2)
+        Float(plain_amount(value)).round(2)
       else
         0.0
       end
+    rescue MalformedAmount
+      raise
     rescue ArgumentError, TypeError
       0.0
+    end
+
+    # A typed amount without its dollar sign and thousands commas. "1,000.00"
+    # is 1000.00, but "1,00" could be 1.00 or 100, so it is refused.
+    def plain_amount(value)
+      text = value.to_s.strip
+      plain = text.delete("$,")
+      if text.include?(",") && BigDecimal(plain, exception: false) && !text.match?(GROUPED_AMOUNT)
+        raise MalformedAmount,
+              "\u201C#{text.truncate(40)}\u201D has a comma in the wrong place. Type only the number, like 1000.00."
+      end
+
+      plain
     end
 
     def each_data_row(sheet, start_row)
       last_row = sheet.last_row.to_i
       return if last_row < start_row
 
-      (start_row..last_row).each { |row_num| yield row_num }
+      (start_row..last_row).each do |row_num|
+        yield row_num
+      rescue MalformedAmount => e
+        raise InvalidWorkbook, "#{sheet.default_sheet} row #{row_num}: #{e.message}"
+      end
     end
   end
 end
