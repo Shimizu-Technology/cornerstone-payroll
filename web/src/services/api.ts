@@ -2316,12 +2316,12 @@ export const payPeriodsApi = {
     api.get<{ payroll_field_inputs: PayPeriodPayrollFieldInputs }>(`/admin/pay_periods/${id}/payroll_field_inputs`),
   comparison: (id: number) =>
     api.get<PayPeriodComparisonResponse>(`/admin/pay_periods/${id}/comparison`),
-  clientReview: (id: number, companyId?: number) =>
+  clientReview: (id: number, companyId?: number, signal?: AbortSignal) =>
     api.get<{
       payroll_review: import('@/types').PayrollReviewPackage | null;
       client_approval_required: boolean;
       authorized_client_approvers: Array<{ id: number; name: string; email: string }>;
-    }>(`/admin/pay_periods/${id}/client_review`, undefined, { companyId }),
+    }>(`/admin/pay_periods/${id}/client_review`, undefined, { companyId, signal, ...(signal && { notifyMfa: false, notifyMaintenance: false }) }),
   liabilities: (id: number) =>
     api.get<{ payroll_liability_reconciliation: PayrollLiabilityReconciliation }>(
       `/admin/pay_periods/${id}/payroll_liabilities`

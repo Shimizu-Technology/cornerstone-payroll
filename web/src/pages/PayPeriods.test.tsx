@@ -1215,5 +1215,111 @@ it('lists the client decision before the firm status in both layouts', async () 
   for (const label of screen.getAllByText('Client asked for changes')) {
     expect(label.nextElementSibling?.textContent).toBe('Approved by your firm');
   }
-  expect(apiMocks.clientReview).toHaveBeenCalledWith(12, 11);
+  expect(apiMocks.clientReview).toHaveBeenCalledWith(12, 11, expect.any(AbortSignal));
+});
+
+describe('payroll client review badges', () => {
+  const approved = { ...editablePeriod, status: 'approved' as const, parallel_run: false, test_workspace_role: null };
+  const clientApproved = { client_approval_required: true, payroll_review: { status: 'approved', published_at: '2026-09-08T00:00:00Z' } };
+  const waiting = { ...clientApproved, payroll_review: { ...clientApproved.payroll_review, status: 'pending' } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 11 };
+  });
+  afterEach(() => {
+    apiMocks.payrollHistoryList.mockReset();
+    apiMocks.clientReview.mockReset().mockResolvedValue({ client_approval_required: false });
+    vi.useRealTimers();
+  });
+
+  it('keeps action controls usable while only four reviews are in flight and cancels the queue on unmount', async () => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse(Array.from({ length: 6 }, (_, index) => ({
+      ...approved, id: approved.id + index, key: `native:${approved.id + index}`,
+    }))));
+    const completions: Array<(value: unknown) => void> = [];
+    apiMocks.clientReview.mockImplementation(() => new Promise(resolve => completions.push(resolve)));
+    const { unmount } = render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+
+    const table = await screen.findByRole('table');
+    await waitFor(() => expect(table.closest('[inert]')).toBeNull());
+    expect(within(table).getAllByRole('button', { name: /More actions for/ })[0]).toHaveProperty('disabled', false);
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(4);
+    await act(async () => completions[0](clientApproved));
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(5);
+
+    unmount();
+    for (const [, , signal] of apiMocks.clientReview.mock.calls) expect(signal.aborted).toBe(true);
+    await act(async () => completions[1](clientApproved));
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(5);
+  });
+
+  it('continues polling past a hung review, keeps the saved label on failure and removes it when the run is voided', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.payrollHistoryList
+      .mockResolvedValueOnce(historyResponse([approved]))
+      .mockResolvedValueOnce(historyResponse([approved]))
+      .mockResolvedValueOnce(historyResponse([approved]))
+      .mockResolvedValueOnce(historyResponse([{ ...approved, correction_status: 'voided' }]));
+    let finishHung!: (value: unknown) => void;
+    apiMocks.clientReview.mockResolvedValueOnce(clientApproved)
+      .mockReturnValueOnce(new Promise(resolve => { finishHung = resolve; }))
+      .mockRejectedValueOnce(new Error('Review unavailable'));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Client approved')).toBeTruthy();
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(2);
+    expect(within(table).getByText('Client approved')).toBeTruthy();
+    expect(within(table).getByRole('button', { name: /More actions for/ })).toHaveProperty('disabled', false);
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(3);
+    expect(apiMocks.clientReview.mock.calls[1][2].aborted).toBe(true);
+    await act(async () => finishHung(waiting));
+    expect(within(table).getByText('Client approved')).toBeTruthy();
+    expect(within(table).queryByText('Waiting for the client to approve')).toBeNull();
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(within(table).getByText('Voided')).toBeTruthy();
+    expect(within(table).queryByText('Approved by your firm')).toBeNull();
+    expect(apiMocks.clientReview).toHaveBeenCalledTimes(3);
+  });
+
+  it('cancels reviews across filters, pages and client changes, even when the new row has the same id', async () => {
+    const response = (companyId: number) => {
+      const payload = historyResponse([{ ...approved, company_id: companyId }]);
+      return { ...payload, meta: { ...payload.meta, total_pages: 2 } };
+    };
+    apiMocks.payrollHistoryList.mockResolvedValue(response(11));
+    let finishOld!: (value: unknown) => void;
+    apiMocks.clientReview.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(waiting);
+    const { rerender } = render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.clientReview).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.clientReview).toHaveBeenCalledTimes(2));
+    expect(apiMocks.clientReview.mock.calls[0][2].aborted).toBe(true);
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next).toHaveProperty('disabled', false));
+    fireEvent.click(next);
+    await waitFor(() => expect(apiMocks.clientReview).toHaveBeenCalledTimes(3));
+    expect(apiMocks.clientReview.mock.calls[1][2].aborted).toBe(true);
+
+    apiMocks.activeCompanyId = 12;
+    apiMocks.activeCompany = { id: 12 };
+    apiMocks.payrollHistoryList.mockResolvedValue(response(12));
+    rerender(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    await waitFor(() => expect(apiMocks.clientReview).toHaveBeenCalledTimes(4));
+    expect(apiMocks.clientReview.mock.calls[2][2].aborted).toBe(true);
+    expect(apiMocks.clientReview).toHaveBeenLastCalledWith(12, 12, expect.any(AbortSignal));
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Waiting for the client to approve')).toBeTruthy();
+    await act(async () => finishOld(clientApproved));
+    expect(within(table).queryByText('Client approved')).toBeNull();
+  });
 });

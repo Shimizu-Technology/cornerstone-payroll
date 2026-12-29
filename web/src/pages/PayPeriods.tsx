@@ -74,6 +74,36 @@ const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
 
 type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus; clientApproval?: string };
 
+function canShowClientReview(period: PayRunListRecord): boolean {
+  return period.record_type === 'native' && period.status === 'approved' && period.correction_status !== 'voided';
+}
+
+function loadClientReviews(
+  periods: PayRunListRecord[],
+  companyId: number,
+  signal: AbortSignal,
+  onReview: (id: number, label: string | undefined) => void,
+) {
+  const approved = periods.filter(canShowClientReview);
+  let next = 0;
+  async function readReviews() {
+    while (!signal.aborted && next < approved.length) {
+      const { id } = approved[next++];
+      try {
+        const review = await payPeriodsApi.clientReview(id, companyId, signal);
+        if (!signal.aborted) onReview(id, staffClientApprovalStatus({
+          status: 'approved',
+          client_payroll_approval_required: review.client_approval_required,
+          payroll_review: review.payroll_review,
+        }));
+      } catch {
+        // This supplementary read can be retried on the next refresh.
+      }
+    }
+  }
+  for (let worker = 0; worker < Math.min(approved.length, 4); worker += 1) void readReviews();
+}
+
 function payPeriodListStatus(period: PayRunListRecord) {
   if (period.correction_status === 'voided') return 'Voided';
   if (period.clientApproval) return period.clientApproval;
@@ -264,6 +294,7 @@ export function PayPeriods() {
   };
   const [searchText, setSearchText] = useUrlSearchText('search');
   const loadRequestIdRef = useRef(0);
+  const clientReviewsRef = useRef<AbortController | null>(null);
   const activeCompanyIdRef = useRef(activeCompanyId);
   const payPeriodViewKeyRef = useRef(payPeriodViewKey);
   const payPeriodCompanyIdRef = useRef<number | null>(null);
@@ -275,6 +306,11 @@ export function PayPeriods() {
 
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+
+  useLayoutEffect(() => () => {
+    loadRequestIdRef.current += 1;
+    clientReviewsRef.current?.abort();
+  }, [activeCompanyId, payPeriodViewKey]);
 
   // A filter, sort or page change keeps this client's rows on screen, marked as
   // updating, until the new page arrives. A client switch still clears them.
@@ -366,6 +402,7 @@ export function PayPeriods() {
       requestedCompanyId !== activeCompanyIdRef.current
       || requestedViewKey !== payPeriodViewKeyRef.current
     ) return;
+    clientReviewsRef.current?.abort();
     const requestId = ++loadRequestIdRef.current;
     const isCurrentRequest = (): boolean => (
       requestId === loadRequestIdRef.current
@@ -397,7 +434,13 @@ export function PayPeriods() {
         source: sourceFilter,
       }, requestedCompanyId);
       if (options?.signal?.aborted || !isCurrentRequest()) return;
-      setPayPeriods(response.data);
+      setPayPeriods(current => {
+        const existingLabels = new Map(current.filter(period =>
+          period.company_id === requestedCompanyId && canShowClientReview(period),
+        ).map(period => [period.id, period.clientApproval]));
+        return response.data.map(period => canShowClientReview(period)
+          ? { ...period, clientApproval: existingLabels.get(period.id) } : period);
+      });
       setStatusCounts(response.meta.statuses);
       setTotalPages(response.meta.total_pages);
       setYears(response.meta.years);
@@ -408,24 +451,15 @@ export function PayPeriods() {
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
 
-      // The list omits client decisions. Read the existing review for approved
-      // rows on this page, using the company captured by the list request.
-      const approved = response.data.filter(period => period.record_type === 'native' &&
-        period.status === 'approved' && period.correction_status !== 'voided');
-      if (approved.length) {
-        const reviews = await Promise.allSettled(approved.map(period => payPeriodsApi.clientReview(period.id, requestedCompanyId)));
-        if (options?.signal?.aborted || !isCurrentRequest()) return;
-        const labels = new Map(approved.map((period, index) => {
-          const review = reviews[index];
-          return [period.id, review.status === 'fulfilled' ? staffClientApprovalStatus({
-            status: 'approved',
-            client_payroll_approval_required: review.value.client_approval_required,
-            payroll_review: review.value.payroll_review,
-          }) : undefined] as const;
-        }));
-        setPayPeriods(current => current.map(period => period.record_type === 'native' && labels.has(period.id)
-          ? { ...period, clientApproval: labels.get(period.id) } : period));
-      }
+      // Review badges arrive independently of the list and its actions.
+      const reviews = new AbortController();
+      clientReviewsRef.current = reviews;
+      loadClientReviews(response.data, requestedCompanyId, reviews.signal, (id, label) => {
+        if (reviews.signal.aborted || !isCurrentRequest()) return;
+        setPayPeriods(current => reviews.signal.aborted || !isCurrentRequest() ? current
+          : current.map(period => period.id === id && period.company_id === requestedCompanyId && canShowClientReview(period)
+            ? { ...period, clientApproval: label } : period));
+      });
     } catch (err) {
       if (options?.signal?.aborted || !isCurrentRequest()) return;
       if (background) {
