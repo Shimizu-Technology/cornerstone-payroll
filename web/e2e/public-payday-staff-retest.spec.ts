@@ -149,8 +149,10 @@ test('a busy tax evidence save asks before the client picker, search, and Back',
   } finally {
     finishSave();
   }
-  await expect(payment).toBeHidden();
-  await expect(page.getByRole('region', { name: 'Payment and wage evidence' }).getByRole('alert')).toHaveText('Payment evidence was not recorded.');
+  // The window stays open with the reason and everything typed.
+  await expect(payment.getByRole('alert')).toHaveText('Receipt was refused.');
+  await expect(payment.getByLabel('Confirmation number')).toHaveValue('DEMO-EFTPS');
+  await expect(payment.getByLabel('Total payment')).toHaveValue('120');
 });
 
 for (const width of [390, 1280]) {

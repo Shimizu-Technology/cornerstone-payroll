@@ -802,7 +802,7 @@ describe('UnifiedCheckPrintDialog', () => {
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [legacy] });
     renderDialog();
     await screen.findByText('Page 1 of 2');
-    expect(screen.getByText('These older checks were never saved for printing here. Get them ready before you mark them issued or paid.')).toBeTruthy();
+    expect(screen.getByText('These are older saved checks. Get them ready again before you mark them issued or paid.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Enlarge' }));
     const expanded = await screen.findByRole('dialog', { name: 'Review saved checks #42' });

@@ -1552,7 +1552,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         </div>
                       )}
                       {run.confirmation_state === 'outdated' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950"><div className="flex items-start gap-2"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>These saved checks are outdated.</strong> {run.confirmation_issue} Get a fresh copy ready with the latest details.</span></div></div>}
-                      {run.confirmation_state === 'legacy' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">These older checks were never saved for printing here. Get them ready before you mark them issued or paid.</div>}
+                      {run.confirmation_state === 'legacy' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">These are older saved checks. Get them ready again before you mark them issued or paid.</div>}
                       <details className="border-t border-neutral-100 px-4 py-3 text-xs text-neutral-600"><summary className="cursor-pointer font-semibold text-neutral-700">Audit details</summary><div className="mt-2 space-y-1 break-all font-mono"><p>File: {run.filename}</p><p>SHA-256: {run.sha256}</p><p>Bytes: {run.byte_size.toLocaleString()}</p></div></details>
                     </section>
                   )}
@@ -1571,10 +1571,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           )}
 
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
-            {generationActive && <p className="self-center sm:grow text-xs text-neutral-500">You can close this window while we get the checks ready.</p>}
-            {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="self-center sm:grow text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
-            {!run && !generationActive && !generateHeld && (printerName || printerWorking) && <p className="self-center sm:grow text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : <>Printer: <strong>{printerName}</strong></>}</p>}
-            {offerPrinterSetup && <p id="check-print-setup-help" className="self-center sm:grow text-sm text-neutral-700 max-sm:order-last">
+            {generationActive && <p className="sm:self-center sm:grow text-xs text-neutral-500">You can close this window while we get the checks ready.</p>}
+            {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="sm:self-center sm:grow text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
+            {!run && !generationActive && !generateHeld && (printerName || printerWorking) && <p className="sm:self-center sm:grow text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : <>Printer: <strong>{printerName}</strong></>}</p>}
+            {offerPrinterSetup && <p id="check-print-setup-help" className="sm:self-center sm:grow text-sm text-neutral-700 max-sm:order-last">
               Set up your printer once so the check lines up. <span>Checks you picked stay picked if their details are still the same.</span>
             </p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>

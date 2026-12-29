@@ -4,6 +4,7 @@
  * O1 and O2). Place it against the screen and open it upward when there's no
  * room below.
  */
+const SMALLEST_MENU = 48;
 const sides = new WeakMap<HTMLDetailsElement, 'above' | 'below'>();
 
 export function placeResultMenu(details: HTMLDetailsElement): void {
@@ -37,7 +38,11 @@ export function placeResultMenu(details: HTMLDetailsElement): void {
   const fullHeight = Math.max(height, menu.scrollHeight + menu.offsetHeight - menu.clientHeight);
   const below = Math.max(0, bottom - 8 - anchor.bottom - 4);
   const above = Math.max(0, anchor.top - top - 8 - 4);
-  const placeAbove = sides.has(details) ? sides.get(details) === 'above' : below < fullHeight && above > below;
+  // Stay on the side first chosen while it can still show a button; otherwise
+  // the row has scrolled to that edge and the menu would shrink to nothing.
+  const side = sides.get(details);
+  const sideRoom = side === 'above' ? above : below;
+  const placeAbove = side && sideRoom >= Math.min(fullHeight, SMALLEST_MENU) ? side === 'above' : below < fullHeight && above > below;
   sides.set(details, placeAbove ? 'above' : 'below');
   const room = placeAbove ? above : below;
   const shown = Math.min(fullHeight, room);

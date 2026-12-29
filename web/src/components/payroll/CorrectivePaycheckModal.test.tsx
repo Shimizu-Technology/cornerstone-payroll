@@ -291,6 +291,27 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     if (!refused) expect(screen.getByText(/nothing to issue/)).toBeTruthy();
   });
 
+  it.each([[350, 80, true], [350, 350, false]])('after a too-many-hours refusal, updates %s recorded hours to %s without repeating itself', async (initial, latest, changed) => {
+    vi.useFakeTimers();
+    let recorded = initial;
+    let refuse = false;
+    api.preview.mockImplementation(async (_period, request) => {
+      const hours = request.corrected_inputs.hours_worked;
+      if (refuse && hours === 350) throw new Error('350 hours is too many for one paycheck.');
+      return { ...preview(hours ?? recorded), recorded: snapshot(recorded, recorded * 15) };
+    });
+    await act(async () => { setup(); });
+    recorded = latest;
+    refuse = true;
+    fireEvent.change(screen.getByLabelText('Bonus'), { target: { value: '50' } });
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    const calls = api.preview.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(api.preview).toHaveBeenCalledTimes(calls);
+    expect(screen.getByText(/350 hours is too many for one paycheck/)).toBeTruthy();
+    expect(screen.getByText(`Recorded ${changed ? 80 : 350}.00`)).toBeTruthy();
+  });
+
   it('does not issue from a preview without a verified digest', async () => {
     api.preview.mockImplementation((_period, request) => Promise.resolve({ ...preview(request.corrected_inputs.hours_worked ?? 80),
       meta: { ...preview().meta, review_digest: undefined, is_zero_change: false } }));

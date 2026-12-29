@@ -83,6 +83,19 @@ describe('placeResultMenu', () => {
     expect(panel.scrollTop).toBe(24);
   });
 
+  it.each([[100, 748, 'above'], [740, 12, 'below']])('switches sides when a row opened at %i scrolls to %i', (opened, scrolled, side) => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+    const { details, panel, measure } = menuAt(opened);
+    placeResultMenu(details);
+    measure.mockReturnValue(rect(scrolled, 900, 44, 44));
+    placeResultMenu(details);
+    expect(details.open).toBe(true);
+    expect(Number.parseFloat(panel.style.maxHeight)).toBeGreaterThanOrEqual(160);
+    const top = Number.parseFloat(panel.style.top);
+    if (side === 'above') expect(top + 160).toBeLessThanOrEqual(scrolled);
+    else expect(top).toBeGreaterThanOrEqual(scrolled + 44);
+  });
+
   it('clears its placement when closed', () => {
     const { details, panel } = menuAt(100);
     placeResultMenu(details);

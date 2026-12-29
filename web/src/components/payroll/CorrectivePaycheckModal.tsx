@@ -236,11 +236,15 @@ export function CorrectivePaycheckModal({
         employee_id: originalItem.employee_id,
         corrected_inputs: correctedInputs,
         pay_date: form.pay_date,
-      }).catch((error: unknown) => {
-        if (!refresh || !(error instanceof Error) || !/hours is too many for one paycheck/i.test(error.message)) throw error;
+      }).catch(async (error: unknown) => {
+        if (!(error instanceof Error) || !/hours is too many for one paycheck/i.test(error.message)) throw error;
         // The typed hours may have passed against the older recorded amounts.
+        // If those haven't changed, the refusal stands and is shown.
+        const latest = await readRecorded();
+        const recordedKey = (recorded: typeof latest.original) => reviewKey(form.pay_date, correctionInputs(recordedFormInputs(recorded)));
+        if (baseline && recordedKey(latest.recorded ?? latest.original) === recordedKey(baseline)) throw error;
         baselineOnly = true;
-        return readRecorded();
+        return latest;
       });
       if (generation === previewGeneration.current) {
         const recorded = result.recorded ?? result.original;
