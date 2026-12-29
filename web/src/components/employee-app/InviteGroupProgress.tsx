@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import {
   employeeAppRolloutApi, formatEmployeeAppDate, inviteOutcomeMessage, type InviteBatch,
 } from '@/services/employee-app-rollout-api';
+import { UNCONFIRMED_AFTER_MS } from './useRowInvites';
 
 const POLL_MS = 3_000;
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
@@ -12,7 +13,9 @@ const problem = (outcome: InviteBatch['results'][number]['outcome']) => outcome 
 
 // A group of email invites going out in the background. While it runs, the
 // page checks its progress every few seconds; when it ends, the rollout
-// reloads so everyone's status is current.
+// reloads so everyone's status is current. If the group can't be read for
+// UNCONFIRMED_AFTER_MS it stops saying "Sending", by the same rule as a row
+// invite (useRowInvites), so the row and this panel never disagree.
 export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onHide }: {
   batch: InviteBatch;
   companyId: number;
@@ -23,21 +26,46 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
 }) {
   const [batch, setBatch] = useState(initial);
   const finishedRef = useRef(initial.state !== 'running');
-  useEffect(() => { setBatch(initial); finishedRef.current = initial.state !== 'running'; }, [initial]);
+  // When the group was last read (or shown); unconfirmed once that's too long ago.
+  const [readAt, setReadAt] = useState(() => Date.now());
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    setBatch(initial);
+    finishedRef.current = initial.state !== 'running';
+    setReadAt(Date.now());
+    setUnconfirmed(false);
+  }, [initial]);
+
+  const read = useCallback(async (signal?: AbortSignal) => {
+    const { data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal);
+    setBatch(data);
+    setReadAt(Date.now());
+    setUnconfirmed(false);
+    if (data.state !== 'running' && !finishedRef.current) {
+      finishedRef.current = true;
+      onFinished(data);
+    }
+  }, [audience, batch.id, companyId, onFinished]);
 
   useLiveRefresh({
     intervalMs: POLL_MS,
-    enabled: batch.state === 'running',
+    // Like the row, it stops checking once unconfirmed; Check again reads once more.
+    enabled: batch.state === 'running' && !unconfirmed,
     resetKey: batch.id,
-    onRefresh: async (signal) => {
-      const { data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal);
-      setBatch(data);
-      if (data.state !== 'running' && !finishedRef.current) {
-        finishedRef.current = true;
-        onFinished(data);
-      }
-    },
+    onRefresh: read,
   });
+
+  useEffect(() => {
+    if (batch.state !== 'running' || unconfirmed) return;
+    const timer = setTimeout(() => setUnconfirmed(true), Math.max(0, readAt + UNCONFIRMED_AFTER_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [batch.state, readAt, unconfirmed]);
+
+  const checkAgain = async () => {
+    setChecking(true);
+    try { await read(); } catch { /* still unconfirmed */ } finally { setChecking(false); }
+  };
 
   const resend = batch.operation === 'resend';
   const problems = batch.results.filter((row) => problem(row.outcome));
@@ -45,7 +73,10 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
   const others = batch.results.filter((row) => !problem(row.outcome) && row.outcome !== 'already_sent');
   const sentShown = others.length < batch.sent ? `${others.length} most recent shown` : null;
   const percent = batch.total ? Math.round((batch.done / batch.total) * 100) : 100;
-  const heading = batch.state === 'running'
+  const stillUnread = unconfirmed && batch.state === 'running';
+  const heading = stillUnread
+    ? (resend ? 'We couldn’t confirm these resends' : 'We couldn’t confirm these invites')
+    : batch.state === 'running'
     ? (resend ? 'Resending invites' : 'Sending invites')
     : batch.state === 'stopped' ? 'These invites stopped before they finished' : (resend ? 'Resends finished' : 'Invites finished');
 
@@ -56,7 +87,7 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
           <h3 className="font-semibold text-neutral-950">{heading}</h3>
           <p className="text-sm text-neutral-600">
             {batch.started_by ? `Started by ${batch.started_by}, ` : 'Started '}{formatEmployeeAppDate(batch.started_at, true)} (Guam time).
-            {batch.state === 'running' && ' You can leave this page. Invites keep going.'}
+            {batch.state === 'running' && !stillUnread && ' You can leave this page. Invites keep going.'}
           </p>
         </div>
         {batch.state !== 'running' && <Button type="button" variant="ghost" size="sm" onClick={onHide}>Hide</Button>}
@@ -72,6 +103,12 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
           {(batch.already_sent ?? 0) > 0 && <> · <span className="tabular-nums">{batch.already_sent}</span> skipped</>}
           {batch.problems > 0 && <> · <span className="tabular-nums text-danger-700">{batch.problems}</span> need a look</>}
         </p>
+        {stillUnread && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p className="text-sm text-warning-800">We couldn’t confirm these were sent. Refresh the page to check.</p>
+            <Button type="button" size="sm" variant="outline" loading={checking} onClick={() => void checkAgain()}>Check again</Button>
+          </div>
+        )}
         {batch.state === 'stopped' && (
           <p className="text-sm text-neutral-700">
             {batch.total - batch.done} {batch.total - batch.done === 1 ? 'person didn’t' : 'people didn’t'} get an invite yet.
