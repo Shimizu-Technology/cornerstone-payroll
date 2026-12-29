@@ -4,6 +4,7 @@ import { supportsSourceOperation } from '@/lib/time-tracking';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { controlClassName } from '@/components/ui/field-styles';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { CheckCircle2, Link2, RefreshCw, Save, ShieldCheck, Trash2, Unplug, X, Zap } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -360,6 +361,14 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
       />
 
       <div className="p-4 space-y-6 sm:p-6 lg:p-8">
+        {activeCompanyId && (
+          <p className="text-sm text-neutral-700">
+            To pair a tablet for clocking in, open{' '}
+            <Link to={`/companies/${activeCompanyId}/timekeeping-kiosks`} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline">
+              Time-clock kiosks
+            </Link>.
+          </p>
+        )}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         {success && <ActionFeedback tone="success" message={success} />}
         {connectedPaused && (
