@@ -45,9 +45,9 @@ RSpec.describe PayrollSubmissions::ExtraHoursPaycheck do
     custom_columns_data: { "notes" => "Staff entry" }, hours_source_key: "manual", check_memo: "Staff entry",
     qualified_overtime_compensation: 12
   }.each do |field, value|
-    it "refuses a zero-file-hours paycheck with saved #{field}" do
+    it "refuses a worker absent from the files with saved #{field}" do
       item.update_columns(field => value)
-      expect(refusal({ regular_hours: 0, overtime_hours: 0, workbook_only: false })).to include("Avery Example", "saved entries", "payroll worksheet")
+      expect(refusal).to include("Avery Example", "saved entries", "payroll worksheet")
     end
   end
 
@@ -56,11 +56,11 @@ RSpec.describe PayrollSubmissions::ExtraHoursPaycheck do
     expect(refusal).to include("saved entries")
   end
 
-  it "uses the source hours even when the adapter labels the row workbook-only" do
+  it "recognizes real file rows with zero hours and treats setup rows as absent" do
     item.update_columns(reported_tips: 42)
-    %i[regular_hours overtime_hours doubletime_hours holiday_hours pto_hours week1_hours week2_hours].each do |field|
-      expect(refusal({ field => 1, workbook_only: true })).to be_nil
-    end
+    expect(refusal({ regular_hours: 0, reported_tips: 0, workbook_only: true })).to be_nil
+    expect(refusal({ regular_hours: 0, overtime_hours: 0, workbook_only: false })).to be_nil
+    expect(refusal({ payroll_setup_only: true, workbook_only: true })).to include("missing from the files")
   end
 
   it "classifies every paycheck column when comparing saved input" do

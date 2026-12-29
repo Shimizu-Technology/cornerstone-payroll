@@ -185,7 +185,7 @@ module PayrollIntake
           applied_allocations: payroll_item.wage_rate_hours,
           applied_hours: client_hours_inputs(payroll_item)
         }
-        unless PayrollSubmissions::ExtraHoursPaycheck.source_hours?(row)
+        unless PayrollSubmissions::ExtraHoursPaycheck.file_row?(row)
           evidence_patch[:from_workbook_only] = !!row[:workbook_only]
           evidence_patch[:applied_job_choice] = payroll_item.custom_columns_data.to_h["mosa_wage_rate_choice"]
         end

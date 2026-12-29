@@ -414,3 +414,80 @@ test('MoSa import takes missing period pay in the review and requires review bef
     await failure.cleanup();
   }
 });
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+  test(`MoSa names the person losing earlier hours after a partial decline at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const person = 'Quinn Example';
+    await page.route('**/admin/pay_periods/701/preview_import', route => route.fulfill({ json: {
+      import_id: 904,
+      source_package: { id: 905, package_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', package_revision: 2,
+        package_schema_version: '1.0', current: true, verified_source_count: 2, source_count: 2, disposition_targets: [] },
+      preview: {
+        matched: [{ source_row_id: 906, employee_id: 801, employee_name: person, employment_type: 'hourly',
+          pay_rate: 35, confidence: 1, matched_name: person, regular_hours: 0, overtime_hours: 0, total_hours: 0,
+          pdf_employee_name: null, total_tips: 80, tip_pool: null, loan_deduction: 25 }],
+        unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [],
+        pdf_count: 1, excel_count: 1, matched_count: 1, can_apply: true, tips_paid_out_from_tips: false,
+        source_rows: [{ id: 906, position: 1, source_employee_name: person, employee_name: person, employee_id: 801,
+          row_kind: 'matched', disposition: 'pending', errors: [], warnings: [] }],
+      },
+      client_change_prefill: {
+        submission_id: 20, revision: 2,
+        earlier_extra_hours: [{ employee_id: 801, employee_name: person, hours: '68', keep_counts: [2] }],
+        rows: [30, 40].map((hours, change_index) => ({
+          change_index, kind: 'extra_hours', employee_id: 801, employee_name: person, in_files: true,
+          employee_wage_rate_id: 1 + change_index, wage_rate_label: change_index === 0 ? 'Maintenance' : 'Service',
+          wage_rate: '35', hours: String(hours), regular_hours: String(hours), overtime_hours: '0', extra_hours_mode: 'split',
+        })),
+      },
+    } }));
+    await mountHarness(page, 'mountImportModalHarness');
+    const dialog = page.getByRole('dialog', { name: 'Import Payroll Data' });
+    await dialog.locator('input[type="file"]').first().setInputFiles({ name: 'demo-hours.pdf', mimeType: 'application/pdf', buffer: Buffer.from('fixture') });
+    await dialog.getByRole('button', { name: 'Preview Import' }).click();
+
+    const confirmed = dialog.getByRole('checkbox', { name: /I checked the owner pay and extra hours/ });
+    const decline = dialog.getByRole('checkbox', { name: `Don’t apply this change for ${person}` }).last();
+    const removal = dialog.getByText(`${person}: remove the 68 extra hours previously sent for this payroll.`);
+    const apply = dialog.getByRole('button', { name: /Apply Import/ });
+    await expect(removal).toHaveCount(0);
+    await confirmed.check();
+    await decline.check();
+    await dialog.getByLabel(`Reason for declining ${person}`).fill('Use the maintenance hours only');
+    await dialog.getByRole('heading', { name: /From the client’s changes/ }).evaluate(heading => heading.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: testInfo.outputPath(`partial-decline-${viewport.width}.png`), animations: 'disabled' });
+    await expect(removal).toBeVisible();
+    await expect(confirmed).not.toBeChecked();
+    await expect(apply).toBeDisabled();
+    await decline.uncheck();
+    await expect(removal).toHaveCount(0);
+    await expect(confirmed).not.toBeChecked();
+    await decline.check();
+    await expect(removal).toBeVisible();
+
+    await confirmed.focus();
+    await confirmed.press('Space');
+    await expect(apply).toBeEnabled();
+    const layout = await apply.evaluate(button => ({
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      applyTop: button.getBoundingClientRect().top,
+      height: window.innerHeight,
+    }));
+    expect(layout.overflow).toBe(0);
+    expect(layout.applyTop).toBeLessThan(layout.height);
+    await testInfo.attach('import-review-layout', { body: JSON.stringify(layout), contentType: 'application/json' });
+
+    await page.route('**/admin/pay_periods/701/apply_import', route => route.fulfill({
+      status: 200, json: { results: { success: [], skipped: [], errors: [] }, pay_period: { id: 701 } },
+    }));
+    const request = page.waitForRequest('**/admin/pay_periods/701/apply_import');
+    await apply.click();
+    expect((await request).postDataJSON()).toMatchObject({
+      confirm_client_changes: true,
+      confirmed_extra_hours_removal_employee_ids: [801],
+      reviewed_changes: [expect.objectContaining({ change_index: 0, regular_hours: '30' }),
+        expect.objectContaining({ change_index: 1, decision: 'decline' })],
+    });
+  });
+}

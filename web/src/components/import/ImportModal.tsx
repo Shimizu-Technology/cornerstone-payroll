@@ -665,24 +665,14 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const activeChangePrefill = previewData?.client_change_prefill || (usePendingRevision ? previewData?.pending_change_prefill : null);
   const clientChanges = activeChangePrefill?.rows || [];
   const isNoPay = (change: (typeof clientChanges)[number]) => !!change.requires_pay_decision && (!!clientDeclines[change.change_index] || sourceRows.some(row => row.employee_id === change.employee_id && row.disposition === 'excluded'));
-  const fileEmployeeIds = new Set(previewData?.preview.matched.map(row => row.employee_id));
   const includedFileEmployeeIds = new Set(sourceRows.filter(row => row.disposition === 'included').map(row => row.employee_id));
-  const fileRowLeftOut = (change: (typeof clientChanges)[number]) => change.kind === 'extra_hours'
-    && change.employee_id != null && fileEmployeeIds.has(change.employee_id) && !includedFileEmployeeIds.has(change.employee_id);
-  const earlierHours = activeChangePrefill?.earlier_extra_hours || [];
-  const keptPaycheckIds = new Set<number>();
-  const extraHoursRemovals: typeof earlierHours = [];
-  for (const entry of earlierHours) {
+  const fileRowLeftOut = (change: (typeof clientChanges)[number]) => change.in_files === true
+    && change.employee_id != null && !includedFileEmployeeIds.has(change.employee_id);
+  const extraHoursRemovals = (activeChangePrefill?.earlier_extra_hours || []).filter(entry => {
     const changes = clientChanges.filter(change => change.employee_id === entry.employee_id);
-    if (changes.some(isNoPay)) continue;
-    const extraChanges = changes.filter(change => change.kind === 'extra_hours');
-    if ((!entry.in_files || includedFileEmployeeIds.has(entry.employee_id)) && extraChanges.some(change => !clientDeclines[change.change_index])) continue;
-    if (!entry.source_has_hours && extraChanges.some(change => clientDeclines[change.change_index])) {
-      keptPaycheckIds.add(entry.employee_id);
-    } else {
-      extraHoursRemovals.push(entry);
-    }
-  }
+    const applied = changes.filter(change => change.kind === 'extra_hours' && !clientDeclines[change.change_index] && !fileRowLeftOut(change)).length;
+    return !changes.some(isNoPay) && !entry.keep_counts.includes(applied);
+  });
   const removalListKey = JSON.stringify(extraHoursRemovals);
   const reviewedClientChanges = confirmedClientChangeList === removalListKey;
   useEffect(() => {
@@ -863,7 +853,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   });
   const includedSourceRows = sourceRows.filter((row) => row.disposition === 'included');
   const includedSourceRowIds = new Set(includedSourceRows.map((row) => row.id));
-  const included = matched.filter((row) => includedSourceRowIds.has(row.source_row_id) && !keptPaycheckIds.has(row.employee_id));
+  const included = matched.filter((row) => includedSourceRowIds.has(row.source_row_id));
   const clientOnlyEmployees = new Set(clientChanges.filter(change => change.employee_id && !change.error && !clientDeclines[change.change_index] && !isNoPay(change) && !matched.some(row => row.employee_id === change.employee_id)).map(change => change.employee_id));
   const reviewedEmployeeCount = included.length + clientOnlyEmployees.size;
   const missingPeriodPay = included.filter((row) => row.period_pay_missing);
@@ -887,7 +877,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const duplicateIncludedEmployeeIds = new Set(includedSourceRows.map((row) => row.employee_id).filter(Boolean).filter((id, index, ids) => ids.indexOf(id) !== index));
   const includedBlockingRows = includedSourceRows.filter((row) => row.errors.some((entry) => entry.code !== 'duplicate_employee' || duplicateIncludedEmployeeIds.has(row.employee_id)));
   const unresolvedCount = incompleteSourceRows.length + includedBlockingRows.length;
-  const suggestedMatches = previewData?.preview.low_confidence_matches.filter((match) => includedFileEmployeeIds.has(match.employee_id) && !keptPaycheckIds.has(match.employee_id)) || [];
+  const suggestedMatches = previewData?.preview.low_confidence_matches.filter((match) => includedFileEmployeeIds.has(match.employee_id)) || [];
   const suggestedMatchCount = suggestedMatches.length;
   const nonMatchedSourceRows = sourceRows.filter((row) => row.row_kind !== 'matched');
   const handEditedRows = included.filter((row) => row.hand_edited_hours);
@@ -1413,7 +1403,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.requires_pay_decision && <p className="text-sm font-medium text-warning-900">Earlier client pay is no longer selected. Enter new pay for this period, or choose No pay this period and record why. Exclude from payroll below has the same effect: no paycheck for this run.</p>}
                   <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" disabled={loading} checked={isNoPay(change) || !!clientDeclines[change.change_index]} onChange={event => { setClientDeclines(current => ({ ...current, [change.change_index]: event.target.checked })); setConfirmedClientChangeList(null); setReviewedOverwrite(false); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id ? { ...row, disposition: event.target.checked ? 'excluded' : 'included', disposition_reason: event.target.checked ? noPayReason(change) : '' } : row)); }} />{change.requires_pay_decision ? 'No pay this period for' : 'Don’t apply this change for'} {change.employee_name || 'missing employee'}</label>
                   {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">Include this person’s file row to apply their new extra hours to this payroll.</p>}
-                  {change.kind === 'extra_hours' && change.employee_id != null && keptPaycheckIds.has(change.employee_id) && <p className="text-sm">The saved paycheck will be kept.</p>}
                   {change.previous_value && <p className="text-sm text-neutral-600">Previous entry: {change.previous_value} → This revision: {change.amount || change.hours || 'None'}</p>}
                   {changeRequiresAdjustmentReason(change) && <Input label={`Reason for changing ${change.employee_name}'s entry`} disabled={loading} value={clientAdjustmentReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientAdjustmentReasons(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />}
                   {(isNoPay(change) || clientDeclines[change.change_index]) && <Input label={`Reason for ${change.requires_pay_decision ? 'no pay for' : 'declining'} ${change.employee_name || 'this change'}`} disabled={loading} value={isNoPay(change) ? noPayReason(change) : clientDeclineReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientDeclineReasons(current => ({ ...current, [change.change_index]: event.target.value })); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id && row.disposition === 'excluded' ? { ...row, disposition_reason: event.target.value } : row)); setConfirmedClientChangeList(null); }} />}

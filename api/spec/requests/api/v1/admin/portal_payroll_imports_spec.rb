@@ -1037,7 +1037,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
   end
   describe "standing change review" do
     let!(:owner) { create(:employee, :salary, company: company, salary_type: "variable", pay_rate: 0) }
-    let!(:manual_worker) { create(:employee, company: company, pay_rate: 35) }
+    let!(:manual_worker) { create(:employee, company: company, first_name: "Quinn", last_name: "Example", pay_rate: 35) }
     let!(:manual_job) { create(:employee_wage_rate, employee: manual_worker, label: "Maintenance", rate: 35) }
 
     def standing_source
@@ -1235,7 +1235,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
           supersession_reason: "client revision 2: changes only")
         expect(package.documents.pluck(:sha256)).to match_array(source.submission_documents.pluck(:sha256))
         expect(data.dig("client_change_prefill", "earlier_extra_hours")).to contain_exactly(include(
-          "employee_id" => manual_worker.id, "employee_name" => manual_worker.full_name, "hours" => "68", "in_files" => false))
+          "employee_id" => manual_worker.id, "employee_name" => manual_worker.full_name, "hours" => "68", "keep_counts" => []))
         expect(data.dig("preview", "matched").find { |row| row["employee_id"] == owner.id }).to include("period_pay_missing" => true)
         apply(data)
         expect(response).to have_http_status(:unprocessable_entity)
@@ -1396,37 +1396,175 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       preview(second, supersedes_package_id: data.dig("source_package", "package_id"), supersession_reason: "Corrected revision")
     end
 
-    [ false, true ].each do |in_files|
-      it "keeps the entire paycheck when staff decline a resend for someone #{in_files ? 'with a zero-hours file row' : 'absent from the files'}" do
-        source = standing_source
-        first = preview(source)
-        apply_standing(first)
-        item = run.payroll_items.find_by!(employee: manual_worker)
-        item.reported_tips = 40
-        item.calculate!
-        before = item.reload.attributes
-        expect(item).to have_attributes(hours_worked: 68, reported_tips: 40, gross_pay: 2420)
-        changes = source.change_rows.map do |row|
-          row["kind"] == "extra_hours" ? row.merge("hours" => "70", "regular_hours" => "70") : row
-        end
-        if in_files
-          corrected_pdf = File.binread(build_revel_pdf([
-            { name: "Example, Avery", regular_hours: 40, overtime_hours: 2, regular_pay: 400 },
-            { name: "#{manual_worker.last_name}, #{manual_worker.first_name}", regular_hours: 0, overtime_hours: 0, regular_pay: 0 }
-          ], period_start: run.start_date, period_end: run.end_date))
-          second = revision(rev: 2, bytes: corrected_pdf)
-          second.update_columns(change_rows: changes)
-          period.transition!("submit", actor: create(:user, company: company, role: "client"), submission: second)
-          data = preview(second, supersedes_package_id: first.dig("source_package", "package_id"), supersession_reason: "Corrected file")
-          expect(data.dig("preview", "matched")).to include(include("employee_id" => manual_worker.id))
-        else
-          data = preview(identical_revision(source, rev: 2, changes: changes))
-        end
-        expect(data.dig("client_change_prefill", "rows", 1, "error")).to include("saved entries")
-        apply_standing(data, [ { change_index: 0, amount: "4500.00" },
-          { change_index: 1, decision: "decline", reason: "Keep the saved paycheck" } ])
-        expect(item.reload.attributes).to eq(before)
+    def paycheck_snapshot(item)
+      item.reload
+      children = PayrollItem.reflect_on_all_associations.reject(&:belongs_to?).index_with do |association|
+        item.association(association.name).scope.order(:id).map(&:attributes)
       end
+      [ item.attributes, children ]
+    end
+
+    def add_tips_and_loan(submission, tips:, loan:)
+      template = PayrollImport::MosaSupplementalTemplate
+      package = Axlsx::Package.new
+      package.workbook.add_worksheet(name: "START HERE") do |sheet|
+        [
+          [ "Schema version", template::LEGACY_SCHEMA_VERSION ], [ "Company ID", company.id ],
+          [ "Pay period start", run.start_date ], [ "Pay period end", run.end_date ], [ "Pay date", run.pay_date ],
+          [ "Attestation", "Confirmed" ]
+        ].each { |row| sheet.add_row(row) }
+      end
+      package.workbook.add_worksheet(name: template::EMPLOYEE_CHANGES_SHEET) do |sheet|
+        sheet.add_row([ "Employee ID", "Employee" ])
+        sheet.add_row([ manual_worker.id, manual_worker.full_name, nil, tips, 0, "NO", nil, loan ])
+      end
+      package.workbook.add_worksheet(name: template::DEDUCTIONS_LOANS_SHEET) { |sheet| sheet.add_row([ "Employee ID" ]) }
+      add_source(submission, package.to_stream.read, "changes_workbook", "changes.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    end
+
+    [ :saved_job, :regular ].each do |rate_source|
+      context "with #{rate_source} extra hours" do
+        let!(:manual_job) do
+          create(:employee_wage_rate, employee: manual_worker, label: "Maintenance", rate: 35) if rate_source == :saved_job
+        end
+
+        def extra_row(hours)
+          { "kind" => "extra_hours", "employee_id" => manual_worker.id, "wage_rate" => "35.0",
+            "hours" => hours, "regular_hours" => hours, "overtime_hours" => "0" }.merge(
+              manual_job ? { "employee_wage_rate_id" => manual_job.id } : { "rate_source" => "regular" })
+        end
+
+        def send_extra_rows(rev:, changes:, tips: nil, loan: 0, previous: nil)
+          source = revision(rev: rev)
+          source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" }, *changes ])
+          add_tips_and_loan(source, tips: tips, loan: loan) if tips
+          if previous
+            period.transition!("submit", actor: create(:user, company: company, role: "client"), submission: source)
+            preview(source, supersedes_package_id: previous.dig("source_package", "package_id"), supersession_reason: "Corrected send")
+          else
+            preview(source)
+          end
+        end
+
+        def extra_input(data, *hours)
+          reviewed = hours.each_with_index.map do |value, index|
+            if value == :decline
+              { change_index: index + 1, decision: "decline", reason: "Client confirmed different hours" }
+            else
+              { change_index: index + 1, regular_hours: value, overtime_hours: "0", preview_token: preview_token_for(data, index + 1) }
+            end
+          end
+          reviewed_standing_params(data).merge(portal_source_id: data.dig("portal_source", "selection_id"),
+            reviewed_changes: [ { change_index: 0, amount: "4500.00" }, *reviewed ])
+        end
+
+        def import_first_hours(tips: nil, loan: 0)
+          data = send_extra_rows(rev: 1, changes: [ extra_row("68") ], tips: tips, loan: loan)
+          expect(response).to have_http_status(:ok), response.body
+          post "#{url}/apply_import", params: extra_input(data, "68"), as: :json
+          expect(response).to have_http_status(:ok), response.body
+          item = run.payroll_items.find_by!(employee: manual_worker)
+          expect(item).to have_attributes(hours_worked: 68, reported_tips: tips || 0, loan_deduction: loan)
+          [ data, item ]
+        end
+
+        def expect_named_removal(data, item, input, keep_counts:)
+          before = paycheck_snapshot(item)
+          post "#{url}/apply_import", params: input, as: :json
+          expect(response).to have_http_status(:unprocessable_entity), response.body
+          expect(response.parsed_body.fetch("error")).to include("Reload this page and check the client changes again", item.employee.full_name)
+          expect(paycheck_snapshot(item)).to eq(before)
+
+          post "#{url}/apply_import", params: input.merge(confirmed_extra_hours_removal_employee_ids: []), as: :json
+          expect(response).to have_http_status(:unprocessable_entity), response.body
+          expect(response.parsed_body.fetch("error")).to start_with("Confirm that you want to remove earlier extra hours for #{item.employee.full_name}")
+          expect(paycheck_snapshot(item)).to eq(before)
+
+          expect(data.dig("client_change_prefill", "earlier_extra_hours")).to contain_exactly(
+            include("employee_id" => item.employee_id, "employee_name" => item.employee.full_name, "hours" => "68", "keep_counts" => keep_counts))
+
+          post "#{url}/apply_import", params: input.merge(confirmed_extra_hours_removal_employee_ids: [ item.employee_id ]), as: :json
+          expect(response).to have_http_status(:ok), response.body
+        end
+
+        it "applies the file's new tips and loan after staff confirm declining the resend" do
+          first, item = import_first_hours(tips: 50)
+          second = send_extra_rows(rev: 2, changes: [ extra_row("70") ], tips: 80, loan: 25, previous: first)
+          expect_named_removal(second, item, extra_input(second, :decline), keep_counts: [ 1 ])
+          expect(second.dig("client_change_prefill", "rows").last).to include("in_files" => true)
+          expect(item.reload).to have_attributes(hours_worked: 0, overtime_hours: 0, gross_pay: 80, reported_tips: 80, loan_deduction: 25)
+          expect(item.custom_columns_data["client_change_evidence"]).to be_nil
+        end
+
+        it "applies the file amounts and replaces old hours, including when the files are identical" do
+          first, item = import_first_hours(tips: 50)
+          second = send_extra_rows(rev: 2, changes: [ extra_row("70") ], tips: 80, loan: 25, previous: first)
+          expect(second.dig("client_change_prefill", "rows").last.keys).not_to include("error", "saved_paycheck_fingerprint")
+          post "#{url}/apply_import", params: extra_input(second, "70"), as: :json
+          expect(response).to have_http_status(:ok), response.body
+          expect(item.reload).to have_attributes(hours_worked: 70, overtime_hours: 0, gross_pay: 2530, reported_tips: 80, loan_deduction: 25)
+
+          source = period.submissions.find_by!(revision: 2)
+          # An unrelated note makes this a new send, with the same hours and files.
+          third = preview(identical_revision(source, rev: 3, changes: [ source.change_rows.first, extra_row("70").merge("note" => "Confirmed with manager") ]))
+          expect(response).to have_http_status(:ok), response.body
+          post "#{url}/apply_import", params: extra_input(third, "70"), as: :json
+          expect(response).to have_http_status(:ok), response.body
+          expect(item.reload).to have_attributes(hours_worked: 70, overtime_hours: 0, gross_pay: 2530, reported_tips: 80, loan_deduction: 25)
+          expect(item.wage_rate_hours.sum { |line| line["regular_hours"].to_d }).to eq(70)
+        end
+
+        if rate_source == :saved_job
+          [ true, false ].each do |in_files|
+            it "requires named confirmation for a partial decline when the worker is #{in_files ? 'in' : 'absent from'} the files" do
+              second_job = create(:employee_wage_rate, employee: manual_worker, label: "Service", rate: 35)
+              first, item = import_first_hours(tips: in_files ? 50 : nil)
+              second = send_extra_rows(rev: 2, changes: [ extra_row("30"), extra_row("40").merge("employee_wage_rate_id" => second_job.id) ],
+                tips: in_files ? 80 : nil, loan: in_files ? 25 : 0, previous: first)
+              expect_named_removal(second, item, extra_input(second, "30", :decline), keep_counts: in_files ? [ 2 ] : [ 2, 0 ])
+              expect(item.reload).to have_attributes(hours_worked: 30, overtime_hours: 0,
+                reported_tips: in_files ? 80 : 0, loan_deduction: in_files ? 25 : 0)
+              expect(item.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => manual_job.id, "regular_hours" => 30))
+            end
+          end
+        end
+
+        it "leaves every paycheck input and child alone when a worker outside both files is refused and staff decline" do
+          first, item = import_first_hours
+          item.assign_attributes(reported_tips: 42, loan_deduction: 17)
+          item.calculate!
+          before = paycheck_snapshot(item)
+          second = send_extra_rows(rev: 2, changes: [ extra_row("70") ], previous: first)
+          refusal = second.dig("client_change_prefill", "rows").last.fetch("error")
+          expect(refusal).to include(manual_worker.full_name, "missing from the files", "payroll worksheet")
+          post "#{url}/apply_import", params: extra_input(second, "70"), as: :json
+          expect(response).to have_http_status(:unprocessable_entity), response.body
+          expect(response.parsed_body.fetch("error")).to eq(refusal)
+          expect(paycheck_snapshot(item)).to eq(before)
+
+          post "#{url}/apply_import", params: extra_input(second, :decline), as: :json
+          expect(response).to have_http_status(:ok), response.body
+          expect(paycheck_snapshot(item)).to eq(before)
+        end
+      end
+    end
+
+    it "keeps hand-entered hours when a tips-only workbook row and new client hours are applied" do
+      source = standing_source
+      add_tips_and_loan(source, tips: 80, loan: 0)
+      item = create(:payroll_item, pay_period: run, employee: manual_worker, pay_rate: 35, hours_worked: 12, overtime_hours: 0)
+      data = preview(source)
+      expect(response).to have_http_status(:ok), response.body
+      expect(data.dig("client_change_prefill", "rows").last).to include("in_files" => true, "overwrite_required" => true)
+      input = reviewed_standing_params(data).merge(portal_source_id: data.dig("portal_source", "selection_id"))
+      post "#{url}/apply_import", params: input, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(item.reload).to have_attributes(hours_worked: 12, reported_tips: 0)
+      post "#{url}/apply_import", params: input.merge(force_overwrite: true, overwrite_employee_ids: [ manual_worker.id ]), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload).to have_attributes(hours_worked: 80, overtime_hours: 0, reported_tips: 80)
+      expect(item.wage_rate_hours.sum { |line| line["regular_hours"].to_d }).to eq(80)
     end
 
     %w[excluded deferred].each do |disposition|
@@ -1471,26 +1609,6 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
           "decision" => "source_left_out", "reason" => "Review separately"))
         expect(item.reload.hours_worked).to eq(0)
       end
-    end
-
-    it "refuses extra hours when corrected Revel files drop the employee’s source hours to zero" do
-      job = create(:employee_wage_rate, employee: employee, label: "Service", rate: 10, is_primary: true)
-      source = standing_source
-      changes = source.change_rows + [ { "kind" => "extra_hours", "employee_id" => employee.id,
-        "employee_wage_rate_id" => job.id, "wage_rate" => "10.0", "hours" => "5", "regular_hours" => "5", "overtime_hours" => "0" } ]
-      source.update_columns(change_rows: changes)
-      data = preview(source)
-      reviewed = reviewed_standing_params(data)[:reviewed_changes] + [ { change_index: 2, regular_hours: "5", overtime_hours: "0", preview_token: preview_token_for(data, 2) } ]
-      apply_standing(data, reviewed)
-      item = run.payroll_items.find_by!(employee: employee)
-      original = item.attributes
-      latest = corrected_standing(data, changes)
-      latest_reviewed = reviewed_standing_params(latest)[:reviewed_changes] + [ { change_index: 2, regular_hours: "5", overtime_hours: "0", preview_token: preview_token_for(latest, 2) } ]
-      post "#{url}/apply_import", params: reviewed_standing_params(latest).merge(
-        portal_source_id: latest.dig("portal_source", "selection_id"), reviewed_changes: latest_reviewed), as: :json
-      expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect(response.parsed_body.fetch("error")).to eq(latest.dig("client_change_prefill", "rows").last.fetch("error"))
-      expect(item.reload.attributes).to eq(original)
     end
 
     %w[skipped dropped].each do |mode|

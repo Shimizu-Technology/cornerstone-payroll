@@ -363,7 +363,7 @@ module PayrollIntake
           )
 
           skipped_employee_ids = Array(results[:skipped])
-            .select { |entry| entry[:code].in?(%w[employee_readiness_incomplete kept_saved_hours kept_saved_paycheck]) }
+            .select { |entry| entry[:code].in?(%w[employee_readiness_incomplete kept_saved_hours]) }
             .map { |entry| entry[:employee_id].to_i }
             .to_set
 
@@ -948,14 +948,6 @@ module PayrollIntake
             name: row.source_employee_name,
             reason: decision.reason || decision.disposition
           }
-          next
-        end
-
-        if matched_by_employee_id.dig(row.employee_id, :keep_saved_paycheck)
-          handled_employee_ids << row.employee_id
-          disposition_plan.apply!(decision, status: "skipped")
-          results[:skipped] << { row_id: row.id, employee_id: row.employee_id, name: row.source_employee_name,
-            reason: "Kept the saved paycheck after declining the client's extra hours.", code: "kept_saved_paycheck" }
           next
         end
 

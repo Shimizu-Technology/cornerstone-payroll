@@ -185,6 +185,15 @@ RSpec.describe PayrollSubmissions::ImportChanges do
     expect { service.apply_to(rows.first(1), reviewed: input, confirmed: true) }.to raise_error(ArgumentError, /reason/)
   end
 
+  it "omits a generated row after declining its extra hours while keeping the owner's setup row" do
+    rows.each { |row| row[:payroll_setup_only] = true }
+    input = reviewed.deep_dup
+    input.first.merge!(decision: "decline", reason: "Use the owner's saved period pay")
+    input.last.merge!(decision: "decline", reason: "Keep the employee's saved entries")
+
+    expect(service.apply_to(rows, reviewed: input, confirmed: true).pluck(:employee_id)).to eq([ owner.id ])
+  end
+
   it "supports preloaded active wage rates" do
     worker.employee_wage_rates.load
     allow(Employee).to receive(:find_by).with(company_id: company.id, id: worker.id).and_return(worker)

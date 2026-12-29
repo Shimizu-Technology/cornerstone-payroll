@@ -3,10 +3,9 @@
 require "digest"
 
 module PayrollSubmissions
-  # Source hours already have a separate overwrite review. Without them, the
+  # File rows already have a separate overwrite review. Without a file row, the
   # client can only add hours to a blank paycheck or replace their own hours.
   module ExtraHoursPaycheck
-    SOURCE_HOURS = %i[regular_hours overtime_hours doubletime_hours holiday_hours pto_hours week1_hours week2_hours].freeze
     IGNORED_COLUMNS = %w[id created_at updated_at annual_tax_config_id gross_pay net_pay
       withholding_tax social_security_tax medicare_tax additional_medicare_tax employer_social_security_tax
       employer_medicare_tax fit_taxable_wages social_security_taxable_wages social_security_taxable_tips
@@ -49,12 +48,12 @@ module PayrollSubmissions
 
     module_function
 
-    def source_hours?(row)
-      row.present? && SOURCE_HOURS.any? { |key| row[key].to_d.nonzero? }
+    def file_row?(row)
+      row.present? && !row[:payroll_setup_only]
     end
 
     def refusal(item:, employee:, pay_period:, source_row:, submission:)
-      return if source_hours?(source_row) || !item
+      return if file_row?(source_row) || !item
 
       if item.attribute_names.sort == (COMPARED_COLUMNS + IGNORED_COLUMNS).sort
         return if blank?(item, employee, pay_period) || earlier_hours_only?(item, employee, pay_period, submission)
@@ -64,7 +63,7 @@ module PayrollSubmissions
     end
 
     def saved_paycheck_message(name)
-      "#{name} already has a paycheck with saved entries and has no hours in the files. Enter the extra hours on the payroll worksheet."
+      "#{name} already has a paycheck with saved entries and is missing from the files. Enter the extra hours on the payroll worksheet."
     end
 
     def fingerprint(item)

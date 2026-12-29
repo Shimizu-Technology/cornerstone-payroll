@@ -3169,6 +3169,7 @@ export interface MosaSourceRow {
 
 export type ClientChangePrefillRow = {
   change_index: number;
+  in_files?: boolean;
   previous_value?: string;
   kind: 'owner_pay' | 'extra_hours';
   requires_pay_decision?: boolean;
@@ -3214,7 +3215,7 @@ export type ClientChangePrefill = {
   submission_id: number;
   revision: number;
   manual_review_warnings?: string[];
-  earlier_extra_hours?: { employee_id: number; employee_name: string; hours: string; in_files: boolean; source_has_hours: boolean }[];
+  earlier_extra_hours?: { employee_id: number; employee_name: string; hours: string; keep_counts: number[] }[];
   rows: ClientChangePrefillRow[];
 };
 

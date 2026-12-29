@@ -122,10 +122,11 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
     end
 
-    def workbook_upload(week1:, week2:, target: employee, bonus: "")
+    def workbook_upload(week1:, week2:, target: employee, bonus: "", tips_for: nil)
       csv_body = CSV.generate do |csv|
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
         csv << [ target.id, target.full_name, week1, week2, "", "", "", "", "", "", bonus, "", "", "", "", "" ]
+        csv << [ tips_for.id, tips_for.full_name, "0", "0", "", "", "", "", "80", "NO" ] if tips_for
       end
       portal_hours_upload(csv_body, period: pay_period, name: "biweekly.xlsx")
     end
@@ -265,6 +266,59 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       apply_review.call(response.parsed_body, corrected)
       expect(item.reload).to have_attributes(hours_worked: 70, overtime_hours: 0, gross_pay: 2450)
       expect(item.wage_rate_hours.sum { |line| line.fetch("regular_hours").to_d }).to eq(70)
+    end
+
+    [ true, false ].each do |in_files|
+      it "requires named removal when staff decline one week at regular rate #{in_files ? 'with a tips-only file row' : 'outside both files'}" do
+        worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 35)
+        client_url = "/api/v1/client/payroll_submission_periods/#{ref}/submissions"
+        run_url = "/api/v1/admin/pay_periods/#{pay_period.id}"
+        changes = [ 1, 2 ].map do |week|
+          { kind: "extra_hours", employee_id: worker.id, rate_source: "regular", shown_rate: "35", hours: "34", workweek: week }
+        end
+        post client_url, params: { payroll_workbook: workbook_upload(week1: "40", week2: "40", tips_for: in_files ? worker : nil),
+          no_changes: "false", changes: changes.to_json }
+        expect(response).to have_http_status(:created), response.body
+        source = response.parsed_body.dig("data", "submissions", 0)
+        post "#{run_url}/preview_import", params: { submission_id: source.fetch("id") }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        first = response.parsed_body
+        apply_params = lambda do |data|
+          { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true }
+        end
+        reviewed = changes.each_with_index.map do |row, index|
+          row.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(first, index))
+        end
+        post "#{run_url}/apply_import", params: apply_params.call(first).merge(reviewed_changes: reviewed), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        item = pay_period.payroll_items.find_by!(employee: worker)
+        expect(item).to have_attributes(hours_worked: 68, overtime_hours: 0, reported_tips: in_files ? 80 : 0)
+        before = item.attributes
+
+        corrected = changes.map { |row| row.merge(hours: "35") }
+        post client_url, params: { based_on_revision: 1, keep_document_ids: [ source.dig("documents", 0, "document", "id") ],
+          no_changes: "false", changes: corrected.to_json }
+        expect(response).to have_http_status(:created), response.body
+        post "#{run_url}/preview_import", params: { submission_id: response.parsed_body.dig("data", "submissions", 0, "id"),
+          supersedes_package_id: first.dig("source_package", "package_id"), supersession_reason: "Corrected client hours" }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        next_preview = response.parsed_body
+        expect(next_preview.dig("client_change_prefill", "earlier_extra_hours")).to contain_exactly(
+          include("employee_name" => worker.full_name, "keep_counts" => (in_files ? [ 2 ] : [ 2, 0 ])))
+        input = apply_params.call(next_preview).merge(reviewed_changes: [
+          { change_index: 0, hours: "35", workweek: 1, preview_token: preview_token_for(next_preview, 0) },
+          { change_index: 1, decision: "decline", reason: "Remove the second week's client hours" }
+        ])
+        post "#{run_url}/apply_import", params: input.merge(confirmed_extra_hours_removal_employee_ids: []), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.fetch("error")).to include("Confirm", worker.full_name)
+        expect(item.reload.attributes).to eq(before)
+
+        post "#{run_url}/apply_import", params: input.merge(confirmed_extra_hours_removal_employee_ids: [ worker.id ]), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(item.reload).to have_attributes(hours_worked: 35, overtime_hours: 0, reported_tips: in_files ? 80 : 0)
+        expect(item.wage_rate_hours.sum { |line| line.fetch("regular_hours").to_d }).to eq(35)
+      end
     end
 
     it "refuses a regular-rate submission if staff add a saved job before import" do
