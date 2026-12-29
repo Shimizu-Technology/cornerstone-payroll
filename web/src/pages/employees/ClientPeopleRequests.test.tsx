@@ -150,7 +150,7 @@ describe('ClientPeopleRequests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Practice' }));
     await waitFor(() => expect(onSent).toHaveBeenCalled());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByText('Sam Reyes asked Tasa Practice about their last day (for Dec 27, 2026) on Dec 28, 2026. Tasa Practice has it now. You can ask for something else once it\'s done.')).toBeTruthy();
+    expect(screen.getByText('Last day Dec 27, 2026 sent. Your payroll firm will take them off payroll after that day.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Someone left' })).toBeNull();
   });
 

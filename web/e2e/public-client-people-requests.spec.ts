@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { retestBaseline, retestShot, retestViewport, retestWidths } from './helpers/retest-small-3-evidence';
 
 // Piece 2b at 390 and 1280 px, every API call mocked with a made-up firm,
 // restaurant and people. Replays round-1 jobs K1/K2: in approval-first mode a
@@ -46,11 +47,11 @@ const worker = {
   hire_date: '2026-01-05', termination_date: null,
 };
 
-async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknown; history?: boolean }): Promise<void> {
+async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknown; history?: boolean; viewer?: boolean }): Promise<void> {
   await page.route('**/api/v1/**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0, per_page: 25 }, pay_stubs: [] }));
   await page.route('**/api/v1/cable_ticket', route => json(route, { error: 'Not available in this test' }, 503));
   await page.route('**/api/v1/auth/me', route => json(route, { user: {
-    id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: 'manager',
+    id: 41, email: 'manager@harborfinch.example', name: 'Wren Example', role: 'client', client_access_level: state.viewer ? 'viewer' : 'manager',
     organization_id: 4, organization_name: FIRM, company_id: 97, company_name: company.name, home_company_id: 97, assigned_company_ids: [97],
   } }));
   await page.route('**/api/v1/companies', route => json(route, {
@@ -58,12 +59,21 @@ async function mockClient(page: Page, state: { asked: unknown[]; waiting: unknow
   }));
   await page.route('**/api/v1/client/employees/501', route => json(route, { data: {
     ...worker,
-    people_requests: { available: true, own_record: false, today: '2026-12-28', employee_lifecycle_mode: 'approval_first', waiting_request: state.waiting,
+    people_requests: state.viewer ? undefined : { available: true, own_record: false, today: '2026-12-28', employee_lifecycle_mode: 'approval_first', waiting_request: state.waiting,
       main_rate: { label: 'Kitchen', other_rates: 1 }, not_started: false },
   } }));
   await page.route('**/api/v1/client/employee_change_requests/62', route => json(route, { data: appliedRaise }));
   await page.route(url => url.pathname === '/api/v1/client/employee_change_requests', route => {
     if (route.request().method() !== 'POST') {
+      if (state.viewer) {
+        const search = new URL(route.request().url()).searchParams;
+        expect(search.get('status')).toBe('pending');
+        expect(search.get('search')).toBe('Rowan Fixture');
+        return json(route, { data: [
+          { ...leaving, employee_id: 502, employee_name: 'Rowan Fixture' },
+          { ...leaving, id: 81, employee_id: 501, employee_name: 'Rowan Fixture', requested_effective_on: '2026-12-25' },
+        ], meta: { current_page: 1, total_pages: 1 } });
+      }
       return json(route, state.history
         ? { data: [appliedRaise], meta: { current_page: 1, total_pages: 1, total_count: 1, profile_requests_enabled: false } }
         : { data: [], meta: { current_page: 1, total_pages: 0, total_count: 0 } });
@@ -255,4 +265,26 @@ for (const viewport of VIEWPORTS) {
       expect(errors).toEqual([]);
     });
   });
+}
+
+
+for (const width of retestWidths) {
+  for (const viewer of [false, true]) {
+    test(`retest 3: a pending last day is visible to a client ${viewer ? 'viewer' : 'manager'} at ${width}px`, async ({ page }) => {
+      await retestViewport(page, width);
+      await mockClient(page, { asked: [], viewer, waiting: {
+        id: 81, kind: 'termination', from_employee_app: false, requested_by_name: 'Wren Example',
+        created_at: '2026-12-28T02:00:00Z', requested_effective_on: '2026-12-25',
+      } });
+      await page.goto('/companies/97/employees/501/overview');
+      const status = page.getByText('Active', { exact: true }).first();
+      await expect(status).toBeVisible();
+      const lastDay = page.getByText('Last day Dec 25, 2026 sent. Your payroll firm will take them off payroll after that day.');
+      if (!retestBaseline) {
+        await expect(lastDay).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Someone left', exact: true })).toHaveCount(0);
+      }
+      await retestShot(page, retestBaseline ? status : lastDay, viewer ? 'last-day-viewer' : 'last-day-manager', width);
+    });
+  }
 }

@@ -27,8 +27,9 @@ import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusBadge, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
 import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
+import { lastDaySentMessage } from '@/lib/people-requests';
 import { parsePositiveRouteId } from '@/lib/route-params';
-import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
+import { clientEmployeeChangeRequestsApi, clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
@@ -38,6 +39,35 @@ import { ClientPeopleRequests } from './ClientPeopleRequests';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
+
+// View-only profiles omit the manager’s waiting request but can read the
+// same pending leaving in Change requests. Match the ID even for namesakes.
+function VisibleLastDay({ employee }: { employee: Employee }) {
+  const [date, setDate] = useState<string | null>(null);
+  const { id, first_name: firstName, last_name: lastName } = employee;
+  useEffect(() => {
+    let current = true;
+    async function loadLastDay() {
+      let page = 1;
+      while (current) {
+        const { data, meta } = await clientEmployeeChangeRequestsApi.list({
+          status: 'pending', search: `${firstName} ${lastName}`.trim(), page,
+        });
+        if (!current) return;
+        const leaving = data.find(request =>
+          request.employee_id === id && request.status === 'pending' && request.request_kind === 'termination');
+        if (leaving || page >= (meta?.total_pages ?? 1)) {
+          setDate(leaving?.requested_effective_on ?? null);
+          return;
+        }
+        page += 1;
+      }
+    }
+    void loadLastDay().catch(() => {});
+    return () => { current = false; };
+  }, [firstName, id, lastName]);
+  return date ? <p role="status" className="text-sm text-neutral-700">{lastDaySentMessage(date)}</p> : null;
+}
 
 export function ClientEmployeeOverview() {
   const { companyId: companyIdParam, id: idParam, tab } = useParams<{ companyId: string; id: string; tab: string }>();
@@ -115,7 +145,10 @@ export function ClientEmployeeOverview() {
   // Approval-first managers ask the firm from this page (piece 2b); without
   // that, point them to Messages.
   const peopleRequests = !clientManaged && !viewOnly ? employee.people_requests : null;
-  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active' && !peopleRequests?.available;
+  const waiting = employee.people_requests?.waiting_request;
+  const lastDay = !clientManaged && employee.status === 'active' && waiting?.kind === 'termination'
+    ? waiting.requested_effective_on : null;
+  const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active' && !peopleRequests?.available && !lastDay;
   const dates = employee.compensation_effective_dates;
   const openPayroll = differingOpenPayroll(dates);
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
@@ -162,6 +195,10 @@ export function ClientEmployeeOverview() {
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
             </div>
             <EmploymentEndedDates employee={employee} />
+            {lastDay && (!peopleRequests?.available || peopleRequests.own_record) &&
+              <p className="text-sm text-neutral-700">{lastDaySentMessage(lastDay)}</p>}
+            {viewOnly && !clientManaged && employee.status === 'active' && !lastDay &&
+              <VisibleLastDay key={`${companyId}:${employeeId}`} employee={employee} />}
             {employee.new_hire_approval_state === 'waiting' && <p className="text-sm text-neutral-700">
               {FirmName} has this new hire and will approve it. There's nothing else you need to do.
             </p>}
