@@ -8,6 +8,7 @@ import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 import { ApiError, payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
 import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/utils';
+import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod, PayrollItem } from '@/types';
 
 type ReplacementPackage = { package_id: string; package_revision?: number };
@@ -153,23 +154,23 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     {applied && <Button variant="ghost" onClick={() => setReviewFiles(false)}>Back to import summary</Button>}
-    <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
-    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
-      {period.submissions.map(row => <option key={row.id} value={row.id}>Revision {row.revision}{row.current ? ' (latest)' : ' (older, replaced by a newer one)'}</option>)}
+    <p className="text-sm text-neutral-700">Each set of files the client sent is listed by when it was sent. The import version is separate: it counts the sets of files loaded into import review.</p>
+    {period.submissions.length > 1 && <label className="block text-sm">Files the client sent<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
+      {period.submissions.map(row => <option key={row.id} value={row.id}>Sent {formatGuam(row.submitted_at)}{row.current ? ' (latest)' : ' (older, replaced by newer files)'}</option>)}
     </select></label>}
-    {!selected.current && <label className="block text-sm">Why use an older revision instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}
+    {!selected.current && <label className="block text-sm">Why use older files instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}
     {selected.changes_link_url && !selected.documents.some(doc => doc.role === 'changes_workbook') && <div className="space-y-2 rounded-lg border border-primary-200 bg-primary-50 p-3">
       <a className="break-all text-sm underline" href={selected.changes_link_url} target="_blank" rel="noopener noreferrer">Client’s tips &amp; loans workbook link</a>
       <p className="text-sm">Open it, download the workbook, and attach it here.</p>
       <label className="block text-sm font-medium">Downloaded workbook (Excel)<input key={`${selected.id}-${savedImports}`} className="mt-2 block w-full text-sm" type="file" accept=".xlsx" onChange={e => setStaffWorkbook(e.target.files?.[0] || null)} /></label>
-      <p className="text-sm text-neutral-600">Saved as staff evidence with your name and the import. The client’s revision stays as sent.</p>
+      <p className="text-sm text-neutral-600">Saved as staff evidence with your name and the import. The client’s files stay as sent.</p>
     </div>}
-    {resolve && <label className="block text-sm">Why isn’t the latest revision being used?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={dispositionReason} onChange={e => setDispositionReason(e.target.value)} /></label>}
+    {resolve && <label className="block text-sm">Why aren’t the latest files being used?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={dispositionReason} onChange={e => setDispositionReason(e.target.value)} /></label>}
     {period.intake_descriptor?.key === 'cornerstone_workbook'
       ? <p className="text-sm text-neutral-700">Tips: {tipsPaid ? 'already paid out (reported, not added to checks)' : 'paid in this paycheck'}, from the client’s setting. Change it in How this client runs.</p>
       : <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={tipsPaid} onChange={e => setTipsPaid(e.target.checked)} />Imported tips were already paid out</label>}
     {replacement && <div className="space-y-2 rounded-lg border border-warning-200 p-3">
-      <p className="text-sm">Files from this period are already in import review{replacement.package_revision ? ` (import version ${replacement.package_revision})` : ''}. Choose “Use corrected files” to replace them with this submission’s files.</p>
+      <p className="text-sm">Files from this period are already in import review{replacement.package_revision ? ` (import version ${replacement.package_revision})` : ''}. Choose “Use corrected files” to replace them with these files.</p>
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Use corrected files</label>
       {replace && <label className="block text-sm">What changed?<textarea className="mt-1 block w-full rounded-md border border-neutral-300 p-2" value={replaceReason} onChange={e => setReplaceReason(e.target.value)} /></label>}
     </div>}
@@ -177,7 +178,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
       <Button disabled={busy || (!selected.current && !supersededReason.trim()) || (replace && !replaceReason.trim())} onClick={() => void open()}>{busy ? 'Opening…' : replace ? 'Use corrected files' : 'Use the client’s files'}</Button>
       <Button variant="outline" disabled={busy} onClick={() => setResolve(!resolve)}>Don’t use this submission — record why</Button>
     </div>
-    {resolve && <Button variant="outline" disabled={busy || !dispositionReason.trim()} onClick={() => void disposition()}>Save: don’t use the latest revision</Button>}
+    {resolve && <Button variant="outline" disabled={busy || !dispositionReason.trim()} onClick={() => void disposition()}>Save: don’t use the latest files</Button>}
     {preview && <ImportModal key={`${preview.import_id}-${preview.portal_source?.selection_id}`} open initialPreview={preview} payPeriodId={runId} companyId={companyId} onOpenChange={open => { if (!open) { setPreview(null); onReviewClosed?.(); } }} onImportComplete={importSaved} canReactivateWorkers={workerStatusAccess.canReactivate} canRehireWorkers={workerStatusAccess.canRehire} />}
   </section>;
 }

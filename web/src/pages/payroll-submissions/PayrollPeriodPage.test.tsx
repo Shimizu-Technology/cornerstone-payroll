@@ -124,11 +124,14 @@ it('lets staff confirm the exact current revision and records the page as seen',
   renderAt('staff');
   // Beside the button: confirming doesn't clear the Inbox item, and what does.
   expect(await screen.findByText(/These files stay in the Inbox until you use them in the payroll, or record why you won’t\. They also leave once the payroll for these dates is finished, or the client approves or questions its draft\./)).toBeTruthy();
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm receipt of revision 2' }));
+  // Staff read the sent date, not a revision number (words.md).
+  expect(screen.getByRole('heading', { name: 'What the client sent on Nov 17, 12:00 PM ChST' })).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/revision|superseded/i);
+  fireEvent.click(await screen.findByRole('button', { name: 'Tell the client we have their files (sent Nov 17, 12:00 PM ChST)' }));
   await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith('9', 2));
   expect(mocks.seen).toHaveBeenCalledWith('9', 41);
   expect(await screen.findByRole('button', { name: 'Start review' })).toBeTruthy();
-  expect(screen.getByText('Receipt of revision 2 confirmed. The client can see it. These files stay in the Inbox until you use them in the payroll, or record why you won’t.').closest('[role="status"]')).toBeTruthy();
+  expect(screen.getByText('The client can see that you have their files. These files stay in the Inbox until you use them in the payroll, or record why you won’t.').closest('[role="status"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Post draft for review' })).toBeNull();
 });
 
@@ -137,10 +140,10 @@ it('holds the draft actions while a receipt confirmation is still saving', async
   let finish: (value: { data: ReturnType<typeof period> }) => void = () => {};
   mocks.acknowledge.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   renderAt('staff');
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm receipt of revision 2' }));
-  expect((screen.getByRole('button', { name: 'Confirm receipt of revision 2' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Tell the client we have their files (sent Nov 17, 12:00 PM ChST)' }));
+  expect((screen.getByRole('button', { name: 'Tell the client we have their files (sent Nov 17, 12:00 PM ChST)' }) as HTMLButtonElement).disabled).toBe(true);
   finish({ data: period({ status: 'received', status_label: 'Received', allowed_actions: ['save_draft', 'message'] }) });
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm receipt of revision 2' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Tell the client we have their files (sent Nov 17, 12:00 PM ChST)' })).toBeNull());
   expect(screen.queryByRole('button', { name: 'Save staff-only' })).toBeNull();
 });
 
@@ -495,7 +498,7 @@ it('does not ask when saving moves the same pay period to its permanent address,
   render(<RouterProvider router={router} />);
   fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'Is the bonus on this payroll?' } });
 
-  fireEvent.click(screen.getByRole('button', { name: /Confirm receipt/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tell the client we have their files/ }));
   await waitFor(() => expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions/9'));
   expect(confirm).not.toHaveBeenCalled();
   expect(((await screen.findByLabelText('Message')) as HTMLTextAreaElement).value).toBe('Is the bonus on this payroll?');
