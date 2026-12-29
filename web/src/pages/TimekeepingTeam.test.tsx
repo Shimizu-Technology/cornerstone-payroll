@@ -318,7 +318,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     );
     vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
     render(<TimekeepingTeam />);
-    expect(await screen.findByText('You are not assigned to a timekeeping review group for this company, so team activity is hidden.')).toBeTruthy();
+    expect(await screen.findByText('To see team activity, ask your firm administrator to add you to a timekeeping review group for this company. They can do this under Assignments → Review groups.')).toBeTruthy();
     expect(screen.queryByText('Ana Cruz')).toBeNull();
   });
   it('refreshes every 30 seconds, catches up when the tab is shown again, and stops on unmount', async () => {
