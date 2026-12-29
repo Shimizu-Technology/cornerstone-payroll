@@ -28,7 +28,7 @@ vi.mock('@/services/api', () => ({
   tippedOccupationsApi: { history: async () => ({ data: [], codes: {} }) },
 }));
 vi.mock('./prefetchEmployeeOverview', () => ({ prefetchEmployeeOverview: mocks.prefetch, settleEmployeeOverviewPrefetch: mocks.settle }));
-vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null }));
+vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null, EmployeeNotesLink: () => null }));
 vi.mock('@/components/employees/EmployeeRetirementElectionPanel', () => ({ EmployeeRetirementElectionPanel: () => null }));
 vi.mock('@/components/employees/EmployeeRetirementYearPanel', () => ({ EmployeeRetirementYearPanel: () => null }));
 vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({ EmployeeW4SummaryPanel: () => null }));

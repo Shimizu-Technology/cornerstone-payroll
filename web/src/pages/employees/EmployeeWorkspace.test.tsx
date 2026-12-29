@@ -48,7 +48,7 @@ vi.mock('@/components/employees/EmployeeRetirementElectionPanel', () => ({
   EmployeeRetirementElectionPanel: () => null,
 }));
 vi.mock('@/components/employees/EmployeeRetirementYearPanel', () => ({ EmployeeRetirementYearPanel: () => null }));
-vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null }));
+vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null, EmployeeNotesLink: () => null }));
 vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
   EmployeeW4SummaryPanel: ({ audience, employeeId }: { audience: string; employeeId: number }) => (
     <div data-testid="w4-summary-panel">{`${audience}:${employeeId}`}</div>
