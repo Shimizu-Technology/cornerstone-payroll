@@ -612,7 +612,11 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request,
 
       {
         "no source on file" => ->(example) { example.record_w4(Date.new(2026, 1, 5), "single") },
-        "a later W-4 already scheduled" => lambda { |example|
+        "a later W-4 already scheduled, with no source" => lambda { |example|
+          example.record_w4(Date.new(2026, 1, 5), "single")
+          example.record_w4(Date.new(2026, 7, 6), "married")
+        },
+        "a later W-4 already scheduled, with a source" => lambda { |example|
           example.record_w4(Date.new(2026, 1, 5), "single")
           example.record_w4(Date.new(2026, 7, 6), "married", w4_source_reference: "HR folder", additional_withholding: 12.5)
         },
@@ -643,6 +647,27 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request,
           expect(response.parsed_body.dig("details", "received_on")).to be_present
           expect(worker.reload.first_name).not_to eq("Changed")
         end
+      end
+
+      {
+        "no longer a nonresident alien" => [ { filing_status: "single", nonresident_alien: false }, { nonresident_alien: true } ],
+        "extra withholding taken away" => [ { additional_withholding: 0 }, { additional_withholding: 25 } ],
+        "the source taken away" => [ { w4_source_reference: "" }, { w4_source_reference: "HR folder" } ]
+      }.each do |name, (change, on_file)|
+        it "asks for the paper form instead of dropping a change: #{name}" do
+          record_w4(Date.new(2026, 1, 5), "married_separate", **on_file)
+          save(change.merge(first_name: "Changed"))
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body.dig("details", "received_on")).to be_present
+          expect(worker.reload.first_name).not_to eq("Changed")
+        end
+      end
+
+      it "doesn't take a mistyped extra amount for the form's own zero" do
+        worker.update_columns(additional_withholding: nil)
+        save(additional_withholding: ".", first_name: "Changed")
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(worker.reload.first_name).not_to eq("Changed")
       end
     end
 

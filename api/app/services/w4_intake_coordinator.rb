@@ -145,14 +145,17 @@ class W4IntakeCoordinator
 
   # With online W-4s on, the edit form still sends back the W-4 it loaded, in
   # its own words: no source as "", no extra withholding as 0, and Married
-  # filing separately as "single", the same box on the form. None of those is
-  # a new W-4. Anything else still needs paper entry.
+  # filing separately as "single", the same box on the form. Those exact values
+  # aren't a new W-4. The form sends no other W-4 details then, so a request
+  # that has any is meant as a change. Anything else still needs paper entry.
   def without_form_echoes(submitted, baseline)
+    return submitted if @paper_attributes.any?
+
     submitted.reject do |field, value|
       case field
-      when :w4_source_reference then value.blank? && baseline[field].blank?
-      when :additional_withholding then baseline[field].nil? && value.to_s.match?(/\A0*(\.0*)?\z/)
-      when :filing_status then value.to_s == "single" && baseline[field].to_s == "married_separate"
+      when :w4_source_reference then value == "" && baseline[field].nil?
+      when :additional_withholding then value.is_a?(Numeric) && value.zero? && baseline[field].nil?
+      when :filing_status then value == "single" && baseline[field] == "married_separate"
       end
     end
   end
