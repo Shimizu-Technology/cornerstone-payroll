@@ -303,6 +303,8 @@ class PayrollHistoryQuery
     open_runs = periods.select do |period|
       period.status.in?(%w[draft calculated approved]) && period.portal_submission_run? && period.company.portal_payroll_files_enabled?
     end
+    return {} if open_runs.empty?
+
     portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id)
     linked = portal_periods.where(pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
     unlinked_runs = open_runs.reject { |period| linked.key?(period.id) }

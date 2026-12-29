@@ -25,4 +25,24 @@ RSpec.describe PayrollSubmissions::FileStatus do
     expect(statuses.for(period, pay_period_id: another_run.id)).to eq("waiting")
     expect(statuses.for(period, pay_period_id: nil)).to eq("used")
   end
+
+  it "skips the submission query when there are no periods" do
+    expect(PayrollSubmission).not_to receive(:where)
+    expect(described_class.new([]).for(nil, pay_period_id: nil)).to eq("not_sent")
+  end
+
+  it "skips evidence queries when there is no current revision" do
+    files_period = period
+    expect(PayrollSubmissionImport).not_to receive(:joins)
+    expect(PayrollSubmissionStatusEvent).not_to receive(:where)
+    expect(described_class.new([ files_period ]).for(files_period, pay_period_id: run.id)).to eq("not_sent")
+  end
+
+  it "scopes manual review evidence to the company" do
+    revision = submit
+    period.transition!("resolve_source", actor:, submission: revision)
+    expect(PayrollSubmissionStatusEvent).to receive(:where).with(company_id: [ company.id ],
+      payroll_submission_id: [ revision.id ], event: "resolve_source").and_call_original
+    expect(described_class.new([ period ]).for(period, pay_period_id: run.id)).to eq("reviewed")
+  end
 end

@@ -297,6 +297,14 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
     row.fetch("client_files_status")
   end
 
+  it "skips submission queries when the page has no eligible pay runs" do
+    create(:pay_period, :committed, company:)
+    expect(PayrollSubmissionPeriod).not_to receive(:where)
+    get "/api/v1/admin/payroll_history"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").sole).not_to have_key("client_files_status")
+  end
+
   it "reports the current client files for the open payday in this company" do
     company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
     dates = { start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-18" }
