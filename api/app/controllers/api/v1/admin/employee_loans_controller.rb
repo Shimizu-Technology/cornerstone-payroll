@@ -158,7 +158,9 @@ module Api
           skip_default_audit_log!
           input = params.permit(:status, :reason, :expected_version)
           @loan.undo_paid_off!(status: input[:status], reason: input[:reason], actor: current_user, expected_version: input[:expected_version])
-          render json: { loan: loan_payload(@loan.reload, include_transactions: true) }
+          render json: restarted_loan_payload
+        rescue EmployeeLoan::NoLongerPaidOff => e
+          render json: { error: e.message, code: "loan_no_longer_paid_off" }, status: :unprocessable_entity
         rescue ArgumentError, LoanSchedules::Ledger::InvariantViolation => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -174,7 +176,7 @@ module Api
         # POST /api/v1/admin/employee_loans/:id/reactivate
         def reactivate
           @loan.reactivate!(notes: params[:notes])
-          render json: { loan: loan_payload(@loan.reload, include_transactions: true) }
+          render json: restarted_loan_payload
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -210,6 +212,14 @@ module Api
         end
 
         private
+
+        def restarted_loan_payload
+          @loan.reload
+          {
+            loan: loan_payload(@loan, include_transactions: true),
+            affected_payrolls: LoanPayrollRecalculation.new(@loan).affected_payrolls
+          }
+        end
 
         def set_loan
           @loan = EmployeeLoan.find_by(id: params[:id], company_id: current_company_id)

@@ -4459,6 +4459,21 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
   end
 
   describe "installment loans Excel sheets" do
+    it "labels manual payoff reversals the same way as the loan PDF" do
+      date = PayrollBusinessClock.today
+      loan = EmployeeLoan.create!(employee: employee, company: company, name: "Fixture loan",
+        original_amount: 312.47, current_balance: 312.47, payment_amount: 45.25)
+      loan.mark_paid_off!(date: date - 1)
+      loan.undo_paid_off!(status: "active", actor: admin_user, reason: "Wrong loan")
+
+      sheets = Api::V1::Admin::ReportsController.new.send(:installment_loans_sheets, company, as_of_date: date)
+      rows = sheets.first.fetch(:rows)
+      expect(rows.drop(1).map { |row| row[9, 4] }).to eq([
+        [ "payment", 312.47.to_d, 312.47.to_d, 0.to_d ],
+        [ "payoff undone", 312.47.to_d, 0.to_d, 312.47.to_d ]
+      ])
+    end
+
     it "uses the as_of_date for transaction filtering and balance snapshots" do
       loan = EmployeeLoan.create!(
         employee: employee,

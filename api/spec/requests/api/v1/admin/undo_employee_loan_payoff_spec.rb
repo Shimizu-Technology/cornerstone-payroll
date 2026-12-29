@@ -52,7 +52,8 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
     payment = loan.loan_transactions.last
     before = payment.attributes
     proposal = preview
-    expect(proposal).to include("allowed" => true, "balance_to_restore" => "287.10", "carry_to_restore" => "0.00")
+    expect(proposal).to include("allowed" => true, "kind" => "marked_paid_off", "payoff_date" => "2026-11-20",
+      "balance_to_restore" => "287.10", "carry_to_restore" => "0.00")
 
     expect {
       submit_undo(status: "active", reason: " #{reason} ", expected_version: proposal.fetch("version"))
@@ -70,15 +71,16 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
 
     expect { submit_undo(status: "active", reason: reason) }.not_to change(LoanTransaction, :count)
     expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body["error"]).to eq("This loan is no longer paid off.")
+    expect(response.parsed_body).to eq("error" => "This loan is no longer paid off.", "code" => "loan_no_longer_paid_off")
     expect(AuditLog.where(action: "employee_loans#undo_paid_off", record_id: loan.id).count).to eq(1)
   end
 
   it "undoes a capped Record Payment that brought the balance to zero" do
     post "/api/v1/admin/employee_loans/#{loan.id}/record_payment",
-      params: { amount: "400.00", date: payoff_date.to_s }, as: :json
+      params: { amount: "400.00", date: payoff_date.to_s, notes: "Marked paid off" }, as: :json
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.dig("loan", "payoff_undo")).to include("allowed" => true, "balance_to_restore" => "312.47")
+    expect(response.parsed_body.dig("loan", "payoff_undo")).to include("allowed" => true, "kind" => "recorded_payment",
+      "payoff_date" => "2026-11-20", "balance_to_restore" => "312.47")
 
     submit_undo(status: "active", reason: reason)
     expect(response).to have_http_status(:ok), response.body
@@ -100,7 +102,7 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
     loan.update!(current_balance: 0)
     post "/api/v1/admin/employee_loans/#{loan.id}/mark_paid_off", params: { date: payoff_date.to_s }, as: :json
     expect(response).to have_http_status(:ok), response.body
-    expect(preview).to include("allowed" => true, "balance_to_restore" => "0.00")
+    expect(preview).to include("allowed" => true, "kind" => "marked_paid_off", "balance_to_restore" => "0.00")
     expect { submit_undo(status: "suspended", reason: reason) }.not_to change(LoanTransaction, :count)
 
     expect(response).to have_http_status(:ok), response.body
@@ -199,6 +201,24 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
     end
   end
 
+  it "reports the Nov 10 closing payment on Nov 12 after another payoff on Nov 20" do
+    first_payoff = Date.new(2026, 11, 10)
+    travel_to(Time.utc(2026, 11, 10, 1))
+    loan.mark_paid_off!(date: first_payoff)
+    travel_to(Time.utc(2026, 11, 15, 1))
+    submit_undo(status: "active", reason: reason)
+    expect(response).to have_http_status(:ok), response.body
+    travel_to(Time.utc(2026, 11, 20, 1))
+    loan.reload.mark_paid_off!
+
+    [ nil, company.pay_periods.client_finished ].each do |scope|
+      expect(report_at(Date.new(2026, 11, 12), scope)).to include(
+        status_as_of: "paid_off", balance_as_of: 0.to_d, paid_off_date_as_of: first_payoff)
+      expect(report_at(Date.new(2026, 11, 15), scope)).to include(status_as_of: "active", balance_as_of: 312.47.to_d)
+      expect(report_at(Date.new(2026, 11, 20), scope)).to include(status_as_of: "paid_off", paid_off_date_as_of: payoff_date)
+    end
+  end
+
   context "payroll and carried installments" do
     before { ensure_verified_test_tax_years(2026) }
 
@@ -244,16 +264,44 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
       first = regular_run!(company, "2026-11-01", "2026-11-15", "2026-11-15")
       commit_run!(calculate_run!(first, [ employee ]), actor)
       scheduled.reload.mark_paid_off!(date: payoff_date)
+      calculate_run!(regular_run!(company, "2026-10-01", "2026-10-15", "2026-10-15"), [ employee ])
       approved = approve_run!(calculate_run!(regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30"), [ employee ]), actor)
 
       submit_undo(scheduled, status: "active", reason: reason)
       expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("affected_payrolls").pluck("id")).to eq([ approved.id ])
       expect(approved.reload).to be_approved
       expect(PayrollItemLoanScheduleLine.exists?(pay_period_id: approved.id, employee_loan_id: scheduled.id)).to be(false)
       expect { commit_run!(approved, actor) }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Unapprove and recalculate/)
       expect(approved.reload).to be_approved
       expect(scheduled.reload.current_balance).to eq(1_000.to_d)
       expect(loan_row(approved, employee, scheduled)).to eq(0)
+    end
+
+    it "does not add carry to an every-payday deduction and reduces carry only as the balance falls below it" do
+      turn_on_loan_schedules!(company, actor)
+      scheduled = legacy_scheduled_loan!(employee, actor: actor, name: "Equipment loan", amount: 45.25, balance: 100)
+      first = regular_run!(company, "2026-10-01", "2026-10-15", "2026-10-15")
+      second = regular_run!(company, "2026-10-16", "2026-10-31", "2026-10-31")
+      commit_run!(calculate_run!(first, [ employee ]), actor)
+      commit_run!(calculate_run!(second, [ employee ], named: { employee => { scheduled => 0 } }), actor)
+      scheduled.reload.mark_paid_off!(date: payoff_date)
+      scheduled.update!(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
+      submit_undo(scheduled, status: "active", reason: reason)
+      expect(response).to have_http_status(:ok), response.body
+      expect(owed(scheduled)).to eq(45.25.to_d)
+
+      next_run = regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30")
+      commit_run!(calculate_run!(next_run, [ employee ]), actor)
+      expect(loan_row(next_run, employee, scheduled)).to eq(45.25.to_d)
+      expect(scheduled.reload.current_balance).to eq(54.75.to_d)
+      expect(owed(scheduled)).to eq(45.25.to_d)
+
+      later_run = regular_run!(company, "2026-12-01", "2026-12-15", "2026-12-15")
+      commit_run!(calculate_run!(later_run, [ employee ]), actor)
+      expect(loan_row(later_run, employee, scheduled)).to eq(45.25.to_d)
+      expect(scheduled.reload.current_balance).to eq(9.50.to_d)
+      expect(owed(scheduled)).to eq(9.50.to_d)
     end
 
     it "leaves committed, approved, calculated and draft runs as saved until an editable run is calculated" do
@@ -264,12 +312,19 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
       approved = approve_run!(calculate_run!(regular_run!(company, "2026-11-01", "2026-11-15", "2026-11-15"), [ employee ]), actor)
       calculated = calculate_run!(regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30"), [ employee ])
       draft = regular_run!(company, "2026-12-01", "2026-12-15", "2026-12-15")
-      runs = [ committed, approved, calculated, draft ]
+      skip = calculate_run!(regular_run!(company, "2026-12-16", "2026-12-31", "2026-12-31"), [ employee ], named: { employee => { loan => 0 } })
+      other_employee = sample_employee!(company, "Blair")
+      absent = calculate_run!(regular_run!(company, "2026-10-16", "2026-10-31", "2026-10-31"), [ other_employee ])
+      runs = [ committed, approved, calculated, draft, skip, absent ]
       states = runs.map { |run| run.reload.attributes }
       items = PayrollItem.where(pay_period_id: runs.map(&:id)).order(:id).map(&:attributes)
 
       submit_undo(status: "active", reason: reason)
       expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("affected_payrolls")).to eq([
+        { "id" => approved.id, "company_id" => company.id, "start_date" => "2026-11-01", "end_date" => "2026-11-15", "status" => "approved" },
+        { "id" => calculated.id, "company_id" => company.id, "start_date" => "2026-11-16", "end_date" => "2026-11-30", "status" => "calculated" }
+      ])
       expect(loan.reload.current_balance).to eq(267.22.to_d)
       expect(runs.map { |run| run.reload.attributes }).to eq(states)
       expect(PayrollItem.where(pay_period_id: runs.map(&:id)).order(:id).map(&:attributes)).to eq(items)
@@ -278,6 +333,22 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
       expect(loan_row(calculate_run!(calculated, [ employee ]), employee, loan)).to eq(45.25.to_d)
       expect(loan_row(calculate_run!(draft, [ employee ]), employee, loan)).to eq(45.25.to_d)
       expect(loan_row(committed, employee, loan)).to eq(45.25.to_d)
+    end
+
+    it "lists nothing when Undo leaves deductions paused, then uses the same notice when staff resume" do
+      loan.mark_paid_off!(date: payoff_date)
+      approved = approve_run!(calculate_run!(regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30"), [ employee ]), actor)
+      saved = approved.reload.attributes
+
+      submit_undo(status: "suspended", reason: reason)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("affected_payrolls")).to eq([])
+
+      post "/api/v1/admin/employee_loans/#{loan.id}/reactivate", params: { notes: "Resume deductions" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("affected_payrolls").sole).to include("id" => approved.id, "status" => "approved")
+      expect(approved.reload.attributes).to eq(saved)
+      expect(loan_row(approved, employee, loan)).to eq(0)
     end
   end
 end

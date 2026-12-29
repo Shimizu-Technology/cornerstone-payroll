@@ -54,7 +54,11 @@ class InstallmentLoanReportBuilder
   def paid_off_date_as_of(loan, transactions, status, zero_payoff_date)
     return unless status == "paid_off"
 
-    zero_payoff_date || loan.paid_off_date || transactions.last&.transaction_date
+    transaction = transactions.last
+    return zero_payoff_date if zero_payoff_date
+    return transaction.transaction_date if transaction&.balance_after&.zero?
+
+    loan.paid_off_date
   end
 
   def balance_as_of(loan, all_transactions, transactions)

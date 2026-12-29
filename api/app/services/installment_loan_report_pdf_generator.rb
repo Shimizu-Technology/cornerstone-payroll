@@ -135,7 +135,8 @@ class InstallmentLoanReportPdfGenerator
   # nets to what was actually repaid.
   def payment_cell(txn)
     return "(#{fmt(txn.amount)})" if txn.transaction_type == "payment"
-    return "#{fmt(txn.amount)} #{txn.source == 'manual' ? 'payoff undone' : 'reversed'}" if payment_reversal?(txn)
+    return "#{fmt(txn.amount)} #{LoanTransaction::PAYOFF_UNDONE_LABEL}" if txn.manual_payoff_reversal?
+    return "#{fmt(txn.amount)} reversed" if payment_reversal?(txn)
 
     "—"
   end

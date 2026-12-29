@@ -1,6 +1,6 @@
 import { captureReasonDialog, confirmTwice, reasonDialogViewports } from './reason-dialog';
 import { expect, test, type Page } from '@playwright/test';
-import type { EmployeeLoan } from '../src/types';
+import type { EmployeeLoan, LoanRecalculationPayroll } from '../src/types';
 
 // Synthetic demo script journey for scheduled loan deductions
 // (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10), wired to PR 2's real endpoints
@@ -667,7 +667,10 @@ for (const viewport of reasonDialogViewports) {
       const why = dialog.getByRole('textbox');
       const confirm = dialog.getByRole('button', { name: label, exact: true });
       await expect(dialog).toContainText('Employee Alpha · Example truck loan. Current balance: $900.00.');
-      if (endpoint === 'mark_paid_off') await expect(dialog).toContainText('Use Pause to stop deductions only for now.');
+      if (endpoint === 'mark_paid_off') {
+        await expect(dialog).toContainText('Undo paid off can reverse an eligible payoff made here or through Record Payment.');
+        await expect(dialog).toContainText('Use Pause to stop deductions only for now.');
+      }
       if (endpoint === 'reactivate') await expect(dialog).toContainText('$60.00 carried from earlier paydays.');
       await captureReasonDialog(page, dialog, endpoint);
       await why.fill('Discard this example.');
@@ -694,9 +697,13 @@ for (const viewport of reasonDialogViewports) {
 for (const viewport of reasonDialogViewports) {
   test(`Undo paid off at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
+    const status = viewport.width === 390 ? 'suspended' : 'active';
+    const approvedPayroll: LoanRecalculationPayroll = {
+      id: 701, company_id: 1, start_date: '2026-11-16', end_date: '2026-11-30', status: 'approved',
+    };
     const payoff = {
       id: 301, transaction_type: 'payment', source: 'manual', amount: 287.10,
-      transaction_date: '2026-11-20', balance_before: 287.10, balance_after: 0, notes: 'Marked paid off',
+      transaction_date: '2026-11-20', balance_before: 287.10, balance_after: 0, notes: 'Recorded cash payment',
     } as const;
     const paidLoan: EmployeeLoan = {
       id: 201, employee_id: 101, employee_name: 'Employee Alpha', name: 'Example truck loan',
@@ -704,13 +711,14 @@ for (const viewport of reasonDialogViewports) {
       principal_amount_known: true, balance_source: 'new_loan', balance_as_of: '2026-11-01',
       created_at: '2026-11-01', updated_at: '2026-11-20',
       payment_amount: 45.25, scheduled: true, schedule_active: false,
-      status: 'paid_off', deduction_schedule: 'second_payday_of_month', carried_amount: '0.00',
+      status: 'paid_off', deduction_schedule: status === 'suspended' ? 'every_payday' : 'second_payday_of_month', carried_amount: '0.00',
       paid_off_date: '2026-11-20',
       transactions: [{ ...payoff, created_at: '2026-11-20' }],
     };
     let loan: EmployeeLoan = {
       ...paidLoan,
-      payoff_undo: { allowed: true, balance_to_restore: '287.10', carry_to_restore: '45.25', version: 'payoff-version' },
+      payoff_undo: { allowed: true, kind: 'recorded_payment', payoff_date: '2026-11-20',
+        balance_to_restore: '287.10', carry_to_restore: '45.25', version: 'payoff-version' },
     };
     await installBaseRoutes(page, {
       getLoans: () => ({ loans: [loan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: true }),
@@ -720,7 +728,6 @@ for (const viewport of reasonDialogViewports) {
       json: { loan_schedule: { switch_on: true, carried_amount: loan.carried_amount, warnings: [] } },
     }));
     const undoRequests: unknown[] = [];
-    const status = viewport.width === 390 ? 'suspended' : 'active';
     await page.route('**/admin/employee_loans/201/undo_paid_off', async route => {
       undoRequests.push(route.request().postDataJSON());
       if (undoRequests.length === 1) {
@@ -735,7 +742,11 @@ for (const viewport of reasonDialogViewports) {
           created_at: '2026-11-24', reverses_transaction_id: 301,
         }],
       };
-      return route.fulfill({ json: { loan } });
+      return route.fulfill({ json: { loan, affected_payrolls: status === 'active' ? [approvedPayroll] : [] } });
+    });
+    await page.route('**/admin/employee_loans/201/reactivate', route => {
+      loan = { ...loan, status: 'active', schedule_active: true };
+      return route.fulfill({ json: { loan, affected_payrolls: [approvedPayroll] } });
     });
     const capture = async (name: string) => {
       if (process.env.REASON_DIALOG_EVIDENCE) {
@@ -760,8 +771,10 @@ for (const viewport of reasonDialogViewports) {
     const dialog = page.getByRole('dialog', { name: 'Undo paid off?' });
     const why = dialog.getByRole('textbox');
     const confirm = dialog.getByRole('button', { name: 'Undo paid off', exact: true });
-    await expect(dialog).toContainText('Employee Alpha · Example truck loan. Balance after undo: $287.10.');
+    await expect(dialog).toContainText('Employee Alpha · Example truck loan. This takes back the $287.10 payment recorded for Nov 20, 2026.');
+    await expect(dialog).toContainText('The balance goes back to $287.10.');
     await expect(dialog).toContainText('$45.25 carried from earlier paydays.');
+    await expect(dialog).toContainText(status === 'suspended' ? 'Every-payday payrolls won’t add this amount' : 'it can be collected on an eligible scheduled payday');
     const choice = dialog.getByRole('radio', {
       name: status === 'active' ? /Start taking deductions again/ : /Keep deductions paused/,
     });
@@ -781,11 +794,28 @@ for (const viewport of reasonDialogViewports) {
     expect(undoRequests).toEqual([expected, expected]);
     await expect(filter).toHaveValue(status);
     await expect(loanRow).toContainText('$287.10');
-    const success = page.getByText(status === 'active' ? /Deductions apply after the next recalculation/ : /Deductions are paused/);
+    const success = page.getByText(status === 'active' ? /Deductions restarted for Example truck loan/ : /Deductions are paused/);
     await expect(success).toBeVisible();
     await expect(page.getByText('Payoff undone', { exact: true }).filter({ visible: true })).toBeVisible();
     await loanRow.evaluate(element => element.scrollIntoView({ block: 'center' }));
     await capture('result');
+
+    const notice = page.getByRole('status', { name: 'Payrolls to recalculate' });
+    if (status === 'suspended') {
+      await expect(notice).toHaveCount(0);
+      await page.getByRole('button', { name: 'Dismiss notification' }).click();
+      await page.getByRole('button', { name: 'Resume', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Resume?' }).getByRole('button', { name: 'Resume' }).click();
+    }
+    await expect(notice).toContainText('was approved without this deduction. Unapprove and recalculate it to include it.');
+    await expect(notice.getByRole('link', { name: 'Nov 16 – 30, 2026' })).toHaveAttribute('href', '/companies/1/pay-runs/701/work');
+    await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0);
+    await notice.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await capture('payroll-notice');
+    await filter.selectOption('');
+    await expect(notice).toBeVisible();
+    await notice.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(notice).toHaveCount(0);
 
     const explanation = 'Payroll paid off this loan. Void or correct that payroll to restore the balance.';
     loan = {

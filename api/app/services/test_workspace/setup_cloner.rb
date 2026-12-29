@@ -219,13 +219,14 @@ module TestWorkspace
 
       transaction = loan.loan_transactions
         .where("transaction_date < ?", loan_balance_on)
-        .order(transaction_date: :desc, id: :desc)
+        .chronological.reverse_order
         .first
       balance = transaction&.balance_after || loan.opening_balance
       status = balance.to_d.zero? ? "paid_off" : loan.status
       status = "active" if status == "paid_off" && balance.to_d.positive?
       status = "active" if stopped_after_cutoff
-      payoff_date = [ loan.paid_off_date || transaction&.transaction_date, loan_balance_on ].compact.min
+      payoff_date = transaction.transaction_date if transaction&.balance_after&.zero?
+      payoff_date ||= loan.paid_off_date if loan.paid_off_date && loan.paid_off_date < loan_balance_on
       balance_date = transaction&.transaction_date || loan.balance_as_of
 
       {

@@ -7,6 +7,8 @@ class EmployeeLoan < ApplicationRecord
   PAYOFF_UNDO_STATUSES = %w[active suspended].freeze
   PAYOFF_CHANGED_MESSAGE = "This loan changed after the payoff. Reload the loan to see its history."
 
+  class NoLongerPaidOff < ArgumentError; end
+
   belongs_to :employee
   belongs_to :company
   belongs_to :deduction_type, optional: true
@@ -126,14 +128,13 @@ class EmployeeLoan < ApplicationRecord
       end
 
       update!(current_balance: 0, status: "paid_off", paid_off_date: transaction_date)
-      unless transaction
-        # A zero-dollar payoff has no transaction. Keep the evidence in the
-        # audit log, including which ledger state the staff member closed.
-        AuditLog.record!(user: recorded_by, actor: (AuditActor.system_job("Loan payoff") unless recorded_by),
-          company_id: company_id, action: "employee_loans#mark_paid_off", record_type: "employee_loans",
-          record_id: id, subject_name: name,
-          metadata: { zero_balance: true, paid_off_date: paid_off_date, latest_transaction_id: loan_transactions.maximum(:id) })
-      end
+      # Link Mark Paid Off to its payment without relying on free-text notes.
+      # A zero-dollar payoff has no payment, so capture the ledger state it closed.
+      AuditLog.record!(user: recorded_by, actor: (AuditActor.system_job("Loan payoff") unless recorded_by),
+        company_id: company_id, action: "employee_loans#mark_paid_off", record_type: "employee_loans",
+        record_id: id, subject_name: name,
+        metadata: { zero_balance: transaction.nil?, paid_off_date: paid_off_date,
+          latest_transaction_id: transaction&.id || loan_transactions.maximum(:id) })
       # Paying off clears the carry with the balance, whatever the loan's
       # schedule is now (§6.4, R2-S2). owed ≤ balance, so a carry means a
       # positive balance and a transaction to link.
@@ -147,6 +148,8 @@ class EmployeeLoan < ApplicationRecord
     payment, carry = payoff_to_undo
     {
       allowed: true,
+      kind: payoff_undo_kind(payment),
+      payoff_date: paid_off_date,
       balance_to_restore: format("%.2f", payment&.amount || 0),
       carry_to_restore: format("%.2f", carry&.amount || 0),
       version: updated_at.iso8601(6)
@@ -325,7 +328,7 @@ class EmployeeLoan < ApplicationRecord
 
   def payoff_to_undo
     raise ArgumentError, "A recurring deduction without a balance cannot be marked paid off." unless balance_tracked?
-    raise ArgumentError, "This loan is no longer paid off." unless paid_off?
+    raise NoLongerPaidOff, "This loan is no longer paid off." unless paid_off?
     raise ArgumentError, PAYOFF_CHANGED_MESSAGE unless paid_off_date && current_balance.zero?
     raise ArgumentError, "This payoff is dated in the future. Try again on or after the payoff date." if paid_off_date > PayrollBusinessClock.today
 
@@ -351,8 +354,7 @@ class EmployeeLoan < ApplicationRecord
   end
 
   def zero_balance_payoff?(latest_transaction)
-    entry = AuditLog.where(company_id: company_id, record_type: "employee_loans", record_id: id, action: "employee_loans#mark_paid_off")
-      .where("created_at >= ?", updated_at).newest_first.first
+    entry = mark_paid_off_audits.where("created_at >= ?", updated_at).newest_first.first
     return false unless entry
     # Older Marks used the default audit event without payoff metadata. With
     # no ledger history, a contemporaneous Mark is enough to identify it.
@@ -360,6 +362,19 @@ class EmployeeLoan < ApplicationRecord
 
     entry.metadata["zero_balance"] && entry.metadata["paid_off_date"] == paid_off_date.iso8601 &&
       entry.metadata["latest_transaction_id"] == latest_transaction&.id
+  end
+
+  def payoff_undo_kind(payment)
+    return "marked_paid_off" unless payment
+
+    # Older manual ledger rows establish a payment, even when the audit log
+    # doesn't link that payment to the specific staff action that wrote it.
+    marked = mark_paid_off_audits.where("metadata @> ?", { zero_balance: false, latest_transaction_id: payment.id }.to_json).exists?
+    marked ? "marked_paid_off" : "recorded_payment"
+  end
+
+  def mark_paid_off_audits
+    AuditLog.where(company_id: company_id, record_type: "employee_loans", record_id: id, action: "employee_loans#mark_paid_off")
   end
 
   def reverse_schedule_payment!(entry, reversal)

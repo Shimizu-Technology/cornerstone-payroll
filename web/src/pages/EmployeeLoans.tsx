@@ -2,6 +2,7 @@ import { ActionReasonDialog, type ActionReason } from '@/components/ui/action-re
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { refreshWarning, useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router';
 import { AlertCircle, ChevronDown, ChevronRight, CircleDollarSign, Link2, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -10,9 +11,11 @@ import { Input } from '@/components/ui/input';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Header } from '@/components/layout/Header';
 import { LoanScheduleDetailPanel } from '@/components/loans/LoanScheduleDetailPanel';
-import { employeeLoansApi, employeesApi } from '@/services/api';
+import { ApiError, employeeLoansApi, employeesApi } from '@/services/api';
+import { formatDateRange } from '@/lib/display-date';
+import { payRunPath } from '@/lib/routes';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanPayoffUndoStatus, LoanSchedule, LoanTransaction } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanPayoffUndoStatus, LoanRecalculationPayroll, LoanSchedule, LoanTransaction } from '@/types';
 
 const guamToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam' }).format(new Date());
 
@@ -25,6 +28,13 @@ const STATUS_COLORS: Record<string, string> = {
 
 const transactionLabel = (txn: LoanTransaction) =>
   txn.source === 'manual' && txn.reverses_transaction_id ? 'Payoff undone' : txn.transaction_type;
+
+const everyPaydayCarry = 'Every-payday payrolls won’t add this amount to the regular deduction. A payment that brings the balance below the carried amount reduces the carry to that balance.';
+
+type LoanActionResult = { loan: EmployeeLoan; affected_payrolls?: LoanRecalculationPayroll[] };
+
+const loanActionFocus = (loanId: number) =>
+  document.getElementById(`loan-recalculation-${loanId}`) ?? document.getElementById(`loan-row-${loanId}`);
 
 export default function EmployeeLoans() {
   const [loans, setLoans] = useState<EmployeeLoan[]>([]);
@@ -70,10 +80,12 @@ export default function EmployeeLoans() {
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [loanReasonAction, setLoanReasonAction] = useState<ActionReason<LoanPayoffUndoStatus> | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
+  const [payrollNotices, setPayrollNotices] = useState<Record<number, { loanName: string; payrolls: LoanRecalculationPayroll[] }>>({});
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
   const run = useRunWithFeedback();
   const [stopReason, setStopReason] = useState('');
+  const recordingLoanTransaction = recordingPayment || recordingAddition;
 
   // After a save, a failed reload rejects so the caller shows one "saved, reload"
   // warning; the first page load keeps its own error and Try again.
@@ -157,18 +169,27 @@ export default function EmployeeLoans() {
     setExpandedLoan(loan);
     setEditDeductionSchedule(loan.deduction_schedule || 'every_payday');
     setApplyPaymentToCarried(true);
+    const refreshSchedule = scheduleDetail === undefined ? loadLoanScheduleDetail(loan, loanSchedulesEnabled, true) : undefined;
     if (scheduleDetail !== undefined) {
       setExpandedLoanSchedule(scheduleDetail);
-    } else {
-      await loadLoanScheduleDetail(loan, loanSchedulesEnabled, true);
     }
+    let status = filterStatus;
     if (filterStatus && filterStatus !== loan.status) {
       statusLoadedAfterSave.current = loan.status;
       setFilterStatus(loan.status);
-      await loadLoans({ afterSave: true, status: loan.status });
-      return;
+      status = loan.status;
     }
-    await loadLoans({ afterSave: true });
+    await Promise.all([refreshSchedule, loadLoans({ afterSave: true, status })]);
+  };
+
+  const keepLoanActionVisible = ({ loan, affected_payrolls }: LoanActionResult) => {
+    if (affected_payrolls?.length) {
+      setPayrollNotices(previous => ({
+        ...previous,
+        [loan.id]: { loanName: loan.name, payrolls: affected_payrolls },
+      }));
+    }
+    return keepUpdatedLoanVisible(loan);
   };
 
   const beginGapSetup = (gap: LoanSchedule) => {
@@ -349,7 +370,8 @@ export default function EmployeeLoans() {
   const openLoanAction = (loan: EmployeeLoan, action: 'paidOff' | 'pause' | 'resume') => {
     const carried = Number(loan.carried_amount ?? 0);
     const carriedText = carried > 0
-      ? ` ${loan.name} has ${formatCurrency(carried)} carried from earlier paydays.${loanSchedulesEnabled ? ' It is added to the next scheduled deduction.' : ''}`
+      ? ` ${loan.name} has ${formatCurrency(carried)} carried from earlier paydays. ${loan.deduction_schedule === 'second_payday_of_month'
+        ? 'It can be collected on an eligible scheduled payday.' : everyPaydayCarry}`
       : '';
     const balance = loan.tracking_mode === 'balance_tracked'
       ? `Current balance: ${fmt(Number(loan.current_balance || 0))}.`
@@ -357,7 +379,7 @@ export default function EmployeeLoans() {
     const { actionLabel, details, request, success, failure } = {
       paidOff: {
         actionLabel: 'Mark Paid Off',
-        details: 'This sets the balance to $0 and keeps the loan history. You can undo this payoff while it is still the latest loan transaction. Use Pause to stop deductions only for now.',
+        details: 'This sets the balance to $0 and keeps the loan history. Undo paid off can reverse an eligible payoff made here or through Record Payment. Use Pause to stop deductions only for now.',
         request: (note: string) => employeeLoansApi.markPaidOff(loan.id, undefined, note || 'Marked paid off from Employee Loans page'),
         success: `${loan.name || 'Loan'} marked paid off.`,
         failure: 'Failed to mark loan paid off',
@@ -383,14 +405,14 @@ export default function EmployeeLoans() {
       actionLabel,
       variant: action === 'paidOff' ? 'danger' : 'primary',
       optional: true,
-      focusFallback: () => document.getElementById(`loan-row-${loan.id}`),
+      focusFallback: () => action === 'resume' ? loanActionFocus(loan.id) : document.getElementById(`loan-row-${loan.id}`),
       submit: async (note) => {
         setLoanActionId(loan.id);
         setLoanActionError(null);
         try {
-          const outcome = await run(() => request(note), {
-            success, error: failure, silent: () => true,
-            refresh: res => keepUpdatedLoanVisible(res.loan),
+          const outcome = await run<LoanActionResult>(() => request(note), {
+            success: res => res.affected_payrolls?.length ? null : success, error: failure, silent: () => true,
+            refresh: keepLoanActionVisible,
           });
           if (!outcome.ok) throw new Error(outcome.message);
         } finally {
@@ -405,11 +427,18 @@ export default function EmployeeLoans() {
     if (!payoff?.allowed) return;
 
     const balance = formatCurrency(Number(payoff.balance_to_restore));
+    const payoffDate = formatDate(payoff.payoff_date);
+    const undoDescription = payoff.kind === 'marked_paid_off'
+      ? `This undoes the Mark Paid Off action from ${payoffDate}.`
+      : `This takes back the ${balance} payment recorded for ${payoffDate}.`;
     const carried = Number(payoff.carry_to_restore);
-    const carryDescription = carried > 0 ? ` This includes ${formatCurrency(carried)} carried from earlier paydays.` : '';
+    const carryDescription = carried > 0
+      ? ` This includes ${formatCurrency(carried)} carried from earlier paydays. ${loan.deduction_schedule === 'second_payday_of_month'
+        ? 'If deductions restart, it can be collected on an eligible scheduled payday.' : everyPaydayCarry}`
+      : '';
     setLoanReasonAction({
       title: 'Undo paid off?',
-      description: `${loan.employee_name} · ${loan.name}. Balance after undo: ${balance}.${carryDescription}`,
+      description: `${loan.employee_name} · ${loan.name}. ${undoDescription} The balance goes back to ${balance}.${carryDescription}`,
       actionLabel: 'Undo paid off',
       variant: 'primary',
       choice: {
@@ -424,16 +453,29 @@ export default function EmployeeLoans() {
           const next = status === 'active' ? 'Deductions apply after the next recalculation.' : 'Deductions are paused.';
           try {
             const outcome = await run(() => employeeLoansApi.undoPaidOff(loan.id, status, reason, payoff.version), {
-              success: `Payoff undone for ${loan.name}. ${next}`, error: 'Could not undo the payoff.', silent: () => true,
-              refresh: res => keepUpdatedLoanVisible(res.loan),
+              success: res => res.affected_payrolls?.length ? null : `Payoff undone for ${loan.name}. ${next}`,
+              error: 'Could not undo the payoff.', silent: () => true,
+              refresh: keepLoanActionVisible,
             });
-            if (!outcome.ok) throw new Error(outcome.message);
+            if (outcome.ok) return;
+
+            const error = outcome.error;
+            if (!(error instanceof ApiError && error.data && typeof error.data === 'object' &&
+              'code' in error.data && error.data.code === 'loan_no_longer_paid_off')) throw new Error(outcome.message);
+
+            try {
+              const latest = await employeeLoansApi.get(loan.id);
+              await keepUpdatedLoanVisible(latest.loan);
+              notify({ tone: 'info', message: outcome.message });
+            } catch {
+              throw new Error(refreshWarning(outcome.message));
+            }
           } finally {
             setLoanActionId(null);
           }
         },
       },
-      focusFallback: () => document.getElementById(`loan-row-${loan.id}`),
+      focusFallback: () => loanActionFocus(loan.id),
     });
   };
 
@@ -498,6 +540,30 @@ export default function EmployeeLoans() {
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+        {Object.keys(payrollNotices).length > 0 && (
+          <section aria-label="Payrolls to recalculate" role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-semibold">Payrolls to recalculate</h2>
+              <Button size="sm" variant="outline" onClick={() => setPayrollNotices({})}>Dismiss</Button>
+            </div>
+            {Object.entries(payrollNotices).map(([loanId, { loanName, payrolls }]) => (
+              <div key={loanId} className="mt-2">
+                <p id={`loan-recalculation-${loanId}`} tabIndex={-1} className="scroll-mt-40 font-medium">Deductions restarted for {loanName}.</p>
+                <ul className="mt-1 space-y-2">
+                  {payrolls.map(payroll => (
+                    <li key={payroll.id}>
+                      <Link to={payRunPath(payroll.company_id, payroll.id, 'work')} className="font-semibold underline underline-offset-2">
+                        {formatDateRange(payroll.start_date, payroll.end_date)}
+                      </Link>
+                      {` was ${payroll.status} without this deduction. ${payroll.status === 'approved'
+                        ? 'Unapprove and recalculate it to include it.' : 'Recalculate it to include it.'}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </section>
+        )}
         {loadError && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800" role="alert">
             <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4" />{loadError}</span>
@@ -848,22 +914,22 @@ export default function EmployeeLoans() {
                         )}
                       </div>
                       {expandedLoan.payoff_undo?.allowed && (
-                        <Button size="sm" onClick={() => openUndoPayoff(expandedLoan)} disabled={loanActionId === loan.id}>
+                        <Button size="sm" onClick={() => openUndoPayoff(expandedLoan)} disabled={loanActionId === loan.id || recordingLoanTransaction}>
                           Undo paid off
                         </Button>
                       )}
                       {loan.tracking_mode === 'balance_tracked' && loan.status !== 'paid_off' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id || recordingLoanTransaction}>
                           Mark Paid Off
                         </Button>
                       )}
                       {loan.status === 'active' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'pause')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'pause')} disabled={loanActionId === loan.id || recordingLoanTransaction}>
                           Pause
                         </Button>
                       )}
                       {loan.status === 'suspended' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'resume')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'resume')} disabled={loanActionId === loan.id || recordingLoanTransaction}>
                           Resume
                         </Button>
                       )}
@@ -877,7 +943,7 @@ export default function EmployeeLoans() {
                     {loan.tracking_mode === 'recurring_no_balance' && !['paid_off', 'stopped'].includes(loan.status) && (
                       <div className="mb-4 grid gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 sm:grid-cols-[1fr_auto] sm:items-end">
                         <label className="space-y-1.5 text-sm font-medium text-red-950">Reason to stop permanently<Input value={stopReason} onChange={(event) => setStopReason(event.target.value)} placeholder="Example: Client confirmed final deduction" /></label>
-                        <Button variant="danger" onClick={() => void handleStop(expandedLoan)} disabled={!stopReason.trim() || loanActionId === loan.id}>Stop Permanently</Button>
+                        <Button variant="danger" onClick={() => void handleStop(expandedLoan)} disabled={!stopReason.trim() || loanActionId === loan.id || recordingLoanTransaction}>Stop Permanently</Button>
                         <p className="text-xs leading-5 text-red-800 sm:col-span-2">Use Pause for a temporary hold. Stop Permanently closes this schedule and requires a new authorized setup to resume later.</p>
                       </div>
                     )}
