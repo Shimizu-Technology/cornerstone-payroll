@@ -395,8 +395,12 @@ for (const viewport of VIEWPORTS) {
         await expect(line).toContainText(`Urgent? Call or email ${FIRM}:`);
         await expectContact(line);
         await expect(page.getByText(/can look but not change anything/)).toHaveCount(0);
-        // The reply box and the new-message box each have their own Send.
-        if (!phone) await expect(page.getByRole('button', { name: 'Send', exact: true }).first()).toBeVisible();
+        // The new-message form has its own Send (the reply box has another).
+        if (!phone) {
+          const newMessage = page.locator('#portal-new-conversation');
+          await expect(newMessage.getByRole('textbox', { name: /^Message / })).toBeVisible();
+          await expect(newMessage.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+        }
       }
       await shot(page, 'manager-messages', viewport.width);
 

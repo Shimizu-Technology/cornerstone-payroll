@@ -310,8 +310,14 @@ RSpec.describe "Pay-period submissions", type: :request do
         { workbook_choice: "link", changes_link_url: "http://example.test/sheet" } ].each do |answers|
         post "#{client_base}/#{ref}/submissions", params: { revel_payroll: synthetic_pdf, no_changes: true, **answers }
         expect(response).to have_http_status(:unprocessable_entity), response.body
+        # The same words as the form: the Excel file, never "workbook".
+        expect(response.parsed_body["details"].values.flatten.join(" ")).not_to match(/workbook/i)
       end
       expect(PayrollSubmission.count).to eq(0)
+      post "#{client_base}/#{ref}/submissions", params: { revel_payroll: synthetic_pdf, no_changes: true }
+      expect(response.parsed_body.dig("details", "workbook_choice")).to eq([ "Choose: attach the Excel file, send a link, or no tips or loans this period" ])
+      post "#{client_base}/#{ref}/submissions", params: { revel_payroll: synthetic_pdf, no_changes: true, workbook_choice: "none", changes_workbook: synthetic_workbook }
+      expect(response.parsed_body.dig("details", "workbook_choice")).to eq([ "Choose exactly one: attach the Excel file, send a link, or no tips or loans" ])
     end
 
     it "requires changes or an explicit no-changes answer independently of workbook evidence" do
@@ -329,7 +335,7 @@ RSpec.describe "Pay-period submissions", type: :request do
       post "#{client_base}/#{ref}/submissions", params: { no_changes: true, keep_document_ids: ids, based_on_revision: 1,
         workbook_choice: "attach", attachments: [ synthetic_workbook("corrected.xlsx") ] }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("details", "attachment").join).to include("tips & loans workbook")
+      expect(response.parsed_body.dig("details", "attachment").join).to eq("Is this the tips & loans Excel file? Use it as the tips & loans Excel file, or confirm it is supporting material.")
       expect(PayrollSubmission.count).to eq(1)
       post "#{client_base}/#{ref}/submissions", params: { no_changes: true, keep_document_ids: [ ids.first ], based_on_revision: 1,
         workbook_choice: "attach", changes_workbook: portal_upload("corrected.xlsx", office_zip(extra: { "correction.txt" => "corrected tips" }), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") }
