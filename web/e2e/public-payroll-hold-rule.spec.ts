@@ -155,7 +155,7 @@ for (const width of [390, 1280]) {
       const review = banner.getByRole('link', { name: 'Review time for this payroll' });
       await expect(review).toBeVisible();
       // Uniform buttons: the same height as the dialog's own actions.
-      const generate = dialog.getByRole('button', { name: 'Generate and save package' });
+      const generate = dialog.getByRole('button', { name: 'Get checks ready' });
       // Measured once the dialog has settled (it fades and scales in).
       await expect.poll(async () => (await review.boundingBox())!.height - (await generate.boundingBox())!.height).toBe(0);
       await expectNoSidewaysScroll(page);
@@ -204,7 +204,7 @@ for (const width of [390, 1280]) {
       const banner = dialog.getByRole('alert', { name: 'Printing is paused for this payroll' });
       await expect(banner).toContainText("these checks can't be printed yet");
       await expect(dialog.getByText('Juniper Tidewell Lantern Supply')).toBeVisible();
-      await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeDisabled();
+      await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeDisabled();
     });
 
     test('saved package: a hold added after preview refuses printing and closes the preview', async ({ page }) => {
@@ -228,7 +228,7 @@ for (const width of [390, 1280]) {
       await mount(page, 'print');
       const dialog = page.getByRole('dialog', { name: 'Print checks' });
       await dialog.getByRole('button', { name: 'Enlarge' }).click();
-      const preview = page.getByRole('dialog', { name: 'Inspect package #42' });
+      const preview = page.getByRole('dialog', { name: 'Review saved checks #42' });
       await preview.getByRole('button', { name: 'Open saved PDF to print' }).click();
 
       await expect(preview).toBeHidden();

@@ -76,7 +76,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
     await notice.scrollIntoViewIfNeeded();
     await expect(notice).toBeVisible();
     await picture(page, 'printer-changed-selection');
-    await page.getByRole('button', { name: 'Generate and save package' }).click();
+    await page.getByRole('button', { name: 'Get checks ready' }).click();
     await expect.poll(() => page.evaluate(() => window.__printerSetupCalls?.filter(call => call.url.endsWith('/check_print_generations')).map(call => call.body)))
       .toEqual([expect.objectContaining({ payroll_item_ids: [41], non_employee_check_ids: [], printer_profile_id: 61 })]);
   });

@@ -99,7 +99,7 @@ test('phone check list stays visible when the centered printer chooser closes', 
   await mountHarness(page);
 
   const workspace = page.getByRole('dialog', { name: 'Print checks' });
-  const mobileList = workspace.getByLabel('Checks available for this package');
+  const mobileList = workspace.getByLabel('Checks available to print');
   await expect(mobileList.getByText('Test Employee')).toBeVisible();
   await expect(mobileList.getByRole('checkbox', { name: 'Select check 1001' })).toBeVisible();
   await workspace.getByRole('button', { name: 'Change printer' }).click();
@@ -114,7 +114,7 @@ test('phone check list stays visible when the centered printer chooser closes', 
   await manager.getByRole('button', { name: 'Done' }).click();
   await expect(mobileList.getByText('Test Employee')).toBeVisible();
   await mobileList.getByRole('checkbox', { name: 'Select check 1001' }).check();
-  await expect(workspace.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
+  await expect(workspace.getByRole('button', { name: 'Get checks ready' })).toBeEnabled();
 
   await page.setViewportSize({ width: 320, height: 700 });
   await workspace.getByRole('button', { name: 'Change printer' }).click();
@@ -142,18 +142,18 @@ test('previously printed checks remain visible but require explicit selection fo
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
   await expect(dialog.getByText('Test Employee')).toBeVisible();
-  await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeDisabled();
+  await expect(dialog.getByText('All these checks are already saved.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: /^Select not prepared/ })).toHaveCount(0);
   // One click picks everything for another package, and the prepared-before warning stays.
   await dialog.getByRole('button', { name: 'Select this check' }).click();
-  await expect(dialog.getByText('1 selected check was prepared before. Review the selection before generating another package.')).toBeVisible();
+  await expect(dialog.getByText('1 selected check was prepared before. Review your selection before saving the checks again.')).toBeVisible();
   await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).toBeChecked();
-  await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeEnabled();
   await dialog.getByRole('combobox', { name: 'Printer profile' }).selectOption('9');
   await expect(dialog.getByRole('combobox', { name: 'Printer profile' })).toHaveValue('9');
   await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).toBeChecked();
-  await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeEnabled();
 });
 
 test('a saved package is complete without print confirmation and checks remain available', async ({ page }): Promise<void> => {
@@ -182,10 +182,10 @@ test('a saved package is complete without print confirmation and checks remain a
   await mountHarness(page);
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
-  await expect(dialog.getByText('Package #42', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Saved checks #42', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Test Employee')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Confirm printed correctly' })).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Create another package' }).click();
+  await dialog.getByRole('button', { name: 'Get more checks ready' }).click();
   await expect(dialog.getByText('Test Employee')).toBeVisible();
   await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).not.toBeChecked();
 });
@@ -197,9 +197,9 @@ test('check printing shows a stable starting state and can close without cancell
   try {
     await mountHarness(page);
     const dialog = page.getByRole('dialog', { name: 'Print checks' });
-    await dialog.getByRole('button', { name: 'Generate and save package' }).click();
+    await dialog.getByRole('button', { name: 'Get checks ready' }).click();
     await generationRequest.started;
-    await expect(dialog.getByRole('button', { name: 'Starting generation…' })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'Getting started…' })).toBeDisabled();
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
   } finally {
@@ -219,8 +219,8 @@ test('check printing reports durable background progress and allows every close 
   await page.route('**/admin/pay_periods/703/check_print_generations/90', (route) => fulfillJson(route, { check_print_generation: { ...generation, status: 'processing', phase: 'rendering' } }));
   await mountHarness(page);
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
-  await dialog.getByRole('button', { name: 'Generate and save package' }).click();
-  await expect(dialog.getByText('Generating and saving package')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Get checks ready' }).click();
+  await expect(dialog.getByText('Getting checks ready', { exact: true })).toBeVisible();
   await expect(dialog.getByText(/Safe to close/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
@@ -275,7 +275,7 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     const selectAll = workspace.getByRole('button', { name: 'Select all checks (0 of 2 can print)' });
     await expect(selectAll).toBeDisabled();
     await expect(selectAll).toHaveAccessibleDescription(/committed without a saved time record/);
-    const generate = workspace.getByRole('button', { name: 'Generate and save package' });
+    const generate = workspace.getByRole('button', { name: 'Get checks ready' });
     await expect(generate).toBeDisabled();
     await expect(generate).toHaveAccessibleDescription(/Payment is on hold, so no checks can print yet/);
     await expect(workspace.getByText('Payment is on hold, so no checks can print yet. See the note at the top.')).toBeVisible();
@@ -333,7 +333,7 @@ test('a paused pay run hides the printer and numbering controls, and focus start
     const printer = workspace.getByRole('region', { name: 'Printer' });
     await expect(printer).toContainText('Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.');
     await expect(workspace.getByText('No printer chosen yet')).toHaveCount(0);
-    await expect(workspace.getByText(/Choose a printer before you save the package/)).toHaveCount(0);
+    await expect(workspace.getByText(/Choose a printer before you save the checks/)).toHaveCount(0);
     await expect(workspace.getByRole('combobox', { name: 'Printer profile' })).toHaveCount(0);
     await expect(workspace.getByText('Number checks starting from')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -445,7 +445,7 @@ test('the Print checks header subtitle meets WCAG AA in light and dark color sch
   await page.route(queuePattern, (route) => fulfillJson(route, queueResponse));
   await mountHarness(page);
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
-  const subtitle = dialog.getByText(/Generate and save an exact package/);
+  const subtitle = dialog.getByText(/Get the selected checks ready and save them as a PDF/);
   await expect(subtitle).toBeVisible();
   await subtitle.evaluate((element) => element.setAttribute('data-contrast-probe', ''));
 
@@ -482,11 +482,11 @@ test('a new package explains earlier ones, offers one Select all, and confirms s
   await mountHarness(page);
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
-  await expect(dialog.getByText('Saved package history', { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(1);
-  await dialog.getByRole('button', { name: 'Create another package' }).click();
-  await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
-  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(2);
+  await expect(dialog.getByText('Saved checks', { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/Saving another file does not automatically mark an earlier one Outdated/)).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'Get more checks ready' }).click();
+  await expect(dialog.getByText('All these checks are already saved.')).toBeVisible();
+  await expect(dialog.getByText(/Saving another file does not automatically mark an earlier one Outdated/)).toHaveCount(2);
   await expect(dialog.getByRole('button', { name: /^Select all/ })).toHaveCount(1);
   await expect(dialog.getByRole('button', { name: 'Select all 2 checks' })).toBeVisible();
 

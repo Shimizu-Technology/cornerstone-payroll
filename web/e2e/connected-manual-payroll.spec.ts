@@ -63,7 +63,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   await showPayrollTab(page, 'Paychecks');
   await page.getByRole('button', { name: 'Print checks', exact: true }).click();
   const printDialog = page.getByRole('dialog');
-  const generate = printDialog.getByRole('button', { name: 'Generate and save package', exact: true });
+  const generate = printDialog.getByRole('button', { name: 'Get checks ready', exact: true });
   await expect(generate).toBeEnabled();
   const generationResponse = page.waitForResponse(response => response.url().endsWith('/check_print_generations')
     && response.request().method() === 'POST');
