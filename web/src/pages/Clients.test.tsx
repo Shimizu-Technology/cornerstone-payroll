@@ -1138,6 +1138,21 @@ describe('Client payroll file formats', () => {
       }
     });
 
+    it('opens an edit clicked the moment the list shows', async () => {
+      const observer = new MutationObserver(() => {
+        if (!screen.queryByRole('row', { name: new RegExp(target.name) })) return;
+        observer.disconnect();
+        editButton(target.name).click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      try {
+        render(<Clients />);
+        expect(await screen.findByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      } finally {
+        observer.disconnect();
+      }
+    });
+
     it('keeps the typed form when Back returns to an edit link', async () => {
       const url = window.location.href;
       window.history.replaceState({ key: 'edit-link' }, '', `?edit=${second.id}#payroll-file-formats`);
