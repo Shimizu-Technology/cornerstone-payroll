@@ -10,6 +10,8 @@ const company = vi.hoisted(() => ({ current: { id: 2 } as Record<string, unknown
 const support = vi.hoisted(() => ({ on: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth, useAuth: () => auth }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Example Bookkeeping', activeCompany: company.current }) }));
+const portals = vi.hoisted(() => ({ on: true }));
+vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ permitsCompanyModule: (moduleKey: string) => portals.on || moduleKey !== 'company.portals_and_hr' }) }));
 vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 
 function Where() { const location = useLocation(); return <p data-testid="where">{location.pathname}{location.search}</p>; }
@@ -19,7 +21,7 @@ const view = () => render(<MemoryRouter initialEntries={['/give-coworker-access'
 </Routes></MemoryRouter>);
 
 beforeEach(() => { clearAllDrafts(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; support.on = false; company.current = { id: 2 }; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.on = false; portals.on = true; company.current = { id: 2 }; });
 
 it('writes a message to the firm with the name, email and what they can do, and opens it unsent', () => {
   view();
@@ -61,4 +63,12 @@ it.each([
   expect(screen.getByText(said)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Write the message' })).toBeNull();
   expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
+});
+
+it('offers no form where the plan has no client portal messages, and says who to contact', () => {
+  portals.on = false;
+  view();
+  expect(screen.queryByRole('button', { name: /Write the message/ })).toBeNull();
+  expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
+  expect(screen.getByText(/Messages to Example Bookkeeping aren't part of your plan, so this page can't send them the request\. To add a coworker, contact Example Bookkeeping\./)).toBeTruthy();
 });

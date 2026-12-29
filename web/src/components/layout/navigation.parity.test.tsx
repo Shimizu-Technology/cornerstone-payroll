@@ -571,7 +571,7 @@ interface ClientScenario {
 }
 
 /** A client portal login's sidebar: the same groups, in their own words, with nothing firm-wide. */
-function expectedClientSections({ portals = true, employeePortalEnabled = true, company = true, viewer = false, teamAccess = false, coworkerAccess = !viewer }: ClientScenario = {}): RenderedSidebarSection[] {
+function expectedClientSections({ portals = true, employeePortalEnabled = true, company = true, viewer = false, teamAccess = false, coworkerAccess = !viewer && portals }: ClientScenario = {}): RenderedSidebarSection[] {
   const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
   const showEmployeeApp = company && portals && employeePortalEnabled;
   const sections: RenderedSidebarSection[] = [
@@ -683,8 +683,9 @@ function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
 
 /** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
 function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
-  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People and Settings.
-  if (role === 'client') return ['/give-coworker-access', '/give-coworker-access'];
+  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People and Settings,
+  // only where the plan lets the client portal send messages (Portals & HR).
+  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access', '/give-coworker-access'];
   return [
     // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),

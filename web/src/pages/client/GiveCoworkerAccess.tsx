@@ -13,7 +13,8 @@ import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { WhoToCall } from '@/components/client-portal/WhoToCall';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
-import { coworkerAccessBlock } from '@/lib/coworker-access';
+import { coworkerAccessBlock, PORTALS_MODULE } from '@/lib/coworker-access';
+import { useEntitlements } from '@/hooks/useEntitlements';
 
 export const GIVE_COWORKER_ACCESS_PATH = '/give-coworker-access';
 
@@ -43,8 +44,11 @@ export function GiveCoworkerAccess(): ReactElement {
   const { activeCompanyId, activeCompany } = useCompany();
   const navigate = useNavigate();
   const supportSession = useSupportSession();
+  const { permitsCompanyModule } = useEntitlements();
   // Offered only where the message to the firm would be accepted.
-  const blocked = coworkerAccessBlock(activeCompany, { isClientViewer: auth?.isClientViewer === true, supportSession });
+  const blocked = coworkerAccessBlock(activeCompany, {
+    isClientViewer: auth?.isClientViewer === true, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
+  });
   const ids = { name: useId(), email: useId(), canDo: useId() };
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -79,6 +83,8 @@ export function GiveCoworkerAccess(): ReactElement {
               <div className="space-y-3">
                 <p className="text-sm text-neutral-700">{blocked === 'practice'
                   ? `This is your practice copy, so a message from here doesn't reach ${firm}. To add a coworker to your real payroll site, contact ${firm}.`
+                  : blocked === 'no_messages'
+                  ? `Messages to ${firm} aren't part of your plan, so this page can't send them the request. To add a coworker, contact ${firm}.`
                   : `This payroll site can't send messages right now. To add a coworker, contact ${firm}.`}</p>
                 <WhoToCall question="Want a coworker added?" />
               </div>

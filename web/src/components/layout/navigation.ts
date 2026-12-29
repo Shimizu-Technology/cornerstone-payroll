@@ -239,6 +239,8 @@ export interface NavigationContext {
   accountingHandoffAvailable: boolean;
   /** At least one eligible live payroll client has the withheld-money (remittance) queue turned on for this staff member. */
   remittanceQueueAvailable: boolean;
+  /** A Sign in as or View As session (useSupportSession): pages that only send for the client stay out. */
+  supportSession?: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -278,9 +280,10 @@ export interface NavigationEntry {
 
 /** Only the firm makes logins; a client manager asks for one (view-only people can't). */
 function canAskForCoworkerAccess(ctx: NavigationContext): boolean {
-  // A support session isn't known here; the page itself says so (useSupportSession).
   return ctx.isClient && ctx.user?.client_access_level === 'manager'
-    && coworkerAccessBlock(ctx.activeCompany, { isClientViewer: false, supportSession: false }) === null;
+    && coworkerAccessBlock(ctx.activeCompany, {
+      isClientViewer: false, supportSession: Boolean(ctx.supportSession), portalMessagesAllowed: permitsPortals(ctx),
+    }) === null;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
@@ -1735,6 +1738,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
 ];
 
 export interface BuildNavigationContextInput {
+  supportSession?: boolean;
   user?: NavigationUser | null;
   isAdmin?: boolean;
   isSuperAdmin?: boolean;
@@ -1802,6 +1806,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     w2cCorrectionsAvailable: input.w2cCorrectionsAvailable,
     accountingHandoffAvailable: input.accountingHandoffAvailable ?? false,
     remittanceQueueAvailable: input.remittanceQueueAvailable ?? false,
+    supportSession: input.supportSession ?? false,
     counts: input.counts,
   };
 }

@@ -6,7 +6,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import api from '@/services/api';
 import { useSupportSession } from '@/lib/support-session';
-import { coworkerAccessBlock } from '@/lib/coworker-access';
+import { coworkerAccessBlock, PORTALS_MODULE } from '@/lib/coworker-access';
+import { useEntitlements } from '@/hooks/useEntitlements';
 
 interface SupportEvent { id: string; description: string; viewed_at: string }
 
@@ -17,11 +18,14 @@ export function SupportAccessLogs() {
   const firm = useFirmName();
   // The coworker request goes to the firm as a message, so it's linked only
   // where that message would be accepted (coworkerAccessBlock).
-  const blocked = coworkerAccessBlock(activeCompany, { isClientViewer, supportSession });
+  const { permitsCompanyModule } = useEntitlements();
+  const blocked = coworkerAccessBlock(activeCompany, {
+    isClientViewer, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
+  });
   // View-only people can't send messages, so they go through their company's manager.
   const howToAdd = blocked === 'view_only'
     ? `To give a coworker access, ask your company’s manager to contact ${firm}.`
-    : blocked === 'practice' || blocked === 'no_writes' ? `To give a coworker access, contact ${firm}.` : null;
+    : blocked === 'practice' || blocked === 'no_writes' || blocked === 'no_messages' ? `To give a coworker access, contact ${firm}.` : null;
   return (
     <>
       <Header title={`Visits from ${firm}`} description={`When ${firm} opens your portal to help you, each visit is listed here. This page doesn't add anyone.${howToAdd ? ` ${howToAdd}` : ''}`} />

@@ -13,6 +13,8 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClientViewer: aut
 const company = vi.hoisted(() => ({ current: { id: 3, name: 'Example Bakery' } as Record<string, unknown> }));
 const support = vi.hoisted(() => ({ on: false }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: company.current, activeOrganizationName: 'Example Payroll Firm' }) }));
+const portals = vi.hoisted(() => ({ on: true }));
+vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ permitsCompanyModule: (moduleKey: string) => portals.on || moduleKey !== 'company.portals_and_hr' }) }));
 vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
@@ -20,7 +22,7 @@ vi.mock('@/components/layout/Header', () => ({
 
 const render = (ui: ReactNode) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; support.on = false; company.current = { id: 3, name: 'Example Bakery' }; });
+afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; support.on = false; portals.on = true; company.current = { id: 3, name: 'Example Bakery' }; });
 
 it('tells a view-only person to ask their company’s manager, since they can’t send messages', async () => {
   auth.isClientViewer = true;
@@ -66,5 +68,13 @@ it('links Give a coworker access only where its message would be accepted', asyn
   support.on = true;
   render(<SupportAccessLogs />);
   expect(screen.queryByRole('link', { name: 'Give a coworker access' })).toBeNull();
+  await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");  cleanup();
+
+  // The plan has no client portal messages: no link, and who to contact instead.
+  support.on = false;
+  portals.on = false;
+  render(<SupportAccessLogs />);
+  expect(screen.queryByRole('link', { name: 'Give a coworker access' })).toBeNull();
+  expect(screen.getByText(/To give a coworker access, contact Example Payroll Firm\./)).toBeTruthy();
   await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");
 });

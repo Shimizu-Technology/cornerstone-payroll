@@ -4,18 +4,20 @@ import { buildNavigationContext, getVisibleNavigationEntries, type NavigationCom
 
 const IDS = ['people-give-coworker-access', 'settings-give-coworker-access'];
 
-function coworkerEntries(company: NavigationCompany, clientAccessLevel: 'manager' | 'viewer' = 'manager'): string[] {
+function coworkerEntries(company: NavigationCompany, clientAccessLevel: 'manager' | 'viewer' = 'manager',
+  { supportSession = false, portals = true }: { supportSession?: boolean; portals?: boolean } = {}): string[] {
   const ctx = buildNavigationContext({
     user: { role: 'client', client_access_level: clientAccessLevel },
     hasCapability: () => false,
     canManageClientConfiguration: false,
     canManageClientAdministration: false,
     staffEntitlements: null,
-    permitsCompanyModule: () => true,
+    permitsCompanyModule: (moduleKey) => portals || moduleKey !== 'company.portals_and_hr',
     permitsOrganizationModule: () => true,
     w2cCorrectionsAvailable: false,
     activeCompany: company,
     activeOrganizationId: 1,
+    supportSession,
   });
   return getVisibleNavigationEntries(ctx, { includeSearchOnly: true }).map((entry) => entry.id).filter((id) => IDS.includes(id));
 }
@@ -33,5 +35,13 @@ describe('Give a coworker access in the menus', () => {
     ['a closed client', { id: 7, active: false }, 'manager'],
   ] as const)('hides both entries for %s, where the message would be refused', (_label, company, level) => {
     expect(coworkerEntries(company, level)).toEqual([]);
+  });
+
+  it('hides both entries, in the menu and in Find, when the plan has no client portal messages', () => {
+    expect(coworkerEntries({ id: 7, active: true }, 'manager', { portals: false })).toEqual([]);
+  });
+
+  it('hides both entries in a Sign in as or View As session', () => {
+    expect(coworkerEntries({ id: 7, active: true }, 'manager', { supportSession: true })).toEqual([]);
   });
 });

@@ -23,6 +23,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSupportSession } from '@/lib/support-session';
 import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
@@ -379,6 +380,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
+  // Sign in as or View As: pages that only send for the client stay out of the menu and Find.
+  const supportSession = useSupportSession();
   const navContext = buildNavigationContext({
     user,
     isAccountant,
@@ -397,6 +400,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     w2cCorrectionsAvailable,
     accountingHandoffAvailable,
     remittanceQueueAvailable,
+    supportSession,
     counts,
   });
   const navigationGroups = getVisibleNavigationGroups(navContext, { includeAccountMenu: true });
