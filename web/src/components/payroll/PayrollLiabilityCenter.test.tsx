@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
 import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
-import { getDisplayedDueDateEstimate, getDueDateEstimate } from '@/services/remittance-queue';
+import { getDueDateEstimate } from '@/services/remittance-queue';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
 // Read at run time: the staging image builds web/ on its own, where docs/ isn't present to import.
@@ -17,7 +17,7 @@ const fixture = JSON.parse(
 ) as { remittance_estimates: RemittanceEstimates };
 
 vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.fn() }));
-vi.mock('@/services/remittance-queue', () => ({ getDisplayedDueDateEstimate: vi.fn(async () => ({})), getDueDateEstimate: vi.fn(async () => null) }));
+vi.mock('@/services/remittance-queue', () => ({ getDueDateEstimate: vi.fn(async () => null) }));
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
@@ -108,6 +108,7 @@ describe('PayrollLiabilityCenter', () => {
   beforeEach(() => {
     apiMocks.updateDueDate.mockReset();
     vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
+    vi.mocked(getDueDateEstimate).mockReset().mockResolvedValue(null);
     recordingMocks.get.mockReset().mockResolvedValue({ withdraw_only: false, next_page: null, periods: [], reservations: [], settlements: [] });
   });
   afterEach(cleanup);
@@ -227,13 +228,28 @@ describe('PayrollLiabilityCenter', () => {
     expect(onUpdated).toHaveBeenCalledWith(updated);
   });
 
-  it('shows a draft deposit estimate without filling the due date', async () => {
-    vi.mocked(getDisplayedDueDateEstimate).mockResolvedValue({
+  it('uses one estimates request for blank dates and only loads context for the opened editor', async () => {
+    const row = {
+      ...fixture.remittance_estimates.rows[0],
+      pay_period_id: 18,
+      authority: 'United States Treasury',
       tax_deposit_date: { status: 'deposit_due', due_on: '2026-09-18', draft: true, activation_id: 1, rule: 'monthly' },
+    } as const;
+    vi.mocked(getRemittanceEstimates).mockResolvedValue({
+      ...fixture.remittance_estimates, rows: [row], pagination: { page: 1, next_page: 2 },
     });
-    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true, obligations: [center.obligations[1]] }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect(await screen.findByText(/Draft deposit estimate Sep 18, 2026/)).toBeTruthy();
-    expect(screen.getByLabelText('Due date for United States Treasury 2026-08-31')).toHaveProperty('value', '');
+    expect(screen.getAllByText(/No due date entered/)).toHaveLength(2);
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+    expect(getDueDateEstimate).not.toHaveBeenCalled();
+
+    const editor = screen.getByLabelText('Due date for United States Treasury 2026-08-31');
+    expect(editor).toHaveProperty('value', '');
+    fireEvent.focus(editor);
+    fireEvent.change(editor, { target: { value: '2026-09-20' } });
+    expect(getDueDateEstimate).toHaveBeenCalledExactlyOnceWith(7, 18, 'United States Treasury', expect.any(AbortSignal));
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
   });
 
   it('shows the optional reason for a later date and submits it with the reviewed date', async () => {

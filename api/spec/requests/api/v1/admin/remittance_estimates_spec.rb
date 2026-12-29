@@ -113,41 +113,41 @@ RSpec.describe "Staff remittance estimates", type: :request do
     expect(response).to have_http_status(:not_found)
   end
 
-  describe "an estimate next to a blank due date" do
-    let(:display_path) { "/api/v1/admin/payroll_liability_center/due_date_context" }
-    let(:display_params) { { display: "true", pay_period_id: run.id, authority: } }
+  describe "the staff due-date editor context" do
+    let(:editor_path) { "/api/v1/admin/payroll_liability_center/due_date_context" }
+    let(:editor_params) { { pay_period_id: run.id, authority: } }
 
-    it "reads the existing estimate with just the estimates module on" do
-      get display_path, headers: headers, params: display_params
-      expect(response).to have_http_status(:not_found)
-
+    before do
       activate
-      get display_path, headers: headers, params: display_params
+      ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor:, expected_id: nil)
+    end
+
+    it "reads the existing estimate without entering a due date" do
+      get editor_path, headers: headers, params: editor_params
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to include("estimated_latest_on" => "2026-12-25")
       expect(PayrollLiabilityObligationDueDate.where(pay_period: run)).to be_empty
     end
 
     it "does not follow a pay period into another company or firm" do
-      activate
       [ company.organization, create(:organization) ].each do |organization|
         other_run = create(:pay_period, :committed, company: create(:company, organization:))
-        get display_path, headers: headers, params: display_params.merge(pay_period_id: other_run.id)
+        get editor_path, headers: headers, params: editor_params.merge(pay_period_id: other_run.id)
         expect(response).to have_http_status(:ok)
-        expect(response.parsed_body).to eq({})
-        get display_path, headers: headers(company_id: other_run.company_id), params: display_params
+        expect(response.parsed_body).to eq("estimated_latest_on" => nil)
+        get editor_path, headers: headers(company_id: other_run.company_id), params: editor_params
         expect(response).to have_http_status(:not_found)
       end
     end
 
-    context "with a view-only client" do
-      let(:caller) { create(:user, :with_client_assignment, company:, role: "client", clerk_id: "user_date_viewer") }
+    %w[viewer].each do |level|
+      context "with a client with #{level} access" do
+        let(:caller) { create(:user, :with_client_assignment, company:, role: "client", client_access_level: level, clerk_id: "user_date_#{level}") }
 
-      it "denies the staff endpoint" do
-        caller.update!(client_access_level: "viewer")
-        activate
-        get display_path, headers: headers, params: display_params
-        expect(response).to have_http_status(:forbidden)
+        it "denies the staff endpoint" do
+          get editor_path, headers: headers, params: editor_params
+          expect(response).to have_http_status(:forbidden)
+        end
       end
     end
 
@@ -155,8 +155,7 @@ RSpec.describe "Staff remittance estimates", type: :request do
       let(:caller) { create(:user, company:, role: "employee", clerk_id: "user_date_employee") }
 
       it "denies the staff endpoint" do
-        activate
-        get display_path, headers: headers, params: display_params
+        get editor_path, headers: headers, params: editor_params
         expect(response).to have_http_status(:not_found)
       end
     end

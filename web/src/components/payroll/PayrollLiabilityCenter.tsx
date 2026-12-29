@@ -10,6 +10,7 @@ import { Card } from '@/components/ui/card';
 import { LiabilityDueDateEditor } from './LiabilityDueDateEditor';
 import { formatCurrency } from '@/lib/utils';
 import { payrollLiabilityCenterApi } from '@/services/api';
+import type { RemittanceEstimateRow } from '@/services/remittance-estimates';
 import type {
   PayrollLiabilityCenter as PayrollLiabilityCenterData,
   PayrollLiabilityCenterObligation,
@@ -70,6 +71,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
   const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
+  const [firstPage, setFirstPage] = useState<{ companyId: number; rows: RemittanceEstimateRow[] } | null>(null);
+  const showEstimates = center && center.remittance_estimates_enabled !== false &&
+    (selectedCompanyId === null || selectedCompanyId === center.company_id);
+  const estimateByObligation = useMemo(() => new Map(
+    (showEstimates && firstPage && firstPage.companyId === center?.company_id ? firstPage.rows : [])
+      .map(row => [`${row.pay_period_id}:${row.authority}`, row]),
+  ), [center?.company_id, firstPage, showEstimates]);
 
   const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
   const paidHistory = useMemo(() => (center?.obligations ?? [])
@@ -143,8 +151,8 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
         </div>
       </div>
 
-      {center.remittance_estimates_enabled !== false && (selectedCompanyId === null || selectedCompanyId === center.company_id) && (
-        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} />
+      {showEstimates && (
+        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} onFirstPage={setFirstPage} />
       )}
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
@@ -177,7 +185,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                         <Amount label="Still owed" value={obligation.outstanding_amount} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
                         <div className="col-span-full @min-[64rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
-                            obligation={obligation} estimatesEnabled={center.remittance_estimates_enabled === true}
+                            obligation={obligation} displayEstimate={estimateByObligation.get(`${obligation.pay_period_id}:${obligation.authority}`)}
                             settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} firm={sentenceStart(firm)}
                             saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />

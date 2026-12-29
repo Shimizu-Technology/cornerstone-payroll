@@ -61,20 +61,12 @@ module Api
 
         def due_date_context
           response.headers["Cache-Control"] = "private, no-store"
-          display = params[:display] == "true"
-          switch_key = display ? RemittanceEstimateReadiness::KEY : RemittanceQueueQuery::SWITCH_KEY
-          return head :not_found if Current.view_as_grant || !ModuleSwitch.on?(current_company, switch_key)
+          return head :not_found if Current.view_as_grant || !ModuleSwitch.on?(current_company, RemittanceQueueQuery::SWITCH_KEY)
 
           period_id = Integer(params[:pay_period_id].to_s, exception: false)
           return head :bad_request unless period_id&.between?(1, 2**63 - 1) && params[:authority].is_a?(String)
 
-          context = bounded_read do
-            if display
-              due_date_estimate_row(period_id, params[:authority], include_tax_date: true)&.slice(:estimated_latest_on, :tax_deposit_date) || {}
-            else
-              { estimated_latest_on: due_date_estimate(period_id, params[:authority]) }
-            end
-          end
+          context = bounded_read { { estimated_latest_on: due_date_estimate(period_id, params[:authority]) } }
           render json: context
         rescue ActiveRecord::QueryCanceled
           render json: { error: "The due-date estimate took too long to load. Try again." }, status: :service_unavailable
@@ -266,24 +258,13 @@ module Api
         end
 
         def due_date_estimate(period_id, authority)
-          due_date_estimate_row(period_id, authority)&.fetch(:estimated_latest_on)
-        end
-
-        def due_date_estimate_row(period_id, authority, include_tax_date: false)
           activation = CompanyModuleSwitch.open.find_by(company: current_company, key: RemittanceEstimateReadiness::KEY)
           return unless activation
 
           center = PayrollLiabilityCenterService.new(company: current_company).estimate_obligations([ [ period_id, authority ] ])
           projection = RemittanceEstimateProjection.new(company: current_company, center:,
             recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
-          row = projection.rows.first
-          return row unless row && include_tax_date && authority.in?(RemittanceTaxDepositDates::AUTHORITIES)
-
-          tax_activation = RemittanceTaxDepositDates.activation_for(current_company)
-          return row unless tax_activation
-
-          dates = RemittanceTaxDepositDates.new(company: current_company, activation: tax_activation, as_of: center.fetch(:as_of))
-          row.merge(tax_deposit_date: dates.proposal_for(center.fetch(:obligations).first))
+          projection.rows.first&.fetch(:estimated_latest_on)
         end
       end
     end

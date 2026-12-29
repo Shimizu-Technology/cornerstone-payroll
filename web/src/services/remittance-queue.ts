@@ -1,5 +1,5 @@
 import api, { ApiError } from '@/services/api';
-import type { RemittanceEstimateRow, TaxDepositDate } from './remittance-estimates';
+import type { RemittanceEstimateRow } from './remittance-estimates';
 import type { PayrollLiabilityObligationStatus } from '@/types';
 
 export const remittanceCountLabels = {
@@ -64,11 +64,4 @@ export async function getDueDateEstimate(companyId: number, payPeriodId: number,
     if (error instanceof ApiError && [403, 404].includes(error.status)) return null;
     throw error;
   }
-}
-
-export function getDisplayedDueDateEstimate(companyId: number, payPeriodId: number, authority: string, signal: AbortSignal) {
-  return api.get<{ estimated_latest_on?: string | null; tax_deposit_date?: TaxDepositDate | null }>(
-    '/admin/payroll_liability_center/due_date_context', { pay_period_id: payPeriodId, authority, display: 'true' },
-    { companyId, signal, notifyMaintenance: false },
-  );
 }
