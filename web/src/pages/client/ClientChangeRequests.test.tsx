@@ -16,8 +16,9 @@ vi.mock('@/services/api', async (importOriginal) => ({
 
 const auth = vi.hoisted(() => ({ user: { id: 2 }, isClientViewer: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
-const company = vi.hoisted(() => ({ organization_name: 'Tasa Practice' as string | undefined }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.organization_name }) }));
+const company = vi.hoisted(() => ({ organization_name: 'Tasa Practice' as string | undefined, clientManaged: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.organization_name,
+  activeCompany: { id: 1, client_managed_employee_lifecycle: company.clientManaged } }) }));
 vi.mock('@/services/onboarding-requests', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/onboarding-requests')>()),
   loadOnboardingPermissions: async () => ({ request_w9_first: true }),
@@ -34,6 +35,7 @@ const meta = { profile_requests_enabled: true, current_page: 1, total_pages: 1, 
 beforeEach(() => {
   vi.resetAllMocks();
   company.organization_name = 'Tasa Practice';
+  company.clientManaged = false;
   api.list.mockResolvedValue({ data: [request], meta });
   api.get.mockImplementation((id: number) => Promise.resolve({
     data: [request, approved, deepLinked].find((item) => item.id === id),
@@ -193,4 +195,17 @@ it('says a pending W-4 is the firm’s to check, with nothing for the client to 
   expect((await screen.findAllByText('Tasa Practice is checking this. Nothing for you to do.')).length).toBeGreaterThan(0);
   expect(screen.getByText(/New hires, pay, W-4s and other changes Tasa Practice checks before payroll uses them/)).toBeTruthy();
   expect(screen.queryByText(/Review address requests/)).toBeNull();
+});
+
+it('never says the firm checks changes first where the client runs its own employees', async () => {
+  company.clientManaged = true;
+  render(<MemoryRouter><ClientChangeRequests /></MemoryRouter>);
+  expect(await screen.findByText(/Changes that wait for Tasa Practice, like changes to your own employee record, and where each one stands\. Other changes you make are used right away, and Tasa Practice checks them after\./)).toBeTruthy();
+  expect(screen.queryByText(/checks before payroll uses them/)).toBeNull();
+});
+
+it('says nothing is needed for a W-9 waiting on the firm too', async () => {
+  api.list.mockResolvedValue({ data: [{ ...request, carries_w9: true }], meta });
+  render(<MemoryRouter><ClientChangeRequests /></MemoryRouter>);
+  expect((await screen.findAllByText('Tasa Practice is checking this. Nothing for you to do.')).length).toBeGreaterThan(0);
 });

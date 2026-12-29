@@ -24,10 +24,17 @@ import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload'
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
+  // Where the client runs its own employees, most changes are used at once
+  // and the firm verifies them afterwards: never say the firm checks first.
+  const clientManaged = useCompany().activeCompany?.client_managed_employee_lifecycle === true;
+  const pageAbout = clientManaged
+    ? `Changes that wait for ${firm}, like changes to your own employee record, and where each one stands. Other changes you make are used right away, and ${firm} checks them after.`
+    : `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.`;
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
@@ -175,8 +182,8 @@ export function ClientChangeRequests() {
     <div>
       <Header title="Change requests"
         description={viewOnly
-          ? `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.`
-          : `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
+          ? pageAbout
+          : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
@@ -213,7 +220,9 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      {viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
+                      {clientManaged
+                        ? <>A change that waits for {firm}, like a change to your own employee record, appears here with its status.</>
+                        : <>{viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.</>}
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
                     {!viewOnly && <p>
@@ -396,8 +405,9 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
 }
 
 /** A pending W-4 has no button for the client: say whose turn it is, as the W-4 tracker does. */
+// A W-4, or a contractor's W-9 details, waiting on the firm: nothing for the client to do.
 function whoseTurn(request: EmployeeChangeRequest, firm: string): string | null {
-  return request.request_kind === 'w4' && request.status === 'pending' ? firmCheckingLine(firm) : null;
+  return (request.request_kind === 'w4' || request.carries_w9 === true) && request.status === 'pending' ? firmCheckingLine(firm) : null;
 }
 
 function requestLabel(request: EmployeeChangeRequest) {

@@ -1700,7 +1700,8 @@ export function EmployeeForm() {
             : 'The W-4 was saved. Open employee documents to retry attaching the signed scan.'];
         }
       }
-      notify(!portalNotice && !isEditing && createdMissingDocuments.length
+      // A rejected paper W-4 says only that (below), never that the save succeeded.
+      if (!paperW4Rejected) notify(!portalNotice && !isEditing && createdMissingDocuments.length
         ? { tone: 'success', message: createdDocumentsMessage, children: <>
           {createdDocumentsMessage}{' '}
           <Link className="font-semibold text-primary-700" to={employeeDocumentsPath(companyId, savedEmployeeId, { returnTo })}>Open documents</Link>

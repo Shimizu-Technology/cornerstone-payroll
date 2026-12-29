@@ -54,6 +54,14 @@ RSpec.describe "Api::V1::Client::EmployeeChangeRequests", type: :request do
       expect(response).to have_http_status(:ok)
       ids = response.parsed_body.fetch("data").map { |row| row.fetch("id") }
       expect(ids).to contain_exactly(own_request.id)
+      expect(response.parsed_body.fetch("data").first).to include("carries_w9" => false)
+    end
+
+    it "flags a request carrying a contractor's W-9 details, so the list can say the firm is checking it" do
+      own_request.update_columns(proposed_changes: { w9_on_file: true, contractor_ein: "12-3456789" })
+      get "/api/v1/client/employee_change_requests"
+
+      expect(response.parsed_body.fetch("data").first).to include("id" => own_request.id, "carries_w9" => true)
     end
   end
 

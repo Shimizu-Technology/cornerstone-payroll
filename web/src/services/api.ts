@@ -6104,6 +6104,8 @@ export interface EmployeeChangeRequest {
   request_kind: 'create' | 'update' | 'w4' | 'termination' | 'rehire';
   /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
   people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
+  /** The request carries a contractor's W-9 details, which the firm checks. */
+  carries_w9?: boolean;
   requested_effective_on?: string | null;
   /** A client's approved raise: the date staff put it on payroll from. */
   applied_effective_on?: string | null;

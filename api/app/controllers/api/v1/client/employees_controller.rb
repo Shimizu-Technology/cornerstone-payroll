@@ -202,7 +202,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: result.w4_request ? paper_w4_message(result.change_request) : update_message(result.change_request)
+              message: result.w4_request ? paper_w4_message(result.change_request, result.w4_request) : update_message(result.change_request)
             }
           end
         rescue ModuleSwitch::Off => e
@@ -1036,7 +1036,10 @@ module Api
         end
 
         # One plain sentence for a paper W-4, naming any other change sent with it.
-        def paper_w4_message(change_request)
+        def paper_w4_message(change_request, w4_request = nil)
+          # A W-4 kept as invalid says only that, never that it was sent.
+          return "Paper W-4 kept as invalid. Ask the employee for a new W-4." if w4_request&.status == "rejected"
+
           sent = "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
           return sent unless change_request
 
