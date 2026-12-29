@@ -24,7 +24,7 @@ export interface HelpAnswerInput {
 }
 
 export interface HelpQuestion {
-  id: 'pay-different' | 'stub-wrong' | 'contact-details' | 'w4' | 'w2gu' | '1099' | 'time-off' | 'clock' | 'bank' | 'new-phone' | 'forgot-password' | 'home-screen';
+  id: 'pay-different' | 'stub-wrong' | 'contact-details' | 'w4' | 'w2gu' | '1099' | '1099-name' | 'time-off' | 'clock' | 'bank' | 'new-phone' | 'forgot-password' | 'home-screen';
   q: string;
   a: ReactNode;
 }
@@ -84,6 +84,12 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
       id: '1099',
       q: 'When do I get my 1099-NEC?',
       a: <>{due('form_1099_nec')}{features.taxForms ? 'It goes in Tax forms once it is posted, and a paper copy comes too.' : `It comes on paper. Ask ${who} how it reaches you.`}</>,
+    });
+    // The 1099-NEC prints the name on the W-9 the company has.
+    questions.push({
+      id: '1099-name',
+      q: 'Can my 1099-NEC be under my business name?',
+      a: `Ask ${who}. Your 1099-NEC uses the name on your W-9, so ${company} will need a new W-9 from you with your business name.`,
     });
   }
 

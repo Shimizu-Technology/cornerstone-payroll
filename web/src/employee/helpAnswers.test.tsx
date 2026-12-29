@@ -95,7 +95,7 @@ describe('Help questions that depend on the worker and company', () => {
   it('a contractor reads about the 1099-NEC, never a W-2GU, W-4 or time off, and no clock unless they have one', () => {
     const due = { taxYear: 2026, dueOn: '2027-02-01' };
     const off = helpQuestions(input({ contractor: true, who: 'Harbor Finch Kitchen', taxFormsDue: due }));
-    expect(off.map((item) => item.id)).toEqual(['pay-different', 'stub-wrong', 'contact-details', '1099', 'bank', 'new-phone', 'forgot-password', 'home-screen']);
+    expect(off.map((item) => item.id)).toEqual(['pay-different', 'stub-wrong', 'contact-details', '1099', '1099-name', 'bank', 'new-phone', 'forgot-password', 'home-screen']);
     expect(answer(off, '1099')?.text).toContain('Your 2026 1099-NEC is due to you by Mon, Feb 1, 2027.');
     const withClock = helpQuestions(input({ contractor: true, features: ALL_ON, who: 'Harbor Finch Kitchen' }));
     expect(withClock.map((item) => item.id)).toContain('clock');
@@ -103,6 +103,15 @@ describe('Help questions that depend on the worker and company', () => {
       const shown = answer(withClock, item.id);
       expect(shown?.text).not.toMatch(/W-2GU|manager|Cornerstone/);
     }
+  });
+
+  it('a contractor asking for a 1099-NEC under a business name is told to ask the company, who needs a new W-9', () => {
+    for (const readOnly of [false, true]) {
+      const questions = helpQuestions(input({ contractor: true, readOnly }));
+      expect(questions.find((item) => item.id === '1099-name')?.q).toBe('Can my 1099-NEC be under my business name?');
+      expect(answer(questions, '1099-name')?.text).toBe('Ask Ana Example (Office manager). Your 1099-NEC uses the name on your W-9, so Harbor Finch Kitchen will need a new W-9 from you with your business name.');
+    }
+    expect(helpQuestions(input({ features: ALL_ON })).map((item) => item.id)).not.toContain('1099-name');
   });
 
   it('an employee sees every question, with W-2GU and no 1099-NEC', () => {
