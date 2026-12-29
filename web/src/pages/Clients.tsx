@@ -5,7 +5,7 @@ import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Fragment, useState, useEffect, useCallback, useId, useRef, type ReactElement } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -152,6 +152,7 @@ function workspaceGivesAccess(company: CompanyListItem): boolean {
 
 export function Clients() {
   const navigate = useNavigate();
+  const { hash, key: locationKey } = useLocation();
   // Sign in as or View As: no test workspace is made, retried, archived or restored,
   // since each gives or takes away staff and practice logins' access (the server refuses them).
   const supportSession = useSupportSession();
@@ -217,14 +218,21 @@ export function Clients() {
   const selectedFormats = form.payroll_intake_source_types ?? [];
   const primaryFormat = form.payroll_intake_primary_portal_source ?? null;
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
+  const firstPortalFormat = formatOptions.find(option => option.portal_submittable);
   // How this client runs and Pay period files link straight to Payroll file formats.
   const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
-  const scrolledToFileFormats = useRef(false);
   useEffect(() => {
-    if (scrolledToFileFormats.current || formatOptions.length === 0 || window.location.hash !== '#payroll-file-formats') return;
-    scrolledToFileFormats.current = true;
-    payrollFileFormatsRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [formatOptions.length]);
+    if (!editingId || hash !== '#payroll-file-formats' || formatOptions.length === 0) return;
+    const fieldset = payrollFileFormatsRef.current;
+    const control = fieldset?.querySelector<HTMLElement>('select:not(:disabled)')
+      ?? fieldset?.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
+    if (!control) {
+      fieldset?.scrollIntoView?.({ block: 'start' });
+      return;
+    }
+    control.focus({ preventScroll: true });
+    control.scrollIntoView?.({ block: 'center' });
+  }, [editingId, formatOptions.length, hash, locationKey]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -1385,20 +1393,22 @@ export function Clients() {
             ) : (<>
 
             {editingId && formatOptions.length > 0 && (
-              <fieldset id="payroll-file-formats" ref={payrollFileFormatsRef} disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
+              <fieldset id={firstPortalFormat ? undefined : "payroll-file-formats"} ref={payrollFileFormatsRef} disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
                 <legend className="px-1 text-sm font-semibold text-neutral-900">Payroll file formats</legend>
                 <p className="text-sm text-neutral-700">Select the formats staff can import on the pay run. Leave all unchecked to turn off file imports.</p>
                 <div className="flex flex-wrap gap-x-5">
                   {formatOptions.map(option => (
                     <label key={option.key} className="flex min-h-11 items-center gap-2 text-sm">
-                      <input type="checkbox" checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
+                      <input type="checkbox" data-portal-format={option.portal_submittable || undefined}
+                        id={!portalFormats.length && option === firstPortalFormat ? 'payroll-file-formats' : undefined}
+                        className="scroll-mt-24 lg:scroll-mt-44" checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
                       {option.label}{!option.portal_submittable && <span className="text-neutral-600">(staff only)</span>}
                     </label>
                   ))}
                 </div>
                 {portalFormats.length > 0 ? (
                   <div className="max-w-md">
-                    <Select label="Primary portal format" value={primaryFormat ?? ''} onChange={event => setForm(prev => ({ ...prev, payroll_intake_primary_portal_source: event.target.value || null }))}>
+                    <Select id="payroll-file-formats" className="scroll-mt-24 lg:scroll-mt-44" label="Primary portal format" value={primaryFormat ?? ''} onChange={event => setForm(prev => ({ ...prev, payroll_intake_primary_portal_source: event.target.value || null }))}>
                       <option value="" disabled>Choose a format</option>
                       {portalFormats.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
                     </Select>

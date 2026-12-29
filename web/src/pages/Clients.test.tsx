@@ -48,6 +48,7 @@ const setSearchParams = vi.fn();
 
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
+  useLocation: () => ({ hash: window.location.hash, key: 'test' }),
   useSearchParams: () => [emptySearchParams, setSearchParams],
   Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
 }));
@@ -1010,6 +1011,22 @@ describe('Client payroll file formats', () => {
     await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
     return { user, formats: within(await screen.findByRole('group', { name: 'Payroll file formats' })) };
   }
+
+  it('focuses a client-upload checkbox from the file formats link when no format is selected', async () => {
+    const url = window.location.href;
+    window.history.replaceState({}, '', `?edit=${target.id}#payroll-file-formats`);
+    apiMocks.get.mockResolvedValue({ company: {
+      ...details, payroll_intake_source_types: [], payroll_intake_primary_portal_source: null,
+    } });
+    try {
+      render(<Clients />);
+      const option = await screen.findByRole('checkbox', { name: 'Revel hours + change workbook' });
+      expect(document.activeElement).toBe(option);
+      expect(option).toHaveProperty('checked', false);
+    } finally {
+      window.history.replaceState({}, '', url);
+    }
+  });
 
   it('automatically selects the only remaining portal format when staff replaces Revel', async () => {
     const { user, formats } = await openEditor();
