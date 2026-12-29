@@ -346,12 +346,11 @@ const hasPhase3TimePages = (ctx: NavigationContext): boolean =>
  * reviewable after it's turned off). A demo client with no hint still sees them; a real
  * client needs the server's hint, so the pages stay hidden until Phone clock is turned on.
  */
-const usesTimekeeping = (ctx: NavigationContext) => {
-  if (!permitsTimekeeping(ctx) || !ctx.activeCompanyId || ctx.isClient) return false;
-  return ctx.activeCompany?.demo === true
-    ? ctx.activeCompany?.timekeeping_used !== false
-    : ctx.activeCompany?.timekeeping_used === true;
-};
+export const companyUsesTimekeeping = (company: NavigationContext['activeCompany']): boolean =>
+  company?.demo === true ? company.timekeeping_used !== false : company?.timekeeping_used === true;
+
+const usesTimekeeping = (ctx: NavigationContext) =>
+  permitsTimekeeping(ctx) && Boolean(ctx.activeCompanyId) && !ctx.isClient && companyUsesTimekeeping(ctx.activeCompany);
 
 /**
  * Client & task choices and Tax time history answer only the organization's practice company, so an

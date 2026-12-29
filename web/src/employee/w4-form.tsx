@@ -1,5 +1,5 @@
 import { sentenceStart } from '@/lib/firmName';
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { usePayrollFirmName, useEmployeeAuth, useReadySession } from './contexts';
@@ -114,6 +114,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
 
   if (screen === 'exempt') return <>
     <p>{official(copy.exempt)}</p>
+    <p>Exempt from withholding means your employer would take no income tax out of your pay.</p>
     {nra ? <p>Notice 1392 says, “Do not claim that you are exempt.”</p> :
       <YesNo field="withholding_exempt" label="Do you claim exemption from withholding?" value={entries.withholding_exempt === true ? true : entries.withholding_exempt === false ? false : null}
         onChange={(checked) => setEntry('withholding_exempt', checked)} />}
@@ -131,9 +132,6 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
           {label}
         </label>)}
       </fieldset>
-      <p>{official(copy.filing.caution)}</p>
-      <p>{official(copy.filing.tip)}</p>
-      <p>{official(copy.filing.skip)}</p>
       {nra && <p>Notice 1392 requires Single or Married filing separately, regardless of your actual filing status.</p>}
     </>}
     {screen === 'jobs' && <>
@@ -179,6 +177,18 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const [receipt, setReceipt] = useState<W4Receipt | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const errorContainer = useRef<HTMLDivElement>(null);
+  // Saving turns the buttons off, which drops focus. A refusal takes it to the message, on screen.
+  useEffect(() => {
+    if (busy || error === null) return;
+    const container = errorContainer.current;
+    const message = container?.querySelector<HTMLElement>('[role="alert"]');
+    if (!container || !message) return;
+    message.tabIndex = -1;
+    message.focus({ preventScroll: true });
+    container.scrollIntoView({ block: 'start' });
+  }, [busy, error]);
+
   const edition = initial.editions.find((item) => item.year === year);
   const preview = draft?.review ?? draft?.preview;
   const nra = entries.nonresident_alien === true;
@@ -300,6 +310,22 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
     <Card><FormMessage tone="bad">Your SSN isn't on file. Give your manager a paper W-4.</FormMessage></Card>
   </Page>;
 
+  const submitLabel = busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue';
+  const actions = (afterInstructions = false): ReactElement => (
+    <div className="flex flex-wrap gap-2">
+      <EmpButton type="submit" form="employee-w4-step" className="emp-clear-tabbar"
+        aria-label={afterInstructions && !busy ? `${submitLabel} after instructions` : undefined}
+        disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
+        {submitLabel}
+      </EmpButton>
+      {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" className="emp-clear-tabbar"
+        aria-label={afterInstructions ? 'Back after instructions' : undefined} disabled={busy}
+        onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
+        Back
+      </EmpButton>}
+    </div>
+  );
+
   return (
     <Page title={heading} key={screen} before={before}>
       <div className="space-y-1">
@@ -314,8 +340,10 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />
       </div></Card>}
       {screen !== 'receipt' && <Card>
-        <form aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
-          {error !== null && <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>}
+        <form id="employee-w4-step" aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
+          {error !== null && <div ref={errorContainer} className="scroll-mt-4">
+            <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>
+          </div>}
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
           <fieldset disabled={busy} className="min-w-0 space-y-5">
             {screen === 'identity' && <>
@@ -363,20 +391,20 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
                 aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
             </>}
-            <div className="flex flex-wrap gap-2">
-              <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
-                {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
-              </EmpButton>
-              {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
-                Back
-              </EmpButton>}
-            </div>
+            {actions()}
+            {referenceStep && <p>The official instructions for this step are below.</p>}
+            {screen === 'filing' && <>
+              {[edition.text.filing.caution, edition.text.filing.tip, edition.text.filing.skip].map((text) =>
+                <p key={text}><IrsText text={text} nra={nra} pages={w4PageLayout(edition.year)} /></p>,
+              )}
+            </>}
           </fieldset>
         </form>
       </Card>}
       {referenceStep && <W4References active={referenceStep} year={edition.year} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
         onUseJobs={(value) => setEntries((old) => ({ ...old, additional_withholding: value, w4_step2_multiple_jobs: false }))}
         onUseDeductions={(value) => setEntry('w4_step4b_deductions', value)} />}
+      {referenceStep && actions(true)}
     </Page>
   );
 }

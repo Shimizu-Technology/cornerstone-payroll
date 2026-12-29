@@ -311,7 +311,133 @@ describe('the waiting-for-approval count', () => {
   });
 });
 
+describe('recent time change answers', () => {
+  const shiftIds = ['801', '802', '803', '804'];
+  const requests = shiftIds.map((id, index) => ({
+    id: String(900 + index), shift_id: id, kind: 'change', status: index === 2 ? 'rejected' : 'approved',
+    reason: 'Fix my start time', requested_clocked_in_at: null, requested_clocked_out_at: null, requested_unpaid_break_seconds: null,
+    requested_at: '2026-12-06T00:00:00Z', decided_at: `2026-12-06T0${index + 1}:00:00Z`,
+    decision_reason: `Checked shift ${id}.`,
+  }));
+  const entryShifts = requests.map((request) => ({
+    shift_id: request.shift_id, can_withdraw: false, can_request_change: true,
+    effective: { clocked_in_at: '2026-12-04T22:05:00.000Z', clocked_out_at: '2026-12-05T02:05:00.000Z', unpaid_break_seconds: 0 },
+    change_request: request,
+  }));
+
+  it('includes a new answer for an older shift outside the 20 cards and points only to cards still listed', async () => {
+    const recentIds = Array.from({ length: 20 }, (_, index) => String(820 - index));
+    const outsideRecentShifts = [
+      { id: '800', decidedAt: '2026-12-06T08:00:00Z' },
+      { id: '799', decidedAt: '2026-12-05T08:00:00Z' },
+    ].map(({ id, decidedAt }) => ({
+      ...entryShifts[0], shift_id: id,
+      effective: { clocked_in_at: '2026-12-03T22:05:00Z', clocked_out_at: '2026-12-04T02:05:00Z', unpaid_break_seconds: 0 },
+      change_request: {
+        ...requests[0], id, shift_id: id, requested_at: '2026-12-04T03:00:00Z', decided_at: decidedAt,
+        decision_reason: `Checked shift ${id}.`,
+      },
+    }));
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(recentIds.map(id => shift({ id })), {
+        server_now: '2026-12-06T10:00:00Z',
+      })),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [...entryShifts, ...outsideRecentShifts], withdrawn_entries: [],
+      }),
+    }));
+    render(<EmployeeApp />);
+    const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+    expect(answers.getAllByRole('listitem').map(item => within(item).getByText(/Reviewer note:/).textContent))
+      .toEqual(['Reviewer note: Checked shift 800.', 'Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.']);
+    expect(answers.getByText('For older answers, check the shift’s card if it’s still listed under Recent shifts.')).toBeTruthy();
+    const history = within(await screen.findByRole('list', { name: 'Recent shifts' }));
+    expect(history.getAllByRole('listitem')).toHaveLength(20);
+    expect(history.queryByTestId('entry-changes-800')).toBeNull();
+    expect(history.queryByTestId('entry-changes-799')).toBeNull();
+    expect(within(history.getByTestId('entry-changes-801')).getByText('Reviewer note: Checked shift 801.')).toBeTruthy();
+  });
+
+  it('keeps the newest shifts when answers share a time or have none', async () => {
+    const shifts = entryShifts.map(entry => ({
+      ...entry, change_request: { ...entry.change_request, decided_at: entry.shift_id === '804' ? null : '2026-12-06T00:00:00Z' },
+    }));
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(shiftIds.map(id => shift({ id })))),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts, withdrawn_entries: [] }),
+    }));
+    render(<EmployeeApp />);
+    const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+    expect(answers.getAllByText(/Reviewer note:/).map(note => note.textContent))
+      .toEqual(['Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.', 'Reviewer note: Checked shift 802.']);
+  });
+
+  it('drops a refusal when the same shift gets a new request waiting for review', async () => {
+    const rejected = entryShifts[2];
+    const latest = {
+      ...rejected.change_request, id: '920', status: 'pending', requested_at: '2026-12-06T04:00:00Z',
+      decided_at: null, decision_reason: null, reason: 'Found the opening time', requested_clocked_in_at: '2026-12-04T22:10:00Z',
+      requested_clocked_out_at: '2026-12-05T02:05:00Z',
+    };
+    let requestedAgain = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([shift({ id: '803', review_status: 'pending' })])),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [{ ...rejected, can_request_change: !requestedAgain, change_request: requestedAgain ? latest : rejected.change_request }],
+        withdrawn_entries: [],
+      }),
+      'POST /employee/clock/entry_changes/change_requests': () => {
+        requestedAgain = true;
+        return Response.json({ change_request: latest }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const answers = await screen.findByRole('region', { name: 'Time change answers' });
+    expect(within(answers).getByText('Change not approved')).toBeTruthy();
+    const row = within(await screen.findByTestId('entry-changes-803'));
+    await user.click(row.getByRole('button', { name: 'Request change' }));
+    const form = within(row.getByRole('form', { name: 'Request a change' }));
+    await user.clear(form.getByLabelText('Start time'));
+    await user.type(form.getByLabelText('Start time'), '08:10');
+    await user.type(form.getByLabelText('Reason'), latest.reason);
+    await user.click(form.getByRole('button', { name: 'Send for approval' }));
+    expect(await row.findByText('Sent for approval')).toBeTruthy();
+    expect(row.queryByText('Change not approved')).toBeNull();
+    expect(row.queryByText('Reviewer note: Checked shift 803.')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Time change answers' })).toBeNull();
+  });
+});
+
 describe('asking again after an approved change', () => {
+  it.each([['approved', 'Change approved'], ['rejected', 'Change not approved']])(
+    'shows the %s answer and reason in the time clock summary', async (status, label) => {
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockState([shift({ review_status: 'pending' })])),
+        'GET /employee/clock/entry_changes': () => Response.json({
+          shifts: [{
+            shift_id: '801', can_withdraw: false, withdraw_blocked_reason: null, can_request_change: true, change_blocked_reason: null,
+            effective: { clocked_in_at: '2026-12-04T22:05:00.000000Z', clocked_out_at: '2026-12-05T02:05:00.000000Z', unpaid_break_seconds: 0 },
+            change_request: {
+              id: '55', shift_id: '801', kind: 'change', status, reason: 'Left at 11:30', requested_clocked_in_at: null, requested_clocked_out_at: null,
+              requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00.000000Z', decided_at: '2026-12-06T01:00:00.000000Z', decision_reason: 'Checked the closing log.',
+            },
+          }],
+          withdrawn_entries: [],
+        }),
+      }));
+      render(<EmployeeApp />);
+      const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+      expect(answers.getByText('Shift starting Dec 5, 2026, 8:05 AM ChST')).toBeTruthy();
+      expect(answers.getByText(label)).toBeTruthy();
+      expect(answers.getByText('Reviewer note: Checked the closing log.')).toBeTruthy();
+    },
+  );
+
   it('steps back to a text button that still opens the form', async () => {
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,

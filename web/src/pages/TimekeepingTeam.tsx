@@ -60,7 +60,7 @@ function errorCode(err: unknown): string | null {
 
 function accessMessage(err: unknown, fallback: string): string {
   const code = errorCode(err);
-  if (code === 'reviewer_scope_required') return 'You are not assigned to a timekeeping review group for this company, so team activity is hidden.';
+  if (code === 'reviewer_scope_required') return 'Team activity shows the timekeeping review groups you belong to. A firm administrator can add you under Assignments → Review groups. Administrators can’t add themselves, so ask another one.';
   if (code === 'review_unauthorized') return 'You are not authorized to view team timekeeping activity for this company.';
   return err instanceof Error ? err.message : fallback;
 }

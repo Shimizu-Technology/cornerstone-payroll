@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render as renderView, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { MemoryRouter } from 'react-router';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { TimeTrackingSources } from './TimeTrackingSources';
+
+function render(view: ReactElement): ReturnType<typeof renderView> {
+  return renderView(view, { wrapper: MemoryRouter });
+}
 
 const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -19,10 +25,11 @@ const apiMocks = vi.hoisted(() => ({
   refreshCompanies: vi.fn(),
 }));
 
+const company = vi.hoisted(() => ({ id: 7, name: 'Cornerstone Client', demo: false, timekeeping_used: true }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     activeCompanyId: 7,
-    activeCompany: { id: 7, name: 'Cornerstone Client' },
+    activeCompany: company,
     refreshCompanies: apiMocks.refreshCompanies,
   }),
 }));
@@ -58,6 +65,25 @@ describe('TimeTrackingSources AIRE account connection', () => {
     Object.values(apiMocks).forEach((mock) => mock.mockReset());
     apiMocks.list.mockResolvedValue({ time_tracking_sources: [source] });
     window.history.replaceState({}, '', '/time-tracking-sources');
+    company.timekeeping_used = true;
+  });
+
+  it('points to the active client’s tablet pairing page', async () => {
+    apiMocks.getAireAccountLink.mockResolvedValue({ account_link: { connected: false } });
+    const user = userEvent.setup();
+    render(<TimeTrackingSources />);
+    const link = screen.getByRole('link', { name: 'Time-clock kiosks' });
+    expect(link.getAttribute('href')).toBe('/companies/7/timekeeping-kiosks');
+    await user.tab();
+    expect(document.activeElement).toBe(link);
+  });
+
+  it('leaves the tablet link out for a client that has never used the phone clock', async () => {
+    company.timekeeping_used = false;
+    apiMocks.getAireAccountLink.mockResolvedValue({ account_link: { connected: false } });
+    render(<TimeTrackingSources />);
+    expect((await screen.findAllByText('AIRE')).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'Time-clock kiosks' })).toBeNull();
   });
 
   it('shows the source during Sign in as but saves, connects and disconnects nothing, and says why once', async () => {

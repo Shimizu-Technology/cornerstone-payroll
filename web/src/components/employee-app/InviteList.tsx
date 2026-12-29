@@ -23,14 +23,14 @@ const FILTERS: [Filter, string][] = [
   ['not_invited', 'Not invited'],
   ['needs_info', 'Needs info'],
   ['invited', 'Invited, waiting'],
-  ['set_up', 'Set up'],
+  ['set_up', 'Has a login'],
   ['missing_email', 'Missing email'],
   ['locked', 'Locked out'],
   ['turned_off', 'Turned off'],
 ];
 
 const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning' | 'danger' | 'info' | 'default' | 'outline' }> = {
-  set_up: { label: 'Set up', variant: 'success' },
+  set_up: { label: 'Has a login', variant: 'success' },
   invited: { label: 'Invited, waiting', variant: 'info' },
   not_invited: { label: 'Not invited', variant: 'default' },
   needs_info: { label: 'Needs info', variant: 'warning' },

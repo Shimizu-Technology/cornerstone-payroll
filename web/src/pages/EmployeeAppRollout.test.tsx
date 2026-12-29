@@ -79,8 +79,9 @@ describe('Employee app rollout', () => {
 
     const filters = within(await screen.findByRole('group', { name: 'Show only' }));
     expect(filters.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
-      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
+      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Has a login 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
+    expect(within(screen.getByRole('list', { name: 'Employees' })).getByText('Has a login')).toBeTruthy();
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
     expect(screen.getByText('No email on file. Add one to invite them. Or ask Tasa Bookkeeping for a printed code.')).toBeTruthy();
     expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
@@ -193,11 +194,20 @@ describe('Employee app rollout', () => {
       return { server, user, panel, row };
     }
     const sent = batch({ state: 'finished', total: 1, done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
-    const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+    async function waitForChecks(panel: ReturnType<typeof within>, row: ReturnType<typeof within>): Promise<void> {
+      const panelCheck = () => panel.queryByRole('button', { name: 'Check again' });
+      const rowCheck = () => row.queryByRole('button', { name: /Check again/ });
+      // Let each poll and React effect settle before moving the fake clock again.
+      for (let elapsed = 0; elapsed < 150_000 && (!panelCheck() || !rowCheck()); elapsed += 3_000) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      }
+      expect(panelCheck()).toBeTruthy();
+      expect(rowCheck()).toBeTruthy();
+    }
 
     it('show the same result when the panel’s check reads it', async () => {
       const { server, user, panel, row } = await unreadable();
-      await wait();
+      await waitForChecks(panel, row);
       expect(row.getByText('We couldn’t confirm this was sent. Refresh the page to check.')).toBeTruthy();
       server.group = () => Promise.resolve({ data: sent });
       await user.click(panel.getByRole('button', { name: 'Check again' }));
@@ -212,7 +222,7 @@ describe('Employee app rollout', () => {
     ])('keep a confirmed send when the other check comes back late with %s', async (_name, late) => {
       for (const first of ['panel', 'row'] as const) {
         const { server, user, panel, row } = await unreadable();
-        await wait();
+        await waitForChecks(panel, row);
         const held = deferred();
         server.group = async () => { await held.promise; return late(); };
         const buttons = { panel: panel.getByRole('button', { name: 'Check again' }), row: row.getByRole('button', { name: /Check again/ }) };
@@ -230,7 +240,7 @@ describe('Employee app rollout', () => {
 
     it('show the same result when the row’s check reads it, finished or still going', async () => {
       const { server, user, panel, row } = await unreadable();
-      await wait();
+      await waitForChecks(panel, row);
       server.group = () => Promise.resolve({ data: batch({ total: 1 }) });
       await user.click(row.getByRole('button', { name: /Check again/ }));
       expect(await panel.findByRole('heading', { name: 'Sending invites' })).toBeTruthy();
