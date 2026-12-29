@@ -1,6 +1,6 @@
 
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { AlertTriangle, Loader2, MailCheck, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,8 +9,10 @@ import { Alert } from '@/components/ui/alert';
 
 import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
-import { clientApprovalRecordingGuidance, FIRM_APPROVED_TEXT, hasOpenChangeRequest, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
+import { ASK_FIRM_ADMIN_TEXT, clientApprovalRecordingGuidance, FIRM_APPROVED_TEXT, hasOpenChangeRequest, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { useSupportSession } from '@/lib/support-session';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { portalAlertRecipientsApi } from '@/services/portal-notifications-api';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
@@ -18,6 +20,33 @@ import type { PayRunSectionProps } from './usePayRunController';
 import { canUsePayRunClientFiles } from '@/lib/importSources';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
+
+const approvalAdminList = new Intl.ListFormat('en', { type: 'disjunction' });
+
+function ClientApprovalRecordingNote({ companyId, guidance }: { companyId?: number; guidance: string }) {
+  const canReadTeam = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
+  const nameAdmins = guidance === ASK_FIRM_ADMIN_TEXT && canReadTeam;
+  const [admins, setAdmins] = useState<{ companyId: number; names: string[] } | null>(null);
+
+  useEffect(() => {
+    if (!nameAdmins || !companyId) return;
+    let current = true;
+    void portalAlertRecipientsApi.get(companyId).then(({ data }) => {
+      if (!current || data.company_id !== companyId) return;
+      const names = data.eligible_users
+        .filter(user => ['org_admin', 'admin', 'super_admin'].includes(user.role))
+        .map(user => user.name.trim())
+        .filter(Boolean);
+      setAdmins({ companyId, names: [...new Set(names)] });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [companyId, nameAdmins]);
+
+  const names = nameAdmins && admins && admins.companyId === companyId ? admins.names : [];
+  return <p className="mt-3 text-sm text-neutral-800">{names.length
+    ? `Did the client say yes by phone or email? You can’t record it yourself. Ask ${approvalAdminList.format(names)}.`
+    : guidance}</p>;
+}
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
@@ -232,7 +261,7 @@ export function PayRunBlockers({
               </div>
             </div>
             {(() => {
-              if (recordingGuidance) return <p className="mt-3 text-sm text-neutral-800">{recordingGuidance}</p>;
+              if (recordingGuidance) return <ClientApprovalRecordingNote key={payPeriod.company_id} companyId={payPeriod.company_id} guidance={recordingGuidance} />;
               const review = payPeriod.payroll_review;
               const waiting = payPeriod.status === 'approved' && review.status === 'pending' &&
                 payPeriod.client_payroll_approval_required && published && !hasOpenChangeRequest(review);

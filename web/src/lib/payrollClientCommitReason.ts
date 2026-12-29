@@ -16,6 +16,7 @@ export function hasOpenChangeRequest(review?: PayrollReviewPackage | null): bool
 // (Dec 29 blind test: "Approve" also sends to the client).
 export const FIRM_APPROVED_TEXT = 'Approved by your firm';
 export const WAITING_FOR_CLIENT_TEXT = 'Waiting for the client to approve';
+export const ASK_FIRM_ADMIN_TEXT = 'Did the client say yes by phone or email? You can’t record it yourself. Ask your firm admin.';
 export function staffClientApprovalStatus(period: Pick<PayPeriod, 'status' | 'client_payroll_approval_required' | 'payroll_review'>): string | undefined {
   if (period.status !== 'approved' || !period.client_payroll_approval_required) return;
   const review = period.payroll_review;
@@ -30,9 +31,9 @@ export function clientApprovalRecordingGuidance(period: PayPeriod, supportSessio
   if (period.payroll_review?.status === 'approved' && period.payroll_review.published_at) return;
 
   if (!period.payroll_review?.published_at) return 'Roll back approval, then use “Approve and send to client” to send the payroll first.';
-  if (supportSession) return 'Exit Sign in as. A firm admin can record the client’s yes from their own login.';
+  if (supportSession) return 'Exit Sign in as first. Ask your firm admin to record the client’s yes if you don’t have access.';
   if (!period.can_record_client_approval && !period.can_override_client_approval) {
-    return 'If the client said yes by phone or email, a firm admin can record it on this page.';
+    return ASK_FIRM_ADMIN_TEXT;
   }
 }
 

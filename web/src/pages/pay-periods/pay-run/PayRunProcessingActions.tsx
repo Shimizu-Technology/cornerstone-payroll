@@ -1,5 +1,4 @@
 import { clientApprovalRecordingGuidance, payrollClientCommitReason } from '@/lib/payrollClientCommitReason';
-import { useSupportSession } from '@/lib/support-session';
 
 import { PayrollPreviewCard } from '@/components/payroll/PayrollPreviewCard';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
@@ -174,8 +173,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
   const clientCommitReason = payrollClientCommitReason(payPeriod);
   // Approving also sends the preview when the client must approve it.
   const sendsToClient = payPeriod.client_payroll_approval_required === true;
-  const supportSession = useSupportSession();
-  const recordingGuidance = clientApprovalRecordingGuidance(payPeriod, supportSession);
+  const recordingGuidance = !payPeriod.payroll_review ? clientApprovalRecordingGuidance(payPeriod, false) : undefined;
   const commitReason = props.sourceHold || expectedReason || financialReason || clientCommitReason || staleReason || (payPeriod.parallel_run ? 'Parallel comparison · cannot commit.' : !isApproved ? 'Approve the reviewed payroll before commitment.' : undefined);
   const fixTarget = props.sourceHold && step === 'commit' ? ['payroll-source-freshness', 'Review time check']
     : expectedReason
