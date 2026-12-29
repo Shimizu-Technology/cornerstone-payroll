@@ -23,7 +23,7 @@ function primaryFileForEmptyDraft({ isDraft, payPeriod, payrollItems, enabledInt
 }
 
 function payrollFinancialReason(props: ProcessingProps) {
-  if (props.savedImportReloadRequired) return 'Reload the saved source import before continuing';
+  if (props.savedImportReloadRequired) return 'Reload the saved payroll before continuing';
   if (props.correctionCalculationHeld) return 'Review retained source evidence and pay setup before continuing';
   if (props.isVoided) return 'This payroll is voided; review its corrections';
   if (props.financialActionsHeld) return 'Resolve the payroll hold before continuing';

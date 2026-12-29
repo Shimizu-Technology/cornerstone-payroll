@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalImportAction } from './PortalImportAction';
@@ -268,4 +269,15 @@ describe('when no payroll exists for these dates yet', () => {
     expect(await screen.findByLabelText('Downloaded workbook (Excel)')).toBeTruthy();
     expect(mocks.preview).not.toHaveBeenCalled();
   });
+});
+
+it('points staff to payroll after applying and lets them reopen the file controls', async () => {
+  const applied = { ...period, submissions: [ { ...period.submissions[0],
+    imports: [{ id: 31, pay_period_id: 9, status: 'applied' }] } ] };
+  render(<MemoryRouter><PortalImportAction period={applied} companyId={7} onApplied={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByRole('heading', { name: 'Client files added to payroll' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open payroll' }).getAttribute('href')).toBe('/companies/7/pay-runs/9/work');
+  expect(screen.queryByRole('button', { name: 'Use the client’s files' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Review the files' }));
+  expect(screen.getByRole('button', { name: 'Use the client’s files' })).toBeTruthy();
 });

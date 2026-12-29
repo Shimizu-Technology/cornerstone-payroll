@@ -1206,7 +1206,11 @@ class PayrollItem < ApplicationRecord
   end
 
   def wage_rate_hours=(entries)
-    payload = Array(entries).filter_map do |entry|
+    self.custom_columns_data = (custom_columns_data || {}).merge("wage_rate_hours" => normalize_wage_rate_hours(entries))
+  end
+
+  def normalize_wage_rate_hours(entries)
+    Array(entries).filter_map do |entry|
       normalized = normalize_wage_rate_entry(entry)
       label = (normalized["label"] || normalized[:label]).to_s.strip
       next if label.blank?
@@ -1224,8 +1228,6 @@ class PayrollItem < ApplicationRecord
         "active" => normalized.key?("active") || normalized.key?(:active) ? ActiveModel::Type::Boolean.new.cast(normalized["active"] || normalized[:active]) : true
       }
     end
-
-    self.custom_columns_data = (custom_columns_data || {}).merge("wage_rate_hours" => payload)
   end
 
   def clear_wage_rate_hours!

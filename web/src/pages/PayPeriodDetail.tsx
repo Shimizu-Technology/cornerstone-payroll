@@ -20,7 +20,7 @@ import { applySavedPayPeriodMetadata } from './pay-periods/pay-run/payRunSupport
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { payRunNextStep } from './pay-periods/pay-run/payRunWorkflow';
 import { SourceCoverageDialog } from './pay-periods/pay-run/SourceCoverageDialog';
-import { HighHoursDialog } from './pay-periods/pay-run/HighHoursDialog';
+import { HighHoursDialog } from '@/components/payroll/HighHoursDialog';
 import { PayRunReviewDialogs } from './pay-periods/pay-run/PayRunReviewDialogs';
 import { PayRunSummary } from './pay-periods/pay-run/PayRunSummary';
 import { PayRunProcessingActions } from './pay-periods/pay-run/PayRunProcessingActions';

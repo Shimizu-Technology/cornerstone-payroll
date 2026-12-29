@@ -452,7 +452,8 @@ module Api
               client_changes: client_changes,
               source_waivers: source_waivers,
               hand_edited_hours: hand_edited,
-              unpaid_owners: unpaid_owners
+              unpaid_owners: unpaid_owners,
+              confirm_hours_for: method(:high_hours_confirmation)
             )
             applied = outcome.fetch(:applied)
             results = outcome.fetch(:results)
@@ -480,7 +481,7 @@ module Api
           rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
             import_record&.update(status: "previewed", validation_errors: [ e.message ])
             render json: { error: e.message }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error
+          rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error, PayrollHoursLimit::ConfirmationRequired
             raise
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#apply] #{e.class}: #{e.message}")

@@ -1,3 +1,5 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { usePaycheckHoursPrompt } from './usePaycheckHoursPrompt';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
@@ -285,8 +287,11 @@ export function CorrectivePaycheckModal({
     form.pay_date.length > 0 &&
     !issuing;
 
+  const hoursPrompt = usePaycheckHoursPrompt();
+
   const handleSubmit = async () => {
-    if (!canSubmit || !preview?.meta.review_digest) return;
+    if (hoursPrompt.inFlight.current || !canSubmit || !preview?.meta.review_digest) return;
+    hoursPrompt.inFlight.current = true;
     setIssuing(true);
     setIssueError(null);
     try {
@@ -297,7 +302,7 @@ export function CorrectivePaycheckModal({
         pay_date: form.pay_date,
         reason: form.reason.trim(),
         notes: form.notes.trim() || undefined,
-      });
+      }, hoursPrompt.confirmHighHours);
       onIssued({
         supplemental: result.supplemental_pay_period,
         correctiveItem: result.corrective_payroll_item,
@@ -305,9 +310,11 @@ export function CorrectivePaycheckModal({
       notify({ tone: 'success', message: `Corrective paycheck issued for ${originalItem.employee_name || 'this employee'}.` });
       onOpenChange(false);
     } catch (err) {
+      if (apiErrorCode(err) === 'high_hours_canceled') return;
       setIssueError(err instanceof Error ? err.message : 'Failed to issue corrective paycheck');
       setPreview(null);
     } finally {
+      hoursPrompt.inFlight.current = false;
       setIssuing(false);
     }
   };
@@ -327,7 +334,7 @@ export function CorrectivePaycheckModal({
     onOpenChange(nextOpen);
   };
 
-  return (
+  return (<>
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!issuing}>
       <DialogContent className="dialog-wide max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
@@ -562,7 +569,8 @@ export function CorrectivePaycheckModal({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+    {hoursPrompt.dialog}
+  </>);
 }
 
 interface FieldRowProps {

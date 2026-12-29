@@ -1,3 +1,4 @@
+import type { EditablePaycheck } from '@/components/payroll/PayrollItemEditModal';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -35,7 +36,7 @@ import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/route
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
-import { sentWorksheetHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
+import { sentWorksheetHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup, isFlatFeeContractor, payrollResultHours } from './payRunSupport';
 
 export type AddBackSource = 'expected_entries' | 'roster';
 export interface AddBackNoticeState { source: AddBackSource; result: AddBackResult; hoursEntered: boolean }
@@ -45,6 +46,9 @@ function documentBlockedEmployeesFrom(err: unknown): NewHireDocumentGap[] {
   const data = err.data as { code?: string; blocked_employees?: NewHireDocumentGap[] } | undefined;
   return data?.code === 'new_hire_documents_required' && Array.isArray(data.blocked_employees) ? data.blocked_employees : [];
 }
+
+const SAVED_RELOAD_FAILED = 'Your changes were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; don\'t enter or import the hours again.';
+const SOURCE_CANCELED_NOTICE = 'Recalculation canceled. You can keep editing the worksheet.';
 
 export function usePayRunController({
   active = true,
@@ -97,7 +101,7 @@ export function usePayRunController({
   const [calculationFailures, setCalculationFailures] = useState<PayrollCalculationFailure[]>([]);
   const [calculationNotice, setCalculationNotice] = useState<string | null>(null);
   // Calculation and setup results confirm as a toast; a new run withdraws the old one.
-  useNoticeToast(calculationNotice);
+  useNoticeToast(calculationNotice, calculationNotice === SOURCE_CANCELED_NOTICE ? 'info' : 'success');
   const { notify, dismiss } = useFeedback();
   // Every failure is a toast; a retry shows it again and a resolved error withdraws it.
   const shownError = useRef<string | null>(null);
@@ -184,7 +188,7 @@ export function usePayRunController({
   const [payDateCorrectionReason, setPayDateCorrectionReason] = useState('');
   const [payDateCorrectionSubmitting, setPayDateCorrectionSubmitting] = useState(false);
   const [reviewingItem, setReviewingItem] = useState<PayrollItem | null>(null);
-  const [editingItem, setEditingItem] = useState<PayrollItem | null>(null);
+  const [editingItem, setEditingItem] = useState<EditablePaycheck | null>(null);
   const [correctingItem, setCorrectingItem] = useState<PayrollItem | null>(null);
   const [replacingItem, setReplacingItem] = useState<PayrollItem | null>(null);
   const [supplementals, setSupplementals] = useState<SupplementalPayPeriodSummary[]>([]);
@@ -1081,9 +1085,14 @@ export function usePayRunController({
         setCalculationNotice(`Payroll calculated for ${response.results.success.length} ${response.results.success.length === 1 ? 'employee' : 'employees'}${response.results.skipped.length ? `; ${response.results.skipped.length} skipped` : ''}. Review the results before approval.`);
       }
     } catch (err) {
-      const draftConflict = worksheetDraftConflict(err);
-      if (draftConflict) worksheetDraft.reportConflict(draftConflict);
-      setError(err instanceof Error ? err.message : 'Failed to run payroll');
+      if (apiErrorCode(err) === 'hours_source_canceled') {
+        confirmedHighHoursRef.current = {};
+        setCalculationNotice(SOURCE_CANCELED_NOTICE);
+      } else {
+        const draftConflict = worksheetDraftConflict(err);
+        if (draftConflict) worksheetDraft.reportConflict(draftConflict);
+        setError(err instanceof Error ? err.message : 'Failed to run payroll');
+      }
     } finally {
       calculationInFlightRef.current = false;
       setProcessing(false);
@@ -1385,7 +1394,7 @@ export function usePayRunController({
     const result = await loadPayPeriod(scope.payRunId, true);
     if (!isCurrentRoute()) return false;
     if (result === 'failed') {
-      setError('Source hours were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; do not import the hours again.');
+      setError(SAVED_RELOAD_FAILED);
     }
     return result === 'loaded' || (result === 'superseded' && !savedImportReloadRequiredRef.current);
   };
@@ -1403,11 +1412,23 @@ export function usePayRunController({
     void loadPayPeriod(updatedPayPeriod.id, true);
   };
 
+  const worksheetHoursOf = (item: PayrollItem): Record<string, HoursEntry> => {
+    const key = String(item.employee_id);
+    return { [key]: buildHoursMap([item], employees)[key] };
+  };
+
   const handlePayrollItemSaved = (updated: PayrollItem) => {
-    setPayrollItems((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item))
-    );
-    if (payPeriod) void loadPayPeriod(payPeriod.id, true);
+    setPayrollItems(previous => previous.some(item => item.id === updated.id)
+      ? previous.map(item => (item.id === updated.id ? updated : item))
+      : [...previous, updated]);
+    // The worksheet would otherwise calculate from the hours it had before this save.
+    setHoursMap(previous => ({ ...previous, ...worksheetHoursOf(updated) }));
+    if (payPeriod) void loadPayPeriod(payPeriod.id, true).then(result => {
+      if (result !== 'failed') return;
+      savedImportReloadRequiredRef.current = true;
+      setSavedImportReloadRequired(true);
+      setError(SAVED_RELOAD_FAILED);
+    });
   };
 
   const handlePayrollItemApplied = (updated?: PayrollItem) => {
@@ -1419,18 +1440,7 @@ export function usePayRunController({
         ? prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
         : [...prev, updated];
     });
-    setHoursMap((prev) => {
-      const updatedHours = buildHoursMap([updated], employees)[String(updated.employee_id)] || {
-        regular: toNumber(updated.hours_worked),
-        overtime: toNumber(updated.overtime_hours),
-        wage_rates: updated.wage_rate_hours,
-      };
-
-      return {
-        ...prev,
-        [String(updated.employee_id)]: updatedHours,
-      };
-    });
+    setHoursMap(prev => ({ ...prev, ...worksheetHoursOf(updated) }));
     // The apply bumped the worksheet revision and may have cleared draft
     // hours (payroll.firm_ops); reload so autosave and Calculate stay current,
     // preserving only genuinely unsaved local edits (including edits typed
@@ -1715,25 +1725,9 @@ export function usePayRunController({
   };
   const payrollItemDisplayedHours = (item: PayrollItem): number => {
     const employee = employeeLookup.get(item.employee_id);
-    const contractorPayType = item.contractor_pay_type || employee?.contractor_pay_type;
-    const regularHours = toNumber(item.hours_worked);
-    const overtimeHours = toNumber(item.overtime_hours);
-    const isSalary = item.employment_type === 'salary';
-    const isContractorFlat = item.employment_type === 'contractor' && contractorPayType !== 'hourly';
-    const hasSalaryTimekeeping = Boolean(item.timekeeping_source) || regularHours > 0 || overtimeHours > 0;
-    const activeWageRates = (item.wage_rate_hours || []).filter((rate) => rate.active !== false);
-    const showsMultiRateHours = (item.employment_type === 'hourly' || contractorPayType === 'hourly')
-      && (item.wage_rate_hours || []).length > 1;
-
-    if (isContractorFlat || (isSalary && !hasSalaryTimekeeping)) return 0;
-    if (showsMultiRateHours) {
-      return activeWageRates.reduce(
-        (sum, rate) => sum + toNumber(rate.regular_hours) + toNumber(rate.overtime_hours),
-        0
-      );
-    }
-
-    return regularHours + overtimeHours;
+    if (isFlatFeeContractor(item, employee?.contractor_pay_type)) return 0;
+    const { regular, overtime, holiday, pto } = payrollResultHours(item);
+    return regular + overtime + holiday + pto;
   };
   const departmentOptions = Array.from(
     new Map(

@@ -1,3 +1,5 @@
+import { usePaycheckHoursPrompt } from '@/components/payroll/usePaycheckHoursPrompt';
+import { apiErrorCode } from '@/lib/api-error-code';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Fragment, useEffect, useState, useRef, type ReactElement } from 'react';
@@ -568,8 +570,11 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     }
   };
 
+  const hoursPrompt = usePaycheckHoursPrompt();
+
   const handleApply = async () => {
-    if (!previewData || loading || !canApply) return;
+    if (!previewData || loading || !canApply || hoursPrompt.inFlight.current) return;
+    hoursPrompt.inFlight.current = true;
     try {
       setStep('applying');
       setError(null);
@@ -623,7 +628,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             }
             return { ...base, ...baselineFields, hours: state.hoursDraft };
           }) } : {}),
-      });
+      }, hoursPrompt.confirmHighHours);
       setResults({
         success: response.results.success.length,
         skipped: (response.results.skipped || [])
@@ -637,8 +642,10 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       setStep('done');
       onImportComplete(response.pay_period);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply import');
+      if (apiErrorCode(err) !== 'high_hours_canceled') setError(err instanceof Error ? err.message : 'Failed to apply import');
       setStep('preview');
+    } finally {
+      hoursPrompt.inFlight.current = false;
     }
   };
 
@@ -1084,7 +1091,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const sourceFiles = importSourceFiles(previewData?.source_package.documents);
   const showSources = (step === 'preview' || step === 'applying') && Boolean(previewData) && Boolean(sourceFiles.pdf || sourceFiles.workbook);
 
-  return (
+  return (<>
     <Dialog open={open} onOpenChange={handleClose} dismissOnEscape={!loading && step !== 'applying'}>
       <DialogContent className={cn('dialog-top max-h-[calc(100dvh-8rem)] overflow-y-auto', showSources ? 'dialog-full' : 'dialog-wide max-w-6xl')}>
         <DialogHeader>
@@ -1910,5 +1917,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         />
       )}
     </Dialog>
-  );
+    {hoursPrompt.dialog}
+  </>);
 }

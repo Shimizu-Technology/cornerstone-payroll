@@ -184,11 +184,11 @@ function releaseDialog(documentValue: Document, portal: HTMLElement, explicitRes
     updatePortalInert(state);
     if (wasTopPortal) {
       const restoreTarget = explicitRestoreTarget ?? closedPortal.restoreTarget;
-      if (restoreTarget?.isConnected && !restoreTarget.closest('[inert]')) {
+      const activeDialog = state.portals.at(-1)?.element.querySelector<HTMLElement>('[role="dialog"]');
+      if (restoreTarget && activeDialog?.contains(restoreTarget) && !restoreTarget.closest('[inert], :disabled')) {
         restoreTarget.focus();
-      } else {
-        state.portals.at(-1)?.element.querySelector<HTMLElement>('[role="dialog"]')?.focus();
       }
+      if (!activeDialog?.contains(documentValue.activeElement) || documentValue.activeElement?.closest(':disabled')) activeDialog?.focus();
     }
     return;
   }

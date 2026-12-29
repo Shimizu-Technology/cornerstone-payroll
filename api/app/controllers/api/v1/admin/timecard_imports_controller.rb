@@ -61,6 +61,8 @@ module Api
             expectation: worksheet_expectation)
 
           ActiveRecord::Base.transaction do
+            hours_before = {}
+            applied_items = {}
             mappings.each do |mapping|
               eid = mapping[:employee_id].to_i
               next if eid.zero?
@@ -95,6 +97,19 @@ module Api
                 item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)
               end
 
+              saved_hours = PayrollHoursLimit.hours_of(item)
+              hours_before[eid] ||= saved_hours
+              typed = { regular: mapping[:regular_hours], overtime: mapping[:overtime_hours] }
+              if (message = PayrollHoursLimit.not_a_number_message(typed))
+                raise ArgumentError, "#{employee.full_name}: #{message}"
+              end
+              entered = saved_hours.merge(
+                { "hours_worked" => typed[:regular], "overtime_hours" => typed[:overtime] }.compact_blank
+              )
+              if (message = PayrollHoursLimit.message(entered, saved_hours, @pay_period.start_date, @pay_period.end_date))
+                raise ArgumentError, "#{employee.full_name}: #{message}"
+              end
+
               unless hours_source_write.accept?(item, source: "timecard_ocr")
                 results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 next
@@ -105,6 +120,7 @@ module Api
               item.import_source = "timecard_ocr"
               item.import_origin = "timecard_ocr"
               item.save!
+              applied_items[eid] = item
 
               results[:applied] << {
                 employee_id: employee.id,
@@ -112,6 +128,13 @@ module Api
                 hours_worked: item.hours_worked,
                 overtime_hours: item.overtime_hours
               }
+            end
+
+            # Several CSV rows can map to one employee. Confirm the final
+            # hours from the batch against the paycheck before the batch.
+            applied_items.each do |employee_id, item|
+              PayrollHoursLimit.require_confirmation!(PayrollHoursLimit.hours_of(item), hours_before.fetch(employee_id),
+                period: @pay_period, employee: item.employee, confirmation: high_hours_confirmation(employee_id))
             end
           end
           if results[:applied].any?
@@ -122,7 +145,7 @@ module Api
           end
 
           render json: results
-        rescue ActiveRecord::RecordInvalid => e
+        rescue ActiveRecord::RecordInvalid, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
