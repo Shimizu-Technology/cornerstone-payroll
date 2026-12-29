@@ -494,6 +494,45 @@ it('sends a new hire’s hours on the New hire row and tells the client where ho
   expect(changeSummary({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.00', wage_unit: 'hourly', hours: '14' })).toBe('Paul Sample, starting at $15.00 per hour · 14 hours worked this payday');
 });
 
+it('never drops a change typed now when the client answers No, and keeps every word', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Ken worked 4 hours on Saturday' } });
+  fireEvent.change(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)'), { target: { value: 'Call me about Ken' } });
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(fieldError().textContent).toBe('You answered No to “Anything else changed?”, but change 1 is filled in. Answer Yes to send it, or remove it');
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect((screen.getByLabelText('Note (optional)') as HTMLInputElement).value).toBe('Ken worked 4 hours on Saturday');
+  expect((screen.getByLabelText('Notes for Tasa Bookkeeping (optional)') as HTMLTextAreaElement).value).toBe('Call me about Ken');
+});
+
+it('keeps the typed notes after a refused send and a refused file', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
+  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': ['Extra or manual hours: enter hours greater than zero'] } } }))
+    .mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { attachment: ['notes.txt: must be one of: pdf'] } } }));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Saturday cover' } });
+  fireEvent.change(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)'), { target: { value: 'Thanks' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(2));
+  expect((screen.getByLabelText('Note (optional)') as HTMLInputElement).value).toBe('Saturday cover');
+  expect((screen.getByLabelText('Notes for Tasa Bookkeeping (optional)') as HTMLTextAreaElement).value).toBe('Thanks');
+});
+
 it('asks which workweek for biweekly computed-overtime periods and auto-selects for weekly single-workweek periods', async () => {
   mocks.employees.mockResolvedValue([
     { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Primary', rate: '20.0' }] },
