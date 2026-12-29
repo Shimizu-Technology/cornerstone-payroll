@@ -1,13 +1,14 @@
 import { useCallback, type ReactElement } from 'react';
 import { Download, FileText, TriangleAlert } from 'lucide-react';
-import type { TaxForm } from './contracts';
+import type { TaxForm, TaxFormBox, TaxFormKind } from './contracts';
 import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
 import { PayStubDeliveryChoice } from './paperless';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
-import { pdfDownloadLabel } from './format';
+import { formatMoney, pdfDownloadLabel } from './format';
+import { Amount, HideAmountsToggle } from './HideAmounts';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData, type EmployeeData } from './useEmployeeData';
 import { W4_FORM_PATH, WITHHOLDING_PATH } from './withholding';
@@ -34,6 +35,40 @@ const FORM_TEXT = {
   },
 } as const;
 
+// The main boxes, named as the form names them, so a phone shows them
+// without opening a PDF too small to read.
+const AMOUNT_ROWS: Record<TaxFormKind, [TaxFormBox, string][]> = {
+  w2gu: [
+    ['box1', 'Wages (Box 1)'],
+    ['box2', 'Guam income tax withheld (Box 2)'],
+    ['box3', 'Social Security wages (Box 3)'],
+    ['box4', 'Social Security tax withheld (Box 4)'],
+    ['box5', 'Medicare wages (Box 5)'],
+    ['box6', 'Medicare tax withheld (Box 6)'],
+  ],
+  form_1099_nec: [
+    ['box1', 'What you were paid (Box 1)'],
+    ['box4', 'Federal income tax withheld (Box 4)'],
+  ],
+};
+
+/** The amounts printed on the posted copy, as the server read them from that copy's PDF. */
+function FormAmounts({ form, name }: { form: TaxForm; name: string }): ReactElement | null {
+  const amounts = form.amounts;
+  if (!amounts) return null;
+  return (
+    <div className="space-y-2">
+      <dl className="emp-totals" aria-label={`Amounts on your ${form.taxYear} ${name}`}>
+        {AMOUNT_ROWS[form.kind].map(([box, label]) => {
+          const amount = amounts[box];
+          return amount ? <div key={box}><dt>{label}</dt><dd><Amount>{formatMoney(amount)}</Amount></dd></div> : null;
+        })}
+      </dl>
+      <p className="emp-hint">As printed on your {name}. Download it to see every box.</p>
+    </div>
+  );
+}
+
 /** Loaded once for the page: the paperless answers, and who to name. */
 interface PaperProps { consents: DeliveryConsents; who: string }
 
@@ -57,6 +92,7 @@ function TaxFormCard({ form, consents, who }: { form: TaxForm } & PaperProps): R
         ) : (
           <>
             <p className="text-neutral-700">{text.about(form.taxYear)}</p>
+            <FormAmounts form={form} name={text.name} />
             <EmpButton block variant="secondary" className="emp-narrow-button" onClick={start} disabled={state === 'working'} aria-busy={state === 'working'}>
               <Download aria-hidden="true" className="size-6" />
               {state === 'working' ? 'Downloading…' : buttonLabel}
@@ -204,9 +240,11 @@ export function TaxesTab(): ReactElement {
   const namesSomeone = contractor || posted('form_1099_nec') || (!readOnly && features.w4Drafts !== true)
     || (!isFormer && (w2Delivery === 'mailed' ? !features.profileRequests : w2Delivery !== 'handed_out'));
   const who = useWhoToTell({ enabled: namesSomeone });
+  // Amounts on a posted form follow the same Show amounts switch as pay stubs.
+  const amountsToggle = forms.state.status === 'ready' && forms.state.data.some((form) => form.amounts) ? <HideAmountsToggle /> : undefined;
   if (contractor) {
     return (
-      <Page title="Tax forms">
+      <Page title="Tax forms" actions={amountsToggle}>
         <div className="emp-cards-grid">
           <W9RequestCard who={who} />
           {features.taxForms ? <TaxFormsList contractor forms={forms} consents={consents} who={who} /> : <ContractorPaperOnly who={who} />}
@@ -215,7 +253,7 @@ export function TaxesTab(): ReactElement {
     );
   }
   return (
-    <Page title="Tax forms">
+    <Page title="Tax forms" actions={amountsToggle}>
       <div className="emp-cards-grid">
         {features.taxForms ? <TaxFormsList contractor={false} forms={forms} consents={consents} who={who} /> : (
           <Card title="W-2GU">

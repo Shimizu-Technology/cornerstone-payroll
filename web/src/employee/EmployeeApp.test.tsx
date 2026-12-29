@@ -663,6 +663,33 @@ describe('employee app shell', () => {
     expect(screen.getAllByText('Your paper copy is mailed to your home address.')).toHaveLength(2);
   });
 
+  it('shows the W-2GU\'s main amounts beside Download, as the posted copy prints them, behind Show amounts', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/taxes');
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ w2_delivery: 'mailed', features: { tax_forms: true, profile_requests: true } }),
+      '/employee/tax_forms': () => Response.json({ tax_forms: [
+        { id: '9', tax_year: 2026, kind: 'w2gu', status: 'posted', corrected: false, posted_at: '2027-01-20T00:00:00Z',
+          pdf_available: true, available_through: '2027-10-15',
+          amounts: { box1: '48024.00', box2: '3582.78', box3: '48024.00', box4: '2977.49', box5: '48024.00', box6: '696.35' } },
+      ] }),
+    }));
+    render(<EmployeeApp />);
+
+    const amounts = await screen.findByLabelText('Amounts on your 2026 W-2GU');
+    const rows = [...amounts.querySelectorAll('div')].map((row) => row.querySelector('dt')?.textContent);
+    expect(rows).toEqual(['Wages (Box 1)', 'Guam income tax withheld (Box 2)', 'Social Security wages (Box 3)', 'Social Security tax withheld (Box 4)', 'Medicare wages (Box 5)', 'Medicare tax withheld (Box 6)']);
+    // Hidden until the person shows amounts, as on pay stubs.
+    expect(amounts.textContent).not.toContain('48,024.00');
+    await userEvent.click(screen.getByRole('button', { name: 'Show amounts' }));
+    expect(amounts.textContent).toContain('$48,024.00');
+    expect(amounts.textContent).toContain('$3,582.78');
+    expect(screen.getByText('As printed on your W-2GU. Download it to see every box.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Download W-2GU/ })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\d{3}-\d{2}-\d{4}/);
+  });
+
   it('asks once for the Help contacts and paperless answers, however many forms are listed', async () => {
     signedIn();
     window.history.pushState({}, '', '/taxes');

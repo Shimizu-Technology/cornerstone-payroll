@@ -337,7 +337,9 @@ RSpec.describe "Employee tax forms", type: :request do
       mine = copy_of(employee)
       expect(body.fetch("tax_forms")).to eq([ {
         "id" => mine.id.to_s, "tax_year" => 2026, "kind" => "w2gu", "status" => "posted", "corrected" => false,
-        "posted_at" => mine.posted_at.iso8601, "pdf_available" => true, "available_through" => "2027-10-15"
+        "posted_at" => mine.posted_at.iso8601, "pdf_available" => true,
+        "amounts" => { "box1" => "2000.00", "box2" => "150.00", "box3" => "2000.00", "box4" => "124.00", "box5" => "2000.00", "box6" => "29.00" },
+        "available_through" => "2027-10-15"
       } ])
 
       get "/api/v1/employee/tax_forms/#{mine.id}", headers: employee_headers
@@ -356,6 +358,40 @@ RSpec.describe "Employee tax forms", type: :request do
       expect(audits.map(&:action)).to eq(%w[employee_tax_form#listed employee_tax_form#viewed employee_tax_form#pdf_downloaded])
       expect(audits.map(&:user_id).uniq).to eq([ worker.id ])
       expect(audits.last.metadata).to include("employee_account_link_id" => link.id, "sha256" => mine.sha256, "tax_year" => 2026)
+    end
+
+    it "reads the amounts from the posted copy itself, never from payroll again, and never sends the SSN" do
+      mine = copy_of(employee)
+      printed = { "box1" => "2000.00", "box2" => "150.00", "box3" => "2000.00", "box4" => "124.00", "box5" => "2000.00", "box6" => "29.00" }
+      expect(pdf_text(stored.fetch(mine.storage_key))).to include("2000.00", "150.00", "124.00", "29.00")
+
+      # Payroll changing after posting doesn't change what the posted copy says.
+      PayrollItem.where(employee: employee).update_all(withholding_tax: 999, gross_pay: 9_000, fit_taxable_wages: 9_000)
+      expect(forms.fetch("tax_forms").sole.fetch("amounts")).to eq(printed)
+      get "/api/v1/employee/tax_forms/#{mine.id}", headers: employee_headers
+      expect(response.parsed_body.fetch("amounts")).to eq(printed)
+      expect(response.body).not_to include("6789", "123-45")
+
+      # A file that changed in storage shows no amounts rather than wrong ones.
+      allow(Rails.error).to receive(:report)
+      stored[mine.storage_key] = "%PDF-1.4 tampered".b
+      expect(forms.fetch("tax_forms").sole.fetch("amounts")).to be_nil
+      expect(Rails.error).to have_received(:report).with(an_instance_of(EmployeeDocuments::TaxFormAmounts::Unreadable), hash_including(handled: true))
+    end
+
+    it "shows no amounts for a withdrawn copy, and none to a client login, including a view-only one" do
+      mine = copy_of(employee)
+      mine.update_columns(status: "withdrawn")
+      expect(forms.fetch("tax_forms").sole).to include("status" => "withdrawn", "amounts" => nil)
+
+      viewer = create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "viewer", clerk_id: "user_viewer")
+      manager = create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "manager", clerk_id: "user_manager")
+      [ viewer, manager ].each do |user|
+        get "/api/v1/employee/tax_forms", headers: employee_headers(subject: user.clerk_id)
+        expect_empty_not_found
+        get "/api/v1/employee/tax_forms", headers: bearer(user.clerk_id).merge("X-Company-Id" => company.id.to_s)
+        expect(response.body).not_to include("2000.00")
+      end
     end
 
     it "refuses the PDF when the copy is withdrawn, the link revoked or the switch turned off while storage answers" do
@@ -406,7 +442,7 @@ RSpec.describe "Employee tax forms", type: :request do
         expect_empty_not_found
       end
 
-      expect(forms(headers: employee_headers(other_link)).fetch("tax_forms").map { |form| form["id"] }).to eq([ theirs.id.to_s ])
+      expect(forms(headers: employee_headers(other_link)).fetch("tax_forms").map { |form| form.values_at("id", "amounts") }).to eq([ [ theirs.id.to_s, nil ] ])
       get "/api/v1/employee/tax_forms/#{copy_of(employee).id}/pdf", headers: employee_headers(other_link)
       expect_empty_not_found
       get "/api/v1/employee/tax_forms/#{foreign.id}", headers: employee_headers(other_link)
@@ -504,6 +540,8 @@ RSpec.describe "Employee tax forms", type: :request do
       expect(AuditLog.where(action: "employee_links#former_access_extended_for_tax_form").sole.record_id).to eq(link.id)
 
       expect(forms.fetch("tax_forms").map { |form| form["tax_year"] }).to eq([ 2026 ])
+      # A former (view-only) link reads its own copy's amounts too.
+      expect(forms.fetch("tax_forms").sole.dig("amounts", "box1")).to eq("2000.00")
       get "/api/v1/employee/tax_forms/#{copy_of(employee).id}/pdf", headers: employee_headers
       expect(response).to have_http_status(:ok)
 
