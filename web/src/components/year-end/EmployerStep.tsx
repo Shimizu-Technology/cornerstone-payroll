@@ -1,5 +1,5 @@
 import { formatPhone } from '@/lib/display-phone';
-import { EmployerFilingSettings } from './EmployerFilingSettings';
+import { EmployerFilingSettings, type ContactEditRequest } from './EmployerFilingSettings';
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
@@ -67,6 +67,12 @@ function EmployerSsaAddress({ checklist, step, onSaved }: {
   );
 }
 
+const CONTACT_EDIT_NAMES: Record<string, string> = {
+  filing_contact_name: 'Edit employer filing contact name',
+  phone: 'Edit employer phone',
+  email: 'Edit employer email',
+};
+
 /** Shows only the missing groups as inputs; saving uses the client's own edit permissions. */
 export function EmployerStep({ checklist, step, onSaved }: {
   checklist: YearEndChecklist;
@@ -98,6 +104,20 @@ export function EmployerStep({ checklist, step, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stillMounted = useStillMounted();
+  // With W-2s, the contact name, phone and email are changed in the filing
+  // settings form below, so each of their issues gets an Edit that opens it.
+  const [contactEdit, setContactEdit] = useState<ContactEditRequest | null>(null);
+  const issueAction = (issue: EmployerStepData['issues'][number]) => (
+    checklist.files_w2 && issue.field && CONTACT_EDIT_NAMES[issue.field] ? (
+      <Button size="sm" variant="outline" className="ml-auto shrink-0" aria-label={CONTACT_EDIT_NAMES[issue.field]}
+        onClick={() => setContactEdit({ field: issue.field as ContactEditRequest['field'], at: Date.now() })}>
+        Edit
+      </Button>
+    ) : null
+  );
+  const filingSettings = checklist.files_w2 && (
+    <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} editRequest={contactEdit} />
+  );
 
   useEffect(() => {
     if (fields.length === 0) return;
@@ -119,7 +139,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
     </dl>
   );
   const ssaAddress = <EmployerSsaAddress checklist={checklist} step={step} onSaved={onSaved} />;
-  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} />{ssaAddress}{checklist.files_w2 && <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} />}</>;
+  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{ssaAddress}{filingSettings}</>;
 
   const editableFields = fields.filter((field) => editable?.includes(field));
   const lockedFields = editable ? fields.filter((field) => !editable.includes(field)) : [];
@@ -141,9 +161,9 @@ export function EmployerStep({ checklist, step, onSaved }: {
 
   return (
     <div className="space-y-4">
-      <IssueList issues={step.issues} />
+      <IssueList issues={step.issues} action={issueAction} />
       {ssaAddress}
-      {checklist.files_w2 && <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} />}
+      {filingSettings}
       {permissionError ? (
         <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/40 p-3">
           <p className="text-sm text-danger-800">Could not check which employer details you can edit. Check your connection and try again.</p>

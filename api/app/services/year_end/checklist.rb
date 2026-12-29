@@ -148,6 +148,9 @@ module YearEnd
           "address"
         elsif problem[:code] == :address_too_long
           "ssa_address"
+        else
+          # The contact problems name their field, so the step can offer an Edit beside each.
+          { email_invalid: "email", phone_invalid: "phone", contact_name_missing: "filing_contact_name" }[problem[:code]]
         end
         issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field, **problem.slice(:address_line))
       end + wage_base_config_issues
