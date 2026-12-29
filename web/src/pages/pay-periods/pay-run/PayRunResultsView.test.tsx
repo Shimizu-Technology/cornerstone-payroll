@@ -6,12 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { PayrollItem } from '@/types';
 import { PayRunResultsView } from './PayRunResultsView';
+import { PayRunEmployeeResults } from './PayRunEmployeeResults';
 
 const review = vi.fn();
 const props = {
   companyId: 1, currentPath: '/companies/1/pay-runs/2/work', isCalculated: false, isCommitted: true,
   payPeriod: { id: 2, status: 'committed', cycle: 'regular', can_issue_corrective_paycheck: true },
-  payrollItems: [{ id: 4 }], sortPayrollItems: [{ id: 4, employee_id: 7, employee_name: 'Maya Manual', employment_type: 'hourly', hours_worked: 40, overtime_hours: 2, gross_pay: 1075, total_deductions: 100, net_pay: 975, check_number: '123' }],
+  employeeLookup: new Map(), payrollItems: [{ id: 4 }], sortPayrollItems: [{ id: 4, employee_id: 7, employee_name: 'Maya Manual', employment_type: 'hourly', hours_worked: 40, overtime_hours: 2, gross_pay: 1075, total_deductions: 100, net_pay: 975, check_number: '123' }],
   registerTotals: { hours: 42, gross: 1075, deductions: 100, net: 975 }, payrollItemDisplayedHours: () => 42,
   setReviewingItem: review, setEditingItem: vi.fn(), setCorrectingItem: vi.fn(), setReplacingItem: vi.fn(),
   filters: <input aria-label="Search employees" />, fullDetail: <table><thead><tr><th>FIT</th></tr></thead></table>,
@@ -81,7 +82,9 @@ it.each([
   { employmentType: 'contractor', regular: 0, overtime: 0, displayed: 0, split: false },
   { employmentType: 'contractor', regular: 74.6, overtime: 1.2, displayed: 75.8, split: false },
 ])('keeps desktop and phone hours consistent for $employmentType ($regular + $overtime → $displayed)', ({ employmentType, regular, overtime, displayed, split }): void => {
-  const item = { ...props.sortPayrollItems[0], employment_type: employmentType as PayrollItem['employment_type'], hours_worked: regular, overtime_hours: overtime };
+  const item: PayrollItem = { ...props.sortPayrollItems[0], employment_type: employmentType as PayrollItem['employment_type'],
+    contractor_pay_type: employmentType === 'contractor' ? displayed ? 'hourly' : 'flat_fee' : undefined,
+    hours_worked: regular, overtime_hours: overtime };
   render(<MemoryRouter><PayRunResultsView {...props} sortPayrollItems={[item]} payrollItemDisplayedHours={() => displayed} /></MemoryRouter>);
   const row = screen.getByRole('row', { name: /Maya Manual/ });
   const desktopHours = within(row).getAllByRole('cell')[1];
@@ -89,7 +92,7 @@ it.each([
   const phoneHours = within(phone).getByText('Hours').nextElementSibling!;
   const expectedSplit = `${regular.toFixed(2)} reg + ${overtime.toFixed(2)} OT`;
   for (const hours of [desktopHours, phoneHours]) {
-    expect(hours.textContent).toContain(displayed.toFixed(2));
+    expect(hours.textContent).toContain(item.contractor_pay_type === 'flat_fee' ? '—' : displayed.toFixed(2));
     expect(within(hours as HTMLElement).queryByText(expectedSplit) !== null).toBe(split);
   }
   // Display rules must not change the saved register totals.
@@ -106,6 +109,7 @@ it('flags a new hire whose documents still block approval', (): void => {
 
 it.each(['hourly', 'multi-rate', 'contractor', 'salary'] as const)('shows holiday and PTO on both layouts for %s', kind => {
   const item: PayrollItem = { ...props.sortPayrollItems[0], employment_type: kind === 'multi-rate' ? 'hourly' : kind,
+    contractor_pay_type: kind === 'contractor' ? 'hourly' : undefined,
     hours_worked: kind === 'salary' ? 0 : 80, overtime_hours: kind === 'salary' ? 0 : 6, holiday_hours: 84, pto_hours: 4 };
   if (kind === 'multi-rate') item.wage_rate_hours = [
     { employee_wage_rate_id: 2, label: 'Counter', rate: 15, regular_hours: 40, overtime_hours: 6, holiday_hours: 84, pto_hours: 0 },
@@ -120,4 +124,38 @@ it.each(['hourly', 'multi-rate', 'contractor', 'salary'] as const)('shows holida
     expect(cell.textContent).toContain('+84 holiday');
     expect(cell.textContent).toContain('+4 PTO');
   }
+});
+
+const employeeResultsProps = {
+  ...props, isDraft: false, departmentFilter: 'all', departmentOptions: [], employeeTypeFilter: 'all',
+  employmentGroupKey: (value: string) => value, employmentGroupLabel: () => 'Employees', employmentGroupTone: () => ({ row: '', text: '' }),
+  payrollItemNameParts: () => ({ firstName: 'Maya', lastName: 'Manual' }),
+  registerPayrollFieldTotals: new Map(), resultsSortBy: 'employee', resultsSortDirection: 'asc',
+  searchTerm: '', visiblePayrollFields: [],
+} as unknown as ComponentProps<typeof PayRunEmployeeResults>;
+
+it('shows a dash without leave in summary and both tax-detail layouts for flat fees', async () => {
+  const user = userEvent.setup();
+  const item: PayrollItem = { ...props.sortPayrollItems[0], employment_type: 'contractor', holiday_hours: 8, pto_hours: 4 };
+  const employeeLookup = new Map([[item.employee_id, { contractor_pay_type: 'flat_fee' as const }]]);
+  render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps}
+    employeeLookup={employeeLookup as typeof employeeResultsProps.employeeLookup}
+    payrollItems={[item]} sortPayrollItems={[item]} payrollItemDisplayedHours={() => 0} /></MemoryRouter>);
+  const phoneHours = () => within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText('Hours').nextElementSibling!;
+
+  expect(phoneHours().textContent).toBe('—');
+  expect(within(screen.getByRole('row', { name: /Maya Manual/ })).getAllByRole('cell')[1].textContent).toBe('—');
+  await user.click(screen.getByRole('checkbox', { name: 'Show tax detail' }));
+
+  expect(phoneHours().textContent).toBe('—');
+  expect(within(screen.getByRole('row', { name: /Manual Maya/ })).getAllByRole('cell')[2].textContent).toBe('—');
+});
+
+it('only shows nonzero leave in a phone tax-detail rate breakdown with string hours', () => {
+  localStorage.setItem('payroll.results.tax-detail', 'true');
+  const rate = { label: 'Counter', rate: 15, regular_hours: 40, overtime_hours: 2,
+    source_bucket_key: 'captured', holiday_hours: '0.00', pto_hours: '4.00' } as unknown as NonNullable<PayrollItem['wage_rate_hours']>[number];
+  const item: PayrollItem = { ...props.sortPayrollItems[0], wage_rate_hours: [rate] };
+  render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText('Counter · $15.00/hr · 40 REG / 2 OT +4 PTO')).toBeTruthy();
 });

@@ -260,6 +260,21 @@ RSpec.describe "Api::V1::Admin::PayPeriods corrective paychecks", type: :request
       expect(response).to have_http_status(:created), response.body
     end
 
+    it "refuses a submitted rate bucket beside impossible scalar hours without issuing a correction" do
+      inputs = { hours_worked: 400, custom_columns_data: {
+        wage_rate_hours: [ { label: " ", rate: 15, regular_hours: 10 } ]
+      } }
+      digest = review_digest(hours_worked: 80)
+      state = lambda do
+        [ PayPeriod.count, PayrollItem.count, original_item.reload.attributes,
+          employee.ytd_totals_for(2024).reload.attributes, company.reload.next_check_number ]
+      end
+
+      expect { issue_reviewed(inputs, digest: digest) }.not_to change(&state)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("category-level review")
+    end
+
     it "requires proof without changing payroll, checks or YTD" do
       baseline = employee.ytd_totals_for(2024).reload.attributes
       expect { issue_reviewed({ hours_worked: 80 }, digest: nil) }.not_to change(PayPeriod, :count)

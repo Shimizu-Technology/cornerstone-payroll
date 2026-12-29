@@ -172,6 +172,7 @@ module Api
           employee = nil
           item = nil
           multi_rate_error = nil
+          hours_error = nil
           kept_saved_hours = false
 
           begin
@@ -205,6 +206,7 @@ module Api
                 item.pay_rate = employee.default_payroll_rate_on(pay_period.end_date)
               end
 
+              saved_hours = PayrollHoursLimit.hours_of(item)
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
               # Keeping the saved hours changes nothing, so the run stays
               # approved; the keep choice's audit record still commits.
@@ -215,13 +217,13 @@ module Api
               worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
               worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
 
-              saved_hours = PayrollHoursLimit.hours_of(item)
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
 
               entered = PayrollHoursLimit.hours_of(item)
               if (message = PayrollHoursLimit.message(entered, saved_hours, pay_period.start_date, pay_period.end_date))
-                return render json: { error: "#{employee.full_name}: #{message}" }, status: :unprocessable_entity
+                hours_error = "#{employee.full_name}: #{message}"
+                raise ActiveRecord::Rollback
               end
               PayrollHoursLimit.require_confirmation!(entered, saved_hours, period: pay_period, employee: employee,
                 confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours)
@@ -264,7 +266,9 @@ module Api
 
           return render json: { kept_saved_hours: true } if kept_saved_hours
 
-          return render json: { error: multi_rate_error }, status: :unprocessable_entity if multi_rate_error
+          if (error = multi_rate_error || hours_error)
+            return render json: { error: error }, status: :unprocessable_entity
+          end
 
           unless item&.persisted?
             return render json: { error: "Could not apply timecard to payroll" }, status: :unprocessable_entity

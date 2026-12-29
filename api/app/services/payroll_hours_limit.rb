@@ -107,6 +107,13 @@ module PayrollHoursLimit
     index && text_message(values[index])
   end
 
+  def unlabeled_rate_hours?(entries)
+    Array(entries).any? do |entry|
+      row = plain(entry)
+      row["label"].blank? && JOB_FIELDS.any? { |field| number(row[field]).nonzero? }
+    end
+  end
+
   def text_message(value)
     "\u201C#{value.to_s.strip.truncate(40)}\u201D isn't a number of hours. Type only the number, like 40."
   end

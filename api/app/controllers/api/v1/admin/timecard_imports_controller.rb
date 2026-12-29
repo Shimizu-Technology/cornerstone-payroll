@@ -174,10 +174,10 @@ module Api
         end
 
         def set_pay_period
-          @pay_period = PayPeriod.find_by(id: params[:id], company_id: current_company_id)
-          return if @pay_period
-
-          render json: { error: "Pay period not found" }, status: :not_found
+          @pay_period = PayPeriod.find(params[:pay_period_id])
+          unless @pay_period.company_id == current_company_id
+            render json: { error: "Pay period not found" }, status: :not_found
+          end
         end
 
         def parse_csv(raw)

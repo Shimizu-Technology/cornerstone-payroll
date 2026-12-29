@@ -109,6 +109,26 @@ describe('ApiClient company identity', (): void => {
     }
   });
 
+  it('asks about two imported employees in order and carries both hours confirmations forward', async () => {
+    const secondQuestion = { ...highHoursQuestion, employee_id: 8, name: 'Second Worker',
+      hours: { regular: '171.0', overtime: '0.0', holiday: '0.0' } };
+    const ask = (question: typeof highHoursQuestion) => Response.json({
+      code: 'high_hours_confirmation_required', high_hours_question: question,
+    }, { status: 422 });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(ask(highHoursQuestion)).mockResolvedValueOnce(ask(secondQuestion))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const confirmHighHours = vi.fn().mockResolvedValue(true);
+    const input = { employee_ids: [4, 8] };
+    await expect(apiClient.post('/admin/pay_periods/10/apply_import', input, { confirmHighHours })).resolves.toEqual({ ok: true });
+    expect(confirmHighHours.mock.calls.map(([question]) => question.employeeId)).toEqual([4, 8]);
+    const [, firstRetry, secondRetry] = fetchMock.mock.calls;
+    expect(JSON.parse(String(firstRetry[1]?.body))).toEqual({ ...input, high_hours_confirmations: { '4': highHoursQuestion.hours } });
+    expect(JSON.parse(String(secondRetry[1]?.body))).toEqual({ ...input,
+      high_hours_confirmations: { '4': highHoursQuestion.hours, '8': secondQuestion.hours },
+    });
+  });
+
   it('keeps an older tab readable without retrying, and reports Go back as cancellation', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
       code: 'high_hours_confirmation_required', high_hours_question: highHoursQuestion,

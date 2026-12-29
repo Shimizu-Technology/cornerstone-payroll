@@ -70,6 +70,54 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(payroll_item.reload).to have_attributes(hours_worked: 80, overtime_hours: 6, holiday_hours: 84)
     end
 
+    [ 80, 500 ].each do |typed_regular|
+      it "saves only rate-bucket leave and certified worked hours when typed regular hours are #{typed_regular}" do
+        rate = create(:employee_wage_rate, employee: employee, label: "Counter", rate: 15, is_primary: true)
+        payroll_item.wage_rate_hours = [
+          { employee_wage_rate_id: rate.id, label: rate.label, rate: rate.rate, regular_hours: 80 }
+        ]
+        payroll_item.update!(hours_worked: 80, overtime_hours: 0)
+        switch = CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::CERTIFIED_PAYROLL_KEY,
+          turned_on_at: Time.current, turned_on_by: admin_user)
+        payroll_item.update_columns(certified_calculated_at: Time.current, certified_calculated_switch_id: switch.id)
+        jobs = [ { employee_wage_rate_id: rate.id, label: rate.label, regular_hours: 80, holiday_hours: 16, pto_hours: 3 } ]
+
+        patch paycheck, params: { payroll_item: {
+          hours_worked: typed_regular, holiday_hours: 500, pto_hours: 500, wage_rate_hours: jobs
+        } }, as: :json
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(payroll_item.reload).to have_attributes(hours_worked: 80, overtime_hours: 0, holiday_hours: 16, pto_hours: 3)
+      end
+    end
+
+    it "refuses an unlabeled rate row with hours on both create and update" do
+      typed = { hours_worked: 400, wage_rate_hours: [ { label: " ", rate: 15, regular_hours: 10 } ] }
+      expect { patch paycheck, params: { payroll_item: typed }, as: :json }
+        .not_to change { payroll_item.reload.attributes }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("errors").first).to include("label")
+
+      payroll_item.destroy!
+      expect { post collection, params: { employee_id: employee.id, payroll_item: typed }, as: :json }
+        .not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("errors").first).to include("label")
+    end
+
+    it "clears client regular-hours evidence when rate rows zero the saved total" do
+      payroll_item.update!(hours_worked: 80, overtime_hours: 0, custom_columns_data: {
+        "client_change_evidence" => { "kind" => "extra_hours", "delta_regular_hours" => 80 }
+      })
+      patch paycheck, params: { payroll_item: {
+        wage_rate_hours: [ { label: "Counter", rate: 15, regular_hours: 0 } ]
+      } }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(payroll_item.reload.hours_worked).to eq(0)
+      expect(payroll_item.custom_columns_data["client_change_evidence"]).to be_nil
+    end
+
     it "refuses impossible hours first and allows fixing other pay at the saved high hours" do
       payroll_item.update!(hours_worked: 170)
       patch paycheck, params: { payroll_item: { hours_worked: 400 } }, as: :json

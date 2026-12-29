@@ -36,7 +36,7 @@ import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/route
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
-import { sentWorksheetHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup, payrollResultHours } from './payRunSupport';
+import { sentWorksheetHours, type HoursEntry, type PayrollFieldDraftEntry, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup, isFlatFeeContractor, payrollResultHours } from './payRunSupport';
 
 export type AddBackSource = 'expected_entries' | 'roster';
 export interface AddBackNoticeState { source: AddBackSource; result: AddBackResult; hoursEntered: boolean }
@@ -1712,8 +1712,7 @@ export function usePayRunController({
   };
   const payrollItemDisplayedHours = (item: PayrollItem): number => {
     const employee = employeeLookup.get(item.employee_id);
-    const contractorPayType = item.contractor_pay_type || employee?.contractor_pay_type;
-    if (item.employment_type === 'contractor' && contractorPayType !== 'hourly') return 0;
+    if (isFlatFeeContractor(item, employee?.contractor_pay_type)) return 0;
     const { regular, overtime, holiday, pto } = payrollResultHours(item);
     return regular + overtime + holiday + pto;
   };

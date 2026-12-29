@@ -463,9 +463,12 @@ it.each([
   const draft = { ...savedItem, hours_worked: 80, overtime_hours: 6, id: add ? undefined : savedItem.id };
   const onSaved = vi.fn();
   const save = add ? mocks.create : mocks.update;
+  let finishCancel!: () => void;
+  const cancelPending = new Promise<void>(resolve => { finishCancel = resolve; });
   save.mockImplementation(async (...args) => {
     const { confirmHighHours } = args.at(-1);
     if (!await confirmHighHours({ employeeId: 2, name: draft.employee_name, message: '170 hours in 14 days is more than 12 hours a day.' })) {
+      await cancelPending;
       throw Object.assign(new Error('Canceled'), { data: { code: 'high_hours_canceled' } });
     }
     return { payroll_item: { ...draft, id: 2, holiday_hours: 84 } };
@@ -473,12 +476,19 @@ it.each([
   render(<PayrollItemEditModal open onOpenChange={vi.fn()} payPeriodId={3} item={draft}
     startDate="2026-12-14" endDate="2026-12-27" onSaved={onSaved} />);
   const holiday = screen.getByRole('textbox', { name: /Holiday/i });
+  const editWindow = holiday.closest('[role=dialog]')!;
   await user.type(holiday, '84');
   await user.click(screen.getByRole('button', { name: action }));
   expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
   expect(onSaved).not.toHaveBeenCalled();
   await user.click(screen.getByRole('button', { name: 'Go back and fix' }));
-  expect((holiday as HTMLInputElement).value).toBe('84');
+  try {
+    await waitFor(() => expect(editWindow.contains(document.activeElement)).toBe(true));
+    expect((holiday as HTMLInputElement).value).toBe('84');
+  } finally {
+    finishCancel();
+  }
+  await waitFor(() => expect((screen.getByRole('button', { name: action }) as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByRole('button', { name: action }));
   await user.dblClick(await screen.findByRole('button', { name: 'These hours are right' }));
   expect(onSaved).toHaveBeenCalledOnce();

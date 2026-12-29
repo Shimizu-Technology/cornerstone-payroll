@@ -1,4 +1,4 @@
-import { payrollResultHours } from './payRunSupport';
+import { isFlatFeeContractor, payrollResultHours } from './payRunSupport';
 import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { MoreHorizontal } from 'lucide-react';
@@ -10,18 +10,20 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFoo
 import { formatCurrency } from '@/lib/utils';
 import { employeeDocumentsPath, employeePath } from '@/lib/routes';
 import { priorPeriodHours } from '@/lib/captured-source-worksheet';
-import type { PayrollItem } from '@/types';
+import type { Employee, PayrollItem } from '@/types';
 import type { PayRunSectionProps } from './usePayRunController';
 import { placeResultMenu } from '@/lib/result-menu-placement';
 
-type Props = Pick<PayRunSectionProps<'results'>, 'companyId' | 'currentPath' | 'isCalculated' | 'isCommitted' | 'payPeriod' | 'payrollItems' | 'sortPayrollItems' | 'registerTotals' | 'payrollItemDisplayedHours' | 'setReviewingItem' | 'setEditingItem' | 'setCorrectingItem' | 'setReplacingItem'> & { filters: ReactNode; fullDetail: ReactNode; primaryAction?: ReactNode };
+type Props = Pick<PayRunSectionProps<'results'>, 'companyId' | 'currentPath' | 'employeeLookup' | 'isCalculated' | 'isCommitted' | 'payPeriod' | 'payrollItems' | 'sortPayrollItems' | 'registerTotals' | 'payrollItemDisplayedHours' | 'setReviewingItem' | 'setEditingItem' | 'setCorrectingItem' | 'setReplacingItem'> & { filters: ReactNode; fullDetail: ReactNode; primaryAction?: ReactNode };
 const preferenceKey = 'payroll.results.tax-detail';
 
-export function PayrollResultHours({ item, displayed, includesBaseSalary }: {
+export function PayrollResultHours({ item, displayed, includesBaseSalary, employeePayType }: {
   item: PayrollItem;
   displayed: number;
   includesBaseSalary?: boolean;
+  employeePayType?: Employee['contractor_pay_type'];
 }) {
+  if (isFlatFeeContractor(item, employeePayType)) return <span className="text-neutral-600">—</span>;
   const { regular, overtime, holiday, pto } = payrollResultHours(item);
   const isSalary = item.employment_type === 'salary';
   const hasSalaryTimekeeping = Boolean(item.timekeeping_source) || [regular, overtime, holiday, pto].some(value => value !== 0);
@@ -43,7 +45,7 @@ export function PayrollResultHours({ item, displayed, includesBaseSalary }: {
 }
 
 export function PayRunResultsView(props: Props) {
-  const { companyId, currentPath, isCalculated, isCommitted, payPeriod, payrollItems, sortPayrollItems, registerTotals, payrollItemDisplayedHours, setReviewingItem, setEditingItem, setCorrectingItem, setReplacingItem, filters, fullDetail } = props;
+  const { companyId, currentPath, employeeLookup, isCalculated, isCommitted, payPeriod, payrollItems, sortPayrollItems, registerTotals, payrollItemDisplayedHours, setReviewingItem, setEditingItem, setCorrectingItem, setReplacingItem, filters, fullDetail } = props;
   const [showTaxDetail, setShowTaxDetail] = useState(() => { try { return localStorage.getItem(preferenceKey) === 'true'; } catch { return false; } });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -102,7 +104,7 @@ export function PayRunResultsView(props: Props) {
           <TableHeader><TableRow><TableHead className="w-[22%]">Employee</TableHead><TableHead className="w-[12%] text-right">Hours</TableHead><TableHead className="w-[11%] text-right">Gross</TableHead><TableHead className="w-[11%] text-right">Deductions</TableHead><TableHead className="w-[11%] text-right">Net</TableHead><TableHead className="w-[18%]">Flags</TableHead><TableHead className="w-[15%]">Details</TableHead></TableRow></TableHeader>
           <TableBody>{sortPayrollItems.map(item => <TableRow key={item.id} tabIndex={0} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-primary-700" onClick={event => { if (!(event.target as HTMLElement).closest('button,a,details')) setReviewingItem(item); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setReviewingItem(item); } }}>
             <TableCell className="whitespace-normal break-words"><p className="whitespace-normal break-words font-semibold">{item.employee_name}</p><p className="whitespace-normal break-words text-xs text-neutral-600">{item.department_name || item.employment_type}</p><PayrollRateDetails rate={item.pay_rate_explanation} /></TableCell>
-            <TableCell className="text-right"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} /></TableCell>
+            <TableCell className="text-right"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} employeePayType={employeeLookup.get(item.employee_id)?.contractor_pay_type} /></TableCell>
             <TableCell className="text-right">{money(item.gross_pay)}</TableCell><TableCell className="text-right">{money(item.total_deductions)}</TableCell><TableCell className="text-right font-semibold">{money(item.net_pay)}</TableCell><TableCell className="text-xs text-neutral-700"><p className="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]">{flags(item)}</p></TableCell>
             <TableCell><div className="flex min-w-0 items-center justify-end gap-1"><button type="button" aria-label="Details: open payroll item" className="min-h-11 shrink-0 text-sm font-semibold text-primary-700 underline" onClick={() => setReviewingItem(item)}>Details</button>{rowMenu(item)}</div></TableCell>
           </TableRow>)}</TableBody>
@@ -113,7 +115,7 @@ export function PayRunResultsView(props: Props) {
         {sortPayrollItems.map(item => <section key={item.id} aria-label={`Payroll result for ${item.employee_name}`} className="space-y-3 p-3">
           <div className="flex items-start justify-between gap-3"><button className="min-h-11 min-w-0 break-words text-left font-semibold text-primary-800" onClick={() => setReviewingItem(item)}>{item.employee_name}<span className="block text-xs font-normal text-neutral-600">{item.department_name || item.employment_type}</span></button><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{money(item.net_pay)}</p></div></div>
           <PayrollRateDetails rate={item.pay_rate_explanation} />
-          <dl className="grid grid-cols-3 gap-2 text-sm tabular-nums"><div><dt className="text-xs text-neutral-600">Hours</dt><dd><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} /></dd></div><div><dt className="text-xs text-neutral-600">Gross</dt><dd>{money(item.gross_pay)}</dd></div><div><dt className="text-xs text-neutral-600">Deductions</dt><dd>{money(item.total_deductions)}</dd></div></dl>
+          <dl className="grid grid-cols-3 gap-2 text-sm tabular-nums"><div><dt className="text-xs text-neutral-600">Hours</dt><dd><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} employeePayType={employeeLookup.get(item.employee_id)?.contractor_pay_type} /></dd></div><div><dt className="text-xs text-neutral-600">Gross</dt><dd>{money(item.gross_pay)}</dd></div><div><dt className="text-xs text-neutral-600">Deductions</dt><dd>{money(item.total_deductions)}</dd></div></dl>
           <div className="flex items-center justify-between gap-2"><p className="min-w-0 flex-1 whitespace-normal text-xs text-neutral-700 [overflow-wrap:anywhere]">{flags(item)}</p><div className="flex shrink-0 items-center gap-2"><Button variant="outline" size="sm" onClick={() => setReviewingItem(item)}>View details</Button>{rowMenu(item)}</div></div>
         </section>)}
       </div>

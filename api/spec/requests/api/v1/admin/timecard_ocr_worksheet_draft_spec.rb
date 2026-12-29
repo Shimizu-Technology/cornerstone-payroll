@@ -49,22 +49,60 @@ RSpec.describe "B-06 worksheet drafts on an OCR timecard apply", type: :request 
     expect(timecard.reload.applied_payroll_item.hours_worked).to eq(170)
   end
 
-  it "rolls back every timecard CSV row when a later worker needs to confirm high hours" do
+  describe "replacing a saved source" do
+    let!(:item) { create(:payroll_item, pay_period: pay_period, company: company, employee: employee,
+      hours_worked: 180, overtime_hours: 0, hours_source_key: "manual") }
+
+    def replace_choice
+      apply!
+      expect(response).to have_http_status(:conflict), response.body
+      { hours_source_choices: { employee.id.to_s => { choice: "replace",
+        token: response.parsed_body.fetch("hours_source_conflict").fetch("token") } } }
+    end
+
+    it "leaves the audit and both rows unchanged when replacement hours are impossible" do
+      allow_any_instance_of(PunchEntry).to receive(:calculated_hours).and_return(400)
+      choice = replace_choice
+      state = -> { [ item.reload.attributes, timecard.reload.attributes, AuditLog.where(action: "payroll_hours.choose_source").count ] }
+
+      expect { apply!(choice) }.not_to change(&state)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("400 hours is too many")
+    end
+
+    it "replaces 180 hours with 175 without asking for a high-hours confirmation" do
+      allow_any_instance_of(PunchEntry).to receive(:calculated_hours).and_return(175)
+      choice = replace_choice
+
+      expect { apply!(choice) }.to change { AuditLog.where(action: "payroll_hours.choose_source").count }.by(1)
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload).to have_attributes(hours_worked: 175, hours_source_key: "timecard_ocr")
+      expect(timecard.reload.applied_payroll_item_id).to eq(item.id)
+    end
+  end
+
+  it "asks about both high-hour CSV rows in turn and writes neither before both are confirmed" do
     allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_user).and_return(admin_user)
     allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_company_id).and_return(company.id)
     path = "/api/v1/admin/pay_periods/#{pay_period.id}/apply_timecard_import"
-    payload = { mappings: [ { employee_id: other.id, regular_hours: 10 },
+    payload = { pay_period_id: pay_period.id, mappings: [ { employee_id: other.id, regular_hours: 171 },
                             { employee_id: employee.id, regular_hours: 169 },
                             { employee_id: employee.id, regular_hours: 164, overtime_hours: 6 } ] }
-    expect { post path, params: payload, as: :json }.not_to change(PayrollItem, :count)
-    expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
-      "error" => include(employee.full_name, "170 hours"))
+    confirmations = {}
+    [ [ other, 171 ], [ employee, 170 ] ].each do |worker, hours|
+      expect {
+        post path, params: payload.merge(high_hours_confirmations: confirmations), as: :json
+      }.not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+        "error" => include(worker.full_name, "#{hours} hours"))
+      confirmations[worker.id.to_s] = response.parsed_body.dig("high_hours_question", "hours")
+    end
 
-    confirmation = response.parsed_body.dig("high_hours_question", "hours")
-    post path, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+    post path, params: payload.merge(high_hours_confirmations: confirmations), as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(pay_period.payroll_items.count).to eq(2)
+    expect(pay_period.payroll_items.find_by!(employee: other)).to have_attributes(hours_worked: 171)
     expect(pay_period.payroll_items.find_by!(employee: employee)).to have_attributes(hours_worked: 164, overtime_hours: 6)
   end
 
