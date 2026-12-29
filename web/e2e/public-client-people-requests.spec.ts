@@ -279,7 +279,7 @@ for (const width of retestWidths) {
       await page.goto('/companies/97/employees/501/overview');
       const status = page.getByText('Active', { exact: true }).first();
       await expect(status).toBeVisible();
-      const lastDay = page.getByText('Last day Dec 25, 2026 sent. Your payroll firm will take them off payroll after that day.');
+      const lastDay = page.getByText(`Last day Dec 25, 2026 sent. ${FIRM} will take them off payroll after that day.`);
       if (!retestBaseline) {
         await expect(lastDay).toBeVisible();
         await expect(page.getByRole('button', { name: 'Someone left', exact: true })).toHaveCount(0);
@@ -288,3 +288,51 @@ for (const width of retestWidths) {
     });
   }
 }
+
+
+const pendingLastDay = { ...leaving, id: 81, employee_id: 501, employee_name: 'Rowan Fixture', requested_effective_on: '2026-12-25' };
+const lastDayNotice = `Last day Dec 25, 2026 sent. ${FIRM} will take them off payroll after that day.`;
+
+async function pagedLastDays(page: Page, rowsOnPage: (pageNumber: number) => unknown[], employeeStatus = 'active') {
+  await mockClient(page, { asked: [], waiting: null, viewer: true });
+  await page.route('**/api/v1/client/employees/501', route => json(route, { data: { ...worker, status: employeeStatus } }));
+  // Strict Mode can restart the first read in development. Track which pages were requested.
+  const reads = new Set<number>();
+  await page.route(url => url.pathname === '/api/v1/client/employee_change_requests', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('status')).toBe('pending');
+    const pageNumber = Number(query.get('page'));
+    reads.add(pageNumber);
+    return json(route, { data: rowsOnPage(pageNumber), meta: { current_page: pageNumber, total_pages: 7 } });
+  });
+  return reads;
+}
+
+test('round 2: a viewer sees a pending last day for an inactive employee on page three', async ({ page }) => {
+  const reads = await pagedLastDays(page, number => number < 3 ? [{ ...pendingLastDay, employee_id: 502 }] : [pendingLastDay], 'inactive');
+  await page.goto('/companies/97/employees/501/overview');
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible();
+  await expect(page.getByText(lastDayNotice, { exact: true })).toBeVisible();
+  expect([...reads]).toEqual([1, 2, 3]);
+});
+
+test('round 2: ignores cancelled and declined requests and stops at an empty page', async ({ page }) => {
+  const reads = await pagedLastDays(page, number => number === 1 ? [
+    { ...pendingLastDay, status: 'cancelled' }, { ...pendingLastDay, id: 82, status: 'rejected' },
+  ] : number === 2 ? [] : [pendingLastDay]);
+  await page.goto('/companies/97/employees/501/overview');
+  await expect(page.getByText('Active', { exact: true }).first()).toBeVisible();
+  await expect.poll(() => reads.has(2)).toBe(true);
+  await page.waitForLoadState('networkidle');
+  expect([...reads]).toEqual([1, 2]);
+  await expect(page.getByText(/^Last day .* sent/)).toHaveCount(0);
+});
+
+test('round 2: caps the profile lookup even when all the pages have namesakes', async ({ page }) => {
+  const reads = await pagedLastDays(page, number => number <= 5 ? [{ ...pendingLastDay, employee_id: 502 }] : [pendingLastDay]);
+  await page.goto('/companies/97/employees/501/overview');
+  await expect.poll(() => reads.has(5)).toBe(true);
+  await page.waitForLoadState('networkidle');
+  expect([...reads]).toEqual([1, 2, 3, 4, 5]);
+  await expect(page.getByText(/^Last day .* sent/)).toHaveCount(0);
+});

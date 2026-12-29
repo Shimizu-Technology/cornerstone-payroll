@@ -47,7 +47,7 @@ function waitingRequestFrom(error: unknown): WaitingRequest | null {
 
 function waitingMessage(waiting: WaitingRequest, employee: Employee, firm: string): string {
   if (waiting.kind === 'termination' && waiting.requested_effective_on) {
-    return lastDaySentMessage(waiting.requested_effective_on);
+    return lastDaySentMessage(waiting.requested_effective_on, firm);
   }
   const Firm = sentenceStart(firm);
   if (waiting.from_employee_app) {

@@ -40,33 +40,34 @@ import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
+const LAST_DAY_SEARCH_MAX_PAGES = 5;
+
 // View-only profiles omit the manager’s waiting request but can read the
 // same pending leaving in Change requests. Match the ID even for namesakes.
-function VisibleLastDay({ employee }: { employee: Employee }) {
+function VisibleLastDay({ employee, firmName }: { employee: Employee; firmName: string }) {
   const [date, setDate] = useState<string | null>(null);
   const { id, first_name: firstName, last_name: lastName } = employee;
   useEffect(() => {
     let current = true;
     async function loadLastDay() {
-      let page = 1;
-      while (current) {
+      for (let page = 1; current && page <= LAST_DAY_SEARCH_MAX_PAGES; page += 1) {
         const { data, meta } = await clientEmployeeChangeRequestsApi.list({
           status: 'pending', search: `${firstName} ${lastName}`.trim(), page,
         });
         if (!current) return;
         const leaving = data.find(request =>
           request.employee_id === id && request.status === 'pending' && request.request_kind === 'termination');
-        if (leaving || page >= (meta?.total_pages ?? 1)) {
+        if (leaving || data.length === 0 || page >= (meta?.total_pages ?? 1)) {
           setDate(leaving?.requested_effective_on ?? null);
           return;
         }
-        page += 1;
       }
+      if (current) setDate(null);
     }
     void loadLastDay().catch(() => {});
     return () => { current = false; };
   }, [firstName, id, lastName]);
-  return date ? <p role="status" className="text-sm text-neutral-700">{lastDaySentMessage(date)}</p> : null;
+  return date ? <p role="status" className="text-sm text-neutral-700">{lastDaySentMessage(date, firmName)}</p> : null;
 }
 
 export function ClientEmployeeOverview() {
@@ -146,7 +147,8 @@ export function ClientEmployeeOverview() {
   // that, point them to Messages.
   const peopleRequests = !clientManaged && !viewOnly ? employee.people_requests : null;
   const waiting = employee.people_requests?.waiting_request;
-  const lastDay = !clientManaged && employee.status === 'active' && waiting?.kind === 'termination'
+  const canHavePendingLastDay = !clientManaged && (employee.status === 'active' || employee.status === 'inactive');
+  const lastDay = canHavePendingLastDay && waiting?.kind === 'termination'
     ? waiting.requested_effective_on : null;
   const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active' && !peopleRequests?.available && !lastDay;
   const dates = employee.compensation_effective_dates;
@@ -196,9 +198,9 @@ export function ClientEmployeeOverview() {
             </div>
             <EmploymentEndedDates employee={employee} />
             {lastDay && (!peopleRequests?.available || peopleRequests.own_record) &&
-              <p className="text-sm text-neutral-700">{lastDaySentMessage(lastDay)}</p>}
-            {viewOnly && !clientManaged && employee.status === 'active' && !lastDay &&
-              <VisibleLastDay key={`${companyId}:${employeeId}`} employee={employee} />}
+              <p className="text-sm text-neutral-700">{lastDaySentMessage(lastDay, firmName)}</p>}
+            {viewOnly && canHavePendingLastDay && !lastDay &&
+              <VisibleLastDay key={`${companyId}:${employeeId}`} employee={employee} firmName={firmName} />}
             {employee.new_hire_approval_state === 'waiting' && <p className="text-sm text-neutral-700">
               {FirmName} has this new hire and will approve it. There's nothing else you need to do.
             </p>}
