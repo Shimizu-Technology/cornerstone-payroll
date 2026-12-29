@@ -312,6 +312,31 @@ describe('the waiting-for-approval count', () => {
 });
 
 describe('asking again after an approved change', () => {
+  it.each([['approved', 'Change approved'], ['rejected', 'Change not approved']])(
+    'shows the %s answer and reason in the time clock summary', async (status, label) => {
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockState([shift({ review_status: 'pending' })])),
+        'GET /employee/clock/entry_changes': () => Response.json({
+          shifts: [{
+            shift_id: '801', can_withdraw: false, withdraw_blocked_reason: null, can_request_change: true, change_blocked_reason: null,
+            effective: { clocked_in_at: '2026-12-04T22:05:00.000000Z', clocked_out_at: '2026-12-05T02:05:00.000000Z', unpaid_break_seconds: 0 },
+            change_request: {
+              id: '55', shift_id: '801', kind: 'change', status, reason: 'Left at 11:30', requested_clocked_in_at: null, requested_clocked_out_at: null,
+              requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00.000000Z', decided_at: '2026-12-06T01:00:00.000000Z', decision_reason: 'Checked the closing log.',
+            },
+          }],
+          withdrawn_entries: [],
+        }),
+      }));
+      render(<EmployeeApp />);
+      const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+      expect(answers.getByText('Shift starting Dec 5, 2026, 8:05 AM ChST')).toBeTruthy();
+      expect(answers.getByText(label)).toBeTruthy();
+      expect(answers.getByText('Reviewer note: Checked the closing log.')).toBeTruthy();
+    },
+  );
+
   it('steps back to a text button that still opens the form', async () => {
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,

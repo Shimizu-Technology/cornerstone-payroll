@@ -54,7 +54,7 @@ import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, Ske
 import { WORK_LINES_PATH } from './work-lines';
 import { ShiftEntryChangeControls, WithdrawnEntriesList } from './entry-changes';
 import { useEntryChanges } from './entry-changes-hooks';
-import type { ShiftEntryChanges } from './entry-changes-contracts';
+import { changeRequestChip, type ShiftEntryChanges } from './entry-changes-contracts';
 import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
 import { useLiveSeconds } from '@/lib/live-elapsed';
@@ -4131,6 +4131,11 @@ export function ClockScreen(): ReactElement {
     </li>
   );
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
+  const changeDecisions = Object.values(entryChangesByShift).flatMap(({ changeRequest, effective }) =>
+    changeRequest?.status === 'approved' || changeRequest?.status === 'rejected'
+      ? [{ request: changeRequest, shiftDate: effective.clockedInAt }]
+      : [],
+  ).sort((a, b) => Date.parse(b.request.decidedAt ?? b.request.requestedAt) - Date.parse(a.request.decidedAt ?? a.request.requestedAt));
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
   // once a record saves it is spent and the card does not pop back open.
@@ -4183,6 +4188,25 @@ export function ClockScreen(): ReactElement {
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} onStoppedEarlier={recordEarlierStop} />
         <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clockRevision} />
       </Card>
+
+      {changeDecisions.length > 0 && (
+        <Card title="Time change answers">
+          <ul className="space-y-2">
+            {changeDecisions.map(({ request, shiftDate }) => {
+              const chip = changeRequestChip(request);
+              return (
+                <li key={request.id} className="space-y-1 break-words text-sm text-neutral-700">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>Shift starting {formatClockDateTime(shiftDate)}</span>
+                    <Chip tone={chip.tone}>{chip.label}</Chip>
+                  </div>
+                  {request.decisionReason && <p>Reviewer note: {request.decisionReason}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
         <Card title="Confirm saved time">
