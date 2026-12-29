@@ -54,22 +54,30 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
   // The open panel lives inside the scrolling menu, which cuts off whatever runs
   // past its bottom edge. Fit the panel to the room there so the last client can
   // always be reached, moving the switcher to the top of the menu when it's tight.
+  // A search that empties the list can shrink the menu and move it back, so fit
+  // again as the search changes; while the menu scrolls, only the height follows.
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    const panel = panelRef.current;
+    const menu = panel?.closest('nav');
+    if (!isOpen || !panel || !menu) return;
+    const roomBelow = (): number => menu.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8;
+    const setHeight = (): void => { panel.style.maxHeight = `${Math.min(TALLEST_PANEL, Math.max(96, roomBelow()))}px`; };
     const fitPanel = (): void => {
-      const panel = panelRef.current;
-      const menu = panel?.closest('nav');
-      if (!panel || !menu || !dropdownRef.current) return;
-      const roomBelow = (): number => menu.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8;
-      if (roomBelow() < COMFORTABLE_PANEL) {
-        menu.scrollTop += Math.max(0, dropdownRef.current.getBoundingClientRect().top - menu.getBoundingClientRect().top);
+      panel.style.maxHeight = `${TALLEST_PANEL}px`;
+      const switcher = dropdownRef.current;
+      if (switcher && roomBelow() < Math.min(COMFORTABLE_PANEL, panel.scrollHeight)) {
+        menu.scrollTop += Math.max(0, switcher.getBoundingClientRect().top - menu.getBoundingClientRect().top);
       }
-      panel.style.maxHeight = `${Math.min(TALLEST_PANEL, Math.max(96, roomBelow()))}px`;
+      setHeight();
     };
     fitPanel();
     window.addEventListener('resize', fitPanel);
-    return () => window.removeEventListener('resize', fitPanel);
-  }, [isOpen]);
+    menu.addEventListener('scroll', setHeight, { passive: true });
+    return () => {
+      window.removeEventListener('resize', fitPanel);
+      menu.removeEventListener('scroll', setHeight);
+    };
+  }, [isOpen, normalizedQuery]);
 
   const toggleOpen = (): void => {
     setQuery('');
@@ -160,7 +168,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
             setIsOpen(false);
             triggerRef.current?.focus();
           }
-        }} className="absolute left-1 right-1 z-50 mt-1 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
+        }} className="absolute left-1 right-1 z-50 mt-1 max-h-[364px] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
           <div className="border-b border-neutral-100 p-2">
             <label htmlFor={searchId} className="sr-only">Search clients</label>
             <input

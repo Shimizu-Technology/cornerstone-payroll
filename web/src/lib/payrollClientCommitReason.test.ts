@@ -26,3 +26,8 @@ describe('payrollClientCommitReason', () => {
     expect(hasOpenChangeRequest({ ...retired, change_request_open: undefined })).toBe(false);
   });
 });
+
+it('ends the quoted request with one full stop', () => {
+  const review = { id: 1, status: 'changes_requested', changes_requested_by_name: 'Pat', change_request_note: 'Add hours. ' } as unknown as PayrollReviewPackage;
+  expect(payrollClientCommitReason({ payroll_review: review, client_payroll_approval_required: true })).toBe('Pat requested changes: Add hours. Unapprove to make changes.');
+});

@@ -34,6 +34,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
+import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
@@ -50,7 +51,7 @@ function documentBlockedEmployeesFrom(err: unknown): NewHireDocumentGap[] {
 
 /** What someone taking back approval was shown about the client's review. */
 const reviewState = (review: PayPeriod['payroll_review']): string =>
-  review ? [review.id, review.status, review.published_at, review.change_request_open].join('|') : '';
+  review ? [review.id, review.status, review.published_at ?? '', hasOpenChangeRequest(review)].join('|') : '';
 
 const SAVED_RELOAD_FAILED = 'Your changes were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; don\'t enter or import the hours again.';
 const SOURCE_CANCELED_NOTICE = 'Recalculation canceled. You can keep editing the worksheet.';
@@ -1258,8 +1259,9 @@ export function usePayRunController({
     if (!payPeriod) return;
     const review = payPeriod.payroll_review;
     const openedReview = reviewState(review);
-    const openedRouteGeneration = commitRouteGenerationRef.current;
-    const isCurrentRoute = (): boolean => openedRouteGeneration === commitRouteGenerationRef.current;
+    const scope = { companyId, payRunId, generation: commitRouteGenerationRef.current };
+    const isCurrentRoute = (): boolean => scope.companyId === activePageScopeRef.current.companyId &&
+      scope.payRunId === activePageScopeRef.current.payRunId && scope.generation === commitRouteGenerationRef.current;
     const clientReviewWarning = payPeriod.client_payroll_approval_required && review?.published_at
       ? " This withdraws the client's review and any approval."
       : '';
@@ -1280,7 +1282,7 @@ export function usePayRunController({
         const current = payPeriodRef.current;
         if (!isCurrentRoute()) return;
         if (savedImportReloadRequiredRef.current) throw new Error('Close this window and reload the saved payroll first.');
-        if (processingRef.current || commitInFlightRef.current) throw new Error('This payroll is busy with another change. Wait for it to finish, then try again.');
+        if (processingRef.current || commitInFlightRef.current || refreshInFlightRouteRef.current !== null) throw new Error('This payroll is busy with another change. Wait for it to finish, then try again.');
         if (current?.id !== payPeriod.id || current.status !== 'approved' || current.correction_status === 'voided') {
           throw new Error('This payroll changed while this window was open. Close it and check where the payroll stands.');
         }

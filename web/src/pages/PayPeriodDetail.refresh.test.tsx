@@ -504,6 +504,31 @@ it('does not take back approval when the client review changed behind the window
   expect(apiMocks.unapprove).not.toHaveBeenCalled();
 });
 
+it('takes back approval when a refresh only spells out what an older answer left unsaid', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  const review = { id: 44, revision: 2, status: 'pending', published_at: '2026-11-17T00:00:00Z', checksum_short: 'abc' };
+  const period = { ...initialPayPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: review } as unknown as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  apiMocks.unapprove.mockResolvedValue({ pay_period: { ...period, status: 'calculated' } });
+  const view = (refreshToken: number): ReactElement => <MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab"
+    element={<PayPeriodDetailPage initialPayPeriod={period} activeTab="work" refreshToken={refreshToken} />} /></Routes></MemoryRouter>;
+  const { rerender } = render(view(0));
+  const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
+  await user.click(within(processing).getByLabelText('More payroll actions'));
+  await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
+  await user.type(within(dialog).getByRole('textbox'), 'Correct the hours');
+  const loads = apiMocks.get.mock.calls.length;
+  apiMocks.get.mockResolvedValue({ pay_period: { ...period, payroll_review: { ...review, change_request_open: false } } });
+  rerender(view(1));
+  await waitFor(() => expect(apiMocks.get.mock.calls.length).toBeGreaterThan(loads));
+  await act(async () => { await Promise.resolve(); });
+  await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
+  await waitFor(() => expect(apiMocks.unapprove).toHaveBeenCalledWith(12, 'Correct the hours'));
+});
+
 it.each(['saved', 'refused'] as const)('ignores a late %s answer to taking back approval after opening another pay run', async (answer): Promise<void> => {
   vi.clearAllMocks();
   mockCommittedRunReads();

@@ -276,6 +276,16 @@ for (const height of [720, 560]) {
     await menu.getByRole('button', { name: /Harbor Finch Kitchen/ }).click();
     const list = page.getByRole('group', { name: 'Payroll clients' });
     await expect(list.getByRole('link', { name: 'Add a client' })).toBeInViewport({ ratio: 1 });
+    // A search with no match shrinks the menu; clearing it must leave the whole list reachable again.
+    const search = list.getByRole('searchbox', { name: 'Search clients' });
+    await search.fill('no such client');
+    await expect(list.getByText(/No clients match/)).toBeVisible();
+    await search.fill('');
+    // The same after the window was shorter for a while.
+    await page.setViewportSize({ width: 1280, height: height - 120 });
+    await page.setViewportSize({ width: 1280, height });
+    const fits = await list.evaluate(panel => panel.getBoundingClientRect().bottom <= panel.closest('nav')!.getBoundingClientRect().bottom);
+    expect(fits).toBe(true);
     await list.getByRole('button', { name: 'Reef Shop 12' }).scrollIntoViewIfNeeded();
     await shot(page, `client-list-${height}-tall`, 1280);
     await list.getByRole('button', { name: 'Reef Shop 12' }).click({ timeout: 5000 });
