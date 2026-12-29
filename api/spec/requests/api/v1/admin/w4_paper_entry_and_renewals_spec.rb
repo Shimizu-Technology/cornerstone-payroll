@@ -582,6 +582,38 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request,
       end
     end
 
+    # The edit form sends every W-4 value back, with a missing source as "".
+    [ [ "no source on file", {} ], [ "a later W-4 already scheduled", { later: true } ] ].each do |name, options|
+      it "saves an SSN correction with the W-4 untouched: #{name}" do
+        worker = create(:employee, company: company, department: department, hire_date: Date.new(2026, 1, 5),
+          employment_type: "hourly", w4_form_version: 2026, w4_effective_on: Date.new(2026, 1, 5), w4_signed_on: nil, w4_source_reference: nil)
+        record = lambda do |effective_on, filing_status|
+          worker.employee_w4_elections.create!(company: company, effective_on: effective_on, filing_status: filing_status,
+            w4_form_version: 2026, source: "legacy_profile", reason: "On file", created_by: admin)
+        end
+        record.call(Date.new(2026, 1, 5), "single")
+        record.call(Date.new(2026, 7, 6), "married") if options[:later]
+        get "/api/v1/admin/employees/#{worker.id}", headers: auth_headers(admin)
+        shown = response.parsed_body.fetch("data")
+        echoed = EmployeeW4Election::PROFILE_ATTRIBUTES.map(&:to_s).index_with { |field| shown[field].nil? ? "" : shown[field] }
+
+        expect {
+          patch "/api/v1/admin/employees/#{worker.id}",
+            params: { employee: echoed.merge(ssn: "900-42-1112", ssn_confirmation: "900-42-1112") },
+            headers: auth_headers(admin), as: :json
+        }.not_to change { worker.employee_w4_elections.count }
+        expect(response).to have_http_status(:ok), response.body
+        expect(worker.reload.ssn_digits).to eq("900421112")
+      end
+    end
+
+    it "still asks for the paper form when a source is typed without one" do
+      patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { w4_source_reference: "Other form" } },
+        headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "received_on")).to be_present
+    end
+
     it "updates ordinary employee fields with echoed W-4 values, then rolls back an explicit paper entry with missing evidence" do
       path = "/api/v1/admin/employees/#{employee.id}"
       echoed_profile = { filing_status: "single", w4_effective_on: "2026-01-05", w4_paper_entry: false }

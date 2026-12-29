@@ -134,15 +134,24 @@ class W4IntakeCoordinator
   def profile_changed?(employee)
     return false if profile_attributes.empty?
 
-    baseline = employee.employee_w4_elections.recent_first.first&.profile_attributes || employee_profile(employee)
-    candidate = comparison_election(baseline.merge(profile_attributes))
+    latest = employee.employee_w4_elections.recent_first.first&.profile_attributes
+    # The edit form sends back the W-4 on the employee's profile, which isn't
+    # the latest one when a later W-4 is already scheduled.
+    shown = employee_profile(employee) if latest.nil? || digital_w4_on?
+    [ latest, shown ].compact.none? { |baseline| same_profile?(baseline.merge(profile_attributes), baseline) }
+  end
+
+  def same_profile?(values, baseline)
+    candidate = comparison_election(values)
     existing = comparison_election(baseline)
-    (EmployeeW4Election::SNAPSHOT_ATTRIBUTES + [ :effective_on ]).any? do |attribute|
-      candidate.public_send(attribute) != existing.public_send(attribute)
+    (EmployeeW4Election::SNAPSHOT_ATTRIBUTES + [ :effective_on ]).all? do |attribute|
+      candidate.public_send(attribute) == existing.public_send(attribute)
     end
   end
 
   def comparison_election(values)
-    EmployeeW4Election.new(values.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES).merge(effective_on: values[:w4_effective_on]))
+    # A missing source comes back from the form as "", which is not a change.
+    EmployeeW4Election.new(values.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES)
+      .merge(effective_on: values[:w4_effective_on], w4_source_reference: values[:w4_source_reference].presence))
   end
 end
