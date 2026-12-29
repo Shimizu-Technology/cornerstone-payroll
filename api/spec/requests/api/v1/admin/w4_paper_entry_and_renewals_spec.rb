@@ -582,6 +582,102 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request,
       end
     end
 
+    describe "saving an employee without touching the W-4" do
+      let(:worker) do
+        create(:employee, company: company, department: department, hire_date: Date.new(2026, 1, 5), employment_type: "hourly",
+          w4_form_version: 2026, w4_effective_on: Date.new(2026, 1, 5), w4_signed_on: nil, w4_source_reference: nil)
+      end
+
+      def record_w4(effective_on, filing_status, **values)
+        worker.employee_w4_elections.create!(company: company, effective_on: effective_on, filing_status: filing_status,
+          w4_form_version: 2026, source: "legacy_profile", reason: "On file", created_by: admin, **values)
+      end
+
+      # What EmployeeForm.tsx sends back from the employee it loaded.
+      def form_echo
+        get "/api/v1/admin/employees/#{worker.id}", headers: auth_headers(admin)
+        shown = response.parsed_body.fetch("data")
+        amounts = %w[allowances additional_withholding w4_dependent_credit w4_step4a_other_income w4_step4b_deductions]
+        amounts.index_with { |field| shown[field].to_f }.merge(
+          "filing_status" => shown["filing_status"] == "married_separate" ? "single" : shown["filing_status"],
+          "w4_step2_multiple_jobs" => shown["w4_step2_multiple_jobs"] == true, "w4_form_version" => shown["w4_form_version"],
+          "w4_effective_on" => shown["w4_effective_on"] || "", "w4_signed_on" => shown["w4_signed_on"],
+          "w4_source_reference" => shown["w4_source_reference"] || ""
+        )
+      end
+
+      def save(attributes)
+        patch "/api/v1/admin/employees/#{worker.id}", params: { employee: attributes }, headers: auth_headers(admin), as: :json
+      end
+
+      {
+        "no source on file" => ->(example) { example.record_w4(Date.new(2026, 1, 5), "single") },
+        "a later W-4 already scheduled, with no source" => lambda { |example|
+          example.record_w4(Date.new(2026, 1, 5), "single")
+          example.record_w4(Date.new(2026, 7, 6), "married")
+        },
+        "a later W-4 already scheduled, with a source" => lambda { |example|
+          example.record_w4(Date.new(2026, 1, 5), "single")
+          example.record_w4(Date.new(2026, 7, 6), "married", w4_source_reference: "HR folder", additional_withholding: 12.5)
+        },
+        "married filing separately on file" => ->(example) { example.record_w4(Date.new(2026, 1, 5), "married_separate") },
+        "no W-4 recorded" => ->(example) { example.worker.update_columns(additional_withholding: nil) }
+      }.each do |name, setup|
+        it "saves an SSN correction: #{name}" do
+          worker
+          setup.call(self)
+          echo = form_echo
+          before = worker.reload.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES)
+
+          expect { save(echo.merge(ssn: "900-42-1112", ssn_confirmation: "900-42-1112")) }
+            .not_to change { worker.employee_w4_elections.count }
+          expect(response).to have_http_status(:ok), response.body
+          expect(worker.reload.ssn_digits).to eq("900421112")
+          expect(worker.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES)).to eq(before)
+        end
+      end
+
+      it "never drops a change that matches only the current W-4 behind a scheduled one" do
+        record_w4(Date.new(2026, 1, 5), "single")
+        record_w4(Date.new(2026, 7, 6), "married", w4_source_reference: "HR folder")
+
+        [ { filing_status: "single" }, { w4_source_reference: "" } ].each do |change|
+          save(change.merge(first_name: "Changed"))
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body.dig("details", "received_on")).to be_present
+          expect(worker.reload.first_name).not_to eq("Changed")
+        end
+      end
+
+      {
+        "no longer a nonresident alien" => [ { filing_status: "single", nonresident_alien: false }, { nonresident_alien: true } ],
+        "extra withholding taken away" => [ { additional_withholding: 0 }, { additional_withholding: 25 } ],
+        "the source taken away" => [ { w4_source_reference: "" }, { w4_source_reference: "HR folder" } ]
+      }.each do |name, (change, on_file)|
+        it "asks for the paper form instead of dropping a change: #{name}" do
+          record_w4(Date.new(2026, 1, 5), "married_separate", **on_file)
+          save(change.merge(first_name: "Changed"))
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body.dig("details", "received_on")).to be_present
+          expect(worker.reload.first_name).not_to eq("Changed")
+        end
+      end
+
+      it "doesn't take a mistyped extra amount for the form's own zero" do
+        worker.update_columns(additional_withholding: nil)
+        save(additional_withholding: ".", first_name: "Changed")
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(worker.reload.first_name).not_to eq("Changed")
+      end
+    end
+
+    it "still asks for the paper form when a source is typed without one" do
+      patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { w4_source_reference: "Other form" } },
+        headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "received_on")).to be_present
+    end
+
     it "updates ordinary employee fields with echoed W-4 values, then rolls back an explicit paper entry with missing evidence" do
       path = "/api/v1/admin/employees/#{employee.id}"
       echoed_profile = { filing_status: "single", w4_effective_on: "2026-01-05", w4_paper_entry: false }
