@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { filingSubmitterApi } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const fields: Record<string, string> = {
   ein: 'Submitter EIN',
@@ -18,6 +19,10 @@ const fields: Record<string, string> = {
   bso_user_id: 'BSO User ID (8 characters)',
 };
 export function FilingSubmitterCard() {
+  // The firm's own name: another firm's staff see this card too.
+  const firm = useFirmName();
+  const firmRef = useRef(firm);
+  firmRef.current = firm;
   const [attempt, setAttempt] = useState(0);
   const [exists, setExists] = useState(true);
   const [restricted, setRestricted] = useState(false);
@@ -61,7 +66,7 @@ export function FilingSubmitterCard() {
             setRestricted(true);
           } else {
             setLoadFailed(true);
-            setError('Could not load Cornerstone’s e-file details.');
+            setError(`Could not load ${firmRef.current}’s e-file details.`);
           }
         }
       });
@@ -96,7 +101,7 @@ export function FilingSubmitterCard() {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm">
-          Cornerstone's e-file details
+          {sentenceStart(firm)}'s e-file details
         </p>
         <Button disabled={saving || loading || restricted || loadFailed} variant="outline" onClick={() => setOpen(!open)}>
           {open ? 'Close' : 'View submitter profile'}
@@ -105,8 +110,8 @@ export function FilingSubmitterCard() {
       <p className="text-sm text-neutral-600">Used in every client's W-2 and 1099 e-files. The BSO User ID is your SSA login ID, not a password.</p>
       {!loading && !restricted && !loadFailed && !profile.tcc?.trim() && <p className="text-sm text-neutral-600">Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Until then, open a client below and download a draft 1099 e-file in its Print and file step, before its 1099s are marked ready.</p>}
       {loading && <p role="status">Loading e-file details…</p>}
-      {!loading && restricted && <p className="text-sm text-neutral-600">Ask an admin to complete Cornerstone's e-file details.</p>}
-      {!loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet — add Cornerstone's e-file details</p>}
+      {!loading && restricted && <p className="text-sm text-neutral-600">Ask an admin to complete {firm}'s e-file details.</p>}
+      {!loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet — add {firm}'s e-file details</p>}
       {!loading && !restricted && !loadFailed && exists && missing.length === 0 && problems.length === 0 && <p className="text-sm text-neutral-600">E-file details complete.</p>}
       {!loading && !restricted && !loadFailed && exists && (missing.length > 0 || problems.length > 0) && <ul className="list-disc pl-5 text-sm">
         {missing.map((key) => <li key={key}>Add {fields[key] ?? key}.</li>)}
@@ -139,7 +144,7 @@ export function FilingSubmitterCard() {
           ) : (
             <p className="text-sm text-neutral-700">
               {containedCompany && canManageOrganization
-                ? "Switch to a live client company to edit Cornerstone's organization-wide e-file details."
+                ? `Switch to a live client company to edit ${firm}'s organization-wide e-file details.`
                 : 'An organization admin can edit this profile.'}
             </p>
           )}

@@ -51,6 +51,6 @@ it('tells organization admins in a contained demo company to switch to a live cl
   render(<FilingSubmitterCard />);
   await screen.findByText(/Not set up yet/);
   fireEvent.click(screen.getByRole('button', { name: 'View submitter profile' }));
-  expect(screen.getByText("Switch to a live client company to edit Cornerstone's organization-wide e-file details.")).toBeTruthy();
+  expect(screen.getByText("Switch to a live client company to edit your payroll firm's organization-wide e-file details.")).toBeTruthy();
   expect(screen.queryByText('An organization admin can edit this profile.')).toBeNull();
 });

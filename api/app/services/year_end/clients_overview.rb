@@ -56,7 +56,7 @@ module YearEnd
     end
 
     def accessible_companies
-      @accessible_companies ||= Company.where(id: user&.accessible_company_ids || []).order(:name).to_a
+      @accessible_companies ||= Company.includes(:organization).where(id: user&.accessible_company_ids || []).order(:name).to_a
     end
 
     def company_ids
@@ -152,8 +152,8 @@ module YearEnd
         issue_count: status == "check_needed" ? nil : issues.length,
         efile_check_pending: !!(files_w2 && year == 2026 && !efile_current),
         issue_summary: summarize(issues),
-        w2: decision_summary(w2),
-        form_1099: decision_summary(form_1099),
+        w2: decision_summary(w2, company),
+        form_1099: decision_summary(form_1099, company),
         w2_employee_count: w2_population.fetch(company.id, Set.new).size,
         employee_details: files_w2 ? { missing_ssn: 0, missing_address: 0 }.merge(employees_missing_details.fetch(company.id, {}).slice(:missing_ssn, :missing_address)) : nil,
         marked_ready_at: marked ? readiness.marked_ready_at.iso8601 : nil,
@@ -188,12 +188,12 @@ module YearEnd
       end
     end
 
-    def decision_summary(record)
+    def decision_summary(record, company)
       return unless record
 
       {
         responsible_party: record.responsible_party,
-        label: Checklist::PARTY_LABELS.fetch(record.responsible_party),
+        label: Checklist.party_label(record.responsible_party, company),
         prior_provider_through: record.prior_provider_through&.iso8601
       }
     end

@@ -24,6 +24,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { yearEndApi } from '@/services/api';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { yearEndPath } from '@/lib/routes';
 import { clientStatusLabel, isActiveStep, parseYearEndTaxYear, yearEndTaxYears, type ActiveYearEndStep, type YearEndChecklist as Checklist, type YearEndStep } from '@/lib/year-end';
@@ -84,6 +85,7 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
   const next = checklist.steps.find((step) => step.key === checklist.next_step);
   const ready = checklist.status === 'ready';
   const notFiling = checklist.status === 'not_filing';
+  const firm = sentenceStart(useFirmName());
   return (
     <Card className={ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
@@ -93,7 +95,7 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
             <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist)}</p>
             <p className="text-sm text-neutral-700">
               {ready && `${checklist.company.name}'s ${checklist.tax_year} forms are ready to prepare.`}
-              {notFiling && `Cornerstone files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}
+              {notFiling && `${firm} files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}
               {!ready && !notFiling && next && `Next: step ${next.number}, ${next.title.toLowerCase()}.`}
             </p>
           </div>
