@@ -257,6 +257,15 @@ class ReplaceCheckService
     CertifiedPayroll::CorrectionInputs.refuse_changed!(@payroll_item, @corrected_inputs, InvalidInputError)
     @corrected_inputs = CertifiedPayroll::CorrectionInputs.without_bucket_echo(@payroll_item, @corrected_inputs)
     refuse_too_many_hours!
+    refuse_amount_text!
+  end
+
+  # "500abc" would pay 500.00 as a custom earning, and a deduction would be
+  # dropped without a word (PayrollAmountText).
+  def refuse_amount_text!
+    message = PayrollAmountText.first_message(@corrected_inputs, %w[custom_earnings custom_deductions],
+      person: @payroll_item.employee_full_name)
+    raise InvalidInputError, message if message
   end
 
   # More hours than the pay period could hold (PayrollHoursLimit, the same

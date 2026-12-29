@@ -18,7 +18,7 @@ module PayrollIntake
     end
 
     def apply!(payroll_item, components)
-      normalized = Array(components).map { |component| validate!(component) }
+      normalized = Array(components).map { |component| validate!(component, person: payroll_item.employee&.full_name) }
       entries = payroll_item.payroll_item_field_entries
       # Destroy through the association so calculation sees only retained and replacement entries.
       entries.destroy(*entries.select { |entry| entry.source == "import" })
@@ -40,8 +40,12 @@ module PayrollIntake
       end
     end
 
-    def validate!(component)
+    def validate!(component, person: nil)
       data = component.to_h.with_indifferent_access
+      # "500abc" read as 0 here, so it was refused as not positive: say why.
+      unless PayrollHoursLimit.number?(data[:amount])
+        raise ArgumentError, PayrollAmountText.text_message(data[:amount], person: person, label: data[:label])
+      end
       amount = decimal_or_zero(data[:amount])
       kind = data[:kind].to_s
       treatment = data[:tax_treatment].to_s

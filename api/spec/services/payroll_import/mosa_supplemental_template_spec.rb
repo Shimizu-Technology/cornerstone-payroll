@@ -90,7 +90,7 @@ RSpec.describe PayrollImport::MosaSupplementalTemplate do
 end
 
 RSpec.describe PayrollImport::LoanTipExcelParser, "generated MoSa template" do
-  def generated_workbook(employee_id:, employee_name:, period_start: Date.new(2026, 9, 13), period_end: Date.new(2026, 9, 26), pay_date: Date.new(2026, 10, 2), no_changes: "NO", owner_scope: "THIS EMPLOYEE ONLY", include_other_changes: true, schema_version: PayrollImport::MosaSupplementalTemplate::SCHEMA_VERSION, owner_period_pay: BigDecimal("9000.00"), tips_boh: nil, tips_foh: nil, recurring_loan_amount: nil)
+  def generated_workbook(employee_id:, employee_name:, period_start: Date.new(2026, 9, 13), period_end: Date.new(2026, 9, 26), pay_date: Date.new(2026, 10, 2), no_changes: "NO", owner_scope: "THIS EMPLOYEE ONLY", include_other_changes: true, schema_version: PayrollImport::MosaSupplementalTemplate::SCHEMA_VERSION, owner_period_pay: BigDecimal("9000.00"), tips_boh: nil, tips_foh: nil, recurring_loan_amount: nil, reimbursement: 150)
     file = Tempfile.new([ "generated-mosa-changes", ".xlsx" ])
     package = Axlsx::Package.new
     package.workbook.add_worksheet(name: "START HERE") do |sheet|
@@ -122,7 +122,7 @@ RSpec.describe PayrollImport::LoanTipExcelParser, "generated MoSa template" do
     package.workbook.add_worksheet(name: PayrollImport::MosaSupplementalTemplate::ONE_TIME_COMPONENTS_SHEET) do |sheet|
       sheet.add_row(Array.new(10) { |index| "Header #{index}" })
       if include_other_changes
-        sheet.add_row([ employee_id, employee_name, "REIMBURSEMENT", "Travel reimbursement", 150, "reimbursement", nil, pay_date, "Approved receipt", "September travel" ])
+        sheet.add_row([ employee_id, employee_name, "REIMBURSEMENT", "Travel reimbursement", reimbursement, "reimbursement", nil, pay_date, "Approved receipt", "September travel" ])
         sheet.add_row([ employee_id, employee_name, "POST-TAX DEDUCTION", "Uniform repayment", 20, "other", "MoSa", pay_date, "Signed instruction", nil ])
       end
     end
@@ -194,6 +194,33 @@ RSpec.describe PayrollImport::LoanTipExcelParser, "generated MoSa template" do
     )
 
     expect(described_class.parse(file.path)).to contain_exactly(include(total_tips: BigDecimal("0.00")))
+  ensure
+    file&.unlink
+  end
+
+  # "1,00" used to lose its comma and pay 100.00.
+  it "refuses a comma in the wrong place in a one-time line, owner pay or tips, naming the row" do
+    {
+      { reimbursement: "1,00" } => /ONE-TIME COMPONENTS row 2: Amount: \u201C1,00\u201D has a comma in the wrong place/,
+      { owner_period_pay: "9,00.00" } => /OWNER PERIOD PAY row 2: Pay this employee: \u201C9,00\.00\u201D has a comma/,
+      { reimbursement: "1,00." } => /ONE-TIME COMPONENTS row 2: Amount: \u201C1,00\.\u201D has a comma/,
+      { reimbursement: "0,500" } => /ONE-TIME COMPONENTS row 2: Amount: \u201C0,500\u201D has a comma/,
+      { tips_boh: "1,00." } => /EMPLOYEE CHANGES row 2: \u201C1,00\.\u201D has a comma/,
+      { tips_boh: "1,2" } => /EMPLOYEE CHANGES row 2: \u201C1,2\u201D has a comma/
+    }.each do |cells, message|
+      file = generated_workbook(employee_id: 44, employee_name: "Avery Example", **cells)
+      expect { described_class.parse(file.path) }.to raise_error(described_class::InvalidWorkbook, message)
+    ensure
+      file&.unlink
+    end
+  end
+
+  it "still reads amounts typed with ordinary thousands commas" do
+    file = generated_workbook(employee_id: 44, employee_name: "Avery Example", reimbursement: "1,250.00", owner_period_pay: "$9,000.00")
+    row = described_class.parse(file.path).first
+
+    expect(row[:period_pay]).to eq(9_000)
+    expect(row[:payroll_components].map { |line| line[:amount] }).to include(1_250)
   ensure
     file&.unlink
   end

@@ -276,13 +276,13 @@ RSpec.describe "PayPeriods run_payroll", type: :request do
              },
              custom_earnings: {
                employee.id.to_s => [
-                 { label: "Training Stipend", amount: "Infinity" },
+                 { label: "Training Stipend", amount: "0" },
                  { label: "Safe Bonus", amount: "12.345" }
                ]
              },
              custom_deductions: {
                employee.id.to_s => [
-                 { label: "Cash Advance", amount: "Infinity" },
+                 { label: "Cash Advance", amount: "0" },
                  { label: "Uniform Repayment", amount: "5.555" }
                ]
              }
