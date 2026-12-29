@@ -43,7 +43,7 @@ const people = [
 
 const loans = [
   { employee_id: 14, employee_name: 'Rosa Delgado-Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' },
-  { employee_id: 15, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: null },
+  { employee_id: 15, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: '75.00' },
 ];
 
 async function mockClient(page: Page): Promise<void> {
@@ -57,7 +57,7 @@ async function mockClient(page: Page): Promise<void> {
     can_switch_company: false, billing_company_ids: [], current_company_id: 97,
   }));
   await page.route('**/api/v1/client/employees**', route => json(route, { data: people, meta: { current_page: 1, total_pages: 1, total_count: 2, per_page: 100 } }));
-  await page.route('**/api/v1/client/employee_loans?**', route => json(route, { data: loans }));
+  await page.route('**/api/v1/client/employee_loans', route => json(route, { data: loans }));
   await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: period }));
   await page.route('**/api/v1/client/dashboard_summary**', route => json(route, { data: {
     enabled: true, can_act: true, pending_changes: 0, attention_items: [], accepts_files: true, next_action: { kind: 'none' },
@@ -118,13 +118,13 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await page.keyboard.press('Enter');
       const list = page.getByRole('list', { name: 'Loans taken out of pay' });
       await expect(list.getByRole('listitem')).toHaveText([
-        /Rosa Delgado-Sample\s*\$50\.00 each payday · \$350\.00 left/,
-        /Noel Example\s*\$25\.00 on the second payday of each month/,
+        /Rosa Delgado-Sample\s*\$50\.00 every payday · \$350\.00 left/,
+        /Noel Example\s*\$25\.00 on the second payday of the month · \$75\.00 left/,
       ]);
       await picture(page, list, 'loans-taken-out', { view: true });
     });
 
-    test('New hire: the hire date year stops at 4 digits, a half-typed date is refused, and the W-4 date follows', async ({ page }) => {
+    test('New hire: the hire date year stops at 4 digits, a half-typed date is refused, and the W-4 date is staff’s to set', async ({ page }) => {
       await mockStaff(page);
       await page.goto('/companies/1/employees/new');
       const hireDate = page.locator('[name="hire_date"]');
@@ -143,15 +143,18 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(hireDate).toHaveAttribute('aria-invalid', 'true');
       await picture(page, hireDate.locator('xpath=ancestor::div[2]'), 'hire-date-half-typed');
 
-      // A full date clears it, and the W-4 effective date follows the hire date.
+      // A full date clears it. The W-4 effective date stays blank until staff type it or press Use hire date.
       await hireDate.fill('2026-11-02');
       await expect(page.getByText(message)).toHaveCount(0);
       const effective = page.locator('[name="w4_effective_on"]');
+      await expect(effective).toHaveValue('');
+      const useHireDate = page.getByRole('button', { name: 'Use hire date (2026-11-02)' });
+      await effective.scrollIntoViewIfNeeded();
+      await picture(page, effective.locator('xpath=ancestor::div[2]'), 'w4-use-hire-date');
+      await useHireDate.click();
       await expect(effective).toHaveValue('2026-11-02');
       await hireDate.fill('2026-11-09');
-      await expect(effective).toHaveValue('2026-11-09');
-      await effective.scrollIntoViewIfNeeded();
-      await picture(page, effective.locator('xpath=ancestor::div[2]'), 'w4-effective-follows');
+      await expect(effective).toHaveValue('2026-11-02');
     });
   });
 }

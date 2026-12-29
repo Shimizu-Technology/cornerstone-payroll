@@ -1,29 +1,26 @@
 # frozen_string_literal: true
 
-# Who has a loan being taken out of their pay, for a client login of the
-# company: the person, the amount and what's left. It never tells a client
-# login more than the Installment Loans report (client view) or a finished
-# payroll already shows, and never the loan's name (it can say what the loan
-# was for), its notes, or anything staff-only.
+# Who has a loan taken out of their pay, for a client login of the company:
+# the person, the installment, how often it's taken and what's left. It never
+# tells a client login more than the Installment Loans report (client view)
+# shows, and never the loan's name, its notes, or anything staff-only.
 #
-# - Which loans: the report's own loans (balance-tracked ones). A loan with no
-#   balance kept is not in that report, so it is left out here too.
-# - Status and what's left: the report's snapshot over finished payrolls, not
-#   the live loan. A payroll staff haven't finished doesn't count yet, so a
-#   loan paid off only by a draft payroll still shows what the report shows.
-# - Being taken out: payroll's own rule (LoanSchedules.eligible?, which
-#   includes the payroll field's start and end dates) on the payday asked
-#   about.
-# - Amount: what that payday would take: the schedule's amount, never more
-#   than what's left.
+# - Which loans: the report's own loans (balance-tracked ones), for people
+#   who haven't left. A loan with no balance kept is not in that report.
+# - What's left and whether it's running: the report's snapshot over
+#   finished payrolls, not the live loan. A paused, stopped or paid-off loan
+#   is left out, and so is one that hasn't started yet or whose deduction has
+#   ended today.
+# - Installment and how often: the loan's own amount and schedule. No payday
+#   is worked out here.
 class ClientLoanDeductions
-  def self.for(company, pay_date:)
-    new(company, pay_date: pay_date).rows
+  def self.for(company)
+    new(company).rows
   end
 
-  def initialize(company, pay_date:)
+  def initialize(company)
     @company = company
-    @pay_date = pay_date
+    @today = PayrollBusinessClock.today
   end
 
   # In the report's order: by last name, first name, then loan.
@@ -36,51 +33,18 @@ class ClientLoanDeductions
   private
 
   def row(snapshot)
+    loan = snapshot[:loan]
     left = snapshot[:balance_as_of].to_d
     return unless snapshot[:status_as_of] == "active" && left.positive?
+    return if loan.first_deduction_date.present? && loan.first_deduction_date > @today
+    return unless loan.repayment_schedule_active_on?(@today)
 
-    loan = as_reported(snapshot[:loan])
-    return unless LoanSchedules.eligible?(loan, pay_date: @pay_date)
-
-    amount = scheduled_amount(loan)
     {
       employee_id: loan.employee_id,
       employee_name: loan.employee.full_name,
-      amount: money(amount && [ amount, left ].min),
+      amount: loan.payment_amount && format("%.2f", loan.payment_amount.to_d),
       schedule: loan.deduction_schedule,
-      left: money(left)
+      left: format("%.2f", left)
     }
-  end
-
-  # The loan as the client report shows it: the report counts a loan paid off
-  # only by a payroll staff haven't finished as still active. This copy is
-  # read-only and only answers the eligibility question.
-  def as_reported(loan)
-    loan.status = "active" if loan.paid_off?
-    loan.readonly!
-    loan
-  end
-
-  # What payroll asks for on that payday, as the worksheet works it out
-  # (NamedPayrollLoanInput.scheduled_request); for a loan on the second
-  # payday of each month, its scheduled amount. nil when it's a share of each
-  # paycheck rather than a set amount.
-  def scheduled_amount(loan)
-    return loan.payment_amount&.to_d if LoanSchedules.applies?(loan)
-    return nil if loan.payment_amount.nil? && share_of_pay?(loan)
-
-    NamedPayrollLoanInput.scheduled_request(loan, @pay_date).to_d
-  end
-
-  def share_of_pay?(loan)
-    legacy = loan.employee.employee_deductions.active.find_by(deduction_type_id: loan.deduction_type_id) if loan.deduction_type_id
-    return legacy.is_percentage? if legacy
-
-    field = loan.employee_payroll_fields.active.effective_on(@pay_date).includes(:payroll_field_definition).first
-    field&.amount_type == "percentage"
-  end
-
-  def money(value)
-    value.nil? ? nil : format("%.2f", value.to_d)
   end
 end

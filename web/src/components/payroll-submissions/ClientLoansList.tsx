@@ -2,28 +2,29 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { clientPayrollSubmissionsApi, type ClientLoanDeduction } from '@/services/payrollSubmissions';
 import { formatCurrency } from '@/lib/utils';
 
+// The loan's own installment and how often it's taken; nothing about one payday.
 function takenText(loan: ClientLoanDeduction): string {
-  const amount = loan.amount == null ? 'A share of pay' : formatCurrency(Number(loan.amount));
-  return loan.schedule === 'second_payday_of_month' ? `${amount} on the second payday of each month` : `${amount} each payday`;
+  const often = loan.schedule === 'second_payday_of_month' ? 'second payday of the month' : 'every payday';
+  return loan.amount == null ? often[0].toUpperCase() + often.slice(1) : `${formatCurrency(Number(loan.amount))} ${loan.schedule === 'second_payday_of_month' ? 'on the ' : ''}${often}`;
 }
 
 /**
- * Who has a loan being taken out of their pay on this period's payday,
- * beside "Add a change", so a
- * client can stop or change one with a Deduction row. The server sends the
- * amounts only: never what a loan is for or a staff note.
+ * Who has a loan taken out of their pay, as the Installment Loans report
+ * lists them, beside "Add a change", so a client can stop or change one with
+ * a Deduction row. The server sends the amounts only: never what a loan is
+ * for or a staff note.
  */
-export function ClientLoansList({ periodRef }: { periodRef: string }): ReactElement | null {
+export function ClientLoansList(): ReactElement | null {
   const [loans, setLoans] = useState<ClientLoanDeduction[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
-    clientPayrollSubmissionsApi.loans(periodRef)
+    clientPayrollSubmissionsApi.loans()
       .then(data => { if (live) setLoans(data); })
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [periodRef]);
+  }, []);
 
   if (failed) return <p className="text-sm text-neutral-600">Couldn’t load who has a loan taken out of pay. Reload the page to try again.</p>;
   if (!loans || loans.length === 0) return null;
@@ -33,9 +34,9 @@ export function ClientLoansList({ periodRef }: { periodRef: string }): ReactElem
     <ul className="divide-y divide-neutral-100 pb-1" aria-label="Loans taken out of pay">
       {loans.map((loan, index) => <li key={`${loan.employee_id}-${index}`} className="flex flex-col gap-0.5 py-2 text-sm sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
         <span className="min-w-0 font-medium text-neutral-900 [overflow-wrap:anywhere]">{loan.employee_name}</span>
-        <span className="text-neutral-700 sm:text-right">{takenText(loan)}{loan.left != null && <> · <span className="font-medium text-neutral-900">{formatCurrency(Number(loan.left))} left</span></>}</span>
+        <span className="text-neutral-700 sm:text-right">{takenText(loan)} · <span className="font-medium text-neutral-900">{formatCurrency(Number(loan.left))} left</span></span>
       </li>)}
     </ul>
-    <p className="pb-1 text-xs text-neutral-600">What’s left counts finished payrolls only. To stop or change a loan, add a Deduction change.</p>
+    <p className="pb-1 text-xs text-neutral-600">What’s left counts finished payrolls only, as in the Installment Loans report. To stop or change a loan, add a Deduction change.</p>
   </details>;
 }

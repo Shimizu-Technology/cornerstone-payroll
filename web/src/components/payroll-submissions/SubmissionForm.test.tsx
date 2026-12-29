@@ -1209,10 +1209,10 @@ it('on a blocked send, focuses the file input for a chosen file, or the notes fo
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)')));
 });
 
-it('lists who has a loan taken out of pay beside Add a change: amount, schedule and what’s left only', async () => {
+it('lists who has a loan taken out of pay beside Add a change: installment, how often and what’s left only', async () => {
   mocks.loans.mockResolvedValue([
     { employee_id: 4, employee_name: 'Rosa Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' },
-    { employee_id: 5, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: null },
+    { employee_id: 5, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: '75.00' },
     { employee_id: 6, employee_name: 'Ana Test', amount: null, schedule: 'every_payday', left: '90.00' },
   ]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
@@ -1221,17 +1221,19 @@ it('lists who has a loan taken out of pay beside Add a change: amount, schedule 
   expect(summary.tagName).toBe('SUMMARY');
   const items = within(screen.getByRole('list', { name: 'Loans taken out of pay' })).getAllByRole('listitem').map(item => item.textContent);
   expect(items).toEqual([
-    'Rosa Sample$50.00 each payday · $350.00 left',
-    'Noel Example$25.00 on the second payday of each month',
-    'Ana TestA share of pay each payday · $90.00 left',
+    'Rosa Sample$50.00 every payday · $350.00 left',
+    'Noel Example$25.00 on the second payday of the month · $75.00 left',
+    'Ana TestEvery payday · $90.00 left',
   ]);
+  // The list is the company's, not one payday's.
+  expect(mocks.loans).toHaveBeenCalledWith();
   expect(screen.getByText(/To stop or change a loan, add a Deduction change/)).toBeTruthy();
 });
 
 it('shows nothing about loans when nobody has one, and says so plainly when they can’t be loaded', async () => {
   const view = render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  await waitFor(() => expect(mocks.loans).toHaveBeenCalledWith(period.ref));
+  await waitFor(() => expect(mocks.loans).toHaveBeenCalled());
   expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
   view.unmount();
 

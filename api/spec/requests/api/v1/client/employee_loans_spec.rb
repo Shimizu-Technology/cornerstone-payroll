@@ -30,18 +30,12 @@ RSpec.describe "Client employee loans", type: :request do
     user
   end
 
-  # The period the client is sending for: Jun 14-27, paid Jul 3.
-  let!(:submission_period) do
-    PayrollSubmissionPeriod.create!(company: company, source: "schedule", start_date: Date.new(2026, 6, 14),
-      end_date: Date.new(2026, 6, 27), pay_date: Date.new(2026, 7, 3))
-  end
-
-  def get_loans(user, as_company = company, period: submission_period.id)
+  def get_loans(user, as_company = company, params: {})
     stub_portal_user(Api::V1::Client::EmployeeLoansController, user, as_company)
-    get "/api/v1/client/employee_loans", params: { period: period }.compact
+    get "/api/v1/client/employee_loans", params: params
   end
 
-  it "shows the person, the amount each payday and what's left, never the loan's name or notes" do
+  it "shows the person, the installment, how often and what's left, never the loan's name or notes" do
     get_loans(client_user)
     expect(response).to have_http_status(:ok)
     expect(response.headers["Cache-Control"]).to include("no-store")
@@ -62,7 +56,12 @@ RSpec.describe "Client employee loans", type: :request do
     expect(response.parsed_body["data"].sole["left"]).to eq("350.00")
   end
 
-  it "leaves out loans not being taken out: stopped, schedule ended, paid off, or someone who left" do
+  it "leaves out loans not being taken out: paused, deduction ended, or someone who left" do
+    loan.update_columns(status: "suspended")
+    get_loans(client_user)
+    expect(response.parsed_body["data"]).to eq([])
+    loan.update_columns(status: "active")
+
     loan.employee_payroll_fields.first.update!(end_date: Date.new(2026, 6, 27))
     get_loans(client_user)
     expect(response.parsed_body["data"]).to eq([])
@@ -83,16 +82,30 @@ RSpec.describe "Client employee loans", type: :request do
     expect(response.parsed_body["data"].map { |row| row["amount"] }).to eq([ "50.00" ])
   end
 
-  it "leaves out a payroll field that starts after this payday" do
-    loan.employee_payroll_fields.first.update!(start_date: Date.new(2026, 7, 10))
+  it "leaves out a loan that hasn't started yet" do
+    loan.update_columns(first_deduction_date: Date.new(2026, 7, 10))
     get_loans(client_user)
     expect(response.parsed_body["data"]).to eq([])
 
-    # The period whose payday it starts on does show it.
-    later = PayrollSubmissionPeriod.create!(company: company, source: "schedule", start_date: Date.new(2026, 6, 28),
-      end_date: Date.new(2026, 7, 11), pay_date: Date.new(2026, 7, 17))
-    get_loans(client_user, period: later.id)
-    expect(response.parsed_body["data"].sole).to include("employee_id" => rosa.id, "amount" => "50.00")
+    loan.update_columns(first_deduction_date: Date.new(2026, 6, 5))
+    loan.employee_payroll_fields.first.update!(start_date: Date.new(2026, 7, 10))
+    get_loans(client_user)
+    expect(response.parsed_body["data"]).to eq([])
+  end
+
+  it "shows a second-payday loan with its own installment and schedule, whatever the next payday is" do
+    # A tab opened before this change still sends the period it is for (paid Jul 3, the first payday
+    # of July). Nothing works out that payday: the loan is listed with how often it is taken.
+    period = PayrollSubmissionPeriod.create!(company: company, source: "schedule", start_date: Date.new(2026, 6, 14),
+      end_date: Date.new(2026, 6, 27), pay_date: Date.new(2026, 7, 3))
+    # $10 is left: the list says the $25 installment and the $10 left, not what one payday would take.
+    finished = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 5, 24), end_date: Date.new(2026, 6, 6), pay_date: Date.new(2026, 6, 12))
+    loan.record_payment!(amount: 390, pay_period: finished, date: finished.pay_date)
+    loan.update_columns(deduction_schedule: "second_payday_of_month", payment_amount: 25)
+    get_loans(client_user, params: { period: period.id })
+    expect(response.parsed_body["data"]).to eq([
+      { "employee_id" => rosa.id, "employee_name" => "Rosa Sample", "amount" => "25.00", "schedule" => "second_payday_of_month", "left" => "10.00" }
+    ])
   end
 
   it "still shows a loan paid off only by a payroll staff haven't finished, with what the report says is left" do
@@ -109,22 +122,11 @@ RSpec.describe "Client employee loans", type: :request do
     expect(loan.reload).to be_paid_off # nothing was saved
   end
 
-  it "shows what the payday would take: never more than what's left" do
+  it "shows the installment as set and what's left, as the report does" do
     finished = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 5, 24), end_date: Date.new(2026, 6, 6), pay_date: Date.new(2026, 6, 12))
     loan.record_payment!(amount: 370, pay_period: finished, date: finished.pay_date)
     get_loans(client_user)
-    expect(response.parsed_body["data"].sole).to include("amount" => "30.00", "left" => "30.00")
-  end
-
-  it "answers an older open tab with no period, and refuses a period that isn't this company's" do
-    get_loans(client_user, period: nil)
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body["data"].map { |row| row["employee_id"] }).to eq([ rosa.id ])
-
-    other_period = PayrollSubmissionPeriod.create!(company: other_company, source: "schedule", start_date: Date.new(2026, 6, 14),
-      end_date: Date.new(2026, 6, 27), pay_date: Date.new(2026, 7, 3))
-    get_loans(client_user, period: other_period.id)
-    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body["data"].sole).to include("amount" => "50.00", "left" => "30.00")
   end
 
   it "shows a view-only login the same, since it already sees pay amounts" do
