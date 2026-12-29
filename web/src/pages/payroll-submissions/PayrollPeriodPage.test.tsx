@@ -122,11 +122,13 @@ it('lets staff confirm the exact current revision and records the page as seen',
   mocks.get.mockResolvedValue({ data: period({ latest_client_event_id: 41, allowed_actions: ['acknowledge', 'save_draft', 'message'] }) });
   mocks.acknowledge.mockResolvedValue({ data: period({ status: 'received', status_label: 'Received', allowed_actions: ['start_review', 'post_draft', 'save_draft', 'message'] }) });
   renderAt('staff');
+  // Beside the button: confirming doesn't clear the Inbox item, and what does.
+  expect(await screen.findByText(/These files stay in the Inbox until you use them in the payroll, or record why you won’t\. They also leave once the payroll for these dates is finished, or the client approves or questions its draft\./)).toBeTruthy();
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm receipt of revision 2' }));
   await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith('9', 2));
   expect(mocks.seen).toHaveBeenCalledWith('9', 41);
   expect(await screen.findByRole('button', { name: 'Start review' })).toBeTruthy();
-  expect(screen.getByText('Receipt of revision 2 confirmed. The client can see it.').closest('[role="status"]')).toBeTruthy();
+  expect(screen.getByText('Receipt of revision 2 confirmed. The client can see it. These files stay in the Inbox until you use them in the payroll, or record why you won’t.').closest('[role="status"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Post draft for review' })).toBeNull();
 });
 
