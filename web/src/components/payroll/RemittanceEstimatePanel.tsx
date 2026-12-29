@@ -19,10 +19,11 @@ const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
   recipient_terms_unreviewed: 'Deadline needs review because earlier plan, carrier or order terms have not been checked.',
 };
 
-export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
+export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirstPage }: {
   companyId: number;
   revision: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
+  onFirstPage: (result: { companyId: number; rows: RemittanceEstimateRow[] }) => void;
 }) {
   const [data, setData] = useState<RemittanceEstimates | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,8 +48,10 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
       if (controller.signal.aborted) return;
       setData(result);
       setError(null);
+      if (page === 1) onFirstPage({ companyId, rows: result.rows });
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
+      if (page === 1) onFirstPage({ companyId, rows: [] });
       // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 403/404 silent until the API sends it.
       if (!flagKnown && failure instanceof ApiError && [403, 404].includes(failure.status)) {
         setData(null);
@@ -61,7 +64,7 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
       setError(timedOut ? 'Due-date estimates took too long to load. Try again.' : 'Due-date estimates could not be loaded.');
     });
     return () => controller.abort();
-  }, [companyId, enabled, flagKnown, revision, attempt, page]);
+  }, [companyId, enabled, flagKnown, revision, attempt, page, onFirstPage]);
 
   const acceptDate = async (row: RemittanceEstimateRow, dueDate: string) => {
     const proposal = row.tax_deposit_date;

@@ -126,7 +126,7 @@ for (const width of [390, 1280]) {
       await snap(page, 'time-history');
     });
 
-    test('a contractor sees no clock, one "Paid this year", and never "manager" or "Employee"', async ({ page }) => {
+    test('a contractor sees no clock, one "Paid this year", and contractor wording', async ({ page }) => {
       await mockContractor(page);
       await page.goto(`/?${tenantQuery}`);
       await expect(page.getByText('Graphic design · Contractor (1099)')).toBeVisible();
@@ -145,7 +145,10 @@ for (const width of [390, 1280]) {
       await snap(page, 'contractor-stub', true);
       await check(async () => {
         await expect(stub.getByTestId('paid-this-year')).toHaveText('Paid this year$18,000.00');
-        await expect(page.locator('main')).not.toContainText(/manager|Employee\b/);
+        // Contact job titles belong to the company. Check the app's own wording
+        // after those contacts load, as on Help below.
+        await expect(stub.getByTestId('stub-something-wrong').getByText('General manager', { exact: true })).toBeVisible();
+        await expect(page.locator('main')).not.toContainText(/\b(?:your|a) manager\b|\bEmployee\b/);
       });
       await page.goto(`/help?${tenantQuery}`);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();

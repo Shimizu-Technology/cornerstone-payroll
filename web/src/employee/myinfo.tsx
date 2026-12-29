@@ -5,7 +5,7 @@ import { sentenceStart } from '@/lib/firmName';
 // - A home address change is a request the company approves.
 // - Legal name and SSN stay with the payroll firm.
 // Former employees and view-only "Sign in as" see everything read-only.
-import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import { askManager, type EmployeeBrand } from './brand';
@@ -23,7 +23,7 @@ import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 import { useWhoToTell } from './helpContacts';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { focusHeadingOnNextScreen } from './focus';
 
 /** The company by name, or "your employer" (a contractor: "the company") when the app has no branding. */
@@ -271,6 +271,13 @@ function EmailEditor({ profile, onSaved, onClose }: { profile: EmployeeProfile; 
 
 function ContactCard({ profile, onSaved, editable, notice }: ProfileProps): ReactElement {
   const [editing, setEditing] = useState<'phone' | 'email' | null>(null);
+  const emailField = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== '#personal-email') return;
+    emailField.current?.scrollIntoView?.({ block: 'center' });
+    emailField.current?.focus({ preventScroll: true });
+  }, [hash]);
   return (
     <Card title="Contact details">
       {!editing && <div className="mb-4 empty:hidden"><SavedNotice notice={notice} /></div>}
@@ -283,14 +290,16 @@ function ContactCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
             action={editable && !editing ? <ChangeButton label="Change mobile phone" onClick={() => setEditing('phone')} /> : undefined}
           />
         )}
+        <div id="personal-email" tabIndex={-1} ref={emailField}>
         {editing === 'email' ? <EmailEditor profile={profile} onSaved={onSaved} onClose={() => setEditing(null)} /> : (
           <DetailRow
             label="Personal email"
             value={profile.email}
-            badge={profile.email && profile.emailVerified ? <Chip tone="good" icon={BadgeCheck}>Verified</Chip> : undefined}
+            badge={profile.email ? profile.emailVerified ? <Chip tone="good" icon={BadgeCheck}>Verified</Chip> : <Chip tone="warn">Needs confirming</Chip> : undefined}
             action={editable && !editing ? <ChangeButton label="Change personal email" onClick={() => setEditing('email')} /> : undefined}
           />
         )}
+        </div>
       </div>
     </Card>
   );
@@ -310,6 +319,7 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
   const { api, state } = useReadySession();
   const brand = useBrand();
   const [address, setAddress] = useState(initial);
+  const streetId = useId();
   const [problems, setProblems] = useState<Partial<Record<keyof Address, string>>>({});
   const change = useChange();
   const contractor = useIsContractor();
@@ -331,8 +341,17 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
     }
   };
   return (
-    <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New home address">
-      <Field label="Street address" autoComplete="address-line1" value={address.line1} onChange={set('line1')} error={problems.line1} autoFocus />
+    <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label={requestId ? 'Edit your pending address request' : 'New home address'}>
+      {requestId && <div className="space-y-1">
+        <p className="font-semibold">Editing your pending request</p>
+        <p className="emp-hint">The address you already asked for is filled in below.</p>
+        <EmpButton variant="secondary" className="emp-btn-small" disabled={change.saving} onClick={() => {
+          setAddress({ ...EMPTY_ADDRESS });
+          setProblems({});
+          document.getElementById(streetId)?.focus();
+        }}>Start over</EmpButton>
+      </div>}
+      <Field id={streetId} label="Street address" autoComplete="address-line1" value={address.line1} onChange={set('line1')} error={problems.line1} autoFocus />
       <Field label="Apartment, unit or PO box (optional)" autoComplete="address-line2" value={address.line2} onChange={set('line2')} />
       <div className="emp-field-row">
         <Field label="Village or city" autoComplete="address-level2" value={address.city} onChange={set('city')} error={problems.city} className="flex-[2]" />

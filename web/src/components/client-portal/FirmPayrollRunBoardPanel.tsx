@@ -1,3 +1,4 @@
+import { CLIENT_FILES_LABEL } from '@/lib/client-files-status';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -417,6 +418,7 @@ export function FirmPayrollRunBoardPanel({
                       <span className="flex flex-col items-start gap-1">
                         <Badge variant={STAGE_VARIANTS[row.stage]}>{STAGE_LABELS[row.stage]}</Badge>
                         <span className="text-xs text-neutral-700">Next: {OWNER_LABELS[row.next_owner]}</span>
+                        {row.client_files_status && <span className="text-xs text-neutral-700">{CLIENT_FILES_LABEL[row.client_files_status]}</span>}
                         <FulfillmentProgress row={row} />
                       </span>
                     </td>
@@ -447,6 +449,7 @@ export function FirmPayrollRunBoardPanel({
                 </div>
                 <div className="mt-1 text-sm text-neutral-700"><PeriodCell row={row} /></div>
                 <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">Next: {OWNER_LABELS[row.next_owner]} · {contactLabel(row)}</p>
+                {row.client_files_status && <p className="mt-1 text-sm text-neutral-700">{CLIENT_FILES_LABEL[row.client_files_status]}</p>}
                 {row.fulfillment && <div className="mt-2"><FulfillmentProgress row={row} /></div>}
                 <section aria-label="Firm schedule" className="mt-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Firm schedule</h3>

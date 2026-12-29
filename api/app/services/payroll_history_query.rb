@@ -18,10 +18,11 @@ class PayrollHistoryQuery
 
   Result = Data.define(:data, :meta)
 
-  def initialize(company_id:, params:, audience: :staff, client_actor: nil)
+  def initialize(company_id:, params:, audience: :staff, client_actor: nil, include_client_files_status: false)
     @company_id = Integer(company_id)
     @audience = audience.to_sym
     @client_actor = client_actor
+    @include_client_files_status = include_client_files_status && @audience == :staff
     raise ArgumentError, "Unknown payroll history audience" unless @audience.in?(%i[staff client])
     @page = [ params.fetch(:page, 1).to_i, 1 ].max
     @per_page = params.fetch(:per_page, DEFAULT_PER_PAGE).to_i.clamp(1, MAX_PER_PAGE)
@@ -47,9 +48,12 @@ class PayrollHistoryQuery
       .select(:pay_period_id, :revision, :status, :changes_requested_at, :change_request_withdrawn_at, :superseded_at, :published_at, :generated_by_id,
         :calculation_checksum)
       .index_by(&:pay_period_id)
+    files_status = client_files_status(native_periods.values)
     rows = raw_rows.map do |row|
       period = native_periods[row.fetch("id").to_i] if row["record_type"] == "native"
-      serialize(row, period, packages[period&.id], warnings.fetch(period&.id, []))
+      data = serialize(row, period, packages[period&.id], warnings.fetch(period&.id, []))
+      status = files_status[period&.id]
+      status ? data.merge(client_files_status: status) : data
     end
     total_count = result.fetch("total_count").to_i
 
@@ -291,6 +295,49 @@ class PayrollHistoryQuery
       client_review_status: package.change_request_open? ? "changes_requested" : (staff_first ? "preparing" : package.status),
       can_decide_payroll_review: !staff_first && PayrollReview::RevisionService.client_can_decide?(package, @client_actor)
     }
+  end
+
+  def client_files_status(periods)
+    return {} unless @include_client_files_status
+
+    open_runs = periods.select do |period|
+      period.status.in?(FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES) && period.company.portal_payroll_files_enabled?
+    end
+    return {} if open_runs.empty?
+
+    # The payrolls that take client files, as on FirmPayrollRunBoardQuery:
+    # regular ones and the corrections that replace a voided regular one.
+    file_runs = PayPeriod.where(FirmPayrollRunBoardQuery::REGULAR_FAMILY_SUBQUERY, [ @company_id ])
+    file_run_ids = file_runs.where(id: open_runs.map(&:id)).pluck(:id).to_set
+    open_runs = open_runs.select { |period| file_run_ids.include?(period.id) }
+    return {} if open_runs.empty?
+
+    portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id)
+    linked = portal_periods.where(pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
+    unlinked_runs = open_runs.reject { |period| linked.key?(period.id) }
+    matched = {}
+    shared_dates = {}
+    if unlinked_runs.any?
+      dates = unlinked_runs.map { |period| [ period.start_date, period.end_date ] }.uniq
+      # The board's rule again: files match a payroll by date
+      # only when no other open payroll has those dates. Counted in the
+      # database, because the other payroll may be on another page.
+      shared_dates = file_runs.where(status: FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES, [ :start_date, :end_date ] => dates).where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+        .group(:start_date, :end_date).having("COUNT(*) > 1").count
+      matched = portal_periods.where([ :start_date, :end_date ] => dates).left_joins(:pay_period)
+        .where("pay_periods.id IS NULL OR pay_periods.correction_status = 'voided'")
+        .index_by { |period| [ period.start_date, period.end_date ] }
+    end
+    statuses = PayrollSubmissions::FileStatus.new(linked.values + matched.values)
+    open_runs.each_with_object({}) do |period, result|
+      dates = [ period.start_date, period.end_date ]
+      files = linked[period.id] || matched[dates]
+      status = statuses.for(files, pay_period_id: period.id)
+      # Files are here but could belong to either payroll: say nothing instead of guessing.
+      next if status != "not_sent" && !linked.key?(period.id) && shared_dates.key?(dates)
+
+      result[period.id] = status
+    end
   end
 
   def serialize(row, native_period, current_package, warnings)
