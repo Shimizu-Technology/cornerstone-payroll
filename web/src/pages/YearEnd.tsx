@@ -46,10 +46,11 @@ function filingProgressText(row: YearEndClientRow): string {
 }
 
 function ClientStatus({ row }: { row: YearEndClientRow }): ReactElement {
+  const firm = useFirmName();
   return (
     <Badge variant={statusVariant(row)} className="gap-1">
       {row.status === 'ready' && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
-      {clientStatusLabel(row)}
+      {clientStatusLabel(row, firm)}
     </Badge>
   );
 }

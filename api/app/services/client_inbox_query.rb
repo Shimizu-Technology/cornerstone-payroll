@@ -5,8 +5,8 @@
 # so new messages cannot move a row across pages during a traversal.
 class ClientInboxQuery
   KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request].freeze
-  # Confirming receipt doesn't clear sent files; the item says what does (files_not_in_payroll_sql).
-  RECEIVED_NOT_IN_PAYROLL_LABEL = "Received · not in a payroll yet. Leaves this list when you use these files in the payroll, or record why you won't."
+  # Confirming receipt doesn't finish sent files; the item says what does (files_not_in_payroll_sql).
+  RECEIVED_NOT_IN_PAYROLL_LABEL = "Received · not in a payroll yet. To finish this, use these files in the payroll, or record why you won't."
   STATUSES = %w[all unread waiting handled].freeze
 
   def initialize(user:, params: {})

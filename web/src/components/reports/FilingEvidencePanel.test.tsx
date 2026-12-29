@@ -88,6 +88,33 @@ describe('FilingEvidencePanel', () => {
     expect(screen.queryByText('Download the final W-2 e-file in Print and file first.')).toBeNull();
   });
 
+  it('keeps the file someone picked when another final file is downloaded', async () => {
+    const file = (id: number, current: boolean) => ({ id, created_at: `2026-11-${id}T01:00:00Z`, actor_name: 'Dana', file_digest: String(id).repeat(32), current });
+    apiMocks.payrollFilingRecord.mockResolvedValueOnce({ filing: null, downloads: [file(12, true), file(11, false)] })
+      .mockResolvedValueOnce({ filing: null, downloads: [file(13, true), file(12, false), file(11, false)] });
+    const panel = (key: number) => <FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" companyId={7} preparationReady readinessMessage="Ready" filesRefreshKey={key} />;
+    const { rerender } = render(panel(0));
+    fireEvent.click(await screen.findByRole('button', { name: 'Record submission' }));
+    const select = await screen.findByLabelText('Final file uploaded') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: '11' } });
+    rerender(panel(1));
+    await waitFor(() => expect(select.querySelector('option[value="13"]')).toBeTruthy());
+    expect(select.value).toBe('11');
+  });
+
+  it('moves to the newest final file when nobody picked one', async () => {
+    const file = (id: number, current: boolean) => ({ id, created_at: `2026-11-${id}T01:00:00Z`, actor_name: 'Dana', file_digest: String(id).repeat(32), current });
+    apiMocks.payrollFilingRecord.mockResolvedValueOnce({ filing: null, downloads: [file(12, true)] })
+      .mockResolvedValueOnce({ filing: null, downloads: [file(13, true), file(12, false)] });
+    const panel = (key: number) => <FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" companyId={7} preparationReady readinessMessage="Ready" filesRefreshKey={key} />;
+    const { rerender } = render(panel(0));
+    fireEvent.click(await screen.findByRole('button', { name: 'Record submission' }));
+    const select = await screen.findByLabelText('Final file uploaded') as HTMLSelectElement;
+    expect(select.value).toBe('12');
+    rerender(panel(1));
+    await waitFor(() => expect(select.value).toBe('13'));
+  });
+
   it('keeps saved status and history when an earlier refresh resolves afterwards', async () => {
     const rejected: PayrollFilingRecord = { ...submitted, filing_type: 'w2_gu_w3_ss', quarter: null, status: 'rejected', confirmation_number: 'OLD' };
     const saved: PayrollFilingRecord = { ...rejected, status: 'submitted', confirmation_number: 'RETRY', events: [...rejected.events, {

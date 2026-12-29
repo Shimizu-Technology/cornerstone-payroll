@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   role: 'accountant',
   capabilities: [] as string[],
   w9Digital: false,
+  w9Uploads: true,
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -28,7 +29,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     refreshCompanies: vi.fn(),
     activeCompanyId: 1,
-    activeCompany: { id: 1, pay_frequency: 'biweekly', client_capabilities: ['manage_client_configuration'], w9_digital_enabled: mocks.w9Digital },
+    activeCompany: { id: 1, pay_frequency: 'biweekly', client_capabilities: ['manage_client_configuration'], w9_digital_enabled: mocks.w9Digital, w9_signed_form_uploads_enabled: mocks.w9Uploads },
   }),
 }));
 
@@ -105,6 +106,7 @@ describe('EmployeeForm contractor W-9 hints', () => {
     mocks.role = 'accountant';
     mocks.capabilities = [];
     mocks.w9Digital = true;
+    mocks.w9Uploads = true;
     mocks.getEmployee.mockResolvedValue({ data: contractor });
     mocks.listNotes.mockResolvedValue({ data: [] });
     HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -121,6 +123,15 @@ describe('EmployeeForm contractor W-9 hints', () => {
 
   it('does not point to a W-9 section that is not there', async () => {
     mocks.w9Digital = false;
+    renderForm();
+    await screen.findByDisplayValue('Avery');
+    await screen.findByText('The business name and EIN boxes appear when you choose Business Entity.');
+    expect(screen.queryByText(/To record the date a W-9 came in/)).toBeNull();
+  });
+
+  it.each([['switched off', false, null], ['closed for this worker', true, '2026-12-01T00:00:00Z']])('does not send anyone to an upload form that is %s', async (_why, uploads, closedAt) => {
+    mocks.w9Uploads = uploads;
+    mocks.getEmployee.mockResolvedValue({ data: { ...contractor, w9_intake_closed_at: closedAt } });
     renderForm();
     await screen.findByDisplayValue('Avery');
     await screen.findByText('The business name and EIN boxes appear when you choose Business Entity.');

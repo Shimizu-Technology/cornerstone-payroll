@@ -32,7 +32,7 @@ module YearEnd
     def call
       checklist = Checklist.new(company: company, year: tax_year, user: actor)
       state = checklist.form_1099_state
-      raise Refused, "Cornerstone does not file #{tax_year} 1099s for this client. Change who files in step 1 first." unless state.cornerstone_files
+      raise Refused, "#{Checklist.firm_name(company)} does not file #{tax_year} 1099s for this client. Change who files in step 1 first." unless state.cornerstone_files
       raise Refused, "The 1099 payees could not be loaded: #{state.report_error.to_s.delete_suffix('.')}." unless state.report
 
       blockers = checklist.form_1099_mark_ready_blockers

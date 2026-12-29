@@ -72,7 +72,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
                 <span className="block font-semibold text-neutral-950">Payroll {formatDateRange(row.start_date, row.end_date) || row.label}</span>
                 <span className="mt-1 block text-sm text-neutral-600">
                   {row.pay_date ? `${clientPeriodState(row, firm).payDateLabel} ${formatDate(row.pay_date)}` : `Pay date set by ${firm}`}
-                  {row.current_revision ? audience === 'client' ? ` · Sent ${formatGuam(row.last_submitted_at)}` : ` · Revision ${row.current_revision} sent ${formatGuam(row.last_submitted_at)}` : ''}
+                  {row.current_revision ? ` · Sent ${formatGuam(row.last_submitted_at)}` : ''}
                   {(row.accepts_files ?? canSend) && !row.open_for_files && row.status === 'waiting_for_files' ? ` · Opens ${formatDate(row.opens_on)}` : ''}
                 </span>
                 {row.firm_schedule && <span className="mt-1 block"><FirmScheduleDatesList dates={row.firm_schedule} payDateExpected={row.pay_date_expected} compact /></span>}

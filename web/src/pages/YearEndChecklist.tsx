@@ -85,14 +85,15 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
   const next = checklist.steps.find((step) => step.key === checklist.next_step);
   const ready = checklist.status === 'ready';
   const notFiling = checklist.status === 'not_filing';
-  const firm = sentenceStart(useFirmName());
+  const firmName = useFirmName();
+  const firm = sentenceStart(firmName);
   return (
     <Card className={ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="flex items-start gap-3">
           {ready ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-success-700" aria-hidden="true" /> : <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-warning-700" aria-hidden="true" />}
           <div>
-            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist)}</p>
+            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist, firmName)}</p>
             <p className="text-sm text-neutral-700">
               {ready && `${checklist.company.name}'s ${checklist.tax_year} forms are ready to prepare.`}
               {notFiling && `${firm} files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}

@@ -9,6 +9,7 @@ import { ApiError, payPeriodsApi, type ImportPreviewResponse } from '@/services/
 import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/utils';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { formatGuamDateTime } from '@/lib/utils';
 import type { PayPeriod, PayrollItem } from '@/types';
 
 type ReplacementPackage = { package_id: string; package_revision?: number };
@@ -127,6 +128,9 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
     setReviewFiles(false);
     onApplied(payPeriod);
   };
+  // Two sets sent in the same minute need the seconds to tell them apart.
+  const sentLabel = (at: string) => period.submissions.filter(row => formatGuam(row.submitted_at) === formatGuam(at)).length > 1
+    ? formatGuamDateTime(at, { year: undefined }) : formatGuam(at);
   if (!selected) return <p className="text-sm text-neutral-700">No files from the client yet.</p>;
   if (!runId) {
     const dates = period.start_date && period.end_date ? formatDateRange(period.start_date, period.end_date) : period.label;
@@ -156,7 +160,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
     {applied && <Button variant="ghost" onClick={() => setReviewFiles(false)}>Back to import summary</Button>}
     <p className="text-sm text-neutral-700">Each set of files the client sent is listed by when it was sent. The import version is separate: it counts the sets of files loaded into import review.</p>
     {period.submissions.length > 1 && <label className="block text-sm">Files the client sent<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
-      {period.submissions.map(row => <option key={row.id} value={row.id}>Sent {formatGuam(row.submitted_at)}{row.current ? ' (latest)' : ' (older, replaced by newer files)'}</option>)}
+      {period.submissions.map(row => <option key={row.id} value={row.id}>Sent {sentLabel(row.submitted_at)}{row.current ? ' (latest)' : ' (older, replaced by newer files)'}</option>)}
     </select></label>}
     {!selected.current && <label className="block text-sm">Why use older files instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}
     {selected.changes_link_url && !selected.documents.some(doc => doc.role === 'changes_workbook') && <div className="space-y-2 rounded-lg border border-primary-200 bg-primary-50 p-3">

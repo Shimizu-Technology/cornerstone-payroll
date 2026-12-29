@@ -107,9 +107,10 @@ export function EmployerStep({ checklist, step, onSaved }: {
   // With W-2s, the contact name, phone and email are changed in the filing
   // settings form below, so each of their issues gets an Edit that opens it.
   const [contactEdit, setContactEdit] = useState<ContactEditRequest | null>(null);
+  const hasContactIssue = checklist.files_w2 && step.issues.some((issue) => issue.field && CONTACT_EDIT_NAMES[issue.field]);
   const issueAction = (issue: EmployerStepData['issues'][number]) => (
-    checklist.files_w2 && issue.field && CONTACT_EDIT_NAMES[issue.field] ? (
-      <Button size="sm" variant="outline" className="ml-auto shrink-0" aria-label={CONTACT_EDIT_NAMES[issue.field]}
+    checklist.files_w2 && issue.field && CONTACT_EDIT_NAMES[issue.field] && editable?.includes(issue.field) ? (
+      <Button size="sm" variant="outline" className="ml-auto shrink-0 self-start" aria-label={CONTACT_EDIT_NAMES[issue.field]}
         onClick={() => setContactEdit({ field: issue.field as ContactEditRequest['field'], at: Date.now() })}>
         Edit
       </Button>
@@ -120,14 +121,14 @@ export function EmployerStep({ checklist, step, onSaved }: {
   );
 
   useEffect(() => {
-    if (fields.length === 0) return;
+    if (fields.length === 0 && !hasContactIssue) return;
     let active = true;
     setPermissionError(false);
     void companiesApi.get(checklist.company.id, checklist.company.id)
       .then((response) => { if (active) setEditable(response.company.editable_fields ?? []); })
       .catch(() => { if (active) setPermissionError(true); });
     return () => { active = false; };
-  }, [checklist.company.id, fields.length, lookupAttempt]);
+  }, [checklist.company.id, fields.length, hasContactIssue, lookupAttempt]);
 
   const address = [step.data.address_line1, step.data.address_line2, [step.data.city, step.data.state, step.data.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const summary = (

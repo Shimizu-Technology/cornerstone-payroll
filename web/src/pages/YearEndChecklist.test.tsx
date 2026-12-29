@@ -425,7 +425,7 @@ describe('Year-end checklist', () => {
       { filing_type: 'w2_gu', responsible_party: 'no_filing', prior_provider_through: null },
       { filing_type: 'form_1099', responsible_party: 'no_filing', prior_provider_through: null },
     ] }), 7));
-    expect(await screen.findByText('No forms by Cornerstone')).toBeTruthy();
+    expect(await screen.findByText('No forms by Harbor Payroll Co')).toBeTruthy();
     expect(screen.getByText(/It is off the to-do list; nothing was deleted/)).toBeTruthy();
   });
 

@@ -2709,7 +2709,8 @@ export function EmployeeForm() {
                     />
                     <span className="text-sm text-gray-700">W-9 on file</span>
                   </label>
-                  {isEditing && loadedEmployee && companyId && activeCompany?.w9_digital_enabled === true && (
+                  {isEditing && loadedEmployee && companyId && activeCompany?.w9_digital_enabled === true && activeCompany.w9_signed_form_uploads_enabled === true && !loadedEmployee.w9_intake_closed_at
+                    && (isClient ? canWriteClientEmployeeProfile(activeCompany) : canWriteCompany(activeCompany)) && (
                     <p className="mt-1 text-xs text-gray-500">
                       To record the date a W-9 came in, upload the signed copy under “Digital Form W-9 &amp; signed paper copies” below.
                     </p>

@@ -162,6 +162,13 @@ it('names the client submission and the import version separately, with plain-la
   expect(screen.queryByText(/disposition|retained import package|Source revision/i)).toBeNull();
 });
 
+it('adds the seconds when two sets were sent in the same minute', () => {
+  const sent = ['2026-12-29T01:00:45Z', '2026-12-29T01:00:05Z'];
+  render(<PortalImportAction period={{ ...period, submissions: period.submissions.map((row, index) => ({ ...row, submitted_at: sent[index] })) }} companyId={7} onApplied={vi.fn()} />);
+  const options = Array.from((screen.getByLabelText('Files the client sent') as HTMLSelectElement).options).map(option => option.text);
+  expect(options).toEqual(['Sent Dec 29, 11:00:45 AM ChST (latest)', 'Sent Dec 29, 11:00:05 AM ChST (older, replaced by newer files)']);
+});
+
 it('shows a link and passes the downloaded workbook as staff evidence for the selected revision', async () => {
   const linked = { ...period, submissions: [{ ...period.submissions[0], documents: [], changes_link_url: 'https://example.test/workbook', workbook_choice: 'link' }] } as PeriodDetail;
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });

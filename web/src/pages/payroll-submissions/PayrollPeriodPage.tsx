@@ -62,9 +62,6 @@ function DraftFiles({ draft, api, audience }: { draft: SubmissionDraft; api: typ
   </ul>;
 }
 
-// What takes sent files off the Inbox (ClientInboxQuery#files_not_in_payroll_sql): confirming receipt doesn't.
-const INBOX_CLEARS = 'These files stay in the Inbox until you use them in the payroll, or record why you won’t.';
-
 function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?: 'status' | 'draft'; period: PeriodDetail; onDone: (detail: PeriodDetail) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
   const api = adminPayrollSubmissionsApi;
   const { notify } = useFeedback();
@@ -76,8 +73,8 @@ function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?
   };
   return <div className="space-y-4">
     {mode === 'status' && can('acknowledge') && current && <div className="space-y-2">
-      <Button type="button" wrap className="max-w-full text-left" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `The client can see that you have their files. ${INBOX_CLEARS}`)}>{`Tell the client we have their files (sent ${formatGuam(current.submitted_at)})`}</Button>
-      <p className="text-sm text-neutral-600">{INBOX_CLEARS} They also leave once the payroll for these dates is finished, or the client approves or questions its draft.</p>
+      <Button type="button" wrap className="max-w-full text-left" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), 'The client can see that you have their files.')}>{`Tell the client we have their files (sent ${formatGuam(current.submitted_at)})`}</Button>
+      <p className="text-sm text-neutral-600">This only tells the client. Using the files in the payroll is a separate step.</p>
     </div>}
     {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref), 'Review started. The client sees this period as in review.')}>Start review</Button>}
   </div>;
