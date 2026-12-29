@@ -114,6 +114,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
 
   if (screen === 'exempt') return <>
     <p>{official(copy.exempt)}</p>
+    <p>Exempt from withholding means your employer would take no income tax out of your pay.</p>
     {nra ? <p>Notice 1392 says, “Do not claim that you are exempt.”</p> :
       <YesNo field="withholding_exempt" label="Do you claim exemption from withholding?" value={entries.withholding_exempt === true ? true : entries.withholding_exempt === false ? false : null}
         onChange={(checked) => setEntry('withholding_exempt', checked)} />}
@@ -300,6 +301,19 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
     <Card><FormMessage tone="bad">Your SSN isn't on file. Give your manager a paper W-4.</FormMessage></Card>
   </Page>;
 
+  // Worksheets are independent of the step form's validation. On those steps
+  // the associated submit button follows the references in reading order.
+  const actions = (
+    <div className="flex flex-wrap gap-2">
+      <EmpButton type="submit" form="employee-w4-step" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
+        {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
+      </EmpButton>
+      {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
+        Back
+      </EmpButton>}
+    </div>
+  );
+
   return (
     <Page title={heading} key={screen} before={before}>
       <div className="space-y-1">
@@ -314,7 +328,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />
       </div></Card>}
       {screen !== 'receipt' && <Card>
-        <form aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
+        <form id="employee-w4-step" aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
           {error !== null && <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>}
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
           <fieldset disabled={busy} className="min-w-0 space-y-5">
@@ -363,20 +377,14 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
                 aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
             </>}
-            <div className="flex flex-wrap gap-2">
-              <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
-                {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
-              </EmpButton>
-              {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
-                Back
-              </EmpButton>}
-            </div>
+            {!referenceStep && actions}
           </fieldset>
         </form>
       </Card>}
       {referenceStep && <W4References active={referenceStep} year={edition.year} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
         onUseJobs={(value) => setEntries((old) => ({ ...old, additional_withholding: value, w4_step2_multiple_jobs: false }))}
         onUseDeductions={(value) => setEntry('w4_step4b_deductions', value)} />}
+      {referenceStep && actions}
     </Page>
   );
 }

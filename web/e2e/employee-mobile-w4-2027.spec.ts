@@ -77,9 +77,17 @@ for (const width of [390, 1280]) {
 
     await page.getByLabel('Step 3(a) · Qualifying children amount', { exact: true }).fill('4600');
     await expect(page.getByLabel('Step 3 · Total credits', { exact: true })).toHaveValue('4600.00');
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    const next = page.getByRole('button', { name: 'Continue', exact: true });
+    await expect(next).toBeVisible();
+    expect(await worksheet.evaluate((element) => {
+      const submit = document.querySelector<HTMLButtonElement>('button[type="submit"][form="employee-w4-step"]');
+      return !!submit && !!(element.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
+    await next.focus();
+    await next.press('Enter');
 
-    await expect(page.getByRole('heading', { level: 1, name: 'Step 4 · Other adjustments' })).toBeVisible();
+    const adjustments = page.getByRole('heading', { level: 1, name: 'Step 4 · Other adjustments' });
+    await expect(adjustments).toBeFocused();
     await expect(page.getByText(/enter the total expected amount of other income here\. This may include self-employment, interest, dividends, and retirement income$/)).toBeVisible();
     await page.getByRole('link', { name: 'page 7' }).first().click();
     await expect(page.locator('#w4-irs-page-7')).toBeFocused();
@@ -87,6 +95,7 @@ for (const width of [390, 1280]) {
 
     await expect(page.getByRole('heading', { level: 1, name: 'Exempt from withholding' })).toBeVisible();
     await expect(page.getByText('I claim exemption from withholding for 2027, and I certify that I meet both of the conditions for exemption for 2027. See Exemption from withholding on page 3. I understand I will need to submit a new Form W-4 for 2028')).toBeVisible();
+    await expect(page.getByText('Exempt from withholding means your employer would take no income tax out of your pay.')).toBeVisible();
     await page.getByRole('link', { name: 'page 3' }).click();
     await expect(page.locator('#w4-irs-page-3')).toBeFocused();
     await expect(page.locator('#w4-irs-page-3')).toHaveText('Form W-4 instructions (pages 3 and 4)');
