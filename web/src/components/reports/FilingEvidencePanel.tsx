@@ -131,6 +131,8 @@ type FilingEvidencePanelProps = {
   companyId?: number;
   agency?: string;
   onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
+  /** Changes when a final file was just downloaded elsewhere on the page, so the list of final files reloads. */
+  filesRefreshKey?: number;
 };
 
 export function FilingEvidencePanel(props: FilingEvidencePanelProps) {
@@ -192,6 +194,7 @@ function FilingEvidencePanelContent({
   companyId,
   agency,
   onFilingStatusChange,
+  filesRefreshKey = 0,
 }: {
   filingType: PayrollFilingEvidenceType;
   taxYear: number;
@@ -202,6 +205,7 @@ function FilingEvidencePanelContent({
   companyId?: number;
   agency?: string;
   onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
+  filesRefreshKey?: number;
 }) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadId, setDownloadId] = useState('');
@@ -262,7 +266,7 @@ function FilingEvidencePanelContent({
       .catch((err) => { if (isCurrent()) setError(err instanceof Error ? err.message : 'Unable to load filing evidence'); })
       .finally(() => { if (isCurrent()) setLoading(false); });
     return () => { active = false; };
-  }, [loadAttempt, agency, companyId, filingType, quarter, setError, taxYear]);
+  }, [loadAttempt, filesRefreshKey, agency, companyId, filingType, quarter, setError, taxYear]);
 
   const activeFiling = selectActionableFiling(filings, filing);
   const formTargetChanged = Boolean(eventType) && formTargetFilingId !== (activeFiling?.id ?? null);
