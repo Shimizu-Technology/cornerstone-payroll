@@ -26,11 +26,21 @@ Items 5 (one paper W-4 makes one request) and 10 (the year cost line) are checke
 | 7 | Approved by a coworker: names them, never "You approved" | [390](r2-before-390-approved-by-coworker.png) · [1280](r2-before-1280-approved-by-coworker.png) | [390](r2-after-390-approved-by-coworker.png) · [1280](r2-after-1280-approved-by-coworker.png) |
 | 7 | Approved by the firm for the client: says so | [390](r2-before-390-approved-by-firm.png) · [1280](r2-before-1280-approved-by-firm.png) | [390](r2-after-390-approved-by-firm.png) · [1280](r2-after-1280-approved-by-firm.png) |
 | 7 | Payday already past: no promise about it | [390](r2-before-390-approved-past-payday.png) · [1280](r2-before-1280-approved-past-payday.png) | [390](r2-after-390-approved-past-payday.png) · [1280](r2-after-1280-approved-past-payday.png) |
-| 10 | Row invite whose status can't be read for 2 minutes: says so, with Check again | [390](r2-before-390-row-invite-unreadable.png) · [1280](r2-before-1280-row-invite-unreadable.png) | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) |
-| 11 | Year cost, schedule can't tell the first payday: "Counts paydays from" | [390](r2-before-390-year-cost-no-schedule.png) · [1280](r2-before-1280-year-cost-no-schedule.png) | [390](r2-after-390-year-cost-no-schedule.png) · [1280](r2-after-1280-year-cost-no-schedule.png) |
-| 11 | Year cost, first payday counted after the schedule's first (Jan 13 vs Jan 2): no fixed Jan 14 cutoff | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r2-after-390-year-cost-late-start.png) · [1280](r2-after-1280-year-cost-late-start.png) |
+| 10 | Row invite whose status can't be read for 2 minutes: says so, with Check again (round 3 picture below) | [390](r2-before-390-row-invite-unreadable.png) · [1280](r2-before-1280-row-invite-unreadable.png) | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) |
+| 11 | Year cost: replaced in round 3, see below | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r3-after-390-year-cost.png) · [1280](r3-after-1280-year-cost.png) |
 | 12 | More below sits flush at the bottom (staff menu, phone drawer) | [390](r2-before-390-menu-tag.png) · [1280](r2-before-1280-menu-tag.png) | [390](r2-after-390-menu-tag.png) · [1280](r2-after-1280-menu-tag.png) |
 | 12 | Keyboard focus down the menu: the focused link is never under the tag | [390](r2-before-390-menu-focus.png) · [1280](r2-before-1280-menu-focus.png) | [390](r2-after-390-menu-focus.png) · [1280](r2-after-1280-menu-focus.png) |
 | 13 | Send a message with a file request waiting: reply box open, cursor in it | [390](r2-before-390-compose-with-request.png) · [1280](r2-before-1280-compose-with-request.png) | [390](r2-after-390-compose-with-request.png) · [1280](r2-after-1280-compose-with-request.png) |
 
 At 200% zoom on a 1280x800 laptop the menu box is about 110px tall, too short for the tag without covering the focused link, so the tag doesn't show there (the browser test checks every focused link stays wholly in view).
+
+## Round 3
+
+"After" is this head; "before" is the round 2 picture, linked above. Same made-up data, every API call mocked.
+
+| Item | Screen | Before | After |
+| --- | --- | --- | --- |
+| 3 | Year cost: one sentence from the first payday counted, "Counts paydays from Jan 13, 2026. Anything paid before that isn't included." No schedule guess. | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r3-after-390-year-cost.png) · [1280](r3-after-1280-year-cost.png) |
+| 6 | Row invite unread for 2 minutes: the "Sending invites" panel says it couldn't confirm too, with Check again (whole page) | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) | [390](r3-after-390-row-invite-unreadable.png) · [1280](r3-after-1280-row-invite-unreadable.png) |
+
+Items 1, 5, 7 and 8 (finalize versions, paper W-4 kept as invalid with a scan, malformed states, wrong-file ID) are checked by request specs and screen tests, not pictures. Item 4's page wording for a plan without portal messages is checked by screen tests.
