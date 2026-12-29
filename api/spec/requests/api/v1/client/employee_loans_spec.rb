@@ -93,6 +93,16 @@ RSpec.describe "Client employee loans", type: :request do
     expect(response.parsed_body["data"]).to eq([])
   end
 
+  it "leaves out a loan whose opening balance is dated after today, since nothing is taken before it" do
+    loan.update_columns(first_deduction_date: nil, balance_as_of: Date.new(2026, 7, 1))
+    get_loans(client_user)
+    expect(response.parsed_body["data"]).to eq([])
+
+    loan.update_columns(balance_as_of: Date.new(2026, 6, 28))
+    get_loans(client_user)
+    expect(response.parsed_body["data"].map { |row| row["employee_id"] }).to eq([ rosa.id ])
+  end
+
   it "shows a second-payday loan with its own installment and schedule, whatever the next payday is" do
     # A tab opened before this change still sends the period it is for (paid Jul 3, the first payday
     # of July). Nothing works out that payday: the loan is listed with how often it is taken.
@@ -129,10 +139,10 @@ RSpec.describe "Client employee loans", type: :request do
     expect(response.parsed_body["data"].sole).to include("amount" => "50.00", "left" => "30.00")
   end
 
-  it "shows a view-only login the same, since it already sees pay amounts" do
+  it "refuses a view-only login: the amount per payday and how often go beyond the client's loan report" do
     get_loans(client_login(company, client_access_level: "viewer"))
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body["data"].map { |row| row["employee_id"] }).to eq([ rosa.id ])
+    expect(response).to have_http_status(:forbidden)
+    expect(response.body).not_to include("Rosa")
   end
 
   it "never shows another company's loans" do

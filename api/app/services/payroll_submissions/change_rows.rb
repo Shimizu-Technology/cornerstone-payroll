@@ -169,20 +169,27 @@ module PayrollSubmissions
       result
     end
 
-    # Every extra-hours row sends the saved job's rate the form showed beside
-    # it (shown_rate). The server's own rate is the one stored; a row without
-    # a rate, or with one that differs, is refused, so the client never sends
-    # hours at a rate they didn't see. shown_rate itself is never stored, so
-    # stored rows and their fingerprints don't change.
+    # The form sends the saved job's rate it showed beside an extra-hours row
+    # (shown_rate). The server's own rate is the one stored. A row with a
+    # shown rate that differs, or isn't a number, is refused, so the client
+    # never sends hours at a rate they didn't see. A row without one (an old
+    # page, or another caller) is accepted as before. shown_rate itself is
+    # never stored, so stored rows and their fingerprints don't change.
     def shown_rate_refusal(row, employee, rate)
       text = row["shown_rate"].to_s.strip
-      return "Reload this page and check the rate for #{employee.full_name}, then send again." if text.empty?
+      return nil if text.empty?
 
       shown = BigDecimal(text, exception: false)
       return nil if shown && shown == rate.rate
 
-      was = shown ? ", not $#{format('%.2f', shown)}" : ""
-      "#{employee.full_name}'s #{rate.label} rate is now $#{format('%.2f', rate.rate)}#{was}. Check it and send again."
+      was = shown ? ", not $#{rate_text(shown)}" : ""
+      "#{employee.full_name}'s #{rate.label} rate is now $#{rate_text(rate.rate)}#{was}. Check it and send again."
+    end
+
+    # Whole cents as today ($20.00); a rate saved with more places keeps them ($20.125).
+    def rate_text(value)
+      whole, places = value.to_d.to_s("F").split(".")
+      "#{whole}.#{places.to_s.sub(/0+\z/, '').ljust(2, '0')}"
     end
 
     def normalize_extra_hours!(row, result, compensation, key)

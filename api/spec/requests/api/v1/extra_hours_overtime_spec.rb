@@ -114,9 +114,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "45.00", week2: "35.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "6.50", workweek: 2 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -177,9 +177,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "45.00", week2: "35.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "6.50", workweek: 1 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -220,9 +220,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "45.00", week2: "35.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "6.50" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("details", "changes.1").join).to include("workweek")
@@ -303,9 +303,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "40.00", week2: "40.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: other.id, employee_wage_rate_id: other_rate.id, hours: "6.50", workweek: 2 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -359,9 +359,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "40.00", week2: "35.00", target: contractor),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: contractor.id, employee_wage_rate_id: contractor_rate.id, hours: "6.50" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -491,9 +491,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "45.00", week2: "35.00", target: w2_to_1099),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: w2_to_1099.id, employee_wage_rate_id: w2_to_1099_rate.id, hours: "6.50" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("details", "changes.1").join).to include("workweek")
@@ -503,9 +503,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "40.00", week2: "35.00", target: contractor_to_w2),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: contractor_to_w2.id, employee_wage_rate_id: contractor_to_w2_rate.id, hours: "6.50" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       sub_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -546,9 +546,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "0.01", week2: "0.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "0.05", workweek: 1 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -580,10 +580,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: workbook_upload(week1: "38.00", week2: "35.00"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "4.00", workweek: 1 },
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "6.50", workweek: 2 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -702,9 +702,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            params: {
              payroll_workbook: upload,
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: primary_rate.id, hours: "5.00" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -806,9 +806,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 70, overtime: 2),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: job.id, regular_hours: "4", overtime_hours: "2.5" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -862,9 +862,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 70, overtime: 2),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: job.id, hours: "6.5" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("details", "changes.1").join).to include("regular hours")
@@ -940,10 +940,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: portal_upload("revel.pdf", pdf_bytes, pdf_mime),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: job.id, regular_hours: "4", overtime_hours: "2.5" },
                { kind: "extra_hours", employee_id: absent_worker.id, employee_wage_rate_id: absent_job.id, regular_hours: "3", overtime_hours: "1.5" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1024,9 +1024,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 40, overtime: 0),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: job.id, regular_hours: "0", overtime_hours: "2" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1066,9 +1066,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 40, overtime: 0),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: manual_worker.id, employee_wage_rate_id: manual_job.id, regular_hours: "4", overtime_hours: "0" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1180,9 +1180,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 40, overtime: 0),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: manual_worker.id, employee_wage_rate_id: manual_job.id, regular_hours: "4", overtime_hours: "0" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1232,9 +1232,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 40, overtime: 0),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: manual_worker.id, employee_wage_rate_id: manual_job.id, regular_hours: "4", overtime_hours: "0" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1300,10 +1300,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: portal_upload("revel.pdf", pdf_bytes, pdf_mime),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: alloc_worker.id, employee_wage_rate_id: alloc_job.id, regular_hours: "4", overtime_hours: "2" },
                { kind: "extra_hours", employee_id: flat_worker.id, employee_wage_rate_id: flat_job.id, regular_hours: "4", overtime_hours: "2" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1418,10 +1418,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: portal_upload("revel.pdf", pdf_bytes, pdf_mime),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: flat_worker.id, employee_wage_rate_id: flat_job.id, regular_hours: "4", overtime_hours: "2" },
                { kind: "extra_hours", employee_id: alloc_worker.id, employee_wage_rate_id: alloc_job.id, regular_hours: "4", overtime_hours: "2" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -1525,10 +1525,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              revel_payroll: revel_pdf_upload(regular: 70, overtime: 2),
              workbook_choice: "none",
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: job.id, regular_hours: "2", overtime_hours: "0.5" },
                { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: second_job.id, regular_hours: "1", overtime_hours: "1.5" }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")

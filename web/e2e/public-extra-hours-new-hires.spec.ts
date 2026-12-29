@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
-// Extra hours for someone with no saved job, hours on a New hire row, who has a loan
-// taken out of pay, and the new-hire form's hire date and W-4 dates, in a real
+// Extra hours for someone with no saved job or a job that is gone, hours on a New
+// hire row, who has a loan taken out of pay, what answering No takes back in an
+// update, and the new-hire form's hire date and W-4 dates, in a real
 // browser against made-up records. With EXTRA_HOURS_SCREENSHOTS=<folder>, each
 // step also saves a picture there.
 const screenshotDir = process.env.EXTRA_HOURS_SCREENSHOTS;
@@ -124,6 +125,46 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await picture(page, list, 'loans-taken-out', { view: true });
     });
 
+    test('Send an update: a saved job that is gone, and what answering No takes back', async ({ page }) => {
+      // Last time Mara's hours went on her Cook job, which is gone now; she still has Prep.
+      const sent = {
+        id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-12-14T02:00:00Z', submitted_by_name: 'Client Manager',
+        acknowledged_at: null, acknowledged_by_name: null, no_changes: false, notes: null, changes_link_url: null, workbook_choice: 'none',
+        changes: [
+          { kind: 'extra_hours', label: 'Extra or manual hours', employee_id: 12, employee_name: 'Mara Example', employee_wage_rate_id: 30, wage_rate_label: 'Cook', wage_rate: '17.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' },
+          { kind: 'paid_leave', label: 'Paid leave', employee_id: 11, employee_name: 'Ken Sample', hours: '8' },
+        ],
+        documents: [{ role: 'revel_payroll', file_name: 'revel-dec.pdf', file_size: 10, document: {
+          id: 501, title: 'revel-dec.pdf', file_name: 'revel-dec.pdf', content_type: 'application/pdf', file_size: 10, category: 'payroll_source',
+          created_at: '2026-12-14T02:00:00Z', visible_to_client: true, shared_by_staff: false, uploaded_by_id: 41, preview_status: 'not_required', preview_available: true, scan_status: 'clean',
+        } }],
+      };
+      await mockClient(page);
+      await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: {
+        ...period, status: 'submitted', status_label: 'Sent to Cornerstone', client_state: 'files_sent', client_payroll_status: 'preparing',
+        current_revision: 1, last_submitted_at: sent.submitted_at, submissions: [sent],
+      } }));
+      await page.goto('/payroll-files/9');
+      await page.getByRole('button', { name: 'Send an update' }).click();
+      await expect(page.getByRole('heading', { name: 'Send an update' })).toBeVisible();
+
+      const gone = page.getByText('The Cook job is no longer one of Mara Example’s jobs. Choose one of their current jobs, or remove this row and write the hours in “Notes for Cornerstone” below.');
+      await expect(gone).toBeVisible();
+      const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' });
+      await expect(job).toHaveValue('');
+      await expect(job.locator('option')).toHaveText(['Choose a job', 'Prep · $16.00/hr']);
+      await expect(page.getByText(/reload/i)).toHaveCount(0);
+      await picture(page, job, 'extra-hours-job-gone', { view: true });
+
+      // Answering No: before Send, the form lists what it takes back.
+      await page.getByLabel('No, nothing else changed').check();
+      const takenBack = page.getByRole('list', { name: 'Changes taken back' });
+      await expect(page.getByText('You answered No, so these 2 changes you sent last time are taken back:')).toBeVisible();
+      await expect(takenBack.getByRole('listitem')).toHaveText([/^Extra or manual hours: Mara Example/, /^Paid leave: Ken Sample/]);
+      await expect(page.getByText(/except the changes listed above Send: answering No takes them back\./)).toBeVisible();
+      await picture(page, takenBack, 'no-takes-back', { view: true });
+    });
+
     test('New hire: the hire date year stops at 4 digits, a half-typed date is refused, and the W-4 date is staff’s to set', async ({ page }) => {
       await mockStaff(page);
       await page.goto('/companies/1/employees/new');
@@ -148,7 +189,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(page.getByText(message)).toHaveCount(0);
       const effective = page.locator('[name="w4_effective_on"]');
       await expect(effective).toHaveValue('');
-      const useHireDate = page.getByRole('button', { name: 'Use hire date (2026-11-02)' });
+      const useHireDate = page.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' });
       await effective.scrollIntoViewIfNeeded();
       await picture(page, effective.locator('xpath=ancestor::div[2]'), 'w4-use-hire-date');
       await useHireDate.click();

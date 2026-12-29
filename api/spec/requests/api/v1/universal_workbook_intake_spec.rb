@@ -726,7 +726,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
-                     changes: with_shown_rates([ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ], end_date: pay_period.end_date).to_json }
+                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ].to_json }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
 
@@ -764,7 +764,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
                      notes: "Revised extra hours", based_on_revision: "1",
-                     changes: with_shown_rates([ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "3.00", workweek: 1 } ], end_date: pay_period.end_date).to_json }
+                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "3.00", workweek: 1 } ].to_json }
       expect(response).to have_http_status(:created), response.body
       revised_id = response.parsed_body.dig("data", "submissions", 0, "id")
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import",
@@ -798,7 +798,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
            params: {
              payroll_workbook: upload,
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                {
                  kind: "extra_hours",
                  employee_id: employee_01.id,
@@ -806,7 +806,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
                  hours: "6.50",
                  workweek: 2
                }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
@@ -913,9 +913,9 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
            params: {
              payroll_workbook: portal_hours_upload(rev1_csv, period: pay_period, name: "rev1.xlsx"),
              no_changes: "false",
-             changes: with_shown_rates([
+             changes: [
                { kind: "extra_hours", employee_id: employee_01.id, employee_wage_rate_id: primary_rate.id, hours: "3.25", workweek: 2 }
-             ], end_date: pay_period.end_date).to_json
+             ].to_json
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")

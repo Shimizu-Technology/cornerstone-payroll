@@ -7,12 +7,11 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
 import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
-import { formatCurrency } from '@/lib/utils';
 import { ClientLoansList } from './ClientLoansList';
 import { parseDecimalHundredths } from '@/lib/extraHoursPreview';
 import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
@@ -67,20 +66,41 @@ function rowFields(row: ChangeRow, extraMode?: 'split' | 'workweek' | 'straight_
 }
 
 // The saved job's rate the form shows beside an extra-hours row, one-off or
-// every period. Every such row sends it; the server works the rate out
-// again, stores its own, and refuses a row whose rate is missing or differs,
-// so the client never sends hours at a rate they did not see.
+// every period. The form sends it with the row; the server works the rate out
+// again, stores its own, and refuses a row whose shown rate differs, so the
+// client never sends hours at a rate they did not see.
 function shownRate(row: ChangeRow, employees: PickerEmployee[]): string | undefined {
   if (row.kind !== 'extra_hours' || row.skipped) return undefined;
   const rate = employees.find(employee => employee.id === row.employee_id)?.wage_rates?.find(job => job.id === row.employee_wage_rate_id)?.rate;
   return rate == null || rate === '' ? undefined : String(rate);
 }
 
+// A pay rate at its saved precision: whole cents as $20.00, more places kept ($20.125).
+function rateText(rate: number | string): string {
+  const value = Number(rate);
+  if (!Number.isFinite(value)) return `$${rate}`;
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
+}
+
+// An extra-hours row whose saved job isn't in the employee list now: why it
+// can't be sent, and what to do instead. Never "reload": that brings the same
+// job back.
+function missingJobText(row: ChangeRow, employees: PickerEmployee[], firm: string): string {
+  const person = employees.find(employee => employee.id === row.employee_id);
+  const name = person?.name || row.employee_name || 'This person';
+  const job = row.wage_rate_label ? `The ${row.wage_rate_label} job` : 'The job chosen before';
+  const notes = `write the hours in “Notes for ${firm}” below`;
+  if (row.standing_change_id) return `${job} for ${name}’s every-period hours is no longer there. Choose Not this period and ${notes}.`;
+  if (!person) return `${name} isn’t on the employee list now. Remove this row and ${notes}.`;
+  if (!person.wage_rates?.length) return `${name} has no saved job to add hours to. Remove this row and ${notes}; if nothing else changed, answer No above.`;
+  return `${job} is no longer one of ${name}’s jobs. Choose one of their current jobs, or remove this row and ${notes}.`;
+}
+
 // The pay rate beside an every-period extra-hours row: the job's rate now,
 // and the last send's rate when it has changed since. These rows show
 // whatever the answer to "Anything else changed?", so a failed list is
 // retried from here too.
-function StandingRate({ row, rate, before, state, onRetry }: { row: ChangeRow; rate?: string; before?: string; state: 'loading' | 'ready' | 'error'; onRetry: () => void }): ReactElement {
+function StandingRate({ row, rate, before, state, onRetry, missing }: { row: ChangeRow; rate?: string; before?: string; state: 'loading' | 'ready' | 'error'; onRetry: () => void; missing: string }): ReactElement {
   if (state === 'error') {
     return <div role="alert" className="flex flex-col gap-2 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
       <span>The employee list did not load, so this pay rate can’t be shown.</span>
@@ -88,12 +108,14 @@ function StandingRate({ row, rate, before, state, onRetry }: { row: ChangeRow; r
     </div>;
   }
   if (!rate) {
-    return <p className="text-sm text-neutral-600">{state === 'loading' ? 'Loading the pay rate…' : `No pay rate shows for ${row.employee_name || 'this person'}. Reload this page before sending hours.`}</p>;
+    return state === 'loading'
+      ? <p className="text-sm text-neutral-600">Loading the pay rate…</p>
+      : <p className="text-sm text-warning-800">{missing}</p>;
   }
   const moved = before != null && before !== '' && Number(before) !== Number(rate);
   return <p className="text-sm text-neutral-700">
-    {row.wage_rate_label ? `${row.wage_rate_label} · ` : ''}{formatCurrency(Number(rate))}/hr
-    {moved && <span className="font-semibold text-warning-800"> · changed since your last send (was {formatCurrency(Number(before))}/hr)</span>}
+    {row.wage_rate_label ? `${row.wage_rate_label} · ` : ''}{rateText(rate)}/hr
+    {moved && <span className="font-semibold text-warning-800"> · changed since your last send (was {rateText(before)}/hr)</span>}
   </p>;
 }
 
@@ -590,10 +612,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         : 'The employee list did not load, so the pay rates can’t be shown. Press Try again, then send'] });
       return;
     }
+    // A row whose saved job is gone has no rate to show, so it isn't sent at one the client didn't see.
     const unrated = hourRows.find(row => !shownRate(row, employees));
     if (unrated) {
-      const name = employees.find(employee => employee.id === unrated.employee_id)?.name || unrated.employee_name || 'this person';
-      block({ changes: [`Reload this page and check the rate for ${name}, then send again`] });
+      block({ changes: [missingJobText(unrated, employees, firm)] });
       return;
     }
     setBusy(true);
@@ -646,11 +668,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     } finally { setBusy(false); }
   };
 
+  // One-off changes from the last send, left as they were: answering No takes them back.
+  const takenBack = current && noChanges ? rows.filter(row => !row.standing_change_id && carriedRows.get(row.key) === rowContent(row)) : [];
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
-      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
+      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</p>}
 
       {portalSlots.map((slot, index) => {
         const label = slot.portal_label || slot.label;
@@ -733,7 +757,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
           return <div key={row.key} className="min-w-0 space-y-2 rounded-lg border border-neutral-200 p-3">
             <p className="break-words font-semibold">{rowLabel}{row.required ? ' (required)' : ' (optional)'}</p>
             {row.help_text && <p className="break-words text-sm text-neutral-600">{row.help_text}</p>}
-            {row.kind === 'extra_hours' && !row.skipped && <StandingRate row={row} rate={shownRate(row, employees)} before={sentBefore(row)?.wage_rate} state={employeeState} onRetry={() => void loadEmployees()} />}
+            {row.kind === 'extra_hours' && !row.skipped && <StandingRate row={row} rate={shownRate(row, employees)} before={sentBefore(row)?.wage_rate} state={employeeState} onRetry={() => void loadEmployees()} missing={missingJobText(row, employees, firm)} />}
             {row.kind === 'owner_pay' && (
               <Input label={`Amount ($): ${rowLabel}`} inputMode="decimal" aria-required={row.required} disabled={row.skipped} value={row.amount || ''} onChange={e => update(row.key, { amount: e.target.value })} />
             )}
@@ -849,20 +873,21 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                   {row.kind === 'extra_hours' && (() => {
                     const chosen = employees.find(employee => employee.id === row.employee_id);
                     const jobs = chosen?.wage_rates || [];
-                    // Extra hours go on a saved job only. Someone with none is said in words.
+                    // Extra hours go on a saved job only. Someone with none, or a job that is
+                    // gone while they have others, is said in words.
                     const noJob = Boolean(chosen && !jobs.length);
+                    const gone = Boolean(chosen && jobs.length && row.employee_wage_rate_id && !jobs.some(job => job.id === row.employee_wage_rate_id));
                     return <div className="min-w-0 space-y-1">
-                      <Select label="Which job (and pay rate)" value={row.employee_wage_rate_id || ''} disabled={!!row.standing_change_id}
-                        aria-describedby={noJob ? `no-job-${row.key}` : undefined}
+                      <Select label="Which job (and pay rate)" value={gone ? '' : row.employee_wage_rate_id || ''} disabled={!!row.standing_change_id}
+                        aria-describedby={noJob ? `no-job-${row.key}` : gone ? `gone-job-${row.key}` : undefined}
                         onChange={e => update(row.key, { employee_wage_rate_id: Number(e.target.value) || undefined })}>
                         <option value="">Choose a job</option>
                         {jobs.map(rate => {
-                          const numericRate = rate.rate == null ? NaN : Number(rate.rate);
-                          const formattedRate = Number.isFinite(numericRate) ? `${formatCurrency(numericRate)}/hr` : rate.rate != null ? `$${rate.rate}/hr` : null;
+                          const formattedRate = rate.rate == null || rate.rate === '' ? null : `${rateText(rate.rate)}/hr`;
                           return <option key={rate.id} value={rate.id}>{formattedRate ? `${rate.label} · ${formattedRate}` : rate.label}</option>;
                         })}
                       </Select>
-                      {noJob && <p id={`no-job-${row.key}`} className="text-sm text-warning-800">{chosen!.name} has no saved job to add hours to. Remove this row and write the hours in “Notes for {firm}” below; if nothing else changed, answer No above.</p>}
+                      {(noJob || gone) && <p id={`${noJob ? 'no' : 'gone'}-job-${row.key}`} className="text-sm text-warning-800">{missingJobText(row, employees, firm)}</p>}
                     </div>;
                   })()}
                   {row.kind === 'extra_hours' && (() => {
@@ -944,6 +969,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       <FieldError messages={details.notes} />
 
       {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}
+      {takenBack.length > 0 && <div role="status" aria-labelledby="taken-back-title" className="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-950">
+        <p id="taken-back-title" className="font-semibold">You answered No, so {takenBack.length === 1 ? 'this change you sent last time is' : `these ${takenBack.length} changes you sent last time are`} taken back:</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Changes taken back">
+          {takenBack.map(row => <li key={row.key} className="break-words"><span className="font-medium">{row.label || CHANGE_KINDS.find(kind => kind.kind === row.kind)?.label}:</span> {changeSummary(row)}</li>)}
+        </ul>
+        <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
+      </div>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}

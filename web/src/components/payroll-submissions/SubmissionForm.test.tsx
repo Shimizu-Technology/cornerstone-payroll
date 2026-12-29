@@ -12,6 +12,8 @@ import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmiss
 import type { ClientDocument } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({ submit: vi.fn(), employees: vi.fn(), downloadTemplate: vi.fn(), checkHoursReport: vi.fn(), loans: vi.fn() }));
+const viewer = vi.hoisted(() => ({ only: false }));
+vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => viewer.only }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: 'Tasa Bookkeeping' }) }));
 vi.mock('@/services/payrollSubmissions', async original => ({
   ...await original<typeof import('@/services/payrollSubmissions')>(),
@@ -24,7 +26,7 @@ const findFieldError = (): Promise<HTMLElement> => waitFor(() => { const node = 
 const period = { ref: '9', submissions: [] } as unknown as PeriodDetail;
 const pdf = () => new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' });
 const workbook = () => new File(['workbook'], 'tips.XLSX');
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
+beforeEach(() => { viewer.only = false; vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
 const uploadPdf = () => fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
@@ -534,6 +536,48 @@ it('says in words when a person has no saved job, and sends a saved job’s rate
   expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, employee_wage_rate_id: 9, regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
 });
 
+it('shows a rate saved with more than two places at its real precision, and whole cents as before', async () => {
+  mocks.employees.mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '20.125' }, { id: 10, label: 'Line', rate: '18.0' }] }]);
+  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 180, employee_name: 'Ken Sample', employee_wage_rate_id: 9, wage_rate_label: 'Prep', label: 'Ken Sample · Prep', required: false };
+  render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} onSent={vi.fn()} />);
+  expect(await screen.findByText('Prep · $20.125/hr')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
+  expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Prep · $20.125/hr', 'Line · $18.00/hr']);
+});
+
+it('says a saved job is no longer there and to choose a current one or use the notes, never to reload', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]);
+  const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
+  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={vi.fn()} />);
+  const words = 'The Cook job is no longer one of Jordan Worker’s jobs. Choose one of their current jobs, or remove this row and write the hours in “Notes for Tasa Bookkeeping” below.';
+  const said = await screen.findByText(words);
+  const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
+  expect(job.value).toBe('');
+  expect(job.getAttribute('aria-describedby')).toBe(said.id);
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  expect(await findFieldError()).toHaveProperty('textContent', words);
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toMatch(/reload/i);
+  fireEvent.change(job, { target: { value: '8' } });
+  // The row's own words go once a current job is chosen.
+  expect(document.getElementById(said.id)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([expect.objectContaining({ employee_wage_rate_id: 8, shown_rate: '18.0' })]);
+});
+
+it('says an every-period row’s saved job is no longer there and to choose Not this period, never to reload', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]);
+  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', label: 'Jordan Worker · Cook', required: false };
+  render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} onSent={vi.fn()} />);
+  const words = 'The Cook job for Jordan Worker’s every-period hours is no longer there. Choose Not this period and write the hours in “Notes for Tasa Bookkeeping” below.';
+  expect(await screen.findByText(words)).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/reload/i);
+});
+
 it('when a pay rate moved before Send, loads the people again and keeps every row, note and file', async () => {
   mocks.employees
     .mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }])
@@ -643,7 +687,14 @@ it('still lets No take back a carried change left as it was', async () => {
   // Typing a value and putting it back leaves the change as it was.
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '5' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  expect(screen.getByText(/Anything you don’t change is sent again as it was\./)).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Changes taken back' })).toBeNull();
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  // Before Send, the form says plainly which changes No takes back.
+  expect(screen.getByText('You answered No, so this change you sent last time is taken back:')).toBeTruthy();
+  expect(within(screen.getByRole('list', { name: 'Changes taken back' })).getAllByRole('listitem').map(item => item.textContent))
+    .toEqual([`Extra or manual hours: ${changeSummary(carried)}`]);
+  expect(screen.getByText(/Anything you don’t change is sent again as it was, except the changes listed above Send: answering No takes them back\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
   expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([]);
@@ -1235,6 +1286,17 @@ it('lists who has a loan taken out of pay beside Add a change: installment, how 
   // The list is the company's, not one payday's.
   expect(mocks.loans).toHaveBeenCalledWith();
   expect(screen.getByText(/To stop or change a loan, add a Deduction change/)).toBeTruthy();
+});
+
+it('never asks for the loans list for a view-only login', async () => {
+  viewer.only = true;
+  mocks.loans.mockResolvedValue([{ employee_id: 4, employee_name: 'Rosa Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(await screen.findByLabelText('Add a change')).toBeTruthy();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.loans).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
 });
 
 it('shows nothing about loans when nobody has one, and says so plainly when they can’t be loaded', async () => {

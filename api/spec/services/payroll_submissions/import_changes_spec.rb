@@ -170,7 +170,7 @@ RSpec.describe PayrollSubmissions::ImportChanges do
   end
 
   it "normalizes extra hours with the employee's dated job rate" do
-    result = PayrollSubmissions::ChangeRows.normalize!([ changes.last.merge(shown_rate: "35.00") ], company_id: company.id)
+    result = PayrollSubmissions::ChangeRows.normalize!([ changes.last ], company_id: company.id)
     expect(result.sole).to include("employee_wage_rate_id" => rate.id, "hours" => "68")
   end
 
@@ -252,7 +252,7 @@ RSpec.describe 'Configured entry import provenance' do
     hours_field = PayrollStandingChange.create!(company: company, employee: worker, employee_wage_rate: rate, kind: 'extra_hours')
     rows = PayrollSubmissions::ChangeRows.normalize!([
       { kind: 'owner_pay', employee_id: owner.id, standing_change_id: field.id, skipped: true },
-      { kind: 'extra_hours', employee_id: worker.id, standing_change_id: hours_field.id, employee_wage_rate_id: rate.id, regular_hours: '4', overtime_hours: '2.5', shown_rate: '20' }
+      { kind: 'extra_hours', employee_id: worker.id, standing_change_id: hours_field.id, employee_wage_rate_id: rate.id, regular_hours: '4', overtime_hours: '2.5' }
     ], company_id: company.id)
     submission = source.submissions.create!(company: company, revision: 1, submitted_at: Time.current,
       content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), change_rows: rows)

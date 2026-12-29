@@ -2898,7 +2898,7 @@ export function EmployeeForm() {
                     {/* Staff accept the hire date explicitly; a silent default could date the election before the W-4 was signed. */}
                     {!isEditing && form.hire_date && form.w4_effective_on !== form.hire_date && (
                       <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => handleChange('w4_effective_on', form.hire_date)}>
-                        Use hire date ({form.hire_date})
+                        Use hire date ({formatDate(form.hire_date)})
                       </button>
                     )}
                     {getFieldError('w4_effective_on') && <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_effective_on')}</p>}

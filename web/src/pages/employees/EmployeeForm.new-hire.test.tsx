@@ -55,21 +55,21 @@ describe('Adding a new hire', () => {
 
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
     expect(w4EffectiveDate().value).toBe('');
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     expect(w4EffectiveDate().value).toBe('2026-11-02');
     expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
 
     // A later hire date change never moves an accepted effective date.
     fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
     expect(w4EffectiveDate().value).toBe('2026-11-02');
-    expect(screen.getByRole('button', { name: 'Use hire date (2026-11-03)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Use hire date (Nov 3, 2026)' })).toBeTruthy();
   });
 
   it('asks for an effective date on or after the signed date before saving', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     expect(screen.queryByText(/when this W-4 was signed/)).toBeNull();
 
     fireEvent.change(w4SignedDate(), { target: { value: '2026-11-09' } });
@@ -92,7 +92,7 @@ describe('Adding a new hire', () => {
     const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
     for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     fireEvent.submit(document.getElementById('employee-form')!);
 
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
