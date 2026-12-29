@@ -74,7 +74,8 @@ module EmployeeDocuments
       raise Unreadable unless %w[EARNINGS SUMMARY].all? { |heading| figures[heading].any? }
 
       digests(figures, older: (digests(with_hours_column(figures)) if no_hours_column))
-    rescue PDF::Reader::Error, ArgumentError => error
+    # PDF::Reader::Error is a helper class, not one of these errors' parents.
+    rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError, ArgumentError => error
       raise Unreadable, error.class.name
     end
 
@@ -106,8 +107,9 @@ module EmployeeDocuments
 
     def rows(page)
       # Group glyphs by baseline, excluding oversized watermarks. Page#text
-      # uses a grid whose spacing can collapse adjacent table rows.
-      page.runs(merge: false).select { |run| run.font_size < 20 }
+      # uses a grid whose spacing can collapse adjacent table rows. The glyphs
+      # are 2.15.1's (no space glyphs), which stored digests were taken from.
+      PdfText.glyphs(page).select { |run| run.font_size < 20 }
         .group_by { |run| run.y.round }.sort_by { |y, _| -y }.map do |_, row|
         line = +""
         previous = nil

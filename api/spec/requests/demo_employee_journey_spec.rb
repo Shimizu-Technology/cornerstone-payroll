@@ -130,7 +130,7 @@ RSpec.describe "Demo employee journey", :portal_notifications, type: :request do
   end
 
   def pdf_text(bytes)
-    PDF::Reader.new(StringIO.new(bytes)).pages.map(&:text).join(" ")
+    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| PdfText.text(page) }.join(" ")
   end
 
   it "runs a demo employee's app end to end like a real client's" do
