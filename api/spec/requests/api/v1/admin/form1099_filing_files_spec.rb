@@ -165,6 +165,9 @@ RSpec.describe "1099 filing files", type: :request do
     get "/api/v1/admin/reports/form_1099_pub1220", params: { year: 2026, mode: "final" }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["problems"]).to include(Form1099Pub1220Generator::TCC_PROBLEM)
+    # Once the 1099s are final there is no draft row, so the message says where the TCC goes instead.
+    expect(Form1099Pub1220Generator::TCC_PROBLEM).not_to include("Drafts work")
+    expect(Form1099Pub1220Generator::TCC_PROBLEM).to include("e-file details on the Year-end filing page")
   end
 
   it "returns a records-only 1096 with the same totals" do

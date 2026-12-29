@@ -103,7 +103,7 @@ export function FilingSubmitterCard() {
         </Button>
       </div>
       <p className="text-sm text-neutral-600">Used in every client's W-2 and 1099 e-files. The BSO User ID is your SSA login ID, not a password.</p>
-      {!loading && !restricted && !loadFailed && !profile.tcc?.trim() && <p className="text-sm text-neutral-600">Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Drafts work without it.</p>}
+      {!loading && !restricted && !loadFailed && !profile.tcc?.trim() && <p className="text-sm text-neutral-600">Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Until then, open a client below and download a draft 1099 e-file in its Print and file step, before its 1099s are marked ready.</p>}
       {loading && <p role="status">Loading e-file details…</p>}
       {!loading && restricted && <p className="text-sm text-neutral-600">Ask an admin to complete Cornerstone's e-file details.</p>}
       {!loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet — add Cornerstone's e-file details</p>}
