@@ -260,3 +260,5 @@ export function checkPrintingSetupPath(returnTo?: string): string {
 export function currentAppPath(pathname: string, search = ''): string {
   return `${pathname}${search}`;
 }
+
+export const addClientPath = '/settings/clients?add=1';

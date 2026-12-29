@@ -106,7 +106,7 @@ export function Layout() {
         ? 'Platform'
         : 'All clients';
   const organizationCompanies = organizationClients(companies ?? [], activeOrganizationId);
-  const canSwitchFromHeader = canSwitchCompany && organizationCompanies.length > 1;
+  const canSwitchFromHeader = (isAdmin && !isClient) || (canSwitchCompany && organizationCompanies.length > 1);
   const activeClientLabel = activeCompany ? clientLabels(organizationCompanies).clientLabel(activeCompany) : null;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);

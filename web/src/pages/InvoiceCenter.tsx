@@ -1,3 +1,4 @@
+import { ActionReasonDialog, type ActionReason } from '@/components/ui/action-reason-dialog';
 import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate as formatCalendarDate, formatDateRange } from '@/lib/display-date';
 import { invoiceBusinessDate, customerDefaults, invoiceIsOverdue, invoiceDraftDueDate as withDueDate } from '@/lib/invoice-defaults';
@@ -733,24 +734,37 @@ export function InvoiceCenter() {
     }, 'Credit note issued and applied to the balance.');
   };
 
-  const reversePayment = async (paymentId: number) => {
-    if (!selected) return;
-    const reason = window.prompt('Why is this payment being reversed?');
-    if (!reason?.trim()) return;
-    await run(async () => {
-      const response = await invoicesApi.reversePayment(selected.id, paymentId, reason.trim());
-      applyInvoice(response.invoice);
-    }, 'Payment reversed; the original record remains in history.');
-  };
+  const [invoiceReasonAction, setInvoiceReasonAction] = useState<ActionReason | null>(null);
+  useEffect(() => {
+    setInvoiceReasonAction(null);
+  }, [selected?.id, financeReadOnly]);
 
-  const voidCredit = async (creditId: number) => {
-    if (!selected) return;
-    const reason = window.prompt('Why is this credit note being voided?');
-    if (!reason?.trim()) return;
-    await run(async () => {
-      const response = await invoicesApi.voidCredit(selected.id, creditId, reason.trim());
-      applyInvoice(response.invoice);
-    }, 'Credit note voided; its history remains intact.');
+  const openInvoiceAction = (kind: 'payment' | 'credit', id: number) => {
+    if (!selected || financeReadOnly || busy) return;
+    const reversing = kind === 'payment';
+    setInvoiceReasonAction({
+      title: reversing ? 'Reverse payment?' : 'Void credit note?',
+      description: reversing
+        ? 'The payment will no longer count toward this invoice. The amount due may go up. The original payment stays in the invoice history.'
+        : 'The credit will no longer reduce the amount due. The original credit note stays in the invoice history.',
+      actionLabel: reversing ? 'Reverse payment' : 'Void credit note',
+      focusFallback: () => document.getElementById('invoice-payments-and-credits'),
+      submit: async (reason) => {
+        setBusy(true);
+        setError(null);
+        setSuccess(null);
+        try {
+          const response = reversing
+            ? await invoicesApi.reversePayment(selected.id, id, reason)
+            : await invoicesApi.voidCredit(selected.id, id, reason);
+          applyInvoice(response.invoice);
+          await load({ silent: true });
+          setSuccess(reversing ? 'Payment reversed; the original record remains in history.' : 'Credit note voided; its history remains intact.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   };
 
   const changeLifecycle = async (status: 'voided' | 'uncollectible' | 'archived' | 'restored') => {
@@ -913,6 +927,7 @@ export function InvoiceCenter() {
 
   return (
     <div className="space-y-6">
+      {invoiceReasonAction && !financeReadOnly && <ActionReasonDialog action={invoiceReasonAction} onClose={() => setInvoiceReasonAction(null)} />}
       <Header
         title="Invoices"
         description="Create invoices, preserve outside invoices, and track each book's receivables from issue through payment."
@@ -1200,11 +1215,11 @@ export function InvoiceCenter() {
               {!!selected.line_items?.length && <div className="rounded-xl border border-neutral-200 p-4"><h3 className="font-semibold">Line items</h3><div className="mt-3 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b text-neutral-500"><th className="p-2">#</th><th className="p-2">Product or service</th><th className="p-2">Description</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate</th><th className="p-2 text-right">Amount</th></tr></thead><tbody>{selected.line_items.map((line, index) => <tr key={line.id || index} className="border-b border-neutral-100"><td className="p-2">{index + 1}</td><td className="p-2 font-medium">{line.item_name || '—'}</td><td className="min-w-40 p-2">{line.description}{line.reimbursement_review_required && !line.amount && <p className="mt-1 text-xs text-amber-800">Set this month's reimbursement amount or remove this line before issuing.</p>}</td><td className="p-2 text-right">{line.quantity}</td><td className="whitespace-nowrap p-2 text-right">{money(line.rate, selected.currency)}</td><td className="whitespace-nowrap p-2 text-right font-semibold">{money(line.amount, selected.currency)}</td></tr>)}</tbody></table></div></div>}
             </div>
             <div className="space-y-4">
-              <div className="rounded-xl border border-neutral-200 p-4"><div className="flex items-center justify-between gap-3"><h3 className="flex items-center gap-2 font-semibold"><History className="h-4 w-4" />Payments and credits</h3><span className="text-xs text-neutral-400">Newest activity first</span></div><div className="mt-3 space-y-2">
+              <div className="rounded-xl border border-neutral-200 p-4"><div className="flex items-center justify-between gap-3"><h3 id="invoice-payments-and-credits" tabIndex={-1} className="flex items-center gap-2 font-semibold"><History className="h-4 w-4" />Payments and credits</h3><span className="text-xs text-neutral-400">Newest activity first</span></div><div className="mt-3 space-y-2">
                 {financialActivity.map((activity) => activity.kind === 'payment' ? (
-                  <div key={`payment-${activity.payment.id}`} className="flex items-start justify-between gap-3 rounded-lg bg-neutral-50 p-3 text-sm"><div><p className="font-medium">Payment · {money(activity.payment.amount, selected.currency)}</p><p className="text-neutral-500">Effective {formatDate(activity.payment.received_on)} · {activity.payment.payment_method}{activity.payment.reference_number ? ` · ${activity.payment.reference_number}` : ''}</p><p className="mt-1 text-xs text-neutral-400">Recorded {formatDateTime(activity.payment.created_at)}{activity.payment.recorded_by_name ? ` · ${activity.payment.recorded_by_name}` : ''}</p>{activity.payment.reversed && <p className="mt-1 text-red-600">Reversed {formatDateTime(activity.payment.reversed_at)}: {activity.payment.reversal_reason}</p>}</div>{!activity.payment.reversed && <button disabled={financeReadOnly} onClick={() => reversePayment(activity.payment.id)} className="text-xs font-medium text-red-600"><Undo2 className="mr-1 inline h-3 w-3" />Reverse</button>}</div>
+                  <div key={`payment-${activity.payment.id}`} className="flex items-start justify-between gap-3 rounded-lg bg-neutral-50 p-3 text-sm"><div><p className="font-medium">Payment · {money(activity.payment.amount, selected.currency)}</p><p className="text-neutral-500">Effective {formatDate(activity.payment.received_on)} · {activity.payment.payment_method}{activity.payment.reference_number ? ` · ${activity.payment.reference_number}` : ''}</p><p className="mt-1 text-xs text-neutral-400">Recorded {formatDateTime(activity.payment.created_at)}{activity.payment.recorded_by_name ? ` · ${activity.payment.recorded_by_name}` : ''}</p>{activity.payment.reversed && <p className="mt-1 text-red-600">Reversed {formatDateTime(activity.payment.reversed_at)}: {activity.payment.reversal_reason}</p>}</div>{!activity.payment.reversed && <button disabled={busy || financeReadOnly} onClick={() => openInvoiceAction('payment', activity.payment.id)} className="text-xs font-medium text-red-600"><Undo2 className="mr-1 inline h-3 w-3" />Reverse</button>}</div>
                 ) : (
-                  <div key={`credit-${activity.credit.id}`} className="flex items-start justify-between gap-3 rounded-lg bg-neutral-50 p-3 text-sm"><div><p className="font-medium">Credit {activity.credit.credit_number} · {money(activity.credit.total_amount, selected.currency)}</p><p className="text-neutral-500">Effective {formatDate(activity.credit.issue_date)} · {activity.credit.reason}</p><p className="mt-1 text-xs text-neutral-400">Recorded {formatDateTime(activity.credit.created_at)}{activity.credit.issued_by_name ? ` · ${activity.credit.issued_by_name}` : ''}</p>{activity.credit.status === 'voided' && <p className="mt-1 text-red-600">Voided {formatDateTime(activity.credit.voided_at)}: {activity.credit.void_reason}</p>}</div>{activity.credit.status === 'issued' && <button disabled={financeReadOnly} onClick={() => voidCredit(activity.credit.id)} className="text-xs font-medium text-red-600">Void</button>}</div>
+                  <div key={`credit-${activity.credit.id}`} className="flex items-start justify-between gap-3 rounded-lg bg-neutral-50 p-3 text-sm"><div><p className="font-medium">Credit {activity.credit.credit_number} · {money(activity.credit.total_amount, selected.currency)}</p><p className="text-neutral-500">Effective {formatDate(activity.credit.issue_date)} · {activity.credit.reason}</p><p className="mt-1 text-xs text-neutral-400">Recorded {formatDateTime(activity.credit.created_at)}{activity.credit.issued_by_name ? ` · ${activity.credit.issued_by_name}` : ''}</p>{activity.credit.status === 'voided' && <p className="mt-1 text-red-600">Voided {formatDateTime(activity.credit.voided_at)}: {activity.credit.void_reason}</p>}</div>{activity.credit.status === 'issued' && <button disabled={busy || financeReadOnly} onClick={() => openInvoiceAction('credit', activity.credit.id)} className="text-xs font-medium text-red-600">Void</button>}</div>
                 ))}
                 {!financialActivity.length && <p className="py-3 text-sm text-neutral-500">No payments or credits recorded.</p>}
               </div></div>

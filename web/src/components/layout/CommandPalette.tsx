@@ -21,7 +21,7 @@ import { useEntitlements } from '@/hooks/useEntitlements';
 import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { newEmployeePath } from '@/lib/routes';
+import { addClientPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 
@@ -260,6 +260,19 @@ export function CommandPalette({
       });
     }
 
+    if (isAdmin && !isClient) {
+      add({
+        id: 'add-client',
+        label: 'Add a client',
+        description: 'Set up a new payroll client.',
+        group: 'Quick actions',
+        keywords: ['add client', 'new client', 'create client'],
+        icon: <Building2 className="h-4 w-4" />,
+        kind: 'navigation',
+        href: addClientPath,
+      });
+    }
+
     // Same rules as the sidebar switcher: the active organization's clients, duplicate
     // names with their client number, and no test workspaces that aren't ready.
     const switchableClients = organizationClients(companies, activeOrganizationId);
@@ -283,7 +296,7 @@ export function CommandPalette({
   }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
 
   const visibleCommands = useMemo(
-    () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,
+    () => mode === 'companies' ? commands.filter((command) => command.id === 'add-client' || command.kind === 'company') : commands,
     [commands, mode]
   );
 
