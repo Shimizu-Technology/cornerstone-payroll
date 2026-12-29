@@ -190,6 +190,47 @@ RSpec.describe "Extra hours at the regular pay rate", type: :request do
     expect(item.gross_pay).to eq(BigDecimal("1795.00"))
   end
 
+  describe "the rate the form showed" do
+    def post_rows(rows, based_on: nil)
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+        params: { payroll_workbook: workbook(week1: "45.00", week2: "35.00"), no_changes: "false",
+          changes: rows.to_json, based_on_revision: based_on }.compact
+    end
+
+    let(:row) { { kind: "extra_hours", employee_id: ken.id, rate_source: "regular", hours: "6.50", workweek: 2 } }
+
+    it "refuses hours at a rate the client never saw, for the regular pay rate and a saved job, and stores nothing" do
+      mara = create(:employee, company: company, first_name: "Mara", last_name: "Sample", pay_rate: 16.00)
+      kitchen = create(:employee_wage_rate, employee: mara, label: "Kitchen", rate: 16.00, is_primary: true)
+      # A raise lands while the form is open: the form showed $18.00 and $16.00.
+      EmployeeCompensationChangeService.new(employee: ken, actor: staff, source: "spec", effective_on: Date.new(2026, 6, 21), pay_rate: 20.00,
+        acknowledged_payroll_ids: [ pay_period.id ]).call!
+      EmployeeCompensationChangeService.new(employee: mara.reload, actor: staff, source: "spec", effective_on: Date.new(2026, 6, 21),
+        wage_rates: [ { id: kitchen.id, label: "Kitchen", rate: 17.00, is_primary: true } ], acknowledged_payroll_ids: [ pay_period.id ]).call!
+
+      post_rows([ row.merge(shown_rate: "18.0"),
+        { kind: "extra_hours", employee_id: mara.id, employee_wage_rate_id: kitchen.id, hours: "2", workweek: 2, shown_rate: "16.0" } ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      details = response.parsed_body["details"]
+      expect(details["changes.1"]).to eq([ "Ken Sample's regular pay rate is now $20.00, not $18.00. Check it and send again." ])
+      expect(details["changes.2"]).to eq([ "Mara Sample's Kitchen rate is now $17.00, not $16.00. Check it and send again." ])
+      expect(PayrollSubmission.count).to eq(0)
+    end
+
+    it "stores the same row, with the same fingerprint, whether or not the rate shown is sent; an older tab still works" do
+      post_rows([ row ])
+      expect(response).to have_http_status(:created), response.body
+      stored = PayrollSubmission.sole
+
+      post_rows([ row.merge(shown_rate: "18.00") ], based_on: stored.revision)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["outcome"]).to eq("duplicate")
+      expect(PayrollSubmission.count).to eq(1)
+      expect(PayrollSubmission.sole.change_rows).to eq(stored.change_rows)
+      expect(PayrollSubmission.sole.change_rows.sole).not_to have_key("shown_rate")
+    end
+  end
+
   describe "who may send it" do
     it "refuses a view-only client login, another company's person, and an employee login" do
       viewer = create(:user, organization: organization, company: company, role: "client", client_access_level: "viewer")

@@ -63,6 +63,17 @@ function rowFields(row: ChangeRow, extraMode?: 'split' | 'workweek' | 'straight_
   return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined && value !== '')) as unknown as ChangeRow;
 }
 
+// The rate the form showed beside an extra-hours row's job. The server works
+// the rate out again and pays its own; it refuses the row when they differ,
+// so the client never sends hours at a rate they did not see.
+function shownRate(row: ChangeRow, employees: PickerEmployee[]): string | undefined {
+  if (row.kind !== 'extra_hours' || row.standing_change_id || row.skipped) return undefined;
+  const chosen = employees.find(employee => employee.id === row.employee_id);
+  if (!chosen) return undefined;
+  const rate = row.rate_source === 'regular' ? chosen.regular_rate : chosen.wage_rates?.find(job => job.id === row.employee_wage_rate_id)?.rate;
+  return rate == null || rate === '' ? undefined : String(rate);
+}
+
 async function fileIdentity(file: File | null): Promise<unknown> {
   if (!file) return null;
   const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
@@ -502,7 +513,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     const hasExtraHoursInput = (row: ChangeRow): boolean => Boolean(row.hours || row.regular_hours || row.overtime_hours);
     const activeRows = rows.filter(row => (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
     if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
-    const changes = activeRows.map(row => rowFields(row, row.kind === 'extra_hours' ? extraHoursModeForRow(row) : undefined, singleWorkweek));
+    const changes = activeRows.map((row) => {
+      const fields = rowFields(row, row.kind === 'extra_hours' ? extraHoursModeForRow(row) : undefined, singleWorkweek);
+      const shown = shownRate(row, employees);
+      return shown ? { ...fields, shown_rate: shown } : fields;
+    });
     const invalidRow = activeRows.find((row) => {
       if (row.skipped) return false;
       if (row.kind === 'owner_pay') {
@@ -578,6 +593,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
       const returned = data?.details || {};
       setDetails(returned);
+      // A change refused (a pay rate that moved since the list loaded, a person
+      // no longer listed): load the people again so the form shows what is
+      // true now. Every typed row, the notes and the files stay as they are.
+      if (Object.keys(returned).some(key => key.startsWith('changes') && key !== 'changes_link_url')) void loadEmployees();
       // When each problem shows beside its field, the toast only summarizes.
       // Anything the form has no place for (the company, the retry key) is said in full.
       const shownInline = Object.entries(returned).some(([key, messages]) => Array.isArray(messages) && messages.length > 0 && rendersInline(key));

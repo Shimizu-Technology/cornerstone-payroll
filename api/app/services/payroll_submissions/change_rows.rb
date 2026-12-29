@@ -158,6 +158,8 @@ module PayrollSubmissions
           @errors[key] << RegularPayRate.refusal(employee, @rates_on)
         elsif !(employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?)
           @errors[key] << "Choose an active employee and their saved job and rate for extra hours."
+        elsif (moved = shown_rate_refusal(row, employee, rate, regular))
+          @errors[key] << moved
         else
           # Same keys in the same order as before for a saved job, so a
           # resent row still matches what was sent (content fingerprint).
@@ -178,6 +180,22 @@ module PayrollSubmissions
       @errors[key] << "#{LABELS[kind]}: keep the note under #{MAX_TEXT} characters" if note.length > MAX_TEXT
       result["note"] = note if note.present?
       result
+    end
+
+    # The form sends the rate it showed (shown_rate). The server's own rate is
+    # the one stored and paid; when they differ the client never saw what
+    # would be paid, so the row is refused. shown_rate itself is never
+    # stored, so stored rows and their fingerprints don't change. A form
+    # that doesn't send it (an older open tab) is checked as before.
+    def shown_rate_refusal(row, employee, rate, regular)
+      return nil unless row.key?("shown_rate") && row["shown_rate"].present?
+
+      shown = BigDecimal(row["shown_rate"].to_s.strip, exception: false)
+      return nil if shown && shown == rate.rate
+
+      what = regular ? "regular pay rate" : "#{rate.label} rate"
+      was = shown ? ", not $#{format('%.2f', shown)}" : ""
+      "#{employee.full_name}'s #{what} is now $#{format('%.2f', rate.rate)}#{was}. Check it and send again."
     end
 
     def normalize_extra_hours!(row, result, compensation, key)

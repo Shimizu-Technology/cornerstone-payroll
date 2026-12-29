@@ -21,6 +21,8 @@ export type ChangeRow = {
   rate_source?: 'regular';
   wage_rate_label?: string;
   wage_rate?: string;
+  /** Sent only: the rate the form showed. The server refuses the row if its own rate differs, and never stores this. */
+  shown_rate?: string;
   availability_error?: string;
   last_period_amount?: string;
   employee_id?: number;

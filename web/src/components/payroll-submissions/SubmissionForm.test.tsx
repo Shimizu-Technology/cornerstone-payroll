@@ -460,7 +460,7 @@ it('adds per-person owner pay and extra hours split on an explicitly selected sa
   ]);
 });
 
-it('offers the regular pay rate for an hourly person with no saved job, and sends no rate', async () => {
+it('offers the regular pay rate for an hourly person with no saved job, and sends only the rate it showed', async () => {
   mocks.employees.mockResolvedValue([
     { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '18.0' },
     { id: 181, name: 'Noa Norate', hourly: true, wage_rates: [] },
@@ -480,7 +480,45 @@ it('offers the regular pay rate for an hourly person with no saved job, and send
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
-  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, rate_source: 'regular', regular_hours: '4', overtime_hours: '0' });
+  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, rate_source: 'regular', regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
+});
+
+it('when a pay rate moved before Send, loads the people again and keeps every row, note and file', async () => {
+  mocks.employees
+    .mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '18.0' }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }])
+    .mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '20.0' }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '19.25' }] }]);
+  const moved = 'Ken Sample’s regular pay rate is now $20.00, not $18.00. Check it and send again.';
+  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': [moved] } } }));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: 'regular' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '6.5' } });
+  fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Covered Saturday' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  fireEvent.change(screen.getAllByLabelText('Employee')[1], { target: { value: '173' } });
+  fireEvent.change(screen.getAllByLabelText('Which job (and pay rate)')[1], { target: { value: '7' } });
+  fireEvent.change(screen.getAllByLabelText('Regular hours')[1], { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)'), { target: { value: 'Thanks' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
+  const first = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+  expect(first.map((row: { shown_rate?: string }) => row.shown_rate)).toEqual(['18.0', '17.5']);
+  expect(await screen.findByText(moved)).toBeTruthy();
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(Array.from((screen.getAllByLabelText('Which job (and pay rate)')[0] as HTMLSelectElement).options).map(option => option.text)).toContain('Regular pay rate · $20.00/hr'));
+  expect((screen.getAllByLabelText('Regular hours')[0] as HTMLInputElement).value).toBe('6.5');
+  expect((screen.getAllByLabelText('Regular hours')[1] as HTMLInputElement).value).toBe('2');
+  expect((screen.getAllByLabelText('Which job (and pay rate)')[1] as HTMLSelectElement).value).toBe('7');
+  expect((screen.getAllByLabelText('Note (optional)')[0] as HTMLInputElement).value).toBe('Covered Saturday');
+  expect((screen.getByLabelText('Notes for Tasa Bookkeeping (optional)') as HTMLTextAreaElement).value).toBe('Thanks');
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(2));
+  const again = mocks.submit.mock.calls[1][1] as FormData;
+  expect(JSON.parse(again.get('changes') as string).map((row: { shown_rate?: string }) => row.shown_rate)).toEqual(['20.0', '19.25']);
+  expect((again.get('revel_payroll') as File).name).toBe('revel.pdf');
 });
 
 it('sends a new hire’s hours on the New hire row and tells the client where hours for them go', async () => {

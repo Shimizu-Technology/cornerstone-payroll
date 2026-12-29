@@ -34,6 +34,17 @@ RSpec.describe PayrollSubmissions::RegularPayRate do
     expect(row).not_to have_key("rate_source")
   end
 
+  it "never stores the rate the form showed: a match gives the same row, keys in the same order" do
+    job = create(:employee_wage_rate, employee: no_job, label: "Kitchen", rate: 19.50, is_primary: true)
+    saved = regular_row(no_job, rate_source: nil, employee_wage_rate_id: job.id)
+    expect(normalize(saved.merge("shown_rate" => "19.50")).sole.to_a).to eq(normalize(saved).sole.to_a)
+    other = create(:employee, company: company, first_name: "Ann", last_name: "Sample", pay_rate: 15.00)
+    expect(normalize(regular_row(other, shown_rate: "15")).sole.to_a).to eq(normalize(regular_row(other)).sole.to_a)
+    expect { normalize(regular_row(other, shown_rate: "not a rate")) }.to raise_error(normalizer::Invalid) { |error|
+      expect(error.details["changes.1"]).to eq([ "Ann Sample's regular pay rate is now $15.00. Check it and send again." ])
+    }
+  end
+
   it "refuses the regular pay rate, in plain words, for anyone it doesn't fit" do
     salaried = create(:employee, :salary, company: company, first_name: "Sal", last_name: "Aried")
     flat_fee = create(:employee, :contractor, company: company, first_name: "Flat", last_name: "Fee", contractor_pay_type: "flat_fee")
