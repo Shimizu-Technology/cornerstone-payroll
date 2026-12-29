@@ -135,7 +135,8 @@ it('explains what change requests are and how to ask for one when there are none
   expect(await screen.findByText('No change requests yet.')).toBeTruthy();
   expect(screen.getByText(/Tasa Practice reviews the change before payroll uses it/)).toBeTruthy();
   expect(screen.queryByText(/Address changes employees ask for/)).toBeNull();
-  expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('href')).toBe('/employees');
+  // One in "Someone left?" above, one in how to ask for a change.
+  expect(screen.getAllByRole('link', { name: 'Employees' }).map(link => link.getAttribute('href'))).toEqual(['/employees', '/employees']);
   expect(screen.queryByText('No change requests found.')).toBeNull();
 });
 
@@ -208,4 +209,25 @@ it('says nothing is needed for a W-9 waiting on the firm too', async () => {
   api.list.mockResolvedValue({ data: [{ ...request, carries_w9: true }], meta });
   render(<MemoryRouter><ClientChangeRequests /></MemoryRouter>);
   expect((await screen.findAllByText('Tasa Practice is checking this. Nothing for you to do.')).length).toBeGreaterThan(0);
+});
+
+it('says where to report that someone left: the person’s page in Employees', async () => {
+  open('/change-requests');
+  await screen.findByText('Request #1');
+  expect(screen.getByText(/Someone left\?/).textContent).toContain('Their page has the step to tell Tasa Practice their last day.');
+  expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('href')).toBe('/employees');
+});
+
+it('names the Terminate step where the client runs its own employees', async () => {
+  company.clientManaged = true;
+  open('/change-requests');
+  await screen.findByText('Request #1');
+  expect(screen.getByText(/Someone left\?/).textContent).toContain('Select Terminate on their page.');
+});
+
+it('does not offer it to a view-only login', async () => {
+  auth.isClientViewer = true;
+  open('/change-requests');
+  await screen.findByText('Request #1');
+  expect(screen.queryByText(/Someone left\?/)).toBeNull();
 });
