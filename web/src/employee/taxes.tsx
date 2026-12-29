@@ -170,10 +170,18 @@ function W4Card({ who }: { who: string }): ReactElement {
   return (
     <Card title="Tax taken from your pay (W-4)">
       <div className="space-y-4">
+        {/* Looking is its own way in, so nobody has to tap "Change" just to read it (wave 6 retest). */}
         {withholding && (
-          <EmpButtonLink to={WITHHOLDING_PATH} variant={canSign ? 'primary' : 'secondary'} onClick={focusHeadingOnNextScreen}>
-            {canSign ? 'Change your W-4' : 'See your W-4'}
-          </EmpButtonLink>
+          <div className="flex flex-col gap-3">
+            <EmpButtonLink to={WITHHOLDING_PATH} variant="secondary" onClick={focusHeadingOnNextScreen}>
+              See what your W-4 says now
+            </EmpButtonLink>
+            {canSign && (
+              <EmpButtonLink to={WITHHOLDING_PATH} onClick={focusHeadingOnNextScreen}>
+                Change your W-4
+              </EmpButtonLink>
+            )}
+          </div>
         )}
         {!canSign && !readOnly && <PaperW4Steps who={who} />}
         {!withholding && readOnly && <p className="text-neutral-700">Your W-4 isn't shown in this app.</p>}

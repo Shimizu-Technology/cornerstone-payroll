@@ -125,7 +125,7 @@ for (const width of [390, 1280]) {
       await check(async () => {
         await expect(page.getByTestId('tax-form-due-w2gu')).toHaveText(/Your 2026 W-2GU is due to you by Mon, Feb 1, 2027\. Jan 31 is a Sunday this time/);
         await expect(page.getByTestId('w2-paper-line')).toContainText('Your paper copy is mailed to your home address.');
-        await expect(page.getByRole('link', { name: 'See your W-4' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'See what your W-4 says now' })).toBeVisible();
         await expect(page.getByRole('link', { name: 'View withholding and W-4 copies' })).toHaveCount(0);
         await expect(page.getByTestId('paper-w4')).toContainText('give it to Rina Calvo (General manager)');
         await noSidewaysScroll(page);
@@ -154,6 +154,7 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('heading', { level: 1, name: 'Tax forms' })).toBeVisible();
       await check(async () => {
         await expect(page.getByRole('link', { name: 'Change your W-4' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'See what your W-4 says now' })).toBeVisible();
         await expect(page.getByTestId('paper-w4')).toHaveCount(0);
       });
       await snap(page, 'tax-forms-signing-on');
