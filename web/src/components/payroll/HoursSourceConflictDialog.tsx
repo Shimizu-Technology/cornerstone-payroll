@@ -37,6 +37,7 @@ export function HoursSourceConflictDialog() {
   if (!prompt) return null;
 
   const { conflict } = prompt;
+  const typedHours = conflict.incoming_source === 'Manual entry';
   function finish(choice: HoursSourceChoice | null) {
     prompt.finish(choice);
     setPrompts(current => current.slice(1));
@@ -65,10 +66,10 @@ export function HoursSourceConflictDialog() {
         {conflict.replacement_hold && <p>{conflict.replacement_hold}</p>}
         {!conflict.can_keep && <p>This verified time batch applies as a whole. Cancel to keep the saved hours and review batch coverage.</p>}
       </div>
-      <DialogFooter>
+      <DialogFooter className={typedHours ? 'sm:flex-wrap' : undefined}>
         <Button type="button" variant="outline" onClick={() => finish(null)}>Cancel</Button>
-        {conflict.can_keep && <Button type="button" variant="outline" onClick={() => finish('keep')}>Keep saved hours</Button>}
-        {conflict.can_replace && <Button type="button" onClick={() => finish('replace')}>Use {conflict.incoming_source}</Button>}
+        {conflict.can_keep && <Button type="button" variant="outline" onClick={() => finish('keep')}>{typedHours ? 'Keep saved hours, discard typed hours' : 'Keep saved hours'}</Button>}
+        {conflict.can_replace && <Button type="button" onClick={() => finish('replace')}>{typedHours ? 'Use the hours you just typed' : `Use ${conflict.incoming_source}`}</Button>}
       </DialogFooter>
     </DialogContent>
   </Dialog>;
