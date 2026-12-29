@@ -2,12 +2,12 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
-import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
+import { getRemittanceEstimates, type RemittanceEstimateRow, type RemittanceEstimates } from '@/services/remittance-estimates';
 import { getDueDateEstimate } from '@/services/remittance-queue';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
@@ -250,6 +250,75 @@ describe('PayrollLiabilityCenter', () => {
     fireEvent.change(editor, { target: { value: '2026-09-20' } });
     expect(getDueDateEstimate).toHaveBeenCalledExactlyOnceWith(7, 18, 'United States Treasury', expect.any(AbortSignal));
     expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
+
+  const estimateRow = (index: number, overrides: Partial<RemittanceEstimateRow> = {}): RemittanceEstimateRow => {
+    const obligation = center.obligations[index];
+    return { ...fixture.remittance_estimates.rows[0], pay_period_id: obligation.pay_period_id,
+      authority: obligation.authority, estimated_latest_on: null, tax_deposit_date: undefined, ...overrides };
+  };
+
+  function renderDueDates(rows: RemittanceEstimateRow[], changes: Partial<PayrollLiabilityCenterData> = {}) {
+    vi.mocked(getRemittanceEstimates).mockResolvedValue({ ...fixture.remittance_estimates, rows });
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true, ...changes }}
+      selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+  }
+
+  it.each(['2026-09-13', '2026-09-23'])('leads with an earlier estimate when the staff-entered date is %s', async date => {
+    renderDueDates([
+      estimateRow(0, { estimated_latest_on: '2026-09-18' }),
+      estimateRow(1, { estimated_latest_on: '2026-09-12' }),
+      estimateRow(2),
+    ], { obligations: [
+      { ...center.obligations[0], due_date: date }, center.obligations[1], center.obligations[2],
+    ] });
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+    expect(screen.getByText('The estimated due date of Sep 12, 2026 has passed.')).toBeTruthy();
+    expect(screen.queryByText('Next estimated due date Sep 12, 2026')).toBeNull();
+    if (date < center.as_of) expect(screen.getByText('Earliest overdue date Sep 13, 2026')).toBeTruthy();
+    else expect(screen.queryByText('Next due date Sep 23, 2026')).toBeNull();
+  });
+
+  it('describes a past estimate without calling it the next date or saying payment is overdue', async () => {
+    renderDueDates([estimateRow(0, { estimated_latest_on: '2026-09-10' }), estimateRow(1), estimateRow(2)]);
+    expect(await screen.findByText('The estimated due date of Sep 10, 2026 has passed.')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|Earliest overdue date/)).toBeNull();
+  });
+
+  it('shows a staff-entered DRT date and leaves the draft date in the estimates panel', async () => {
+    renderDueDates([estimateRow(0), estimateRow(1), estimateRow(2, {
+      tax_deposit_date: { status: 'deposit_due', due_on: '2026-09-19', draft: true, activation_id: 1, rule: 'monthly' },
+    })], { obligations: center.obligations.map((row, i) => i === 2 ? { ...row, due_date: '2026-09-21' } : row) });
+    await screen.findByText('Due-date estimates');
+    expect(screen.getByText('Next due date Sep 21, 2026')).toBeTruthy();
+    expect(screen.queryByText(/Draft due date Sep 19/)).toBeNull();
+  });
+
+  it('points to the estimates pages when the agency has unpaid rows beyond the loaded page', async () => {
+    renderDueDates([estimateRow(0), estimateRow(1)]);
+    await screen.findByText('Due-date estimates');
+    const drt = screen.getByRole('heading', { name: /Guam Department of Revenue and Taxation · unpaid/ }).closest('section')!;
+    expect(within(drt).getByText(/Some paydays’ estimates aren’t shown here/)).toBeTruthy();
+    expect(within(drt).queryByText('No due date set')).toBeNull();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows only staff-entered date information when estimates are switched off', () => {
+    renderDueDates([estimateRow(0, { estimated_latest_on: '2026-09-18' })], { remittance_estimates_enabled: false });
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+    expect(screen.queryByText(/Next estimated due date|has passed|estimates aren’t shown/)).toBeNull();
+    expect(getRemittanceEstimates).not.toHaveBeenCalled();
+  });
+
+  it('omits a payday month whose amounts and credits net to zero', () => {
+    renderDueDates([], { remittance_estimates_enabled: false, obligations: [
+      center.obligations[0],
+      { ...center.obligations[1], outstanding_amount: 200 },
+      { ...center.obligations[2], outstanding_amount: -200, status: 'credit' },
+    ] });
+    const months = screen.getByRole('region', { name: 'Balance by payday month' });
+    expect(within(months).getByText('August 2026')).toBeTruthy();
+    expect(within(months).queryByText('September 2026')).toBeNull();
   });
 
   it('shows the optional reason for a later date and submits it with the reviewed date', async () => {

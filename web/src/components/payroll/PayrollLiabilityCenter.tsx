@@ -87,7 +87,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
       const month = pay_date.slice(0, 7);
       months.set(month, (months.get(month) ?? 0) + Math.round(outstanding_amount * 100));
     }
-    return [...months].sort(([a], [b]) => b.localeCompare(a));
+    return [...months].filter(([, cents]) => cents !== 0).sort(([a], [b]) => b.localeCompare(a));
   }, [center]);
   const paidHistory = useMemo(() => (center?.obligations ?? [])
     .filter((obligation) => obligation.status === 'paid'
@@ -157,12 +157,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
         {unpaidByMonth.length > 0 && <section aria-labelledby="owed-by-payday-month">
           <h2 id="owed-by-payday-month" className="text-sm font-semibold text-neutral-950">Balance by payday month</h2>
           <dl className="mt-2 grid gap-2 text-sm @min-[36rem]:grid-cols-2 @min-[60rem]:grid-cols-3">
-            {unpaidByMonth.map(([month, cents]) => (
-              <div key={month} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-neutral-50 px-3 py-2">
-                <dt className="text-neutral-700">{paydayMonth.format(parseDay(`${month}-01`)!)}</dt>
+            {unpaidByMonth.map(([month, cents]) => {
+              const day = parseDay(`${month}-01`);
+              return <div key={month} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-neutral-50 px-3 py-2">
+                <dt className="text-neutral-700">{day ? paydayMonth.format(day) : month}</dt>
                 <dd className="font-semibold tabular-nums text-neutral-950">{balanceText(cents / 100)}</dd>
-              </div>
-            ))}
+              </div>;
+            })}
           </dl>
         </section>}
         <div className="grid gap-3 text-sm leading-6 text-neutral-700 @min-[48rem]:grid-cols-2">
@@ -193,7 +194,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                   <div>
                     <h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3>
                     <p className="mt-2 text-sm text-neutral-600">{balanceText(outstanding)} across all unpaid paydays.</p>
-                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} asOf={center.as_of} />
+                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} showEstimates={Boolean(showEstimates)} asOf={center.as_of} />
                   </div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
@@ -274,45 +275,57 @@ function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label
 
 const paydayMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 
-function AgencyDueDates({ obligations, estimateByObligation, asOf }: {
+function AgencyDueDates({ obligations, estimateByObligation, showEstimates, asOf }: {
   obligations: PayrollLiabilityCenterObligation[];
   estimateByObligation: Map<string, RemittanceEstimateRow>;
+  showEstimates: boolean;
   asOf: string;
 }) {
   if (obligations.every(row => row.outstanding_amount <= 0)) return null;
 
-  const dueDates: string[] = [];
+  const typedDates: string[] = [];
   const estimatedDates: string[] = [];
   const draftDates: string[] = [];
   let hasDraft = false;
+  let missingEstimates = false;
   for (const row of obligations) {
     if (row.outstanding_amount <= 0) continue;
     const estimate = estimateByObligation.get(`${row.pay_period_id}:${row.authority}`);
     const deposit = estimate?.tax_deposit_date;
-    if (row.due_date) dueDates.push(row.due_date);
+    if (row.due_date) typedDates.push(row.due_date);
+    if (showEstimates && !estimate) missingEstimates = true;
     if (deposit?.draft) {
-      hasDraft = true;
-      if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
-    } else if (!row.due_date) {
+      if (!row.due_date) {
+        hasDraft = true;
+        if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
+      }
+    } else {
       const estimated = deposit?.status === 'deposit_due' ? deposit.due_on : estimate?.estimated_latest_on;
       if (estimated) estimatedDates.push(estimated);
     }
   }
 
-  dueDates.sort();
-  const nextDue = dueDates.find(date => date >= asOf);
-  const overdue = dueDates[0] < asOf ? dueDates[0] : undefined;
-  const estimated = estimatedDates.sort()[0];
+  typedDates.sort();
+  estimatedDates.sort();
+  const nextTyped = typedDates.find(date => date >= asOf);
+  const nextEstimated = estimatedDates.find(date => date >= asOf);
+  const overdue = typedDates.find(date => date < asOf);
+  const pastEstimate = estimatedDates.find(date => date < asOf);
+  const useEstimate = nextEstimated && (!nextTyped || nextEstimated < nextTyped);
+  const nextDate = useEstimate ? nextEstimated : nextTyped;
   const draft = draftDates.sort()[0];
   return <>
-    {nextDue && <p className="mt-1 text-sm font-medium text-neutral-950">Next due date {formatDate(nextDue)}</p>}
-    {overdue && <p className="mt-1 text-sm font-medium text-warning-900">Earliest overdue date {formatDate(overdue)}</p>}
-    {!nextDue && !overdue && <p className="mt-1 text-sm font-medium text-neutral-950">
-      {estimated ? `Next estimated due date ${formatDate(estimated)}` : 'No due date set'}
+    {nextDate && <p className="mt-1 text-sm font-medium text-neutral-950">
+      {useEstimate ? 'Next estimated due date' : 'Next due date'} {formatDate(nextDate)}
     </p>}
+    {overdue && <p className="mt-1 text-sm font-medium text-warning-900">Earliest overdue date {formatDate(overdue)}</p>}
+    {pastEstimate && <p className="mt-1 text-sm text-neutral-700">The estimated due date of {formatDate(pastEstimate)} has passed.</p>}
+    {!nextDate && !overdue && !pastEstimate && !hasDraft && !missingEstimates &&
+      <p className="mt-1 text-sm font-medium text-neutral-950">No staff-entered due date</p>}
     {hasDraft && <p className="mt-1 text-sm text-warning-900">
       {draft ? `Draft due date ${formatDate(draft)}. ` : ''}Guam DRT hasn’t confirmed the draft rule yet.
     </p>}
+    {missingEstimates && <p className="mt-1 text-sm text-neutral-600">Some paydays’ estimates aren’t shown here. Open Due-date estimates and check its other pages.</p>}
   </>;
 }
 
