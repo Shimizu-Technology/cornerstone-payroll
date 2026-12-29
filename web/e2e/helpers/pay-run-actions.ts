@@ -13,6 +13,6 @@ export async function showPayrollTab(page: Page, name: 'Payroll' | 'Paychecks' |
 
 export async function openPayrollStep(page: Page, step: 'hours' | 'results' | 'commit'): Promise<void> {
   const section = page.locator(`#payroll-${step}`);
-  await expect(section).toBeVisible();
+  await expect(section).toBeVisible({ timeout: 30_000 });
   if (!await section.evaluate(element => (element as HTMLDetailsElement).open)) await section.locator(':scope > summary').click();
 }

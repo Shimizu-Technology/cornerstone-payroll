@@ -502,7 +502,7 @@ RSpec.describe Timekeeping::NativePayApply do
         native_lifecycle(period.reload, admin).commit!
       end
       expect(period.reload).to be_committed
-      expect(PayrollSourceSeal.where(pay_period_id: period.id).pluck(:stage))
+      expect(PayrollSourceSeal.where(pay_period_id: period.id).order(:id).pluck(:stage))
         .to eq(%w[staff_approval staff_approval commit])
     end
   end
