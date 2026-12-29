@@ -92,6 +92,18 @@ describe('CompanySwitcher', () => {
     expect(switchCompany).toHaveBeenCalledWith(2);
   });
 
+  it('closes the phone menu when Add a client opens its page', () => {
+    const onNavigate = vi.fn();
+    const view = render(<MemoryRouter><CompanySwitcher canAddClient onNavigate={onNavigate} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Production Alpha/i }));
+    fireEvent.click(screen.getByRole('link', { name: 'Add a client' }));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    companyContext.mockReturnValue({ ...companyContext(), canSwitchCompany: false });
+    view.rerender(<MemoryRouter><CompanySwitcher canAddClient onNavigate={onNavigate} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('link', { name: 'Add a client' }));
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+  });
+
   it('separates production clients from test workspaces and labels their purpose', () => {
     render(
       <MemoryRouter>

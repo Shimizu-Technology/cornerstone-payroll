@@ -467,6 +467,83 @@ it('sends the change request it unapproves for, and reloads when the client took
   expect((await screen.findAllByText(/Pat Manager took back this request/)).length).toBeGreaterThan(0);
 });
 
+it('does not take back approval when the client review changed behind the window, and offers no stale reason', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  const review = { id: 44, revision: 2, status: 'changes_requested', published_at: '2026-11-17T00:00:00Z', change_request_open: true,
+    changes_requested_by_name: 'Pat Manager', change_request_note: 'Please add six hours', checksum_short: 'abc' };
+  const period = { ...initialPayPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: review } as unknown as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  const view = (refreshToken: number): ReactElement => <MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab"
+    element={<PayPeriodDetailPage initialPayPeriod={period} activeTab="work" refreshToken={refreshToken} />} /></Routes></MemoryRouter>;
+  const { rerender } = render(view(0));
+  const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
+  await user.click(within(processing).getByLabelText('More payroll actions'));
+  await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
+  // This isn't the answer to the client's request, so their note isn't the reason.
+  const reasonField = within(dialog).getByRole('textbox') as HTMLTextAreaElement;
+  expect(reasonField.value).toBe('');
+  await user.type(reasonField, 'Correct the hours');
+
+  const loads = apiMocks.get.mock.calls.length;
+  apiMocks.get.mockResolvedValue({ pay_period: { ...period, payroll_review: { ...review, id: 45, status: 'approved', change_request_open: false } } });
+  rerender(view(1));
+  await waitFor(() => expect(apiMocks.get.mock.calls.length).toBeGreaterThan(loads));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Unapprove to make changes', hidden: true })).toHaveLength(0));
+  await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
+  expect((await within(dialog).findByRole('alert')).textContent).toContain('review changed while this window was open');
+  expect(reasonField.value).toBe('Correct the hours');
+
+  apiMocks.get.mockResolvedValue({ pay_period: { ...period, status: 'committed' } });
+  rerender(view(2));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Commit', hidden: true })).toHaveLength(0));
+  await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
+  await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('This payroll changed while this window was open'));
+  expect(apiMocks.unapprove).not.toHaveBeenCalled();
+});
+
+it.each(['saved', 'refused'] as const)('ignores a late %s answer to taking back approval after opening another pay run', async (answer): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  const period = { ...initialPayPeriod, status: 'approved' } as PayPeriod;
+  apiMocks.get.mockImplementation((id: number) => Promise.resolve({ pay_period: { ...period, id } }));
+  let finish: (() => void) | undefined;
+  apiMocks.unapprove.mockImplementation(() => new Promise((resolve, reject) => {
+    finish = () => answer === 'saved' ? resolve({ pay_period: { ...period, status: 'calculated' } })
+      : reject(Object.assign(new Error('Late refusal'), { status: 409, data: { code: 'change_request_not_open' } }));
+  }));
+  function TwoRuns(): ReactElement {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate('/companies/7/pay-runs/13/work')}>Other run</button><PayPeriodDetailPage activeTab="work" /></>;
+  }
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<TwoRuns />} /></Routes></MemoryRouter>);
+  const openDialog = async (): Promise<HTMLElement> => {
+    const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
+    await user.click(within(processing).getByLabelText('More payroll actions'));
+    await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+    return screen.findByRole('dialog', { name: 'Take back approval?' });
+  };
+  const first = await openDialog();
+  await user.type(within(first).getByRole('textbox'), 'Correct the hours');
+  await user.click(within(first).getByRole('button', { name: 'Take back approval' }));
+  await waitFor(() => expect(apiMocks.unapprove).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Other run', hidden: true }));
+  await waitFor(() => expect(apiMocks.get).toHaveBeenCalledWith(13));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  // The other pay run is free to use while the first answer is still on its way.
+  const second = await openDialog();
+  const loads = apiMocks.get.mock.calls.length;
+  await act(async () => { finish?.(); });
+  expect(second.isConnected).toBe(true);
+  expect(apiMocks.get.mock.calls.length).toBe(loads);
+  expect(screen.queryByText(/Payroll returned to Calculated|Late refusal/)).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Commit', hidden: true }).length).toBeGreaterThan(0);
+});
+
 // PayPeriodDetail loads these pay-run tabs with React.lazy. Importing them once up front
 // takes their cold transforms out of the tests' findBy/waitFor windows, so Suspense
 // settles at once instead of racing them on a busy machine (same fix as PR #808). The
