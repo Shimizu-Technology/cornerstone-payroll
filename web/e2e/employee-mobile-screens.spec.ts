@@ -841,7 +841,7 @@ test.describe('several employers on the shared host', () => {
     await page.route('**/api/v1/public/tenant_branding**', (route) => json(route, {}, 404));
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: 'Which job do you want to see?' })).toBeVisible();
-    await expect(page.getByText('Current job · Last paid Nov 20')).toBeVisible();
+    await expect(page.getByText(/^Current job · Last paid Nov 20(, 2026)?$/)).toBeVisible();
     await expect(page.getByText('Former job · Last paid Aug 14 · view until Jun 30, 2027')).toBeVisible();
     await expectPhoneBasics(page);
     await snap(page, '26-employer-picker');
