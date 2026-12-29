@@ -98,7 +98,12 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
     <Step id="payroll-results" title="Results" number={2} current={state.current === 'results'} summary={payPeriod.status === 'draft' ? 'Calculate after hours and pay are added' : `${sections.results.payrollItems.length} employee record${sections.results.payrollItems.length === 1 ? '' : 's'} · Review saved pay`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'results' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
       {sections.results.payrollItems.length === 0 && <PayRunStepAction {...sections.processing} step="results" />}
-      {payPeriod.status !== 'draft' && <details className="rounded-lg border border-neutral-200 p-3"><summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-neutral-700">Compare with last payday</summary><div className="pt-3"><PayRunComparison {...sections.comparison} /></div></details>}
+      {payPeriod.status !== 'draft' && <details className="group/compare">
+        <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden">
+          Compare with last payday <ChevronRight className="h-4 w-4 shrink-0 group-open/compare:rotate-90" aria-hidden="true" />
+        </summary>
+        <div className="pt-3"><PayRunComparison {...sections.comparison} /></div>
+      </details>}
       <PayRunEmployeeResults {...sections.results} action={<PayRunStepAction {...sections.processing} step="results" />} />
       {payPeriod.status !== 'draft' && <details className="rounded-lg border border-neutral-200 p-3"><summary className="cursor-pointer text-sm font-semibold text-neutral-700">Employer taxes and DRT deposit</summary><div className="pt-3"><PayRunEmployerTaxes {...sections.employerTaxes} /></div></details>}
     </Step>
