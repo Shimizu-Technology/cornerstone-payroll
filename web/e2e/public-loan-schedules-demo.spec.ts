@@ -774,7 +774,7 @@ for (const viewport of reasonDialogViewports) {
     await expect(dialog).toContainText('Employee Alpha · Example truck loan. This takes back the $287.10 payment recorded for Nov 20, 2026.');
     await expect(dialog).toContainText('The balance goes back to $287.10.');
     await expect(dialog).toContainText('$45.25 carried from earlier paydays.');
-    await expect(dialog).toContainText(status === 'suspended' ? 'Every-payday payrolls won’t add this amount' : 'it can be collected on an eligible scheduled payday');
+    await expect(dialog).toContainText(status === 'suspended' ? 'Every-payday payrolls take only the regular deduction' : 'it can be collected on an eligible scheduled payday');
     const choice = dialog.getByRole('radio', {
       name: status === 'active' ? /Start taking deductions again/ : /Keep deductions paused/,
     });
@@ -794,7 +794,7 @@ for (const viewport of reasonDialogViewports) {
     expect(undoRequests).toEqual([expected, expected]);
     await expect(filter).toHaveValue(status);
     await expect(loanRow).toContainText('$287.10');
-    const success = page.getByText(status === 'active' ? /Deductions restarted for Example truck loan/ : /Deductions are paused/);
+    const success = page.getByText(status === 'active' ? /Deductions restarted for Employee Alpha · Example truck loan/ : /Deductions are paused/);
     await expect(success).toBeVisible();
     await expect(page.getByText('Payoff undone', { exact: true }).filter({ visible: true })).toBeVisible();
     await loanRow.evaluate(element => element.scrollIntoView({ block: 'center' }));

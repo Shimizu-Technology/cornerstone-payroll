@@ -350,5 +350,32 @@ RSpec.describe "Undoing an employee loan payoff", type: :request do
       expect(approved.reload.attributes).to eq(saved)
       expect(loan_row(approved, employee, loan)).to eq(0)
     end
+
+    it "leaves out a parallel comparison, which is never committed" do
+      loan.mark_paid_off!(date: payoff_date)
+      run = calculate_run!(regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30"), [ employee ])
+      run.update_columns(parallel_run: true)
+
+      submit_undo(status: "active", reason: reason)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("affected_payrolls")).to eq([])
+    end
+
+    it "reports a saved undo and a saved resume truthfully when the open payrolls can't be checked" do
+      loan.mark_paid_off!(date: payoff_date)
+      allow_any_instance_of(LoanPayrollRecalculation).to receive(:affected_payrolls)
+        .and_raise(LoanSchedules::Ledger::InvariantViolation, "ledger check")
+
+      submit_undo(status: "active", reason: reason)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("affected_payrolls" => nil)
+      expect(loan.reload).to have_attributes(status: "active", current_balance: 312.47.to_d)
+
+      loan.suspend!
+      post "/api/v1/admin/employee_loans/#{loan.id}/reactivate", params: {}, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("affected_payrolls" => nil)
+      expect(loan.reload.status).to eq("active")
+    end
   end
 end

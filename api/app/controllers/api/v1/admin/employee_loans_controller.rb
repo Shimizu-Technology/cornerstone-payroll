@@ -217,8 +217,17 @@ module Api
           @loan.reload
           {
             loan: loan_payload(@loan, include_transactions: true),
-            affected_payrolls: LoanPayrollRecalculation.new(@loan).affected_payrolls
+            affected_payrolls: affected_payrolls
           }
+        end
+
+        # The loan is already saved. If this lookup fails, say the payrolls
+        # couldn't be checked (nil), never that the undo or resume failed.
+        def affected_payrolls
+          LoanPayrollRecalculation.new(@loan).affected_payrolls
+        rescue StandardError => e
+          Rails.error.report(e, handled: true, severity: :error, context: { event: "loan_payroll_check_failed", employee_loan_id: @loan.id })
+          nil
         end
 
         def set_loan

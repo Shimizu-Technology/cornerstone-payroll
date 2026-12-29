@@ -439,12 +439,40 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
 
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume?' })).getByRole('button', { name: 'Resume' }));
-    expect(await screen.findByText('Deductions restarted for Truck loan.')).toBeTruthy();
+    expect(await screen.findByText('Deductions restarted for Alex Rivera · Truck loan.')).toBeTruthy();
     expect(screen.queryByText('Failed to resume deduction')).toBeNull();
     expect((await screen.findByRole('link', { name: 'Nov 16 – 30, 2026' })).getAttribute('href')).toBe('/companies/17/pay-runs/92/work');
     expect(screen.getByText(/was approved without this deduction/)).toBeTruthy();
+
+    // Pausing again makes "recalculate to include it" untrue, so the notice goes.
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Pause?' })).getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Payrolls to recalculate' })).toBeNull());
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
+  });
+
+  it('says the payrolls could not be checked when the deduction restarted but the check failed', async () => {
+    const pausedLoan = { id: 6, employee_id: 10, employee_name: 'Alex Rivera', name: 'Truck loan', tracking_mode: 'balance_tracked', status: 'suspended',
+      opening_balance: 1000, current_balance: 900, payment_amount: 100, scheduled: false, carried_amount: '0', transactions: [] } as unknown as EmployeeLoan;
+    const activeLoan = { ...pausedLoan, status: 'active' } as unknown as EmployeeLoan;
+    apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.reactivate.mockResolvedValue({ loan: activeLoan, affected_payrolls: null });
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume?' })).getByRole('button', { name: 'Resume' }));
+
+    const notice = within(await screen.findByRole('status', { name: 'Payrolls to recalculate' }));
+    expect(notice.getByText('Deductions restarted for Alex Rivera · Truck loan.')).toBeTruthy();
+    expect(notice.getByText(/couldn’t check this client’s open payrolls/)).toBeTruthy();
+    expect(screen.queryByText('Failed to resume deduction')).toBeNull();
   });
 
   it('holds the status buttons while a payment is being recorded', async () => {
@@ -519,7 +547,7 @@ describe('undoing a paid-off loan', () => {
     const dialog = await openDialog();
     expect(dialog.getByText(/Alex Rivera · Tool loan.*takes back the \$287\.10 payment recorded for Nov 20, 2026/)).toBeTruthy();
     expect(dialog.getByText(/The balance goes back to \$287\.10.*\$45\.25 carried/)).toBeTruthy();
-    expect(dialog.getByText(/Every-payday payrolls won’t add this amount to the regular deduction/)).toBeTruthy();
+    expect(dialog.getByText(/Every-payday payrolls take only the regular deduction, not the carried amount/)).toBeTruthy();
     expect(dialog.queryByText(/Mark Paid Off action/)).toBeNull();
     const start = dialog.getByRole('radio', { name: /Start taking deductions again/ }) as HTMLInputElement;
     const pause = dialog.getByRole('radio', { name: /Keep deductions paused/ }) as HTMLInputElement;
@@ -544,7 +572,7 @@ describe('undoing a paid-off loan', () => {
   });
 
   it.each([
-    ['active', /Start taking deductions again/, /Deductions restarted for Tool loan/],
+    ['active', /Start taking deductions again/, /Deductions restarted for Alex Rivera · Tool loan/],
     ['suspended', /Keep deductions paused/, /Deductions are paused/],
   ] as const)('submits the explicit %s choice and refreshes the visible loan', async (status, choice, message) => {
     apiMocks.getLoanSchedule.mockResolvedValue({ loan_schedule: {} });

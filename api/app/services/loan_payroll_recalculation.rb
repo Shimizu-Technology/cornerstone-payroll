@@ -2,6 +2,7 @@
 
 # A restarted loan can be absent from paychecks calculated while it was
 # closed or paused. Find those saved runs without recalculating them.
+# Parallel comparisons are left out: they are never committed.
 class LoanPayrollRecalculation
   def initialize(loan)
     @loan = loan
@@ -11,7 +12,7 @@ class LoanPayrollRecalculation
     return [] unless loan.active?
 
     PayrollItem.financially_reportable.where(company_id: loan.company_id, employee_id: loan.employee_id)
-      .joins(:pay_period).merge(PayPeriod.where(company_id: loan.company_id, status: %w[calculated approved], committed_at: nil))
+      .joins(:pay_period).merge(PayPeriod.where(company_id: loan.company_id, status: %w[calculated approved], committed_at: nil, parallel_run: false))
       .includes(:pay_period, :payroll_item_deductions).order("pay_periods.start_date", "pay_periods.id")
       .filter_map do |item|
         next if item.correction_entry? || deduction_present?(item) || !deduction_due?(item)

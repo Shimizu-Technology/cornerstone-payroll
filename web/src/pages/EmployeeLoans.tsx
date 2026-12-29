@@ -29,9 +29,11 @@ const STATUS_COLORS: Record<string, string> = {
 const transactionLabel = (txn: LoanTransaction) =>
   txn.source === 'manual' && txn.reverses_transaction_id ? 'Payoff undone' : txn.transaction_type;
 
-const everyPaydayCarry = 'Every-payday payrolls won’t add this amount to the regular deduction. A payment that brings the balance below the carried amount reduces the carry to that balance.';
+const everyPaydayCarry = 'Every-payday payrolls take only the regular deduction, not the carried amount. If the balance falls below the carried amount, the carried amount drops to match.';
 
-type LoanActionResult = { loan: EmployeeLoan; affected_payrolls?: LoanRecalculationPayroll[] };
+// affected_payrolls is null when the loan was saved but the payrolls couldn't be checked.
+type LoanActionResult = { loan: EmployeeLoan; affected_payrolls?: LoanRecalculationPayroll[] | null };
+const hasPayrollNotice = ({ affected_payrolls }: LoanActionResult) => affected_payrolls === null || Boolean(affected_payrolls?.length);
 
 const loanActionFocus = (loanId: number) =>
   document.getElementById(`loan-recalculation-${loanId}`) ?? document.getElementById(`loan-row-${loanId}`);
@@ -80,7 +82,7 @@ export default function EmployeeLoans() {
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [loanReasonAction, setLoanReasonAction] = useState<ActionReason<LoanPayoffUndoStatus> | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
-  const [payrollNotices, setPayrollNotices] = useState<Record<number, { loanName: string; payrolls: LoanRecalculationPayroll[] }>>({});
+  const [payrollNotices, setPayrollNotices] = useState<Record<number, { loanName: string; payrolls: LoanRecalculationPayroll[] | null }>>({});
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
   const run = useRunWithFeedback();
@@ -165,7 +167,12 @@ export default function EmployeeLoans() {
     }
   };
 
+  const dropPayrollNotice = (loanId: number) => setPayrollNotices(previous =>
+    Object.fromEntries(Object.entries(previous).filter(([id]) => Number(id) !== loanId)));
+
   const keepUpdatedLoanVisible = async (loan: EmployeeLoan, scheduleDetail?: EmployeeLoanScheduleDetail | null) => {
+    // Recalculating adds nothing once the loan is paused, stopped or paid off.
+    if (loan.status !== 'active') dropPayrollNotice(loan.id);
     setExpandedLoan(loan);
     setEditDeductionSchedule(loan.deduction_schedule || 'every_payday');
     setApplyPaymentToCarried(true);
@@ -182,13 +189,14 @@ export default function EmployeeLoans() {
     await Promise.all([refreshSchedule, loadLoans({ afterSave: true, status })]);
   };
 
-  const keepLoanActionVisible = ({ loan, affected_payrolls }: LoanActionResult) => {
-    if (affected_payrolls?.length) {
+  const keepLoanActionVisible = (result: LoanActionResult) => {
+    const { loan, affected_payrolls } = result;
+    if (hasPayrollNotice(result)) {
       setPayrollNotices(previous => ({
         ...previous,
-        [loan.id]: { loanName: loan.name, payrolls: affected_payrolls },
+        [loan.id]: { loanName: `${loan.employee_name} · ${loan.name}`, payrolls: affected_payrolls ?? null },
       }));
-    }
+    } else dropPayrollNotice(loan.id);
     return keepUpdatedLoanVisible(loan);
   };
 
@@ -411,7 +419,7 @@ export default function EmployeeLoans() {
         setLoanActionError(null);
         try {
           const outcome = await run<LoanActionResult>(() => request(note), {
-            success: res => res.affected_payrolls?.length ? null : success, error: failure, silent: () => true,
+            success: res => hasPayrollNotice(res) ? null : success, error: failure, silent: () => true,
             refresh: keepLoanActionVisible,
           });
           if (!outcome.ok) throw new Error(outcome.message);
@@ -453,7 +461,7 @@ export default function EmployeeLoans() {
           const next = status === 'active' ? 'Deductions apply after the next recalculation.' : 'Deductions are paused.';
           try {
             const outcome = await run(() => employeeLoansApi.undoPaidOff(loan.id, status, reason, payoff.version), {
-              success: res => res.affected_payrolls?.length ? null : `Payoff undone for ${loan.name}. ${next}`,
+              success: res => hasPayrollNotice(res) ? null : `Payoff undone for ${loan.name}. ${next}`,
               error: 'Could not undo the payoff.', silent: () => true,
               refresh: keepLoanActionVisible,
             });
@@ -507,6 +515,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
+      dropPayrollNotice(loan.id);
       notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
       setExpandedLoanId(null);
       setExpandedLoan(null);
@@ -549,8 +558,9 @@ export default function EmployeeLoans() {
             {Object.entries(payrollNotices).map(([loanId, { loanName, payrolls }]) => (
               <div key={loanId} className="mt-2">
                 <p id={`loan-recalculation-${loanId}`} tabIndex={-1} className="scroll-mt-40 font-medium">Deductions restarted for {loanName}.</p>
+                {payrolls === null && <p className="mt-1">We couldn’t check this client’s open payrolls. Recalculate any that were calculated or approved without this deduction.</p>}
                 <ul className="mt-1 space-y-2">
-                  {payrolls.map(payroll => (
+                  {payrolls?.map(payroll => (
                     <li key={payroll.id}>
                       <Link to={payRunPath(payroll.company_id, payroll.id, 'work')} className="font-semibold underline underline-offset-2">
                         {formatDateRange(payroll.start_date, payroll.end_date)}
