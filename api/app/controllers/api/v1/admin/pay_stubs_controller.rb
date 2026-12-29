@@ -418,7 +418,7 @@ module Api
           unique_dates = dates.map(&:last).uniq
           unique_dates.first if unique_dates.one?
         rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
-               PDF::Reader::Error, ArgumentError, Date::Error
+               ArgumentError, Date::Error
           nil
         end
 

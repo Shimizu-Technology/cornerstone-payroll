@@ -10,10 +10,15 @@ require "rails_helper"
 # in lib/assets).
 #
 # Two lib/assets templates are left out: the scanned Guam W-1 and SW-2.
-# Their Type1 fonts use the built-in StandardEncoding, which 2.18.0 decodes
-# correctly and 2.15.1 didn't (2.15.1 read "EMPLOYER’S" as "EMPLOYER“S" and
-# an em dash as a bullet). That fix comes from font decoding, not layout,
-# and touches no letter, digit, "$", "," or ".".
+# Their fonts list glyph names from byte 128 on (/Differences), starting with
+# /.notdef. 2.15.1 didn't count that unknown name, so every later character
+# was one off: "EMPLOYER’S" read as "EMPLOYER“S" and an em dash as a bullet.
+# 2.18.0 counts it. That fix comes from font decoding, not layout, and in
+# those two forms it touches no letter, digit, "$", "," or ".".
+#
+# 2.18.0 also reads a symbolic TrueType font with no /Encoding and no
+# /ToUnicode as Mac Roman. Plain letters, digits and amounts are the same;
+# accented letters in such a font could change. No file we have uses one.
 RSpec.describe PdfText do
   legacy_digests = JSON.parse(Rails.root.join("spec/fixtures/pdf_text/pdf_reader_2_15_1_digests.json").read)
 
@@ -43,6 +48,14 @@ RSpec.describe PdfText do
       text_changed = reader.pages.any? { |page| page.text != described_class.text(page) }
       expect(text_changed || native != legacy).to be(true), "#{name} no longer shows how 2.18 differs"
     end
+  end
+
+  it "refuses a page whose text grid would be enormous" do
+    pdf = Prawn::Document.new(page_size: [ 10_000, 10_000 ], margin: 0)
+    pdf.draw_text("tiny", at: [ 10, 10 ], size: 1)
+    page = PDF::Reader.new(StringIO.new(pdf.render)).pages.first
+
+    expect { described_class.text(page) }.to raise_error(PDF::Reader::MalformedPDFError, /too large/)
   end
 
   legacy_digests.keys.grep(%r{\Alib/assets/}).each do |path|

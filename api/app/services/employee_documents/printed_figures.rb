@@ -74,7 +74,8 @@ module EmployeeDocuments
       raise Unreadable unless %w[EARNINGS SUMMARY].all? { |heading| figures[heading].any? }
 
       digests(figures, older: (digests(with_hours_column(figures)) if no_hours_column))
-    rescue PDF::Reader::Error, ArgumentError => error
+    # PDF::Reader::Error is a helper class, not one of these errors' parents.
+    rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError, ArgumentError => error
       raise Unreadable, error.class.name
     end
 
