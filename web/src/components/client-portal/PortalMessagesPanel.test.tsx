@@ -863,6 +863,38 @@ it('puts the cursor in the reply box when "Send a message" opens a payday conver
   await waitFor(() => expect(document.activeElement).toBe(reply));
 });
 
+it('opens the reply box with the cursor in it from "Send a message" even when a file request is waiting', async () => {
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  // The request still shows, closed, with its own way in.
+  expect(screen.getByRole('region', { name: /asked for: Riley timesheet/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+});
+
+it('keeps the cursor in the reply box from "Send a message" on a phone, also with a file request waiting', async () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  // Still there after the page settles: the conversation heading didn't take it.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(reply);
+});
+
+it('without "Send a message", a phone conversation puts focus on its heading and opens the waiting request', async () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement?.textContent).toBe('Payroll Nov 2–15'));
+});
+
 it('sends a first message with a button named Send', async () => {
   render(view());
   await waitFor(() => expect(api.list).toHaveBeenCalled());

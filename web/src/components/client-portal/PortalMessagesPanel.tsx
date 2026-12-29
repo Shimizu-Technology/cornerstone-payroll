@@ -121,6 +121,9 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const urlPeriodRef = (searchParams.get('period_ref') || searchParams.get('pay_period_id') || '').trim() || null;
   // "Send a message" from a payday: the cursor goes in its message box, once.
   const composeOnce = useRef(searchParams.get('compose') === '1');
+  // On a phone the conversation heading takes focus when it opens, except for
+  // that link's conversation: there the message box keeps it.
+  const composeHeadingSkip = useRef(composeOnce.current ? urlThreadId : null);
   // Only a deep link scrolls the panel into view, not later selections.
   const deepLinkThreadId = useRef(initialThreadId);
   useEffect(() => {
@@ -165,7 +168,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // The client's choice in a conversation: answer this request, or (null) write a message.
   const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
   // The conversation that opened with a reply drafted (see keepReply).
-  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(null);
+  // "Send a message" opens the reply box even when a file request is waiting.
+  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(() => (composeOnce.current ? urlThreadId : null));
   const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
@@ -293,7 +297,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 
   const selectedThreadId = selectedThread?.id;
   useEffect(() => {
-    if (!desktop && mobileConversationOpen && selectedThreadId) conversationHeading.current?.focus({ preventScroll: true });
+    if (!desktop && mobileConversationOpen && selectedThreadId) {
+      if (composeHeadingSkip.current === selectedThreadId) { composeHeadingSkip.current = null; return; }
+      conversationHeading.current?.focus({ preventScroll: true });
+    }
   }, [desktop, mobileConversationOpen, selectedThreadId]);
 
   // A link to one request brings that request into view once, after the
