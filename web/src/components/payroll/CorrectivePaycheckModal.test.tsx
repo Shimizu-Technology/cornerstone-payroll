@@ -39,6 +39,27 @@ beforeEach(() => {
 });
 
 describe('CorrectivePaycheckModal recorded baseline', () => {
+  it.each([
+    ['2024-01-16T12:00:00Z', '2024-01-19'],
+    ['2024-02-09T16:00:00Z', '2024-02-10'],
+    ['2025-01-01T12:00:00Z', '2024-01-19'],
+  ])('starts with an accepted pay date on %s', async (now, expected) => {
+    vi.setSystemTime(new Date(now));
+    setup();
+    await waitFor(() => expect((screen.getByLabelText('Regular hours') as HTMLInputElement).value).toBe('80'));
+    expect((screen.getByLabelText(/Corrective check pay date/) as HTMLInputElement).value).toBe(expected);
+  });
+
+  it('shows the difference from recorded hours as the total is typed, with focus kept', async () => {
+    const { user } = setup();
+    const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('80'));
+    await user.clear(input);
+    await user.type(input, '85');
+    expect(screen.getByText('Difference +5.00')).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+  });
+
   it('discloses retained legacy employer omissions in the correction review', async () => {
     api.preview.mockResolvedValue({ ...preview(85), meta: { ...preview(85).meta,
       legacy_unposted_employer_component: [{ payroll_item_id: 31, component_key: 'payroll_field:7:9', label: 'Historical employer source', amount: '45.0', reason: 'Employer field category was not posted by the legacy rules', source_posting_ids: [4] }] } });

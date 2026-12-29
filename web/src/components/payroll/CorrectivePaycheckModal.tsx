@@ -17,6 +17,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { payPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { tooManyHoursMessage } from '@/lib/periodHours';
 import type {
   CorrectivePaycheckInputs,
@@ -100,12 +101,9 @@ async function fetchRecordedBaseline(periodId: number, originalItem: PayrollItem
   }
 }
 
-function todayIsoDate(): string {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function defaultCorrectivePayDate(originalPayDate: string): string {
+  const today = guamBusinessDate();
+  return today.slice(0, 4) === originalPayDate.slice(0, 4) && today >= originalPayDate ? today : originalPayDate;
 }
 
 export function CorrectivePaycheckModal({
@@ -123,7 +121,7 @@ export function CorrectivePaycheckModal({
     bonus: toStr(originalItem.bonus),
     reported_tips: toStr(originalItem.reported_tips),
     tips_paid_out: toStr(originalItem.tips_paid_out),
-    pay_date: todayIsoDate(),
+    pay_date: defaultCorrectivePayDate(originalPayPeriod.pay_date),
     reason: '',
     notes: '',
   }));
@@ -153,7 +151,7 @@ export function CorrectivePaycheckModal({
       bonus: toStr(originalItem.bonus),
       reported_tips: toStr(originalItem.reported_tips),
       tips_paid_out: toStr(originalItem.tips_paid_out),
-      pay_date: todayIsoDate(),
+      pay_date: defaultCorrectivePayDate(originalPayPeriod.pay_date),
       reason: '',
       notes: '',
     });
@@ -328,6 +326,9 @@ export function CorrectivePaycheckModal({
   // The supplemental pays the way the employee is paid today: the service
   // copies the employee's delivery method, or paper_check when it is unset.
   const paidByDirectDeposit = (originalItem.employee_payment_delivery_method || 'paper_check') === 'direct_deposit';
+  const previewTitle = willGenerateCheck
+    ? (paidByDirectDeposit ? 'Extra pay by direct deposit' : 'Extra pay on a separate check')
+    : 'What this correction changes';
   const employeeName = originalItem.employee_name ?? 'this employee';
   const handleDialogOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && issuing) return;
@@ -342,20 +343,16 @@ export function CorrectivePaycheckModal({
           <DialogDescription>
             Issue a one-off corrective check for <strong>{employeeName}</strong> for pay period{' '}
             <strong>{originalPayPeriod.period_description ?? `${originalPayPeriod.start_date} – ${originalPayPeriod.end_date}`}</strong>.
-            The original committed period will not be touched — a separate
-            supplemental period carrying the delta will be created and committed.
-            YTD totals, tax sync, Guam income tax deposit, and reports will all reflect
-            the corrected amounts.
+            Payroll records the difference separately and updates year-to-date totals, taxes and reports.
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Inputs */}
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-gray-900">Corrected inputs</h3>
+            <h3 className="text-sm font-semibold text-gray-900">What the totals should be</h3>
             <p className="text-xs text-gray-500">
-              Enter the corrected absolute values. The remaining delta against
-              the original plus active corrections will be recorded separately.
+              Enter what each total should have been, not the difference. The difference uses the amounts already recorded, including earlier corrections.
             </p>
             {baseline && HOUR_FIELDS.some(field => (baseline[field] ?? 0) < 0) && (
               <p className="text-sm text-gray-700" role="status">
@@ -366,7 +363,7 @@ export function CorrectivePaycheckModal({
 
             {inputError && <p role="alert" className="text-sm text-red-700">{inputError}</p>}
 
-            <FieldRow label="Regular hours" original={originalItem.hours_worked}>
+            <FieldRow label="Regular hours" recorded={baseline ? baseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
               <NumericInput
                 aria-label="Regular hours" disabled={!baseline || issuing}
                 min={0}
@@ -375,7 +372,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, hours_worked: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Overtime hours" original={originalItem.overtime_hours}>
+            <FieldRow label="Overtime hours" recorded={baseline ? baseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
               <NumericInput
                 aria-label="Overtime hours" disabled={!baseline || issuing}
                 min={0}
@@ -384,7 +381,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, overtime_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Holiday hours" original={originalItem.holiday_hours}>
+            <FieldRow label="Holiday hours" recorded={baseline ? baseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
               <NumericInput
                 aria-label="Holiday hours" disabled={!baseline || issuing}
                 min={0}
@@ -393,7 +390,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, holiday_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="PTO hours" original={originalItem.pto_hours}>
+            <FieldRow label="PTO hours" recorded={baseline ? baseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
               <NumericInput
                 aria-label="PTO hours" disabled={!baseline || issuing}
                 min={0}
@@ -402,7 +399,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, pto_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Bonus" original={originalItem.bonus} prefix="$">
+            <FieldRow label="Bonus" recorded={baseline ? baseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
               <NumericInput
                 aria-label="Bonus" disabled={!baseline || issuing}
                 min={0}
@@ -411,7 +408,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, bonus: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Reported tips" original={originalItem.reported_tips} prefix="$">
+            <FieldRow label="Reported tips" recorded={baseline ? baseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
               <NumericInput
                 aria-label="Reported tips" disabled={!baseline || issuing}
                 min={0}
@@ -420,7 +417,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, reported_tips: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Tips paid out" original={originalItem.tips_paid_out} prefix="$">
+            <FieldRow label="Tips paid out" recorded={baseline ? baseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
               <NumericInput
                 aria-label="Tips paid out" disabled={!baseline || issuing}
                 min={0}
@@ -434,7 +431,7 @@ export function CorrectivePaycheckModal({
           {/* Preview */}
           <div className="space-y-3 rounded-lg border bg-gray-50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-gray-900">Computed delta</h3>
+              <h3 className="text-sm font-semibold text-gray-900">{previewTitle}</h3>
               <Button type="button" size="sm" variant="outline" disabled={issuing || previewLoading}
                 onClick={() => void fetchPreview(true)}>Refresh correction preview</Button>
               {previewLoading && (
@@ -444,7 +441,7 @@ export function CorrectivePaycheckModal({
 
             {!inputsChanged && (!preview || preview.meta.is_zero_change) && (
               <p className="text-sm italic text-gray-500">
-                No changes yet — adjust an input above to see the delta.
+                Change a total to see what the correction adds or takes off.
               </p>
             )}
 
@@ -500,14 +497,14 @@ export function CorrectivePaycheckModal({
                         <>
                           <p className="font-medium">A new direct-deposit payment of {formatCurrency(deltas.net_pay)} will be recorded.</p>
                           <p>Send the transfer at the bank, then confirm it on
-                          the pay run&apos;s Paychecks tab. The supplemental period gets its own
+                          the correction’s Paychecks tab. It gets its own
                           pay stub, FIT deposit (if enabled), tax sync, and
                           transmittal. YTDs and reports update automatically.</p>
                         </>
                       ) : (
                         <>
                           <p className="font-medium">A new check will be cut for {formatCurrency(deltas.net_pay)}.</p>
-                          <p>The supplemental period gets its own check #, FIT
+                          <p>The correction gets its own check number, FIT
                           deposit (if enabled), tax sync, and transmittal.
                           YTDs and reports update automatically.</p>
                         </>
@@ -515,8 +512,8 @@ export function CorrectivePaycheckModal({
                     </>
                   ) : (
                     <>
-                      <p className="font-medium">No payment will be issued (net delta is {formatCurrency(deltas.net_pay)}).</p>
-                      <p>The supplemental will be recorded as an accounting
+                      <p className="font-medium">No payment will be issued (change in take-home pay is {formatCurrency(deltas.net_pay)}).</p>
+                      <p>The correction will be recorded as an accounting
                       adjustment so YTDs/W-2s correct themselves, but you'll
                       need to recover any overpayment (e.g. via a deduction
                       in the next regular period).</p>
@@ -539,7 +536,7 @@ export function CorrectivePaycheckModal({
               onChange={e => setForm(f => ({ ...f, reason: e.target.value }))}
               placeholder="e.g. Client reported actual 80h worked, original entry was 60h"
             />
-            <p className="mt-1 text-xs text-gray-500">Recorded on the corrective item and on the supplemental period's notes.</p>
+            <p className="mt-1 text-xs text-gray-500">Saved with the correction.</p>
           </div>
           <div>
             <Label htmlFor="cpr-pay-date">Corrective check pay date <span className="text-red-500">*</span></Label>
@@ -575,18 +572,22 @@ export function CorrectivePaycheckModal({
 
 interface FieldRowProps {
   label: string;
-  original?: number | null;
+  recorded?: number;
+  value: string;
   prefix?: string;
   children: React.ReactNode;
 }
 
-function FieldRow({ label, original, prefix, children }: FieldRowProps) {
+function FieldRow({ label, recorded, value, prefix, children }: FieldRowProps) {
+  const formatAmount = (amount: number) => prefix === '$' ? formatCurrency(amount) : amount.toFixed(2);
+  const difference = recorded === undefined || value === '' ? null : Math.round((num(value) - recorded) * 100) / 100;
   return (
     <div className="grid grid-cols-1 gap-2 rounded-lg border border-neutral-100 p-2 sm:grid-cols-12 sm:items-center sm:border-0 sm:p-0">
       <Label className="text-sm sm:col-span-5">{label}</Label>
       <div className="sm:col-span-4">{children}</div>
       <div className="text-xs text-gray-500 sm:col-span-3 sm:text-right">
-        original {prefix === '$' ? formatCurrency(original ?? 0) : (original ?? 0)}
+        <div>Recorded {recorded === undefined ? '—' : formatAmount(recorded)}</div>
+        <div className="font-semibold">Difference {difference === null ? '—' : `${difference > 0 ? '+' : ''}${formatAmount(difference)}`}</div>
       </div>
     </div>
   );
