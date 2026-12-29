@@ -76,7 +76,7 @@ function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?
   };
   return <div className="space-y-4">
     {mode === 'status' && can('acknowledge') && current && <div className="space-y-2">
-      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `The client can see that you have their files. ${INBOX_CLEARS}`)}>Tell the client we have their files (sent {formatGuam(current.submitted_at)})</Button>
+      <Button type="button" wrap className="max-w-full text-left" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `The client can see that you have their files. ${INBOX_CLEARS}`)}>{`Tell the client we have their files (sent ${formatGuam(current.submitted_at)})`}</Button>
       <p className="text-sm text-neutral-600">{INBOX_CLEARS} They also leave once the payroll for these dates is finished, or the client approves or questions its draft.</p>
     </div>}
     {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref), 'Review started. The client sees this period as in review.')}>Start review</Button>}
