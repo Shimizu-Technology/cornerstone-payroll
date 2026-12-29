@@ -38,7 +38,7 @@ module PdfText
 
   # 2.15.1's page.runs: neighbouring glyphs on a baseline merged into runs.
   def runs(page)
-    glyphs(page).group_by { |run| run.y.to_i }.map { |_, chars| merge(chars.sort) }.flatten.sort
+    in_order(glyphs(page).group_by { |run| run.y.to_i }.flat_map { |_, chars| merge(in_order(chars)) })
   end
 
   # 2.15.1's page.text.
@@ -73,6 +73,17 @@ module PdfText
     boxes
   end
 
+  # Sorts equal items in the order they were drawn. 2.15.1 left ties to
+  # Array#sort, which keeps that order on Linux (production) but not on a
+  # Mac; on a rotated page most glyphs in a line tie.
+  def in_order(items, &compare)
+    compare ||= ->(a, b) { a <=> b }
+    items.each_with_index.sort do |(a, a_index), (b, b_index)|
+      order = compare.call(a, b)
+      order.zero? ? a_index <=> b_index : order
+    end.map(&:first)
+  end
+
   def merge(chars)
     chars.each_with_object([]) do |char, merged|
       if merged.any? && merged.last.mergable?(char)
@@ -87,7 +98,7 @@ module PdfText
   # same glyph (fake bold).
   def exclude_redundant(runs)
     events = runs.flat_map { |run| [ [ run.x, run ], [ run.endx, run ] ] }
-    events.sort! { |a, b| a.first <=> b.first }
+    events = in_order(events) { |a, b| a.first <=> b.first }
     open = []
     excluded = []
     events.each do |x, run|
@@ -103,7 +114,7 @@ module PdfText
     end
     runs - excluded
   end
-  private_class_method :merge, :exclude_redundant
+  private_class_method :in_order, :merge, :exclude_redundant
 
   # 2.15.1's TextRun. Equality and sorting go by position, as they did there.
   class Run

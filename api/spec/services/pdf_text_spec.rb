@@ -9,6 +9,11 @@ require "rails_helper"
 # PDFs (synthetic ones from PdfTextFixtures, and the official form templates
 # in lib/assets).
 #
+# Take digests on Linux, with the app's json version. On a rotated page many
+# glyphs tie for position, and 2.15.1 left ties to Array#sort, which orders
+# them differently on a Mac. PdfText keeps the Linux (production) order
+# everywhere.
+#
 # Two lib/assets templates are left out: the scanned Guam W-1 and SW-2.
 # Their fonts list glyph names from byte 128 on (/Differences), starting with
 # /.notdef. 2.15.1 didn't count that unknown name, so every later character
