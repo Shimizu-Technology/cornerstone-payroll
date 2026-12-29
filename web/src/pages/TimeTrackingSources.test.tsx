@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { TimeTrackingSources } from './TimeTrackingSources';
 
-function render(view: ReactElement) {
+function render(view: ReactElement): ReturnType<typeof renderView> {
   return renderView(view, { wrapper: MemoryRouter });
 }
 

@@ -194,7 +194,7 @@ describe('Employee app rollout', () => {
       return { server, user, panel, row };
     }
     const sent = batch({ state: 'finished', total: 1, done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
-    async function waitForChecks(panel: ReturnType<typeof within>, row: ReturnType<typeof within>) {
+    async function waitForChecks(panel: ReturnType<typeof within>, row: ReturnType<typeof within>): Promise<void> {
       const panelCheck = () => panel.queryByRole('button', { name: 'Check again' });
       const rowCheck = () => row.queryByRole('button', { name: /Check again/ });
       // Let each poll and React effect settle before moving the fake clock again.
