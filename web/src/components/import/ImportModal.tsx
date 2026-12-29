@@ -594,7 +594,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         confirm_hours_overwrite: confirmHoursOverwrite,
         no_tips_or_loans: staffWaived,
         wage_rate_choices: rateChoices,
-        ...(clientChanges.length ? { confirm_client_changes: reviewedClientChanges,
+        ...(reviewClientChanges ? { confirm_client_changes: reviewedClientChanges,
           reviewed_changes: clientChanges.map(row => {
             const base = {
               change_index: row.change_index,
@@ -662,6 +662,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
 
   const activeChangePrefill = previewData?.client_change_prefill || (usePendingRevision ? previewData?.pending_change_prefill : null);
   const clientChanges = activeChangePrefill?.rows || [];
+  const extraHoursRemovals = activeChangePrefill?.removals || [];
+  const reviewClientChanges = clientChanges.length > 0 || extraHoursRemovals.length > 0;
   const isNoPay = (change: (typeof clientChanges)[number]) => !!change.requires_pay_decision && (!!clientDeclines[change.change_index] || sourceRows.some(row => row.employee_id === change.employee_id && row.disposition === 'excluded'));
   const noPayReason = (change: (typeof clientChanges)[number]) => sourceRows.find(row => row.employee_id === change.employee_id && row.disposition === 'excluded')?.disposition_reason || clientDeclineReasons[change.change_index] || '';
   const hasPayConflict = (row: (typeof clientChanges)[number]) => row.kind === 'owner_pay' && [row.saved_period_pay, row.workbook_period_pay].some(amount => amount !== undefined && Number(amount) !== Number(clientChangeDrafts[row.change_index] ?? row.amount));
@@ -884,7 +886,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const canApply = Boolean(
     previewData
       && !loading
-      && (!clientChanges.length || (reviewedClientChanges && !clientChangesInvalid))
+      && (!reviewClientChanges || (reviewedClientChanges && !clientChangesInvalid))
       && sourceRows.length > 0
       && incompleteSourceRows.length === 0
       && includedBlockingRows.length === 0
@@ -946,7 +948,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   if (tipChoiceMissing) {
     attention.push({ key: 'tips', label: 'Choose how the workbook’s tips were paid', reason: 'how the older workbook’s tips were paid is not chosen', jump: () => jumpToSection('tip-treatment') });
   }
-  if (clientChanges.length && (!reviewedClientChanges || clientChangesInvalid)) {
+  if (reviewClientChanges && (!reviewedClientChanges || clientChangesInvalid)) {
     attention.push({ key: 'client-changes', label: 'Review the client’s amounts and hours', reason: 'client changes need confirmation', jump: () => jumpToSection('client-changes') });
   }
   if (missingPeriodPay.length > 0) {
@@ -985,7 +987,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       message: `The last committed payroll doesn’t show one job for ${primaryJobDefaults.map((row) => row.employee_name).join(', ')}, so their hours go on the primary job. Every job pays the same rate, so pay doesn’t change. If the hours belong to a department job, change Job and rate below; reports show hours by job.`,
     }] : []),
     ...(activeChangePrefill?.manual_review_warnings || []).map((message) => ({ key: `review-${message}`, title: noticeTitle(undefined, message), message })),
-    ...(activeChangePrefill?.removals || []).map((message) => ({ key: `removal-${message}`, title: noticeTitle(undefined, message), message })),
   ];
   const applyBlockedReason = canApply ? null : attention.length > 0 ? `Apply is off: ${attention.map((item) => item.reason).join('; ')}.` : 'Apply is off until the items marked in this review are finished.';
 
@@ -1373,9 +1374,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             {ownerPayError && missingPeriodPay.length === 0 && (
               <div className="rounded-lg border border-danger-200 bg-danger-50 px-4 pb-4 pt-1 text-sm">{ownerPayFeedback}</div>
             )}
-            {clientChanges.length > 0 && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
+            {reviewClientChanges && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
               <h3 className="font-semibold">From the client’s changes · revision {activeChangePrefill?.revision}</h3>
-              <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>
+              {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>}
+              {extraHoursRemovals.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
+                <p className="font-medium">Extra hours to remove</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">{extraHoursRemovals.map(message => <li key={message}>{message}</li>)}</ul>
+              </div>}
               {clientChanges.map(change => {
                 const extraState = change.kind === 'extra_hours' ? extraHoursReviewState(change) : null;
                 const rowDisabled = loading || !!change.error || !!clientDeclines[change.change_index] || isNoPay(change);
@@ -1513,7 +1518,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setReviewedClientChanges(event.target.checked)} /><span>I checked the owner pay and extra hours from the client’s changes, including any edits above.</span></label>
+              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setReviewedClientChanges(event.target.checked)} /><span>{clientChanges.length > 0 ? 'I checked the owner pay and extra hours from the client’s changes, including any edits above.' : 'I checked the extra hours listed above.'}{extraHoursRemovals.length > 0 ? ' Remove these hours from this payroll.' : ''}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">

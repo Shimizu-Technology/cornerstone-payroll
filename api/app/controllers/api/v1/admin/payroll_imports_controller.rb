@@ -369,9 +369,8 @@ module Api
 
             # The persisted server preview is authoritative. The browser may
             # exclude rows and select a saved job, but cannot rewrite hours or money.
-            matched_data = import_record.matched_data
-              .map(&:deep_symbolize_keys)
-              .select { |row| included_employee_ids.include?(row[:employee_id].to_i) }
+            source_rows = import_record.matched_data.map(&:deep_symbolize_keys)
+            matched_data = source_rows.select { |row| included_employee_ids.include?(row[:employee_id].to_i) }
 
             rate_choices = params.permit(wage_rate_choices: {}).to_h.fetch("wage_rate_choices", {})
             matched_data.each do |row|
@@ -395,7 +394,7 @@ module Api
                 ])[:reviewed_changes],
                 confirmed: params[:confirm_client_changes],
                 dispositions: disposition_plan.decisions,
-                source_employee_ids: import_record.matched_data.map { |row| row["employee_id"] },
+                source_rows: source_rows,
                 previewed_baselines: import_record.raw_data.to_h.fetch("previewed_extra_hours_baselines", {})
               )
             end
@@ -735,7 +734,8 @@ module Api
 
         def change_prefill(submission, rows, source_package: nil)
           changes = PayrollSubmissions::ImportChanges.new(submission: submission, pay_period: @pay_period, session: source_package)
-          { submission_id: submission.id, revision: submission.revision, rows: changes.proposals(source_rows: rows.map(&:deep_symbolize_keys)), removals: changes.removals,
+          { submission_id: submission.id, revision: submission.revision, rows: changes.proposals(source_rows: rows.map(&:deep_symbolize_keys)),
+            removals: changes.removals(source_employee_ids: rows.map { |row| row.with_indifferent_access[:employee_id] }),
             manual_review_warnings: changes.manual_review_warnings }
         end
 
@@ -761,6 +761,7 @@ module Api
                 entry["preview_token"].present? &&
                 entry["baseline_regular_hours"].to_s == row[:baseline_regular_hours].to_s &&
                 entry["baseline_overtime_hours"].to_s == row[:baseline_overtime_hours].to_s &&
+                entry["saved_paycheck_fingerprint"] == row[:saved_paycheck_fingerprint] &&
                 entry["baseline_week1_hours"].to_s == row[:baseline_week1_hours].to_s &&
                 entry["baseline_week2_hours"].to_s == row[:baseline_week2_hours].to_s
             end
@@ -779,6 +780,7 @@ module Api
               map["#{submission_id}:#{row[:change_index]}"] = {
                 "baseline_regular_hours" => row[:baseline_regular_hours].to_s,
                 "baseline_overtime_hours" => row[:baseline_overtime_hours].to_s,
+                "saved_paycheck_fingerprint" => row[:saved_paycheck_fingerprint],
                 "baseline_week1_hours" => row[:baseline_week1_hours].to_s,
                 "baseline_week2_hours" => row[:baseline_week2_hours].to_s,
                 "preview_token" => preview_token

@@ -13,36 +13,47 @@ module PayrollSubmissions
       @review_decisions = []
     end
 
-    def proposals(source_rows: [])
+    def proposals(source_rows: [], extra_hours_source_rows: source_rows, lock_paychecks: false)
       period_config = extra_hours_period_config
+      paychecks = lock_paychecks ? @period.payroll_items.lock : @period.payroll_items
       submitted = @submission.change_rows.each_with_index.filter_map do |row, index|
         next unless %w[owner_pay extra_hours].include?(row["kind"]) && !row["skipped"]
         next if legacy_manual_row?(row)
 
         employee = Employee.find_by(company_id: @period.company_id, id: row["employee_id"])
-        existing = @period.payroll_items.find_by(employee_id: employee.id) if employee
-        rate = active_rate(employee, row["employee_wage_rate_id"]) if row["kind"] == "extra_hours"
+        existing = paychecks.find_by(employee_id: employee.id) if employee
+        rate = active_rate(employee, row) if row["kind"] == "extra_hours"
         previous = existing&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
-        source = source_rows.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
+        files = row["kind"] == "extra_hours" ? extra_hours_source_rows : source_rows
+        source = files.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
         pay = pay_state(existing, source)
+        error = availability_error(row, employee, rate)
         extra_context = if row["kind"] == "extra_hours"
+          error ||= ExtraHoursPaycheck.refusal(item: existing, employee: employee, pay_period: @period, source_row: source, submission: @submission)
+          reviewed_source = extra_hours_source(source, row, existing, employee)
           PayrollIntake::ExtraHoursPolicy.proposal_context(
             employee: employee,
             pay_period: @period,
             period_config: period_config,
-            source_row: source,
+            source_row: reviewed_source,
             existing_item: existing,
             change_row: row,
             rate: rate
-          )
+          ).tap do |context|
+            context[:saved_paycheck_fingerprint] = ExtraHoursPaycheck.fingerprint(existing) unless ExtraHoursPaycheck.source_hours?(source)
+            if reviewed_source[:payroll_setup_only]
+              context[:selected_wage_rate_id] = reviewed_source[:selected_wage_rate_id]
+              context[:wage_rate_needs_review] = reviewed_source[:wage_rate_needs_review]
+            end
+          end
         else
           {}
         end
         { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name,
           standing_change_id: row["standing_change_id"], revision: @submission.revision,
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
-          wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), error: availability_error(row, employee),
-          overwrite_required: overwrite_required?(existing),
+          wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), rate_source: row["rate_source"], error: error,
+          overwrite_required: (row["kind"] != "extra_hours" || ExtraHoursPaycheck.source_hours?(source)) && overwrite_required?(existing),
           saved_regular_hours: previous["kind"] == "extra_hours" ? previous["baseline_regular_hours"] : existing&.hours_worked&.to_s("F"),
           saved_overtime_hours: (previous["kind"] == "extra_hours" && previous.key?("baseline_overtime_hours")) ? previous["baseline_overtime_hours"] : existing&.overtime_hours&.to_s("F"),
           **extra_context,
@@ -51,18 +62,25 @@ module PayrollSubmissions
       submitted + missing_owner_pay(submitted, source_rows)
     end
 
-    def removals
+    def removals(source_employee_ids: [])
+      retained_ids = source_employee_ids.map(&:to_s).to_set
+      @submission.change_rows.each do |row|
+        retained_ids << row["employee_id"].to_s if row["kind"] == "extra_hours" && !row["skipped"] && !legacy_manual_row?(row)
+      end
       prior_items.filter_map do |item|
+        next if retained_ids.include?(item.employee_id.to_s)
+
         evidence = item.custom_columns_data.to_h["client_change_evidence"].to_h
         next unless evidence["kind"] == "extra_hours"
 
-        old = PayrollSubmission.find_by(id: evidence["submission_id"])
-        "#{item.employee.full_name}: revision #{old&.revision || '?'}'s #{evidence['reviewed_value']} h will be removed before this revision is applied."
+        "#{item.employee.full_name}: remove the #{evidence['reviewed_value']} extra hours previously sent for this payroll."
       end
     end
 
-    def apply_to(rows, reviewed:, confirmed:, source_employee_ids: rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
-      changes = proposals(source_rows: rows)
+    def apply_to(rows, reviewed:, confirmed:, source_rows: rows, source_employee_ids: source_rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
+      # The controller holds the pay-period write locks until both import
+      # writers finish. Lock the items too before checking their saved inputs.
+      changes = proposals(source_rows: rows, extra_hours_source_rows: source_rows, lock_paychecks: true)
       @review_decisions = []
       reviewed = Array(reviewed).map { |row| row.to_h.with_indifferent_access }
       previewed_baselines = previewed_baselines.to_h.stringify_keys
@@ -79,8 +97,8 @@ module PayrollSubmissions
           raise ArgumentError, "#{change[:employee_name]}: earlier client owner pay is no longer selected. Enter new pay in this review, or choose No pay this period / Exclude from payroll and record a reason.#{hint}"
         end
       end
-      if changes.any? && !ActiveModel::Type::Boolean.new.cast(confirmed)
-        raise ArgumentError, "Confirm the amounts and hours from the client's changes before applying."
+      if (changes.any? || removals(source_employee_ids: source_employee_ids).any?) && !ActiveModel::Type::Boolean.new.cast(confirmed)
+        raise ArgumentError, "Confirm the amounts and extra hours to add or remove before applying."
       end
       unless reviewed.map { |row| row[:change_index].to_s }.sort == changes.map { |row| row[:change_index].to_s }.sort
         raise ArgumentError, "Review every owner-pay and extra-hours change before applying."
@@ -143,6 +161,7 @@ module PayrollSubmissions
             running_extra_hours[emp_key] = running_state
           end
 
+          row.merge!(change.slice(:selected_wage_rate_id, :wage_rate_needs_review)) if row[:payroll_setup_only]
           extra_outcome = apply_extra_hours!(row, change, input, running_state: running_state)
           value = extra_outcome.fetch(:reviewed_value)
           evidence_details = extra_outcome.fetch(:evidence)
@@ -313,14 +332,22 @@ module PayrollSubmissions
     end
 
     # Hours on the worksheet apart from any earlier client contribution.
-    def own_hours(employee_id)
-      item = @period.payroll_items.find_by(employee_id: employee_id)
+    def own_hours(item)
       return 0.to_d unless item
 
       evidence = item.custom_columns_data.to_h["client_change_evidence"].to_h
       regular = evidence["kind"] == "extra_hours" ? evidence["baseline_regular_hours"].to_d : item.hours_worked.to_d
       overtime = (evidence["kind"] == "extra_hours" && evidence.key?("baseline_overtime_hours")) ? evidence["baseline_overtime_hours"].to_d : item.overtime_hours.to_d
       regular + overtime + item.holiday_hours.to_d + item.pto_hours.to_d
+    end
+
+    def extra_hours_source(source, change, item, employee)
+      source ||= { payroll_setup_only: true, workbook_only: true }.merge(
+        employee ? PayrollImport::WageRateChoice.new(employee: employee, pay_period: @period).preview : {})
+      return source unless source[:payroll_setup_only] && own_hours(item).zero?
+      return source unless source[:selected_wage_rate_id].blank? || source[:wage_rate_needs_review]
+
+      source.merge(selected_wage_rate_id: change["employee_wage_rate_id"], wage_rate_needs_review: false)
     end
 
     def extra_hours_period_config
@@ -347,6 +374,10 @@ module PayrollSubmissions
       unless sent_token.present? && sent_token.bytesize == expected_token.bytesize &&
           ActiveSupport::SecurityUtils.secure_compare(sent_token, expected_token)
         raise ArgumentError, "This preview is out of date for #{change[:employee_name]}. Preview again before applying."
+      end
+
+      if change[:saved_paycheck_fingerprint] && change[:saved_paycheck_fingerprint] != expected["saved_paycheck_fingerprint"]
+        raise ArgumentError, "The saved paycheck changed for #{change[:employee_name]}. Preview again before applying."
       end
 
       prev_reg = BigDecimal(expected["baseline_regular_hours"].to_s.presence || "0").round(2)
@@ -484,6 +515,7 @@ module PayrollSubmissions
         raise ArgumentError, "Choose regular/overtime hours or a workweek for #{change[:employee_name]} before applying."
       end
 
+      entry_payload[:rate_source] = change[:rate_source] if change[:rate_source]
       row[:client_extra_hours_list] ||= []
       row[:client_extra_hours_list] << entry_payload
       row[:client_extra_hours] ||= entry_payload
@@ -504,15 +536,6 @@ module PayrollSubmissions
       }
 
       row[:missing_revel_hours_with_deductions] = false
-      # An employee absent from both files has no review job picker; the client
-      # already named the saved job for these hours. Hours of their own still
-      # need a staff choice, so only preselect when they have none. The
-      # client's job also replaces the primary-job fallback for equal rates.
-      if row[:payroll_setup_only] && own_hours(change[:employee_id]).zero? && (row[:selected_wage_rate_id].blank? || row[:wage_rate_needs_review])
-        row[:selected_wage_rate_id] = change[:employee_wage_rate_id]
-        row[:wage_rate_needs_review] = false
-      end
-
       reviewed_value = PayrollIntake::ExtraHoursPolicy.format_hours(resolved[:hours])
       evidence = {
         hours_mode: resolved[:hours_mode],
@@ -584,18 +607,20 @@ module PayrollSubmissions
     end
 
     # Job rates in effect on the pay period end date (M3-4).
-    def active_rate(employee, id)
-      employee&.wage_rates_on(@period.end_date)&.find { |rate| rate.id.to_s == id.to_s }
+    def active_rate(employee, row)
+      return RegularPayRate.for(employee, @period.end_date) if RegularPayRate.regular?(row)
+
+      employee&.wage_rates_on(@period.end_date)&.find { |rate| rate.id.to_s == row["employee_wage_rate_id"].to_s }
     end
 
     def legacy_manual_row?(row)
       return false if row["standing_change_id"]
 
       (row["kind"] == "owner_pay" && !row["employee_id"]) ||
-        (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"])
+        (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"] && !RegularPayRate.regular?(row))
     end
 
-    def availability_error(row, employee)
+    def availability_error(row, employee, rate = nil)
       if row["standing_change_id"]
         field = PayrollStandingChange.find_by(id: row["standing_change_id"], company_id: @period.company_id)
         unless field&.active? && field.employee_id == row["employee_id"] && field.kind == row["kind"] && field.employee_wage_rate_id == row["employee_wage_rate_id"]
@@ -612,7 +637,10 @@ module PayrollSubmissions
       end
       return "#{employee.full_name} no longer uses variable salary." if row["kind"] == "owner_pay" && !employee.payroll_compensation_on(@period.end_date).variable_salary?
       if row["kind"] == "extra_hours"
-        rate = active_rate(employee, row["employee_wage_rate_id"])
+        if RegularPayRate.regular?(row)
+          return RegularPayRate.refusal(employee, @period.end_date) ||
+            ("#{employee.full_name}'s regular pay rate changed. Ask the client to check the new rate and send the hours again." if rate.rate != row["wage_rate"].to_d)
+        end
         unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && rate.rate == row["wage_rate"].to_d
           return "Saved job and rate are missing, inactive or changed for #{employee.full_name}. Resolve this client change before applying."
         end

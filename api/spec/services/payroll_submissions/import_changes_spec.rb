@@ -29,6 +29,7 @@ RSpec.describe PayrollSubmissions::ImportChanges do
       map["#{submission.id}:#{proposal[:change_index]}"] = {
         "baseline_regular_hours" => proposal[:baseline_regular_hours].to_s,
         "baseline_overtime_hours" => proposal[:baseline_overtime_hours].to_s,
+        "saved_paycheck_fingerprint" => proposal[:saved_paycheck_fingerprint],
         "preview_token" => token
       }
     end
@@ -56,6 +57,7 @@ RSpec.describe PayrollSubmissions::ImportChanges do
 
   it "uses exact per-person amounts and additive saved-job hours, preserving workbook money" do
     create(:payroll_item, company: company, employee: worker, pay_period: period, hours_worked: 2, overtime_hours: 1)
+    rows.last.merge!(workbook_only: false, regular_hours: 2, overtime_hours: 1)
     result = service.apply_to(rows, reviewed: reviewed, confirmed: true, previewed_baselines: previewed_baselines_for)
     expect(result.first[:period_pay]).to eq("4500.00")
     expect(result.first[:period_pay_evidence]).to include(source_type: "client_submission", submission_id: submission.id)
@@ -98,6 +100,25 @@ RSpec.describe PayrollSubmissions::ImportChanges do
     result = service.apply_to(rows.first(1), reviewed: reviewed, confirmed: true, source_employee_ids: [ owner.id ],
       previewed_baselines: previewed_baselines_for(source_rows: rows.first(1)))
     expect(result.last).to include(employee_id: worker.id, client_extra_hours: include(hours: "68", regular_hours: "68", overtime_hours: "0", employee_wage_rate_id: rate.id, rate: "35.0"))
+  end
+
+  it "preserves saved tips and a loan payment when the employee is absent from both files" do
+    item = create(:payroll_item, company: company, employee: worker, pay_period: period,
+      hours_worked: 0, pay_rate: 35, reported_tips: 42, loan_deduction: 17, import_source: "mosa_revel")
+    submission.update_columns(change_rows: [ changes.last ])
+    inputs = [ reviewed.last.merge(change_index: 0) ]
+    # The reviewed import resolves the pending source before handing off to ImportService.
+    allow(period).to receive(:pending_portal_submission?).and_return(false)
+    allow_any_instance_of(PayrollItem).to receive(:calculate!) { |paycheck| paycheck.save! }
+
+    begin
+      result = service.apply_to([], reviewed: inputs, confirmed: true, previewed_baselines: previewed_baselines_for(source_rows: []))
+      PayrollImport::ImportService.new(period).apply!(matched: result)
+    rescue ArgumentError => error
+      expect(error.message).to include(worker.full_name, "paycheck", "worksheet")
+    end
+
+    expect(item.reload).to have_attributes(hours_worked: 0, reported_tips: 42, loan_deduction: 17)
   end
 
   it "puts a setup-only worker's client hours on the client's job instead of the equal-rate primary fallback" do
@@ -257,7 +278,8 @@ RSpec.describe 'Configured entry import provenance' do
     submission = source.submissions.create!(company: company, revision: 1, submitted_at: Time.current,
       content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), change_rows: rows)
     service = PayrollSubmissions::ImportChanges.new(submission: submission, pay_period: period)
-    baselines = { "#{submission.id}:1" => { "baseline_regular_hours" => "0.0", "baseline_overtime_hours" => "0.0", "preview_token" => "tok-1" } }
+    baselines = { "#{submission.id}:1" => { "baseline_regular_hours" => "0.0", "baseline_overtime_hours" => "0.0",
+      "saved_paycheck_fingerprint" => "missing", "preview_token" => "tok-1" } }
     result = service.apply_to([], reviewed: [ { change_index: 1, regular_hours: '4', overtime_hours: '2.5', preview_token: 'tok-1' } ], confirmed: true, previewed_baselines: baselines).sole
     expect(result).to include(employee_id: worker.id, client_extra_hours: include(hours: '6.5', regular_hours: '4', overtime_hours: '2.5', employee_wage_rate_id: rate.id, rate: '20.0'))
     expect(result[:client_change_evidence]).to include(standing_change_id: hours_field.id, revision: 1, delta_regular_hours: '4.0', delta_overtime_hours: '2.5', gross_pay_delta: '155.00')

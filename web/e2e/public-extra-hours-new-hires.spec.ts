@@ -38,7 +38,7 @@ const period = {
 
 // Ken is hourly with no saved job; Mara is hourly with a saved job.
 const people = [
-  { id: 11, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.0', wage_rates: [], status: 'active' },
+  { id: 11, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.125', regular_extra_hours_rate: '18.13', wage_rates: [], status: 'active' },
   { id: 12, first_name: 'Mara', last_name: 'Example', employment_type: 'hourly', pay_rate: '16.0', wage_rates: [{ id: 31, label: 'Prep', rate: '16.0' }], status: 'active' },
 ];
 
@@ -88,14 +88,19 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
       await page.getByLabel('Yes, add what changed').check();
 
-      // Ken has no saved job: no job to choose, and the form says where his hours go instead.
+      // Ken has no saved job and can choose the server's rounded regular rate.
       await page.getByRole('combobox', { name: 'Add a change' }).selectOption('extra_hours');
       await page.getByRole('button', { name: 'Add change' }).click();
       await page.getByRole('combobox', { name: 'Employee', exact: true }).first().selectOption({ label: 'Ken Sample' });
       const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' }).first();
-      await expect(job.locator('option')).toHaveText(['Choose a job']);
-      await expect(page.getByText('Ken Sample has no saved job to add hours to. Remove this row and write the hours in “Notes for Cornerstone” below; if nothing else changed, answer No above.')).toBeVisible();
-      await picture(page, job, 'extra-hours-no-saved-job', { view: true });
+      await expect(job.locator('option')).toHaveText(['Choose a pay rate', 'Regular pay rate · $18.13/hr']);
+      const employee = page.getByRole('combobox', { name: 'Employee', exact: true }).first();
+      await employee.focus();
+      await page.keyboard.press('Tab');
+      await expect(job).toBeFocused();
+      await job.selectOption('regular');
+      await expect(job).toHaveValue('regular');
+      await picture(page, job, 'extra-hours-regular-rate', { view: true });
 
       // Mara's saved job is offered with its rate, by keyboard.
       await page.getByRole('combobox', { name: 'Employee', exact: true }).first().selectOption({ label: 'Mara Example' });

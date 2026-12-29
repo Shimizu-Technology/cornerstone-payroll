@@ -109,6 +109,112 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       )
     end
 
+    it "pays client-only hours in both weeks at the rounded regular rate in effect at period end and rejects applying twice" do
+      worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 19)
+      EmployeeCompensationChangeService.new(employee: worker, actor: staff, source: "spec", pay_rate: 20.13,
+        effective_on: pay_period.start_date + 7).call!
+      worker.employee_compensation_changes.where(effective_on: pay_period.start_date + 7).update_all(pay_rate: 20.125)
+      worker.reload
+      expect(worker.payroll_rate_on(pay_period.start_date)).to eq(19)
+      expect(worker.payroll_rate_on(pay_period.end_date)).to eq(BigDecimal("20.125"))
+      expect(worker.wage_rates_on(pay_period.end_date)).to be_empty
+
+      stub_portal_user(Api::V1::Client::EmployeesController, client_user, company)
+      get "/api/v1/client/employees", params: { rates_on: pay_period.end_date.iso8601 }
+      expect(response).to have_http_status(:ok), response.body
+      listed = response.parsed_body.fetch("data").find { |row| row["id"] == worker.id }
+      expect(listed).to include("regular_extra_hours_rate" => "20.13")
+
+      changes = [ [ 1, "43" ], [ 2, "41" ] ].map do |week, hours|
+        { kind: "extra_hours", employee_id: worker.id, rate_source: "regular", shown_rate: "20.13",
+          wage_rate: "1", hours: hours, workweek: week }
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: {
+        payroll_workbook: workbook_upload(week1: "40", week2: "40"), no_changes: "false", changes: changes.to_json
+      }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+      workbook_id = response.parsed_body.dig("data", "submissions", 0, "documents", 0, "document", "id")
+      expect(PayrollSubmission.find(submission_id).change_rows).to all(include("wage_rate" => "20.13"))
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = response.parsed_body
+      expect(data.dig("client_change_prefill", "rows")).to all(include("wage_rate" => "20.13", "wage_rate_label" => "Regular pay rate"))
+      reviewed = changes.each_with_index.map do |change, index|
+        change.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(data, index))
+      end
+      apply = { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"),
+        confirm_client_changes: true, reviewed_changes: reviewed }
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: apply, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      item = pay_period.payroll_items.find_by!(employee: worker)
+      expect(item).to have_attributes(hours_worked: 80, overtime_hours: 4, pay_rate: BigDecimal("20.13"),
+        gross_pay: BigDecimal("1731.18"), reported_tips: 0, loan_deduction: 0)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: apply, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(item.reload).to have_attributes(hours_worked: 80, overtime_hours: 4, gross_pay: BigDecimal("1731.18"))
+
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: { based_on_revision: 1,
+        keep_document_ids: [ workbook_id ], no_changes: "false", changes: [ changes.first.merge(hours: "42") ].to_json }
+      expect(response).to have_http_status(:created), response.body
+      next_id = response.parsed_body.dig("data", "submissions", 0, "id")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: next_id,
+        supersedes_package_id: data.dig("source_package", "package_id"), supersession_reason: "Corrected client hours" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("client_change_prefill", "rows").sole["error"]).to be_nil
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: {
+        import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
+        confirm_client_changes: true, reviewed_changes: [ { change_index: 0, hours: "42", workweek: 1, preview_token: preview_token_for } ]
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload).to have_attributes(hours_worked: 40, overtime_hours: 2, gross_pay: BigDecimal("865.59"))
+    end
+
+    it "refuses a regular-rate submission if staff add a saved job before import" do
+      worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 20)
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: {
+        payroll_workbook: workbook_upload(week1: "40", week2: "40"), no_changes: "false",
+        changes: [ { kind: "extra_hours", employee_id: worker.id, rate_source: "regular", shown_rate: "20",
+          hours: "4", workweek: 1 } ].to_json
+      }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+      create(:employee_wage_rate, employee: worker, label: "Prep", rate: 20)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = response.parsed_body
+      refusal = data.dig("client_change_prefill", "rows").sole.fetch("error")
+      expect(refusal).to include("Robin Example has a saved job")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: { import_id: data.fetch("import_id"),
+        portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
+        reviewed_changes: [ { change_index: 0, hours: "4", workweek: 1, preview_token: preview_token_for(data) } ] }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("error")).to eq(refusal)
+      expect(pay_period.payroll_items).to be_empty
+    end
+
+    it "keeps dated picker rates within the company and refuses viewers and employee logins" do
+      own_worker = create(:employee, company: company, pay_rate: 20)
+      other_worker = create(:employee, company: create(:company, organization: organization), pay_rate: 25)
+      stub_portal_user(Api::V1::Client::EmployeesController, client_user, company)
+      get "/api/v1/client/employees", params: { rates_on: pay_period.end_date.iso8601 }
+      expect(response).to have_http_status(:ok), response.body
+      data = response.parsed_body.fetch("data")
+      expect(data).to include(include("id" => own_worker.id, "regular_extra_hours_rate" => "20.0"))
+      expect(data).not_to include(include("id" => other_worker.id))
+
+      viewer = create(:user, organization: organization, company: company, role: "client", client_access_level: "viewer")
+      worker_login = create(:user, organization: organization, company: company, role: "employee")
+      [ viewer, worker_login ].each do |user|
+        stub_portal_user(Api::V1::Client::EmployeesController, user, company)
+        get "/api/v1/client/employees", params: { rates_on: pay_period.end_date.iso8601 }
+        expect(response).to have_http_status(:forbidden), response.body
+      end
+    end
+
     it "recomputes week 2 overtime: 45/35 + 6.50 in week 2 -> 80.00 reg / 6.50 OT / $1,795.00 gross (+$145.00)" do
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
@@ -291,7 +397,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(item.gross_pay).to eq(BigDecimal("1795.00"))
     end
 
-    it "falls back to regular/overtime split when an employee has saved worksheet hours with no per-week breakdown" do
+    it "refuses extra hours on a hand-entered paycheck absent from a universal workbook" do
       other = create(:employee, company: company, first_name: "Manual", last_name: "Worker", pay_rate: 20.00)
       other_rate = other.employee_wage_rates.find_by(is_primary: true) ||
         other.employee_wage_rates.create!(label: "Primary", rate: 20.00, is_primary: true, active: true)
@@ -316,7 +422,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(prefill).to include(
         "extra_hours_mode" => "split",
         "needs_classification" => true,
-        "fallback_reason" => include("no weekly breakdown")
+        "error" => include(other.full_name, "payroll worksheet")
       )
 
       import_id = response.parsed_body.fetch("import_id")
@@ -333,13 +439,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              reviewed_changes: [ { change_index: 0, regular_hours: "4", overtime_hours: "2.5", preview_token: token, decision: "apply" } ]
            },
            as: :json
-      expect(response).to have_http_status(:ok), response.body
-
-      item = pay_period.reload.payroll_items.find_by!(employee: other)
-      expect(item.hours_worked).to eq(BigDecimal("34.00"))
-      expect(item.overtime_hours).to eq(BigDecimal("2.50"))
-      # 34 * $20 ($680) + 2.5 * $30 ($75) = $755.00
-      expect(item.gross_pay).to eq(BigDecimal("755.00"))
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("error")).to eq(prefill.fetch("error"))
+      item = pay_period.payroll_items.find_by!(employee: other)
+      expect(item).to have_attributes(hours_worked: 30, overtime_hours: 0, gross_pay: 0)
     end
 
     it "keeps 1099 hourly contractor extra hours straight time with no overtime premium" do
@@ -910,10 +1013,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
     end
 
     it "restores baseline overtime and job allocations exactly when a replacement revision withdraws nonzero client OT" do
-      # Also add a file-absent worker with pre-existing regular + OT baseline to exercise restore_client_hours_baseline!
+      # Include the second worker in the first file, then omit them from the corrected file.
       absent_worker = create(:employee, company: company, first_name: "Baseline", last_name: "Absent", pay_rate: 20.00)
       absent_job = create(:employee_wage_rate, employee: absent_worker, label: "Support", rate: 20.00, is_primary: true)
-      baseline_absent_item = create(:payroll_item,
+      create(:payroll_item,
                                     company: company,
                                     pay_period: pay_period,
                                     employee: absent_worker,
@@ -924,13 +1027,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
                                     wage_rate_hours: [
                                       { employee_wage_rate_id: absent_job.id, label: "Support", rate: 20.0, regular_hours: 2.0, overtime_hours: 1.0, holiday_hours: 0.0, pto_hours: 0.0, is_primary: true, active: true }
                                     ])
-      baseline_absent_item.calculate!
-      baseline_absent_item.save!
-      expected_absent_allocations = baseline_absent_item.reload.wage_rate_hours.deep_dup
-      expect(baseline_absent_item.gross_pay).to eq(BigDecimal("70.00"))
-
       pdf_bytes = File.binread(build_revel_pdf(
-        [ { name: "Example, Avery", regular_hours: 70, overtime_hours: 2, regular_pay: 9999 } ],
+        [ { name: "Example, Avery", regular_hours: 70, overtime_hours: 2, regular_pay: 9999 },
+          { name: "Absent, Baseline", regular_hours: 2, overtime_hours: 1, regular_pay: 40 } ],
         period_start: pay_period.start_date,
         period_end: pay_period.end_date
       ))
@@ -947,10 +1046,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            }
       expect(response).to have_http_status(:created), response.body
       rev1_id = response.parsed_body.dig("data", "submissions", 0, "id")
-      rev1_doc_id = response.parsed_body.dig("data", "submissions", 0, "documents", 0, "document", "id")
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: rev1_id }, as: :json
       expect(response).to have_http_status(:ok), response.body
+      first_package_id = response.parsed_body.dig("source_package", "package_id")
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
              import_id: response.parsed_body.fetch("import_id"),
@@ -971,11 +1070,11 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(absent_item.hours_worked).to eq(BigDecimal("5.00"))
       expect(absent_item.overtime_hours).to eq(BigDecimal("2.50"))
 
-      # Revision 2 keeps byte-identical PDF and withdraws both extra-hours changes
+      # The replacement file omits the second worker and withdraws both extra-hours changes.
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
              based_on_revision: 1,
-             keep_document_ids: [ rev1_doc_id ],
+             revel_payroll: revel_pdf_upload(regular: 70, overtime: 2),
              workbook_choice: "none",
              no_changes: "true",
              changes: "[]"
@@ -983,7 +1082,8 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:created), response.body
       rev2_id = response.parsed_body.dig("data", "submissions", 0, "id")
 
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: rev2_id }, as: :json
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: rev2_id, supersedes_package_id: first_package_id,
+           supersession_reason: "Corrected source hours" }, as: :json
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
@@ -1006,7 +1106,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(absent_item.hours_worked).to eq(BigDecimal("2.00"))
       expect(absent_item.overtime_hours).to eq(BigDecimal("1.00"))
       expect(absent_item.gross_pay).to eq(BigDecimal("70.00"))
-      expect(absent_item.wage_rate_hours).to eq(expected_absent_allocations)
+      expect(absent_item.wage_rate_hours).to be_empty
       expect(absent_item.custom_columns_data["client_change_evidence"]).to be_nil
     end
 
@@ -1058,8 +1158,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
     it "rejects applying a regular/OT split when worksheet hours changed between preview and apply" do
       manual_worker = create(:employee, company: company, first_name: "Drift", last_name: "Worker", pay_rate: 20.00)
       manual_job = create(:employee_wage_rate, employee: manual_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      item = create(:payroll_item, company: company, pay_period: pay_period, employee: manual_worker,
-                    pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(manual_worker, pay_period)
+      item.save!
+      original_inputs = item.attributes.except("id", "created_at", "updated_at")
 
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
@@ -1076,7 +1177,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
       expect(response).to have_http_status(:ok), response.body
       prefill = response.parsed_body.dig("client_change_prefill", "rows").sole
-      expect(prefill).to include("baseline_regular_hours" => "30.0", "resulting_regular_hours" => "34.0")
+      expect(prefill).to include("baseline_regular_hours" => "0.0", "resulting_regular_hours" => "4.0")
       import_id = response.parsed_body.fetch("import_id")
       selection_id = response.parsed_body.dig("portal_source", "selection_id")
       tab_a_token = prefill.fetch("preview_token")
@@ -1086,7 +1187,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("client_change_prefill", "rows").sole.fetch("preview_token")).to eq(tab_a_token)
 
-      # Worksheet changes from 30 -> 31 regular between preview and apply
+      # Worksheet changes from blank to 31 regular between preview and apply
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}",
             params: { payroll_item: { hours_worked: 31 } }, as: :json
@@ -1107,8 +1208,10 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            },
            as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("Worksheet hours changed", "Preview again")
+      expect(response.parsed_body["error"]).to include(manual_worker.full_name, "payroll worksheet")
       expect(item.reload.hours_worked).to eq(BigDecimal("31.00"))
+
+      refusal = response.parsed_body.fetch("error")
 
       # Stale apply echoing the old preview baseline is also rejected
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
@@ -1119,19 +1222,25 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
-               { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "30.0", baseline_overtime_hours: "0.0", preview_token: tab_a_token, decision: "apply" }
+               { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "0.0", baseline_overtime_hours: "0.0", preview_token: tab_a_token, decision: "apply" }
              ]
            },
            as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("Worksheet hours changed", "Preview again")
+      expect(response.parsed_body["error"]).to eq(refusal)
       expect(item.reload.hours_worked).to eq(BigDecimal("31.00"))
 
-      # Reopening current preview in another tab refreshes baseline to 31 -> 35 and rotates preview_token
+      # A fresh preview gives staff the same refusal.
       get "/api/v1/admin/pay_periods/#{pay_period.id}/current_import"
       expect(response).to have_http_status(:ok), response.body
       refreshed = response.parsed_body.dig("client_change_prefill", "rows").sole
-      expect(refreshed).to include("baseline_regular_hours" => "31.0", "resulting_regular_hours" => "35.0")
+      expect(refreshed.fetch("error")).to eq(refusal)
+      expect(refreshed.fetch("preview_token")).not_to eq(tab_a_token)
+      item.update_columns(original_inputs)
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/current_import"
+      expect(response).to have_http_status(:ok), response.body
+      refreshed = response.parsed_body.dig("client_change_prefill", "rows").sole
+      expect(refreshed).to include("baseline_regular_hours" => "0.0", "resulting_regular_hours" => "4.0")
       tab_b_token = refreshed.fetch("preview_token")
       expect(tab_b_token).not_to eq(tab_a_token)
 
@@ -1150,9 +1259,9 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("Preview again")
-      expect(item.reload.hours_worked).to eq(BigDecimal("31.00"))
+      expect(item.reload.hours_worked).to eq(0)
 
-      # Fresh Tab B (holding matching tab_b_token) succeeds and saves 35.00
+      # Fresh Tab B has the current token and can add the hours.
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
              import_id: import_id,
@@ -1161,19 +1270,19 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
-               { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "31.0", baseline_overtime_hours: "0.0", preview_token: tab_b_token, decision: "apply" }
+               { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "0.0", baseline_overtime_hours: "0.0", preview_token: tab_b_token, decision: "apply" }
              ]
            },
            as: :json
       expect(response).to have_http_status(:ok), response.body
-      expect(item.reload.hours_worked).to eq(BigDecimal("35.00"))
+      expect(item.reload.hours_worked).to eq(BigDecimal("4.00"))
     end
 
     it "fails closed with 422 when stored preview baseline is missing (e.g. pre-deploy preview)" do
       manual_worker = create(:employee, company: company, first_name: "Legacy", last_name: "Preview", pay_rate: 20.00)
       manual_job = create(:employee_wage_rate, employee: manual_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      item = create(:payroll_item, company: company, pay_period: pay_period, employee: manual_worker,
-                    pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(manual_worker, pay_period)
+      item.save!
 
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
@@ -1197,13 +1306,6 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       import_record = PayrollImportRecord.find(import_id)
       import_record.update_columns(raw_data: import_record.raw_data.except("previewed_extra_hours_baselines"))
 
-      # Worksheet changes 30 -> 31 and caller sends the issued preview_token so the
-      # missing stored baseline path itself is exercised
-      stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
-      patch "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}",
-            params: { payroll_item: { hours_worked: 31 } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
-
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
              import_id: import_id,
@@ -1218,7 +1320,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("Preview baseline is missing", "Preview again")
-      expect(item.reload.hours_worked).to eq(BigDecimal("31.00"))
+      expect(item.reload.hours_worked).to eq(0)
     end
 
     it "does not clobber a concurrently saved confirmed tip treatment when current_import persists preview baselines" do
@@ -1280,13 +1382,11 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
     it "preserves client regular-hours evidence when staff edit only overtime, so a later revision removes regular hours without losing the staff OT edit" do
       alloc_worker = create(:employee, company: company, first_name: "Alloc", last_name: "OnlyOT", pay_rate: 20.00)
       alloc_job = create(:employee_wage_rate, employee: alloc_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      alloc_item = create(:payroll_item, company: company, pay_period: pay_period, employee: alloc_worker,
-                          pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      alloc_item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(alloc_worker, pay_period).tap(&:save!)
 
       flat_worker = create(:employee, company: company, first_name: "Flat", last_name: "OnlyOT", pay_rate: 20.00)
       flat_job = create(:employee_wage_rate, employee: flat_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      flat_item = create(:payroll_item, company: company, pay_period: pay_period, employee: flat_worker,
-                         pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      flat_item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(flat_worker, pay_period).tap(&:save!)
 
       pdf_bytes = File.binread(build_revel_pdf(
         [ { name: "Example, Avery", regular_hours: 40, overtime_hours: 0, regular_pay: 800 } ],
@@ -1294,7 +1394,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         period_end: pay_period.end_date
       ))
 
-      # Revision 1: client adds +4 regular + 2 OT on top of each worksheet-only worker's 30 regular hours
+      # Revision 1: client adds +4 regular + 2 OT for each worker with a blank paycheck
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
              revel_payroll: portal_upload("revel.pdf", pdf_bytes, pdf_mime),
@@ -1326,8 +1426,8 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
-      expect(alloc_item.reload).to have_attributes(hours_worked: BigDecimal("34.00"), overtime_hours: BigDecimal("2.00"))
-      expect(flat_item.reload).to have_attributes(hours_worked: BigDecimal("34.00"), overtime_hours: BigDecimal("2.00"))
+      expect(alloc_item.reload).to have_attributes(hours_worked: BigDecimal("4.00"), overtime_hours: BigDecimal("2.00"))
+      expect(flat_item.reload).to have_attributes(hours_worked: BigDecimal("4.00"), overtime_hours: BigDecimal("2.00"))
 
       # Staff edits ONLY overtime to 3.0 (via job allocations on alloc_worker, and via flat field on flat_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
@@ -1344,8 +1444,8 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         evidence = updated.custom_columns_data["client_change_evidence"]
         expect(evidence).to include(
           "kind" => "extra_hours",
-          "baseline_regular_hours" => "30.0",
-          "applied_regular_hours" => "34.0",
+          "baseline_regular_hours" => "0.0",
+          "applied_regular_hours" => "4.0",
           "baseline_overtime_hours" => "3.0",
           "applied_overtime_hours" => "3.0",
           "delta_regular_hours" => "4.0",
@@ -1380,27 +1480,25 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
-      # Client's 4 regular hours are removed (restoring 30.00 regular), while staff's 3.00 OT edit is preserved ($690.00 gross)
+      # Client's 4 regular hours are removed (restoring zero regular), while staff's 3.00 OT edit is preserved ($90.00 gross)
       [ alloc_item.reload, flat_item.reload ].each do |restored|
-        expect(restored.hours_worked).to eq(BigDecimal("30.00"))
+        expect(restored.hours_worked).to eq(BigDecimal("0.00"))
         expect(restored.overtime_hours).to eq(BigDecimal("3.00"))
-        expect(restored.gross_pay).to eq(BigDecimal("690.00"))
+        expect(restored.gross_pay).to eq(BigDecimal("90.00"))
         expect(restored.custom_columns_data["client_change_evidence"]).to be_nil
       end
-      expect(alloc_item.wage_rate_hours.sole).to include("regular_hours" => 30.0, "overtime_hours" => 3.0)
+      expect(alloc_item.wage_rate_hours.sole).to include("regular_hours" => 0.0, "overtime_hours" => 3.0)
       expect(flat_item.wage_rate_hours).to eq([])
     end
 
     it "preserves client overtime evidence when staff edit only regular hours (flat or via job allocations), so withdrawal keeps regular and removes client OT" do
       flat_worker = create(:employee, company: company, first_name: "Flat", last_name: "OnlyReg", pay_rate: 20.00)
       flat_job = create(:employee_wage_rate, employee: flat_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      flat_item = create(:payroll_item, company: company, pay_period: pay_period, employee: flat_worker,
-                         pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      flat_item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(flat_worker, pay_period).tap(&:save!)
 
       alloc_worker = create(:employee, company: company, first_name: "Alloc", last_name: "OnlyReg", pay_rate: 20.00)
       alloc_job = create(:employee_wage_rate, employee: alloc_worker, label: "Maintenance", rate: 20.00, is_primary: true)
-      alloc_item = create(:payroll_item, company: company, pay_period: pay_period, employee: alloc_worker,
-                          pay_rate: 20.00, hours_worked: 30.0, overtime_hours: 0.0, import_source: nil)
+      alloc_item = PayrollSubmissions::ExtraHoursPaycheck.blank_item(alloc_worker, pay_period).tap(&:save!)
 
       ordinary_worker = create(:employee, company: company, first_name: "Plain", last_name: "Worker", pay_rate: 20.00)
       ordinary_item = create(:payroll_item, company: company, pay_period: pay_period, employee: ordinary_worker,
@@ -1412,7 +1510,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         period_end: pay_period.end_date
       ))
 
-      # Revision 1: client adds +4 regular + 2 OT on each 30-reg worker
+      # Revision 1: client adds +4 regular + 2 OT for each worker with a blank paycheck
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
              revel_payroll: portal_upload("revel.pdf", pdf_bytes, pdf_mime),
@@ -1444,8 +1542,8 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
-      expect(flat_item.reload).to have_attributes(hours_worked: BigDecimal("34.00"), overtime_hours: BigDecimal("2.00"))
-      expect(alloc_item.reload).to have_attributes(hours_worked: BigDecimal("34.00"), overtime_hours: BigDecimal("2.00"))
+      expect(flat_item.reload).to have_attributes(hours_worked: BigDecimal("4.00"), overtime_hours: BigDecimal("2.00"))
+      expect(alloc_item.reload).to have_attributes(hours_worked: BigDecimal("4.00"), overtime_hours: BigDecimal("2.00"))
 
       # Staff edit ONLY regular hours 34 -> 35 (flat on flat_worker, via wage_rate_hours on alloc_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)

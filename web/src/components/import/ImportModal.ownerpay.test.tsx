@@ -430,6 +430,19 @@ it('lets staff decline an invalid client row with a required reason and records 
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: 0, hours: '68', decision: 'decline', reason: 'Not working this period' }] }), expect.any(Function)));
 });
 
+it('requires confirmation when the only client change is removal of earlier extra hours', async () => {
+  const data = preview([]);
+  const removal = 'Avery Example: remove the 4 extra hours previously sent for this payroll.';
+  data.client_change_prefill = { submission_id: 20, revision: 2, removals: [removal], rows: [] };
+  mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
+  open(data);
+  expect(screen.getByText(removal)).toBeTruthy();
+  expect(applyButton().disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText(/Remove these hours from this payroll/));
+  fireEvent.click(applyButton());
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_client_changes: true, reviewed_changes: [] }), expect.any(Function)));
+});
+
 function skippedOwnerPreview() {
   const data = preview([ownerMissing]);
   data.client_change_prefill = { submission_id: 20, revision: 2, rows: [
