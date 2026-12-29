@@ -79,8 +79,9 @@ describe('Employee app rollout', () => {
 
     const filters = within(await screen.findByRole('group', { name: 'Show only' }));
     expect(filters.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
-      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
+      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Has a login 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
+    expect(within(screen.getByRole('list', { name: 'Employees' })).getByText('Has a login')).toBeTruthy();
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
     expect(screen.getByText('No email on file. Add one to invite them. Or ask Tasa Bookkeeping for a printed code.')).toBeTruthy();
     expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
