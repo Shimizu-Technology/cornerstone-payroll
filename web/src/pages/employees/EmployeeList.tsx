@@ -45,6 +45,7 @@ import { clientEmployeeLifecycleApi } from '@/services/clientEmployeeLifecycle';
 import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { currentAppPath, employeeContactDetailsPath, employeePath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath, workProfilesPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
@@ -74,6 +75,7 @@ export function EmployeeList() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, isClient, isClientViewer, hasCapability } = useAuth();
   const { activeCompanyId, activeCompany } = useCompany();
+  const firm = useFirmName();
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
   const companyId = activeCompanyId ?? user?.company_id ?? DEV_COMPANY_ID;
   const clientManaged = isClient && activeCompany?.id === companyId && activeCompany.employee_lifecycle_mode === 'client_managed';
@@ -361,7 +363,7 @@ export function EmployeeList() {
         description={clientManaged
           ? isClientViewer || activeCompany?.client_view_only
             ? 'View employees and their setup. Your access is view only.'
-            : 'Add, edit, terminate, and rehire employees directly. Incomplete setup blocks pay until finished or a Cornerstone organization admin overrides it; Cornerstone is notified and verifies afterwards.'
+            : `Add, edit, terminate, and rehire employees directly. Incomplete setup blocks pay until finished or an admin at ${firm} overrides it. ${sentenceStart(firm)} verifies the changes afterwards.`
           : "Manage your company's employees"}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -430,13 +432,13 @@ export function EmployeeList() {
         {clientManaged && attentionCount > 0 && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-200 bg-warning-50 p-4 text-warning-900">
           <div>
             <h2 className="text-sm font-semibold">Needs attention <Badge variant="warning">{attentionCount}</Badge></h2>
-            <p className="mt-1 text-sm">Cornerstone sent back {attentionCount === 1 ? 'an employee update' : 'employee updates'} for review.</p>
+            <p className="mt-1 text-sm">{sentenceStart(firm)} sent back {attentionCount === 1 ? 'an employee update' : 'employee updates'} for review.</p>
           </div>
           {!needsAttention && <Button variant="outline" className="min-h-11" onClick={() => filterAttention(true)}>Show employees</Button>}
         </div>}
-        {clientManaged && attentionError === companyId && <ActionFeedback tone="error" message="Could not check for items sent back by Cornerstone.">
+        {clientManaged && attentionError === companyId && <ActionFeedback tone="error" message={`Could not check for items sent back by ${firm}.`}>
           <div className="flex flex-wrap items-center gap-2">
-            <span>Could not check for items sent back by Cornerstone.</span>
+            <span>Could not check for items sent back by {firm}.</span>
             <Button variant="outline" className="min-h-11" onClick={() => setAttentionRetry((count) => count + 1)}>Try again</Button>
           </div>
         </ActionFeedback>}
@@ -499,7 +501,7 @@ export function EmployeeList() {
             </Select>
 
             {clientManaged && <Select
-              aria-label="Cornerstone review"
+              aria-label={`Review by ${firm}`}
               value={needsAttention ? 'true' : ''}
               onChange={(event) => filterAttention(event.target.value === 'true')}
               className="w-full sm:w-44"

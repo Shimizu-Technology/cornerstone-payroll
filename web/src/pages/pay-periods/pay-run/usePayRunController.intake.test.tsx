@@ -16,6 +16,15 @@ const apiMocks = vi.hoisted(() => ({
   comparison: vi.fn(),
   supplementalPayPeriods: vi.fn(),
   nonEmployeeChecksList: vi.fn(),
+  submissionPeriod: vi.fn(),
+}));
+
+vi.mock('@/services/payrollSubmissions', async original => ({ ...await original<typeof import('@/services/payrollSubmissions')>(), adminPayrollSubmissionsApi: { get: apiMocks.submissionPeriod } }));
+vi.mock('@/components/payroll-submissions/PortalImportAction', () => ({
+  PortalImportAction: ({ onApplied, onReviewClosed }: { onApplied: (updated: unknown) => void; onReviewClosed?: () => void }) => <>
+    <button type="button" onClick={() => onApplied({ id: 12, company_id: 7, status: 'calculated', payroll_items: [], client_files: { period_id: 9, submission_id: 22, revision: 1, submitted_at: '2026-09-20T00:00:00Z', status: 'imported' } })}>Apply client files</button>
+    <button type="button" onClick={onReviewClosed}>Close client files review</button>
+  </>,
 }));
 
 vi.mock('@/services/api', async (importOriginal) => {
@@ -90,7 +99,7 @@ const secondReviewedDescriptor: PayrollIntakeDescriptor = {
   parser_version: 'custom_reviewed_workbook:v1',
 };
 
-it('passes the selected second reviewed-hours descriptor to ImportModal when multiple reviewed-hours adapters are enabled', async () => {
+it.each([false, true])('uses the selected reviewed-hours source with client files present: %s', async (hasClientFiles) => {
   const period = {
     id: 12,
     company_id: 7,
@@ -101,6 +110,7 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
     cycle: 'regular',
     run_purpose: 'regular',
     payroll_items: [],
+    client_files: hasClientFiles ? { period_id: 9, submission_id: 22, revision: 1, submitted_at: '2026-09-20T00:00:00Z', status: 'waiting' } : null,
     payroll_intake_source_types: ['mosa_revel', 'custom_reviewed_workbook'],
     payroll_intake_adapters: [mosaDescriptor, secondReviewedDescriptor],
     time_tracking: { active_source_types: [], linked_aire_records: [] },
@@ -131,8 +141,80 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
 
   fireEvent.click(moreActions);
   fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  if (hasClientFiles) {
+    const chooser = await screen.findByRole('dialog', { name: 'Import Revel hours' });
+    const useClientFiles = within(chooser).getByRole('button', { name: 'Use the client’s files' });
+    const chooseAnother = within(chooser).getByRole('button', { name: 'Choose another file' });
+    expect(useClientFiles.compareDocumentPosition(chooseAnother) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Reviewed-hours import modal' })).toBeNull();
+    fireEvent.click(chooseAnother);
+  }
   const firstDialog = await screen.findByRole('dialog', { name: 'Reviewed-hours import modal' });
   expect(firstDialog.getAttribute('data-descriptor-key')).toBe('mosa_revel');
+});
+
+const waitingFiles = { period_id: 9, submission_id: 22, revision: 1, submitted_at: '2026-09-20T00:00:00Z', status: 'waiting' };
+
+function openRevelImport(overrides: Record<string, unknown>): void {
+  const period = {
+    id: 12, company_id: 7, start_date: '2026-09-07', end_date: '2026-09-20', pay_date: '2026-09-24', status: 'draft',
+    cycle: 'regular', run_purpose: 'regular', payroll_items: [], client_files: waitingFiles,
+    payroll_intake_source_types: ['mosa_revel'], payroll_intake_adapters: [mosaDescriptor],
+    time_tracking: { active_source_types: [], linked_aire_records: [] }, ...overrides,
+  } as unknown as PayPeriod;
+  apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes>
+    <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} activeTab="work" />} />
+  </Routes></MemoryRouter>);
+}
+
+it.each(['imported', 'set aside'])('goes straight to the file picker when the client’s files are already %s', async status => {
+  openRevelImport({ client_files: { ...waitingFiles, status } });
+  fireEvent.click(await screen.findByLabelText('More payroll actions'));
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  expect(await screen.findByRole('dialog', { name: 'Reviewed-hours import modal' })).toBeTruthy();
+  expect(screen.queryByRole('dialog', { name: 'Import Revel hours' })).toBeNull();
+});
+
+it.each([
+  ['the payroll is approved', { status: 'approved' }],
+  ['changes to the payroll are on hold', { status: 'calculated', payroll_items: [{ id: 15, employee_id: 7, employee_name: 'Example Worker', employment_type: 'hourly',
+    pay_rate: 10, hours_worked: 8, gross_pay: 80, wage_rate_hours: [], correction_pay_basis_hold: { reason: 'Review the original work first.' } }] }],
+])('never offers the client’s files in the Revel window when %s', async (_name, overrides) => {
+  openRevelImport(overrides);
+  fireEvent.click(await screen.findByLabelText('More payroll actions'));
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  expect(screen.queryByRole('dialog', { name: 'Import Revel hours' })).toBeNull();
+});
+
+it('opens the import review for the client’s files, not the blank file picker', async () => {
+  apiMocks.submissionPeriod.mockResolvedValue({ data: { id: 9, ref: '9', pay_period_id: 12, submissions: [{ id: 22, current: true }] } });
+  openRevelImport({});
+  fireEvent.click(await screen.findByLabelText('More payroll actions'));
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  const chooser = await screen.findByRole('dialog', { name: 'Import Revel hours' });
+  fireEvent.click(within(chooser).getByRole('button', { name: 'Use the client’s files' }));
+  expect(await screen.findByRole('button', { name: 'Close client files review' })).toBeTruthy();
+  expect(apiMocks.submissionPeriod).toHaveBeenCalledWith('9');
+  expect(screen.queryByRole('dialog', { name: 'Reviewed-hours import modal' })).toBeNull();
+});
+
+it('keeps the import result open after applying, until staff close it', async () => {
+  apiMocks.submissionPeriod.mockResolvedValue({ data: { id: 9, ref: '9', pay_period_id: 12, submissions: [{ id: 22, current: true }] } });
+  apiMocks.get.mockReturnValue(new Promise(() => {}));
+  openRevelImport({});
+  fireEvent.click(await screen.findByLabelText('More payroll actions'));
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
+  const chooser = await screen.findByRole('dialog', { name: 'Import Revel hours' });
+  fireEvent.click(within(chooser).getByRole('button', { name: 'Use the client’s files' }));
+  fireEvent.click(await within(chooser).findByRole('button', { name: 'Apply client files' }));
+  // The result names anyone skipped, so the window must not close under it.
+  expect(screen.getByRole('dialog', { name: 'Import Revel hours' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Choose another file' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Close client files review' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import Revel hours' })).toBeNull());
 });
 
 it('runs one recalculation from concurrent header and alert clicks and retains untouched aggregate hours', async () => {

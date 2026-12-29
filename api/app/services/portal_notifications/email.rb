@@ -33,11 +33,11 @@ module PortalNotifications
       "w4_paper_status" => [ "W-4 status updated", "A paper Form W-4 was applied. Open the portal for its status." ],
       "w4_review_due" => [ "W-4 review due", "A Form W-4 needs review before payroll can proceed." ],
       "w4_received" => [ "Form W-4 received", "Open the employee portal to see your W-4 status." ],
-      "w4_submitted" => [ "W-4 waiting for review", "A Form W-4 is waiting for Cornerstone review." ],
-      "w4_status_changed" => [ "W-4 status updated", "Cornerstone reviewed a Form W-4. Open the portal for its status." ],
+      "w4_submitted" => [ "W-4 waiting for review", "A Form W-4 is waiting for review." ],
+      "w4_status_changed" => [ "W-4 status updated", "A Form W-4 was reviewed. Open the portal for its status." ],
       "w4_applied" => [ "W-4 applied", "Your Form W-4 was applied. Open the portal for its effective date." ],
       "w4_invalid" => [ "W-4 could not be used", "Please sign a new W-4 or give your manager a signed paper W-4." ],
-      "w9_submitted" => [ "W-9 waiting for review", "A contractor Form W-9 is waiting for Cornerstone review." ],
+      "w9_submitted" => [ "W-9 waiting for review", "A contractor Form W-9 is waiting for review." ],
       "w9_status_changed" => [ "W-9 status updated", "A contractor Form W-9 status changed. Open the portal for details." ],
       "w9_link_reported" => [
         "A W-9 link reached the wrong person",
@@ -59,8 +59,8 @@ module PortalNotifications
         "A client manager added or updated employee details. Review and verify them before committing payroll."
       ],
       "employee_verification_returned" => [
-        "Cornerstone asked you to review an employee update",
-        "Cornerstone sent back an employee update with a note. Sign in to review and update the record."
+        "Review an employee update",
+        "An employee update was sent back with a note. Sign in to review and update the record."
       ],
       "lifecycle_mode_activation_blocked" => [
         "Scheduled mode switch could not activate",
@@ -112,16 +112,21 @@ module PortalNotifications
     # form links to its review page only for a recipient who can open it.
     def initialize(audience:, delivery_mode:, events:, app_user: true, legacy_renderer: false, recipient: nil)
       @recipient = recipient
+      @delivery_firm = unless legacy_renderer || audience == "staff"
+        firms = events.map { |event| safe_display_text(event.company&.organization&.name) }.uniq
+        firms.first if firms.one?
+      end
       @footer = if audience == "employee" then EMPLOYEE_FOOTER_LINE
       elsif app_user then FOOTER_LINE
-      else EXTRA_ADDRESS_FOOTER_LINE
+      elsif legacy_renderer || audience == "staff" then EXTRA_ADDRESS_FOOTER_LINE
+      else "Replies to this email are not monitored. Contact #{@delivery_firm || 'your payroll firm'} to change who receives these alerts."
       end
 
       unless legacy_renderer
         @branded_message = if events.one? && events.first.event_type == "payroll_commit_receipt"
-          build_payroll_commit_receipt_message(event: events.first, app_user: app_user)
+          build_payroll_commit_receipt_message(event: events.first)
         elsif self.class.payroll_review_batch?(events)
-          build_payroll_review_message(audience: audience, events: events, app_user: app_user)
+          build_payroll_review_message(audience: audience, events: events)
         elsif audience == "client" && events.all? { |event| event.event_type == "file_requested" }
           build_file_request_message(audience: audience, events: events)
         else
@@ -153,7 +158,7 @@ module PortalNotifications
     def payload(from:, to:)
       if @branded_message
         return {
-          from: EmployeeEmails::Message.product_from_header(from),
+          from: @delivery_firm ? EmployeeEmails::Message.from_header(@delivery_firm, from) : EmployeeEmails::Message.product_from_header(from),
           to: to,
           subject: @branded_message.subject,
           text: @branded_message.text,
@@ -430,7 +435,7 @@ module PortalNotifications
     def build_file_request_message(audience:, events:)
       event = events.first
       company = event.company
-      firm = safe_display_text(company.organization&.name)
+      firm = @delivery_firm
       company_name = safe_display_text(company.name) || "your company"
       request = PortalFileRequest.find_by(id: event.metadata["file_request_id"], company_id: event.company_id)
       due = request&.due_on ? "It's needed by #{request.due_on.strftime('%b %-d, %Y')}." : "It has no due date."
@@ -560,7 +565,7 @@ module PortalNotifications
       "#{base}/#{path}"
     end
 
-    def build_payroll_commit_receipt_message(event:, app_user:)
+    def build_payroll_commit_receipt_message(event:)
       receipt = event.subject
       company = event.company
       company_name = safe_display_text(company&.name) || "your client"
@@ -600,7 +605,7 @@ module PortalNotifications
 
       footer_lines = [ "Employee details stay behind sign-in." ]
       footer_lines << "Demo company. Not a real payroll record." if demo
-      footer_lines << (app_user ? FOOTER_LINE : EXTRA_ADDRESS_FOOTER_LINE)
+      footer_lines << footer
 
       EmployeeEmails::Message.new(
         brand: brand,
@@ -623,7 +628,7 @@ module PortalNotifications
       "$0.00"
     end
 
-    def build_payroll_review_message(audience:, events:, app_user:)
+    def build_payroll_review_message(audience:, events:)
       company = events.first.company
       company_id = events.first.company_id
       company_name = safe_display_text(company&.name) || "your client"
@@ -646,14 +651,14 @@ module PortalNotifications
         )
       else
         decided_copy(
-          demo_prefix: demo_prefix, company_name: company_name, events: events, periods: periods,
+          audience: audience, demo_prefix: demo_prefix, company_name: company_name, events: events, periods: periods,
           single_period: single_period, period_text: period_text, pay_date_text: pay_date_text, url: url
         )
       end
 
       footer_lines = [ copy.fetch(:privacy_line) ]
       footer_lines << "Demo company. Not a real payroll record." if demo
-      footer_lines << (app_user ? FOOTER_LINE : EXTRA_ADDRESS_FOOTER_LINE)
+      footer_lines << footer
 
       EmployeeEmails::Message.new(
         brand: brand,
@@ -669,7 +674,7 @@ module PortalNotifications
     def published_copy(demo_prefix:, company_name:, periods:, single_period:, period_text:, pay_date_text:, url:)
       if single_period && period_text
         paragraphs = [
-          "Cornerstone Payroll prepared the payroll preview for #{company_name} for the pay period #{period_text}.",
+          "#{@delivery_firm || 'Your payroll firm'} prepared the payroll preview for #{company_name} for the pay period #{period_text}.",
           ("Pay date: #{pay_date_text}." if pay_date_text),
           "Sign in to review the preview and approve it or request changes."
         ].compact
@@ -684,9 +689,9 @@ module PortalNotifications
       else
         period_labels = periods.filter_map { |period| format_period_range(period) }.uniq
         paragraphs = [
-          "Cornerstone Payroll prepared #{periods.size > 1 ? "#{periods.size} payroll previews" : "a payroll preview"} for #{company_name}.",
+          "#{@delivery_firm || 'Your payroll firm'} prepared #{periods.size > 1 ? "#{periods.size} payroll previews" : "a payroll preview"} for #{company_name}.",
           ("Pay periods: #{period_labels.join(', ')}." if period_labels.any?),
-          "Sign in to review and approve payroll in Cornerstone Payroll."
+          "Sign in to review and approve payroll."
         ].compact
         {
           subject: "#{demo_prefix}Payroll ready for approval — #{company_name}",
@@ -699,11 +704,12 @@ module PortalNotifications
       end
     end
 
-    def decided_copy(demo_prefix:, company_name:, events:, periods:, single_period:, period_text:, pay_date_text:, url:)
+    def decided_copy(audience:, demo_prefix:, company_name:, events:, periods:, single_period:, period_text:, pay_date_text:, url:)
       decisions = events.filter_map { |event| event.metadata["decision"] }.uniq
 
       if (decisions & %w[cornerstone_override self_override]).any?
-        heading = decisions == [ "self_override" ] ? "Payroll self-override recorded" : "Cornerstone approved payroll for the client"
+        firm = audience == "staff" ? "Cornerstone" : @delivery_firm || "Your payroll firm"
+        heading = decisions == [ "self_override" ] ? "Payroll self-override recorded" : "#{firm} approved payroll for the client"
         subject_suffix = period_text ? " (#{period_text})" : ""
         {
           subject: "#{demo_prefix}#{heading} — #{company_name}#{subject_suffix}",
@@ -838,32 +844,21 @@ module PortalNotifications
       value.to_s.gsub(EmployeeEmails::Message::UNSAFE_HEADER_CHARACTERS, " ").squish.presence
     end
 
-    # Client portal emails show the client's logo when a single company is
-    # represented and its public logo URL is live; staff emails and clients
-    # without a public logo stay on the Cornerstone Payroll badge.
     def portal_brand(audience:, events:, subtitle:)
-      if audience == "client" && events.map(&:company_id).uniq.one?
-        company = events.first&.company
-        logo_url = company && EmployeeEmails::Brand.logo_url_for(company)
-        if logo_url
-          branding = company.branding.is_a?(Hash) ? company.branding.stringify_keys : {}
-          client_name = TenantSubdomainRegistry.display_text(branding["display_name"], TenantSubdomainRegistry::DISPLAY_NAME_MAX) ||
-            safe_display_text(company.name) ||
-            EmployeeEmails::Message::PRODUCT
-          return EmployeeEmails::Brand.new(
-            name: client_name,
-            app_name: "#{EmployeeEmails::Message::PRODUCT} · #{subtitle}",
-            logo_url: logo_url,
-            primary_color: CORNERSTONE_BLUE,
-            help_email: nil
-          )
-        end
+      company = events.first&.company if audience == "client" && events.map(&:company_id).uniq.one?
+      logo_url = EmployeeEmails::Brand.logo_url_for(company) if company
+      if logo_url
+        branding = company.branding.is_a?(Hash) ? company.branding.stringify_keys : {}
+        company_name = TenantSubdomainRegistry.display_text(branding["display_name"], TenantSubdomainRegistry::DISPLAY_NAME_MAX) ||
+          safe_display_text(company.name)
       end
+      workspace = audience == "employee" ? "Employee app" : "Client portal"
+      name = audience == "staff" ? EmployeeEmails::Message::PRODUCT : company_name || @delivery_firm || workspace
 
       EmployeeEmails::Brand.new(
-        name: EmployeeEmails::Message::PRODUCT,
-        app_name: subtitle,
-        logo_url: nil,
+        name: name,
+        app_name: (logo_url && @delivery_firm) || subtitle,
+        logo_url: logo_url,
         primary_color: CORNERSTONE_BLUE,
         help_email: nil
       )

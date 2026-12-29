@@ -275,7 +275,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await page.keyboard.press('Enter');
 
     await checkScreen(page, 'W-4 received');
-    await expect(page.getByText(/Cornerstone is reviewing your W-4/)).toBeVisible();
+    await expect(page.getByText(/Tasa Bookkeeping is reviewing your W-4/)).toBeVisible();
     expect(submissions).toHaveLength(1);
     if (exempt) expect(submissions[0]).toMatchObject({ withholding_exempt: true, filing_status: null, additional_withholding: null });
     if (update) expect(submissions[0]).toMatchObject({ w4_dependent_credit: '98.75', w4_step4b_deductions: '13900.00', additional_withholding: '10.00' });
@@ -325,7 +325,7 @@ test('resumes or discards a draft and explains an invalid certificate and manual
     history: [{ id: '15', year: 2026, received_on: '2026-12-03', status: 'invalid', rejection_reason: 'The signer’s identity could not be verified' }],
   });
   await page.goto(`/taxes/withholding?${tenantQuery}`);
-  await expect(page.getByText('Cornerstone figures your withholding by hand.')).toBeVisible();
+  await expect(page.getByText('Tasa Bookkeeping figures your withholding by hand.')).toBeVisible();
   await expect(page.getByText('Invalid', { exact: true })).toBeVisible();
   await expect(page.getByText(/The signer’s identity could not be verified/)).toBeVisible();
   await page.getByRole('link', { name: 'Change my W-4' }).click();

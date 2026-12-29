@@ -89,15 +89,15 @@ describe.each([
 
     const view = render(<MemoryRouter><Reports /></MemoryRouter>);
     let favorites = screen.getByRole('region', { name: 'Favorite reports' });
-    expect(within(favorites).getByRole('heading', { name: 'Checks & Payments Register', level: 3 })).toBeTruthy();
+    expect(within(favorites).getByRole('heading', { name: 'Paycheck History', level: 3 })).toBeTruthy();
     expect(within(favorites).queryByRole('heading', { name: 'W-2GU Annual Report', level: 3 })).toBeNull();
-    expect(within(favorites).getByRole('button', { name: 'Checks & Payments Register' })).toBeTruthy();
+    expect(within(favorites).getByRole('button', { name: 'Paycheck History' })).toBeTruthy();
 
     companyScope.activeCompanyId = 43;
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     favorites = screen.getByRole('region', { name: 'Favorite reports' });
     expect(within(favorites).getByRole('heading', { name: 'Employee Pay History', level: 3 })).toBeTruthy();
-    expect(within(favorites).queryByRole('heading', { name: 'Checks & Payments Register', level: 3 })).toBeNull();
+    expect(within(favorites).queryByRole('heading', { name: 'Paycheck History', level: 3 })).toBeNull();
     expect(within(favorites).getByRole('button', { name: 'Quarterly Compliance Packet' })).toBeTruthy();
     fireEvent.click(within(favorites).getByRole('button', { name: 'Remove from favorites' }));
     expect(JSON.parse(localStorage.getItem(favorite43) || 'null')).toEqual([]);
@@ -110,7 +110,7 @@ describe.each([
     companyScope.activeCompanyId = 42;
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     favorites = screen.getByRole('region', { name: 'Favorite reports' });
-    expect(within(favorites).getByRole('heading', { name: 'Checks & Payments Register', level: 3 })).toBeTruthy();
+    expect(within(favorites).getByRole('heading', { name: 'Paycheck History', level: 3 })).toBeTruthy();
     expect(within(favorites).getByRole('button', { name: 'Remove from favorites' })).toBeTruthy();
     expect(within(favorites).queryByRole('button', { name: 'Quarterly Compliance Packet' })).toBeNull();
     expect(companyScope.authCompanyId).toBe(companyId);
@@ -125,7 +125,7 @@ describe('Reports library navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Review checks' }));
 
-    const section = await screen.findByRole('region', { name: 'Checks & Payments Register' });
+    const section = await screen.findByRole('region', { name: 'Paycheck History' });
     await waitFor(() => expect(document.activeElement).toBe(section));
     expect(section.querySelector('a[href="/checks-payments"]')).toBeTruthy();
   });
@@ -144,7 +144,7 @@ describe('Reports library navigation', () => {
     render(<MemoryRouter><Reports /></MemoryRouter>);
     const openChecks = screen.getByRole('button', { name: 'Review checks' });
     fireEvent.click(openChecks);
-    const section = await screen.findByRole('region', { name: 'Checks & Payments Register' });
+    const section = await screen.findByRole('region', { name: 'Paycheck History' });
     await waitFor(() => expect(document.activeElement).toBe(section));
 
     openChecks.focus();

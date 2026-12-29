@@ -277,7 +277,7 @@ module OnboardingFormTrackerActions
   def search_payload(search)
     { id: search.id, form_kind: search.form_kind, outcome: search.outcome, reason: search.reason,
       recorded_at: search.recorded_at.iso8601,
-      recorded_by: staff? || !search.recorded_by_staff ? search.recorded_by.name : "Cornerstone" }
+      recorded_by: staff? || !search.recorded_by_staff ? search.recorded_by.name : current_company.payroll_firm_name.upcase_first }
   end
 
   def setting_payload(setting)

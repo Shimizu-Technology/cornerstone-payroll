@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { useEffect, useState } from 'react';
 import { formatDate } from '@/lib/display-date';
 
@@ -67,6 +68,7 @@ function TextField({ label, name, value, required, max = 160 }: { label: string;
 }
 
 export function ComplianceSummary({ taskKey, details }: { taskKey: string; details: ComplianceDetails }) {
+  const firm = useFirmName();
   if (taskKey === csedKey) return <div className="space-y-2 text-sm text-neutral-700">
     {details.rehire && <p>Rehire{details.previous_separation_on && ` · Prior separation ${formatDate(details.previous_separation_on)}`}
       {details.days_separated != null && ` · ${details.separation_estimated ? 'Estimated ' : ''}${details.days_separated} days separated`}</p>}
@@ -82,7 +84,7 @@ export function ComplianceSummary({ taskKey, details }: { taskKey: string; detai
 
   return <div className="space-y-1 text-sm text-neutral-700">
     {details.rehire && <p>Rehire{details.form_choice === 'supplement_b' ? ' · Supplement B on the prior paper form' :
-      details.form_choice === 'new_form' ? ' · New paper form' : ' · Awaiting Cornerstone’s form choice'}</p>}
+      details.form_choice === 'new_form' ? ' · New paper form' : ` · Waiting for ${firm} to choose the form`}</p>}
     {details.first_work_day && <p>First work day {formatDate(details.first_work_day)}</p>}
     {details.target_on && details.form_choice !== 'supplement_b' &&
       <p>Section 2 internal target {formatDate(details.target_on)}{details.expected_short_employment ? ' · Short employment' : ''}</p>}

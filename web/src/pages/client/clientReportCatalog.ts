@@ -1,6 +1,6 @@
 export const clientReportCatalog = [
   { group: 'Payroll', title: 'Payroll Summary by Employee', key: 'payroll_summary_by_employee', scope: 'period' },
-  { group: 'Payroll', title: 'Checks & Payments Register', key: 'paycheck_history', scope: 'period' },
+  { group: 'Payroll', title: 'Paycheck History', key: 'paycheck_history', scope: 'period' },
   { group: 'Taxes', title: 'Tax Withholding Summary', key: 'tax_summary', scope: 'quarter' },
   { group: 'Taxes', title: 'Employer Tax Liability', key: 'employer_liability', scope: 'quarter' },
   { group: 'Taxes', title: 'Federal Form 941', key: 'form_941_gu', scope: 'quarter' },

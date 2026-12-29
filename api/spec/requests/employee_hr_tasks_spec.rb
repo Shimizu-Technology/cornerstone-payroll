@@ -76,7 +76,7 @@ RSpec.describe "Employee HR checklist access", type: :request do
     expect(rows.fetch(other.id)).not_to have_key("note")
     update_task("client", manager, other)
     expect(response).to have_http_status(:forbidden)
-    expect(response.parsed_body.fetch("error")).to include("Only Cornerstone")
+    expect(response.parsed_body.fetch("error")).to include("Only #{company.organization.name} can")
     update_task("client", manager, own, status: "waived")
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body.fetch("error")).to eq("Clients can only mark tasks done")

@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { AlertCircle, AlertTriangle, Check, Save, ShieldCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { useFirmName } from '@/hooks/useFirmName';
 import { formatPhone } from '@/lib/display-phone';
 import {
   CONTACT_FIELDS,
@@ -235,9 +236,10 @@ export function RowInlineFeedback({
 }
 
 export function ContactSaveResult({ request }: { request?: RowSaveState['submittedRequest'] }) {
+  const firm = useFirmName();
   if (request) {
     return <Link className={request.profile_address ? 'text-primary-700 underline' : 'inline-flex min-h-11 items-center text-primary-700 underline'} to={`/change-requests?request_id=${request.id}`}>
-      {request.profile_address ? 'Address sent for review' : 'Sent to Cornerstone for review'}
+      {request.profile_address ? 'Address sent for review' : `Sent to ${firm} for review`}
     </Link>;
   }
   return <><Check className="h-3.5 w-3.5" aria-hidden="true" />Saved</>;

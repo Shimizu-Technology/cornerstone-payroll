@@ -335,13 +335,13 @@ describe('ClientEmployeeOverview', () => {
     clientManaged();
     apiMocks.get.mockResolvedValue({ data: profile });
     apiMocks.update.mockResolvedValue({ data: dina, change_request: { id: 41, profile_address: false } });
-    expect(await screen.findByText(/Address-only changes can be reviewed by another manager or Cornerstone/)).toBeTruthy();
+    expect(await screen.findByText(/Address-only changes can be reviewed by another manager or your payroll firm/)).toBeTruthy();
     expect(screen.getByText(/payment method, name, birth date, hire date, or email/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Edit contact for Dina Deposit' }));
     fireEvent.change(screen.getByLabelText('Email for Dina Deposit'), { target: { value: 'dina.review@example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Dina Deposit' }));
 
-    const request = await screen.findByRole('link', { name: 'Sent to Cornerstone for review' });
+    const request = await screen.findByRole('link', { name: 'Sent to your payroll firm for review' });
     expect(request.getAttribute('href')).toBe('/change-requests?request_id=41');
     expect(screen.getByText('dina.old@example.net')).toBeTruthy();
     expect(screen.queryByText(/^Saved$/)).toBeNull();

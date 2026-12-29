@@ -47,9 +47,16 @@ RSpec.describe "Employee link isolation", type: :request do
 
   it "opens a link only on its own company's subdomain or the main origin" do
     expect(context_status(alpha_link, origin: alpha_origin)).to eq(200)
+    expect(response.parsed_body.fetch("payroll_firm_name")).to eq(organization.name)
     expect(context_status(bravo_link, origin: alpha_origin)).to eq(404)
     expect(context_status(bravo_link, origin: bravo_origin)).to eq(200)
     expect(context_status(bravo_link)).to eq(200)
+  end
+
+  it "does not let a view-only client read an employee's payroll firm through their link" do
+    viewer = create(:user, role: "client", company: alpha, organization: organization, client_access_level: "viewer", clerk_id: "user_viewer")
+    expect(context_status(alpha_link, subject: viewer.clerk_id)).to eq(404)
+    expect(response.body).to be_empty
   end
 
   it "points an employee-only login to its employee app only when one employer is available" do

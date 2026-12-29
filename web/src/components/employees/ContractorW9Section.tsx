@@ -1,3 +1,4 @@
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Download, FileUp, Send } from 'lucide-react';
@@ -47,6 +48,7 @@ export function ContractorW9Section({
 }: ContractorW9SectionProps) {
   const scans = useScanDownload(audience, companyId);
   const { notify } = useFeedback();
+  const firm = useFirmName();
   const [overview, setOverview] = useState<ContractorW9Overview>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -153,7 +155,7 @@ export function ContractorW9Section({
       if (fileRef.current) fileRef.current.value = '';
       const uploaded = audience === 'staff'
         ? 'Signed paper W-9 uploaded. It is waiting in the W-9 review queue.'
-        : 'Signed paper W-9 uploaded and queued for Cornerstone review.';
+        : `Signed paper W-9 uploaded. ${sentenceStart(firm)} will review it.`;
       setUploadMessage(uploaded);
       // Also a toast: the reload below can move the page away from the inline note.
       notify({ tone: 'success', message: uploaded });

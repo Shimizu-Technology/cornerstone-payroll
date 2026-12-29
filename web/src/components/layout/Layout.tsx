@@ -86,7 +86,7 @@ export function Layout() {
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
-  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
+  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Client portal';
   const location = useLocation();
   useRouteScroll();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
@@ -95,7 +95,7 @@ export function Layout() {
   // The phone header says what the page acts on: the client on client pages, all
   // clients on firm pages, and just you on your own account pages.
   const routeEntry = resolveNavigationEntry(location.pathname, location.search);
-  const routeLabel = routeEntry?.label ?? 'Cornerstone Payroll';
+  const routeLabel = routeEntry?.label ?? (isClient ? 'Client portal' : 'Cornerstone Payroll');
   const staffScopeLabel = financePage
     ? activeOrganizationName || 'All clients'
     : routeEntry?.phoneScopeLabel
@@ -259,7 +259,7 @@ export function Layout() {
               )}
               <div className="min-w-0 text-center">
                 <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
-                  {showClientBrand ? clientBrandName : 'Cornerstone Payroll · Client Portal'}
+                  {showClientBrand ? clientBrandName : activeOrganizationName?.trim() || 'Client portal'}
                 </p>
                 {showClientHeader && (
                   <div className="flex items-center justify-center gap-1.5">

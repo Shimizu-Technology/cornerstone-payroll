@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
@@ -295,8 +296,9 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
   const [targetState, setTargetState] = useState<'waived' | 'inactive'>('inactive');
   const [saving, setSaving] = useState(false);
 
+  const firm = useFirmName();
   const ownerLabel = credential.owner_party === 'cornerstone'
-    ? 'Cornerstone'
+    ? (audience === 'client' ? firm : 'Cornerstone')
     : audience === 'staff' ? 'Client' : 'You';
 
   async function verifyNow() {

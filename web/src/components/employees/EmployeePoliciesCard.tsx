@@ -1,3 +1,4 @@
+import { useFirmName } from '@/hooks/useFirmName';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
@@ -103,8 +104,9 @@ function PolicyRow({ policy, audience, companyId, employeeId, guamToday, onSaved
   const [recording, setRecording] = useState(false);
   const { notify } = useFeedback();
   const [saving, setSaving] = useState(false);
+  const firm = useFirmName();
   const ownerLabel = policy.owner_party === 'cornerstone'
-    ? 'Cornerstone'
+    ? (audience === 'client' ? firm : 'Cornerstone')
     : audience === 'staff' ? 'Client' : 'You';
 
   async function submit(event: FormEvent<HTMLFormElement>) {

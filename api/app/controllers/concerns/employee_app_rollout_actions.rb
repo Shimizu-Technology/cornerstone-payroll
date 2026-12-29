@@ -32,7 +32,7 @@ module EmployeeAppRolloutActions
 
     rescue_from EmployeeLinks::SignUpAccepted do |error|
       message = if current_user.client? && error.message == EmployeeLinks::Resend::ACCEPTED_STALE
-        "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up."
+        "This person already created their account, but that sign-up can no longer finish. Ask #{current_company.payroll_firm_name} to reset this sign-up."
       else
         error.message
       end

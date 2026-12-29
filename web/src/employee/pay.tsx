@@ -1,3 +1,4 @@
+import { sentenceStart } from '@/lib/firmName';
 // Home and Pay: the latest check, the list by year, and the stub.
 // Desktop (1024px+): Pay is the list on the left and the stub on the right,
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
@@ -10,7 +11,7 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError } from './api';
 import { askManager } from './brand';
 import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
-import { EmployeeSessionContext, useBrand, useHideAmounts, useReadySession } from './contexts';
+import { usePayrollFirmName, EmployeeSessionContext, useBrand, useHideAmounts, useReadySession } from './contexts';
 import { savePdf, useDownload } from './download';
 import { guamDate } from './kiosk-pin';
 import { emailOwnStatement, statementEmailProblem } from './statement-email';
@@ -423,6 +424,7 @@ type W4HomeState = Pick<EmployeeContextInfo, 'w4Task' | 'w4Request'>;
 
 function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null {
   const { api, state: session, reportError, memory } = useReadySession();
+  const firm = usePayrollFirmName();
   const linkId = session.link.id;
   const info = session.info;
   const [{ w4Task: task, w4Request: request }, setTask] = useState<W4HomeState>(() => ({ w4Task: initial.w4Task, w4Request: initial.w4Request }));
@@ -448,7 +450,7 @@ function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null 
   if (!task && request) {
     return (
       <Card title="Your employer asked you to complete a new W-4">
-        {request.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+        {request.state === 'submitted' ? <p>Submitted. {sentenceStart(firm)} is reviewing your form.</p> : (
           <>
             <p>{W4_REQUEST_LINES[request.wording]}</p>
             <EmpButtonLink to="/taxes/withholding/form">Open your W-4</EmpButtonLink>
@@ -461,7 +463,7 @@ function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null 
 
   return (
     <Card title="Complete your W-4">
-      {task.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+      {task.state === 'submitted' ? <p>Submitted. {sentenceStart(firm)} is reviewing your form.</p> : (
         <>
           <p>{task.dueOn ? `Due before your first payday, ${longDate(task.dueOn)}.` : 'Due before your first payday.'}</p>
           <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>

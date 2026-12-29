@@ -424,7 +424,7 @@ RSpec.describe "Employee emails" do
       expect(mail[:html]).to include(%(<a href="https://employees.example.test" ), ">Open the employee app</a>")
       expect(mail[:html]).not_to include("you can ignore this email")
       expect(mail[:text].lines.map(&:chomp)).to include("Open the employee app: https://employees.example.test",
-        "If this wasn't you, contact Harbor Finch Kitchen or Cornerstone right away.")
+        "If this wasn't you, contact Harbor Finch Kitchen right away.")
     end
   end
 

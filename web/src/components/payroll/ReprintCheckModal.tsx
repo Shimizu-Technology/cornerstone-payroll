@@ -5,6 +5,7 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
  * Confirms reissue: voids the old physical check number, assigns a new one in-place.
  */
 import { useMemo, useState } from 'react';
+import type { RefObject } from 'react';
 import type { BankStopPaymentAnswer, CheckItem } from '@/types';
 import { checksApi } from '@/services/api';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,7 @@ interface ReprintCheckModalProps {
   readOnly?: boolean;
   purpose?: 'reissue' | 'lost';
   onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
   onPrintChecks?: () => void;
 }
@@ -29,7 +31,7 @@ const reasonExamples = [
   'Original check never received',
 ];
 
-export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, onPrintChecks }: ReprintCheckModalProps) {
+export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, onPrintChecks, returnFocusRef }: ReprintCheckModalProps) {
   const lost = purpose === 'lost';
   const lostState = lostCheckState(item);
   const [reason, setReason] = useState('');
@@ -76,7 +78,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !loading) onClose(); }} dismissOnEscape={!loading}>
+    <Dialog open returnFocusRef={returnFocusRef} onOpenChange={(open) => { if (!open && !loading) onClose(); }} dismissOnEscape={!loading}>
       <DialogContent className="flex max-h-[92dvh] flex-col overflow-hidden p-0! sm:mx-0!">
         <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6">
           <div>

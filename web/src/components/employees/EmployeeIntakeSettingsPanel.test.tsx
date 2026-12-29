@@ -58,7 +58,7 @@ describe('Company-scoped incomplete entry window', () => {
 
   it('shows plain-language client requirements text for clients and keeps staff copy for staff', async () => {
     const view = render(<EmployeeIntakeSettingsPanel companyId={4} isClient={true} />);
-    expect(await screen.findByText('Each new employee needs a Social Security number, date of birth and address before Cornerstone can pay them.')).toBeTruthy();
+    expect(await screen.findByText('Each new employee needs a Social Security number, date of birth, and address before your payroll firm can pay them.')).toBeTruthy();
     expect(screen.queryByText(/An administrator or an accountant with Client management/)).toBeNull();
 
     view.rerender(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} />);

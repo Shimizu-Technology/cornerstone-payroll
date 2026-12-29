@@ -204,7 +204,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: result.w4_request ? "Paper W-4 sent to Cornerstone for review. #{update_message(result.change_request)}" : update_message(result.change_request)
+              message: result.w4_request ? "Paper W-4 sent to #{payroll_firm_name} for review. #{update_message(result.change_request)}" : update_message(result.change_request)
             }
           end
         rescue ModuleSwitch::Off => e
@@ -316,14 +316,14 @@ module Api
             warnings = []
             post_termination_committed_ids = post_termination_committed_pay_period_ids(@employee, event.effective_date)
             if post_termination_committed_ids.any?
-              warnings << "This employee was already paid in committed payroll after #{event.effective_date.iso8601}. Cornerstone has been alerted to review for overpayment, void, or correction."
+              warnings << "This employee was already paid in committed payroll after #{event.effective_date.iso8601}. Payroll staff at #{payroll_firm_name} have been alerted to review for overpayment, void, or correction."
             end
 
             mid_period_approved = EmployeeStatusTransitionService.open_run_groups(@employee, effective_date: event.effective_date)
               .fetch(:check)
               .select(&:approved?)
             if mid_period_approved.any?
-              warnings << "Terminating mid-period on an approved pay run requires Cornerstone to unapprove, recalculate, republish, and request re-approval before commit."
+              warnings << "Terminating mid-period on an approved pay run requires #{payroll_firm_name} to unapprove, recalculate, republish, and request re-approval before commit."
             end
 
             metadata = {
@@ -375,7 +375,7 @@ module Api
               verification_item: serialize_verification_item(verification_item),
               post_termination_committed_pay_period_ids: post_termination_committed_ids,
               warnings: warnings,
-              message: "#{reloaded.full_name} has been terminated effective #{event.effective_date.iso8601}. Cornerstone has been notified to verify."
+              message: "#{reloaded.full_name} has been terminated effective #{event.effective_date.iso8601}. Payroll staff at #{payroll_firm_name} have been notified to verify."
             }
           end
 
@@ -387,7 +387,7 @@ module Api
         rescue EmployeeStatusTransitionService::ApprovedRunBlocked => e
           run = e.pay_period
           render json: {
-            error: "This employee is on an approved pay run for #{run.start_date.iso8601} to #{run.end_date.iso8601}. Ask Cornerstone to unapprove that run before terminating effective #{e.effective_date.iso8601}."
+            error: "This employee is on an approved pay run for #{run.start_date.iso8601} to #{run.end_date.iso8601}. Ask #{payroll_firm_name} to unapprove that run before terminating effective #{e.effective_date.iso8601}."
           }, status: :unprocessable_entity
         rescue EmployeeStatusTransitionService::SelfLifecycleForbidden => e
           render json: { error: e.message, code: "self_lifecycle_forbidden" }, status: :forbidden
@@ -512,7 +512,7 @@ module Api
               status_event: serialize_status_event(event),
               readiness: readiness.as_json,
               verification_item: serialize_verification_item(verification_item),
-              message: "#{reloaded.full_name} has been rehired effective #{event.effective_date.iso8601}. Cornerstone has been notified to verify."
+              message: "#{reloaded.full_name} has been rehired effective #{event.effective_date.iso8601}. Payroll staff at #{payroll_firm_name} have been notified to verify."
             }
           end
 
@@ -940,27 +940,31 @@ module Api
             "There's nothing else you need to do."
         end
 
+        def payroll_firm_name
+          current_company.payroll_firm_name
+        end
+
         def create_client_managed_message(result)
           if result.readiness&.ready?
-            "#{result.employee.full_name} is ready for payroll. Cornerstone will verify their details."
+            "#{result.employee.full_name} is ready for payroll. Payroll staff at #{payroll_firm_name} will verify their details."
           else
             "#{result.employee.full_name} was saved as Incomplete. Finish the Pay setup checklist to include them in payroll."
           end
         end
 
         def update_client_managed_message(result)
-          w4_note = "Your paper W-4 was sent to Cornerstone for review." if result.w4_request
+          w4_note = "Your paper W-4 was sent to #{payroll_firm_name} for review." if result.w4_request
           if result.change_request
             message = if result.change_request.profile_address?
               "Your address request was sent for review. Your current address stays on file until it’s approved."
             else
-              "Changes to your own employee record were submitted to Cornerstone for review as request ##{result.change_request.id}."
+              "Changes to your own employee record were submitted to #{payroll_firm_name} for review as request ##{result.change_request.id}."
             end
             return [ w4_note, message ].compact.join(" ")
           end
           return w4_note if w4_note
 
-          "Saved. Cornerstone has been notified to verify this change."
+          "Saved. Payroll staff at #{payroll_firm_name} have been notified to verify this change."
         end
 
         def termination_params

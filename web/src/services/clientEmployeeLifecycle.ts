@@ -4,7 +4,7 @@ import type { EmployeeFormData } from '@/types';
 
 export { maskLifecycleNote };
 
-export const ownEmployeeReviewNotice = 'This is your own employee record. Changes to your pay, tax details, payment method, name, birth date, hire date, or email go to Cornerstone for review. Address-only changes can be reviewed by another manager or Cornerstone.';
+export const ownEmployeeReviewNotice = (firm: string): string => `This is your own employee record. Changes to your pay, tax details, payment method, name, birth date, hire date, or email go to ${firm} for review. Address-only changes can be reviewed by another manager or ${firm}.`;
 
 export type EmployeeLifecycleMode = 'approval_first' | 'client_managed';
 export type ClientEmployeeCreateInput = Pick<EmployeeFormData, 'first_name' | 'last_name' | 'employment_type'> & Partial<EmployeeFormData>;

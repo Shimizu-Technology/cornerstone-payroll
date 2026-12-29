@@ -69,12 +69,12 @@ describe('the W-4 request prompt on Home', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: PROMPT })).toBeNull());
   });
 
-  it('says the signed W-4 is in review instead of asking again', async () => {
-    contextApi({ w4_request: { state: 'submitted', wording: 'please_complete', requested_on: '2026-12-20' } });
+  it('names the payroll firm reviewing a signed W-4', async () => {
+    contextApi({ payroll_firm_name: 'Tasa Bookkeeping', w4_request: { state: 'submitted', wording: 'please_complete', requested_on: '2026-12-20' } });
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { name: PROMPT })).toBeTruthy();
-    expect(screen.getByText('Submitted. Cornerstone is reviewing your form.')).toBeTruthy();
+    expect(screen.getByText('Submitted. Tasa Bookkeeping is reviewing your form.')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open your W-4' })).toBeNull();
   });
 

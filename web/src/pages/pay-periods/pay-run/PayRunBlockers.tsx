@@ -14,12 +14,13 @@ import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
 import type { PayRunSectionProps } from './usePayRunController';
+import { canUsePayRunClientFiles } from '@/lib/importSources';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { adminPayrollSubmissionsApi, type PeriodDetail } from '@/services/payrollSubmissions';
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
-export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { payPeriod: PayPeriod; canEdit?: boolean; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
+export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onChooseAnotherFile, onReviewClosed }: { payPeriod: PayPeriod; canEdit?: boolean; onChooseAnotherFile?: () => void; onReviewClosed?: () => void; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
   const files = payPeriod.client_files;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -32,13 +33,14 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
     catch (err) { setError(err instanceof Error ? err.message : 'Could not open the client’s files'); }
     finally { setLoading(false); }
   };
-  const canUse = canEdit && files.status === 'waiting' && ['draft', 'calculated'].includes(payPeriod.status);
+  const canUse = canEdit && canUsePayRunClientFiles(payPeriod);
   return <section aria-label="Files from the client" className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3 text-sm">
-    <h3 className="font-semibold">Files from the client</h3>
-    <p>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · Sent {formatGuam(files.submitted_at)}</p>
+    {!onChooseAnotherFile && <h3 className="font-semibold">Files from the client</h3>}
+    <p>{!onChooseAnotherFile && <>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · </>}Sent {formatGuam(files.submitted_at)}</p>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
-      <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>
+      {onChooseAnotherFile ? canUse && <Button variant="outline" disabled={loading} onClick={onChooseAnotherFile}>Choose another file</Button>
+        : <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>}
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
     {/* Files linked to another payroll are used there, never reviewed from this run;
@@ -47,7 +49,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied }: { p
       : period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
       These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
-    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => setPeriod(null)} />}
+    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => { setPeriod(null); onReviewClosed?.(); }} />}
   </section>;
 }
 

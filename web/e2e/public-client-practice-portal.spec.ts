@@ -47,7 +47,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.getByText('Client portal', { exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Pay period files' })).toBeVisible();
     } else {
-      await expect(page.getByText('Cornerstone Payroll · Client Portal')).toBeVisible();
+      await expect(page.getByRole('paragraph').filter({ hasText: /^Cornerstone$/ }).filter({ visible: true }).first()).toBeVisible();
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`practice-pay-periods-${viewport.width}.png`), fullPage: true });

@@ -1,3 +1,4 @@
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
@@ -27,8 +28,9 @@ export function EmployeeReadinessBadge({ status }: { status: EmployeeReadiness['
 }
 
 export function DirectDepositSetupNote() {
+  const firm = useFirmName();
   return <p className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-900">
-    Direct deposit selected. Cornerstone will confirm bank setup before payday.
+    Direct deposit selected. {sentenceStart(firm)} will confirm bank setup before payday.
   </p>;
 }
 
@@ -40,6 +42,7 @@ export function EmployeeReadinessCard({ readiness, setupPath, isBusinessContract
   preview?: boolean;
   showBankNote?: boolean;
 }) {
+  const firm = useFirmName();
   const firstMissing = readiness.items.find((item) => item.applicable && !item.complete);
   const section = firstMissing && (isBusinessContractor && (
     firstMissing.key === 'tax_id' || (firstMissing.key === 'legal_name' && businessNameMissing)
@@ -57,12 +60,12 @@ export function EmployeeReadinessCard({ readiness, setupPath, isBusinessContract
         </p>
         {readiness.status === 'incomplete' && (
           <p className="text-sm text-neutral-600">
-            Incomplete setup blocks pay until every required item is finished, unless a Cornerstone organization admin overrides it. Cornerstone is notified and verifies changes afterwards — it does not pre-approve them.
+            Incomplete setup blocks pay until every required item is finished, unless an admin at {firm} overrides it. {sentenceStart(firm)} is notified and verifies changes afterwards.
           </p>
         )}
         {readiness.status === 'ready' && !preview && (
           <p className="text-sm text-neutral-600">
-            Pay setup is complete, with no pre-approval step. Cornerstone is notified and verifies details afterwards.
+            Pay setup is complete, with no pre-approval step. {sentenceStart(firm)} is notified and verifies details afterwards.
           </p>
         )}
         {readiness.status === 'missing_items' && <p className="text-sm text-neutral-600">This employee can still be paid while you finish these items.</p>}

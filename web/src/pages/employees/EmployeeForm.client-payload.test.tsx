@@ -107,7 +107,7 @@ describe('Client employee form payload', () => {
     view(7);
     expect(await screen.findByText(/This employee can still be paid/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('How this employee is paid'), { target: { value: 'direct_deposit' } });
-    expect(screen.getByText(/Cornerstone will confirm bank setup/)).toBeTruthy();
+    expect(screen.getByText(/payroll firm will confirm bank setup/i)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '15.75' } });
     fireEvent.click(screen.getByLabelText('Start with a later payroll / pick a date'));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-12-07' } });
@@ -133,7 +133,7 @@ describe('Client employee form payload', () => {
     mocks.company = { id: 1, employee_lifecycle_mode: 'client_managed' };
     mocks.get.mockResolvedValue({ data: { ...hourly, lifecycle_edit_context: { own_record: true } } });
     view(7);
-    expect(await screen.findByText(/payment method, name, birth date, hire date, or email go to Cornerstone for review/)).toBeTruthy();
+    expect(await screen.findByText(/payment method, name, birth date, hire date, or email go to your payroll firm for review/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '15.75' } });
     expect(screen.getByText('Your payroll firm will review when the new pay rate should take effect.')).toBeTruthy();
     expect(screen.queryByLabelText('Pay change effective date')).toBeNull();

@@ -524,6 +524,12 @@ class Company < ApplicationRecord
     date < payday_rule_baseline_until ? payday_rule_baseline : nil
   end
 
+  # The firm that runs this company's payroll, as its clients and workers
+  # should see it. "your payroll firm" when the firm has no name yet.
+  def payroll_firm_name
+    organization&.name.to_s.squish.presence || "your payroll firm"
+  end
+
   private
 
   def set_initial_primary_hours_source

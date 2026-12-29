@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Layout } from './Layout';
 
 const scope = vi.hoisted(() => ({ organization: 1, company: 1, practicePortal: false }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, name: 'Synthetic client', active: true, test_workspace: scope.practicePortal, practice_portal: scope.practicePortal, workspace_can_write: !scope.practicePortal }, activeCompanyId: scope.company, activeOrganizationId: scope.organization }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, name: 'Synthetic client', active: true, test_workspace: scope.practicePortal, practice_portal: scope.practicePortal, workspace_can_write: !scope.practicePortal }, activeCompanyId: scope.company, activeOrganizationId: scope.organization, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { role: scope.practicePortal ? 'client' : 'admin' }, isAdmin: !scope.practicePortal, isClientViewer: false, hasCapability: () => false }) }));
 vi.mock('./CommandPalette', () => ({ CommandPalette: ({ open }: { open: boolean }) => open ? <div role="dialog" aria-label="Command palette"><input autoFocus aria-label="Command search" /></div> : null }));
 vi.mock('./Sidebar', () => ({ Sidebar: ({ onNavigate, onOpenCommandPalette }: { onNavigate?: () => void; onOpenCommandPalette?: () => void }) => <nav><Link to="/employees" onClick={onNavigate}>Employees</Link><button>Client settings</button><button onClick={onOpenCommandPalette}>Command menu</button></nav> }));
@@ -89,7 +89,7 @@ it('labels a practice client portal and explains its permitted actions', () => {
   expect(screen.getByText('Practice copy — no live payroll.')).toBeTruthy();
   expect(screen.getByText(/You can upload files, exchange messages, and review or approve drafts here/)).toBeTruthy();
   expect(screen.queryByText(/You have read-only access/)).toBeNull();
-  expect(screen.getByText('Cornerstone Payroll · Client Portal')).toBeTruthy();
+  expect(screen.getByText('Tasa Bookkeeping')).toBeTruthy();
 });
 
 it('keeps the selected-client phone header scope on Review shifts (?tab=report) and legacy Hours exports URLs', () => {
