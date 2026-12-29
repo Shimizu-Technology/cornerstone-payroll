@@ -20,7 +20,7 @@ it('says who prepares the W-2s, when they are due, and where staff see theirs in
   render(<MemoryRouter><ClientStaffW2s today="2026-12-29" /></MemoryRouter>);
   const text = card().textContent;
   // True whoever files: the firm, another provider, or nobody when no forms are needed.
-  expect(text).toContain('Tasa Bookkeeping prepares them from the payroll it runs for you, unless you agreed on something else. Not sure? Ask Tasa Bookkeeping.');
+  expect(text).toContain('Tasa Bookkeeping prepares them from the payroll it runs for you, unless you agreed on something else. W-2s are made only for a year when you had W-2 employees. Contractors get a 1099-NEC instead. Not sure? Ask Tasa Bookkeeping.');
   expect(text).toMatch(/The 2026 forms are due to your staff by Mon.*Feb.* 1, 2027\./);
   expect(text).toContain('January 31 falls on a weekend this time');
   // True whether or not this employer shows tax forms in the app.

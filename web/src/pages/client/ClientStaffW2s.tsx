@@ -36,7 +36,7 @@ export function ClientStaffW2s({ today = guamToday() }: { today?: string }): Rea
         <dl className="space-y-4">
           <div>
             <dt className="font-semibold text-neutral-900">Who prepares them</dt>
-            <dd>{Firm} prepares them from the payroll it runs for you, unless you agreed on something else. Not sure? Ask {firm}.</dd>
+            <dd>{Firm} prepares them from the payroll it runs for you, unless you agreed on something else. W-2s are made only for a year when you had W-2 employees. Contractors get a 1099-NEC instead. Not sure? Ask {firm}.</dd>
           </div>
           <div>
             <dt className="font-semibold text-neutral-900">When they’re due</dt>
