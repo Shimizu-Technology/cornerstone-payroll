@@ -45,10 +45,12 @@ export type InboxRow = {
 
 /** Work sent to a client that they haven't answered yet. */
 export type WaitingOnClientItem = {
+  id: string;
   kind: 'payroll_review' | 'file_request';
   company_id: number;
   company_name: string;
   demo?: boolean;
+  practice_copy?: boolean;
   title: string;
   detail: string;
   since: string;
@@ -284,7 +286,7 @@ export const clientInboxApi = {
     api.get<PayPeriodReadinessResponse>('/admin/client_inbox/pay_period_readiness', params, { companyId: null }),
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),
-  counts: (params: InboxFilters = {}) =>
+  counts: (params: InboxFilters & { include_waiting_on_client?: boolean } = {}) =>
     api.get<{ data: InboxCounts; w4_forms_waiting_by_company?: InboxCounts['w4_forms_waiting_by_company']; waiting_on_client?: WaitingOnClientItem[] }>('/admin/client_inbox/counts', params, { companyId: null }),
   hrTasks: (params: HrTaskQueueFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<HrTaskQueueResponse>('/admin/client_inbox/hr_tasks', params, { companyId: null }),

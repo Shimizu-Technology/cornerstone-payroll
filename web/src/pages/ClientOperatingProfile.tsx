@@ -1,7 +1,7 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Info, LockKeyhole, RotateCcw } from 'lucide-react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
 import { useOptionalAuth } from '@/contexts/AuthContext';
@@ -35,7 +35,8 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
-import { CLIENT_CAN_DO_ID, clientFileSending, payrollFileFormatsPath } from '@/lib/clientFileSending';
+import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, FILE_FORMATS_EDITOR, payrollFileFormatsPath } from '@/lib/clientFileSending';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import type { CompanyListItem } from '@/services/api';
 
 const sectionLabels: Record<string, string> = {
@@ -411,15 +412,20 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
  * What this client can do, at the top of the page: the switches people look
  * for by name (Dec 29 blind test: "let a client send payroll files").
  */
-function ClientCanDo({ company, companyId }: { company: CompanyListItem | undefined; companyId: number }) {
-  const files = clientFileSending(company);
+function ClientCanDo({ company, companyId, portalEnabled, canEditFormats }: {
+  company: CompanyListItem | undefined; companyId: number; portalEnabled: boolean; canEditFormats: boolean;
+}) {
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const planAllowsPortal = permitsCompanyModule(CLIENT_PORTAL_MODULE, companyId);
+  const files = clientFileSending({ ...company, client_portal_enabled: portalEnabled }, planAllowsPortal);
   const card = useRef<HTMLDivElement>(null);
+  const { hash, key } = useLocation();
   // Page search and Pay period files link here.
   useEffect(() => {
-    if (window.location.hash !== `#${CLIENT_CAN_DO_ID}`) return;
+    if (hash !== `#${CLIENT_CAN_DO_ID}`) return;
     card.current?.scrollIntoView?.({ block: 'start' });
     card.current?.focus({ preventScroll: true });
-  }, []);
+  }, [hash, key]);
   return (
     <Card id={CLIENT_CAN_DO_ID} ref={card} tabIndex={-1} className="scroll-mt-24 lg:scroll-mt-44">
       <CardHeader><CardTitle>What this client can do</CardTitle></CardHeader>
@@ -433,12 +439,12 @@ function ClientCanDo({ company, companyId }: { company: CompanyListItem | undefi
             {files.on
               ? <p>The client sends {files.format ? `the ${files.format}` : 'payroll files'} in Pay period files, and you see it in Pay period files and the Inbox.</p>
               : <>
-                <p>The client can’t send payroll files in the portal yet. To turn it on:</p>
                 <ul className="list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>
               </>}
-            <p>Someone at the client also needs a portal sign-in to send files.</p>
+            <p>Only a client manager with a portal login can send files. Viewers can see files.</p>
+            {!canEditFormats && portalEnabled && planAllowsPortal && !files.on && <p>{FILE_FORMATS_EDITOR}</p>}
           </div>
-          <Link className={`${INLINE_LINK} shrink-0`} to={payrollFileFormatsPath(companyId)}>{files.on ? 'Change payroll file formats' : 'Turn on in Payroll file formats'}</Link>
+          {canEditFormats && portalEnabled && planAllowsPortal && <Link className={`${INLINE_LINK} shrink-0`} to={payrollFileFormatsPath(companyId)}>{files.on ? 'Change payroll file formats' : 'Turn on in Payroll file formats'}</Link>}
         </div>
       </CardContent>
     </Card>
@@ -483,6 +489,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [params] = useSearchParams();
   const { refreshCompanies, activeCompany, companies } = useCompany();
   const thisCompany = (companies ?? []).find(company => company.id === companyId) ?? (activeCompany?.id === companyId ? activeCompany : undefined);
+  const canEditFormats = canChangePayrollFileFormats(thisCompany, supportSession, Boolean(auth?.isAdmin || auth?.hasCapability('manage_client_configuration')));
   const baseline = draftFor(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
   const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
@@ -681,8 +688,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         description="Configure this client’s payroll workflow, portal access, and filing defaults." />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         <SectionJumpLinks links={jumpLinks} />
-        <ClientCanDo company={thisCompany} companyId={companyId} />
-        <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>
+        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} />
+        {canEditFormats && <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
           {editingScheduled && <Badge variant="outline">Editing scheduled version {latest.version}</Badge>}

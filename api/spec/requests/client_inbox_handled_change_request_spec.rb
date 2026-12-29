@@ -48,11 +48,21 @@ RSpec.describe "Inbox: a change request handled by sending the payroll again", t
     response.parsed_body.fetch("data")
   end
 
-  def counts
+  def counts(**params)
     @actor = staff
-    get "/api/v1/admin/client_inbox/counts"
+    get "/api/v1/admin/client_inbox/counts", params: { include_waiting_on_client: "true", **params }
     expect(response).to have_http_status(:ok), response.body
     response.parsed_body
+  end
+
+  it "keeps showing a published review that still needs client approval across two years" do
+    period.update_columns(start_date: Date.new(2024, 12, 27), end_date: Date.new(2025, 1, 2), client_approval_retained: true)
+    company.update_columns(client_payroll_approval_required: false)
+
+    expect(counts.fetch("waiting_on_client")).to contain_exactly(include(
+      "id" => "payroll_review:#{review.id}", "pay_period_id" => period.id,
+      "title" => "Payroll Dec 27, 2024 – Jan 2, 2025"
+    ))
   end
 
   it "lists what waits on the client, says why a request was handled, and when" do

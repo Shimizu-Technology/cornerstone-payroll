@@ -100,7 +100,11 @@ export function ClientInbox(): ReactElement {
         incoming = mergeInboxRows(incoming, response.data);
         pages += 1;
       }
-      const summary = await clientInboxApi.counts({ ...filters, status: 'all' });
+      const summary = await clientInboxApi.counts({
+        ...filters,
+        status: 'all',
+        include_waiting_on_client: !filters.kind && filters.status === 'waiting' && !incoming.length ? true : undefined,
+      });
       if (version.current !== request) return;
       if (preserveWindow) {
         scrollPositions.set(scrollKey, getScroll().scrollTop);
@@ -410,9 +414,9 @@ export function ClientInbox(): ReactElement {
             <p>{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'No messages, files or requests are waiting on staff.' : defaultWaitingView ? 'Nothing for this client is waiting on staff.' : 'No portal work matches these filters.'}</p>
             {waitingOnClient.length > 0 && <div className="mt-4">
               <h2 className="text-sm font-semibold text-neutral-950">Waiting on a client</h2>
-              <ul className="mt-2 divide-y divide-neutral-200">{waitingOnClient.map(item => <li key={`${item.kind}:${item.pay_period_id ?? item.thread_id}:${item.since}`}>
+              <ul className="mt-2 divide-y divide-neutral-200">{waitingOnClient.map(item => <li key={item.id}>
                 <button type="button" onClick={() => openWaitingOnClient(item)} className="flex min-h-11 w-full flex-col gap-1 py-2 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between">
-                  <span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{item.company_name}{item.demo && <DemoBadge />}</span><span className="block break-words font-medium text-neutral-950">{item.title}</span><span className="block text-sm text-neutral-600">{item.detail}</span></span>
+                  <span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{item.demo ? <><span>{item.company_name}</span><DemoBadge /></> : `${item.company_name}${item.practice_copy ? ' · Practice copy' : ''}`}</span><span className="block break-words font-medium text-neutral-950">{item.title}</span><span className="block text-sm text-neutral-600">{item.detail}</span></span>
                   <time className="shrink-0 text-xs text-neutral-600" dateTime={item.since}>Since {formatGuamDateTime(item.since)}</time>
                 </button>
               </li>)}</ul>

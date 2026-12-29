@@ -838,12 +838,15 @@ describe('Dec 29 blind test: counts and the list agree', () => {
     mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
     mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_not_waiting: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0 },
       waiting_on_client: [
-        { kind: 'payroll_review', company_id: 2, company_name: 'Second client', title: 'Payroll Dec 14 – Dec 27, 2026', detail: "Sent for the client's approval", since: '2026-12-28T05:00:00Z', pay_period_id: 8 },
-        { kind: 'file_request', company_id: 2, company_name: 'Second client', title: 'File request: Timesheets', detail: 'Asked the client for a file', since: '2026-12-27T05:00:00Z', thread_id: 30 },
+        { id: 'payroll_review:4', kind: 'payroll_review', company_id: 2, company_name: 'Second client', practice_copy: true, title: 'Payroll Dec 14 – Dec 27, 2026', detail: "Sent for the client's approval", since: '2026-12-28T05:00:00Z', pay_period_id: 8 },
+        { id: 'file_request:4', kind: 'file_request', company_id: 3, company_name: 'Sample Demo', demo: true, title: 'File request: Timesheets', detail: 'Asked the client for a file', since: '2026-12-27T05:00:00Z', thread_id: 30 },
       ] });
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
     expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Waiting on a client' })).toBeTruthy();
+    expect(mocks.counts).toHaveBeenCalledWith(expect.objectContaining({ include_waiting_on_client: true }));
+    expect(screen.getByText('Second client · Practice copy')).toBeTruthy();
+    expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByText('File request: Timesheets')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Payroll Dec 14 – Dec 27, 2026/ }));
     expect(mocks.switchCompany).toHaveBeenCalledWith(2);

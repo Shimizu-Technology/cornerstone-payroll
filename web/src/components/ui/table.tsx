@@ -1,4 +1,4 @@
-import { forwardRef, type FocusEvent, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
+import { forwardRef, useRef, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
 import { keepFocusedCellInView } from './table-focus';
 
@@ -16,33 +16,50 @@ interface StickyCellProps {
 }
 
 const Table = forwardRef<HTMLTableElement, TableProps>(
-  ({ className, containerClassName, stickyHeader = false, ...props }, ref) => (
-    // A box someone tabs into must never sit under the fixed name column or
-    // the fixed titles (hours table, Dec 29 blind test).
-    <div
-      className={cn('relative isolate max-w-full overflow-auto overscroll-x-contain', containerClassName)}
-      onFocus={(event: FocusEvent<HTMLDivElement>) => keepFocusedCellInView(event)}
-    >
-      <table
-        ref={ref}
-        className={cn(
-          'w-full caption-bottom text-sm',
-          // Sticky header cells need their own background and bottom edge, or
-          // rows scrolling under them show through (Employees list, tester G2).
-          stickyHeader && [
-            '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
-            // The fixed first title stays above the titles that slide under it.
-            '[&_thead_th[data-sticky-left]]:z-30',
-            // Only cells that don't set their own background (e.g. a highlighted column).
-            "[&_thead_th:not([class*='bg-'])]:bg-neutral-50",
-            "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
-          ],
-          className
-        )}
-        {...props}
-      />
-    </div>
-  )
+  ({ className, containerClassName, stickyHeader = false, ...props }, ref) => {
+    const pressed = useRef<EventTarget | null>(null);
+    return (
+      // A box someone tabs into must never sit under the fixed name column or
+      // the fixed titles (hours table, Dec 29 blind test).
+      <div
+        className={cn('relative isolate max-w-full overflow-auto overscroll-x-contain', containerClassName)}
+        onPointerDownCapture={event => { pressed.current = event.target; }}
+        onPointerUpCapture={() => {
+          const target = pressed.current;
+          // A tap can focus the control after pointerup, before click.
+          setTimeout(() => { if (pressed.current === target) pressed.current = null; }, 0);
+        }}
+        onPointerCancelCapture={() => { pressed.current = null; }}
+        onKeyDownCapture={() => { pressed.current = null; }}
+        onFocus={event => {
+          const press = pressed.current;
+          pressed.current = null;
+          // Moving the pressed control before click can make the click miss it.
+          if (press instanceof Node && event.target.contains(press)) return;
+          keepFocusedCellInView(event);
+        }}
+      >
+        <table
+          ref={ref}
+          className={cn(
+            'w-full caption-bottom text-sm',
+            // Sticky header cells need their own background and bottom edge, or
+            // rows scrolling under them show through (Employees list, tester G2).
+            stickyHeader && [
+              '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+              // The fixed first title stays above the titles that slide under it.
+              '[&_thead_th[data-sticky-left]]:z-30',
+              // Only cells that don't set their own background (e.g. a highlighted column).
+              "[&_thead_th:not([class*='bg-'])]:bg-neutral-50",
+              "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
+            ],
+            className
+          )}
+          {...props}
+        />
+      </div>
+    );
+  }
 );
 Table.displayName = 'Table';
 

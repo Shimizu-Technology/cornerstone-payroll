@@ -6,12 +6,12 @@ const GAP = 8;
 function isStickyLeft(cell: Element): boolean {
   if (cell.hasAttribute('data-sticky-left')) return true;
   const style = getComputedStyle(cell);
-  return style.position === 'sticky' && style.left !== 'auto';
+  return style.position === 'sticky' && Boolean(style.left) && style.left !== 'auto';
 }
 
 function isStickyTop(cell: Element): boolean {
   const style = getComputedStyle(cell);
-  return style.position === 'sticky' && style.top !== 'auto';
+  return style.position === 'sticky' && Boolean(style.top) && style.top !== 'auto';
 }
 
 /**
@@ -30,19 +30,23 @@ export function revealFocusedCell(container: HTMLElement, target: HTMLElement): 
 
   const ownCell = Array.from(row.children).find(cell => cell.contains(target));
   if (ownCell && !isStickyLeft(ownCell)) {
-    let leftEdge = visibleLeft;
-    for (const cell of Array.from(row.children)) {
-      if (cell !== ownCell && isStickyLeft(cell)) leftEdge = Math.max(leftEdge, cell.getBoundingClientRect().right);
+    const fixedCells = Array.from(row.children).filter(isStickyLeft);
+    if (fixedCells.length) {
+      const leftEdge = Math.max(visibleLeft, ...fixedCells.map(cell => cell.getBoundingClientRect().right)) + GAP;
+      // If the box is too wide to fit, keep its start clear of the fixed column.
+      const shift = box.left - leftEdge;
+      if (shift < 0) container.scrollLeft += shift;
+      else if (box.right > visibleRight - GAP) container.scrollLeft += Math.min(shift, box.right - (visibleRight - GAP));
     }
-    if (box.left < leftEdge + GAP) container.scrollLeft -= leftEdge + GAP - box.left;
-    else if (box.right > visibleRight - GAP) container.scrollLeft += box.right - (visibleRight - GAP);
   }
 
   const head = container.querySelector('thead');
   if (head && !head.contains(target)) {
-    const headCell = head.querySelector('th');
-    const topEdge = headCell && isStickyTop(headCell) ? Math.max(visibleTop, head.getBoundingClientRect().bottom) : visibleTop;
-    if (box.top < topEdge + GAP) container.scrollTop -= topEdge + GAP - box.top;
+    const fixedTitles = Array.from(head.querySelectorAll('th')).filter(isStickyTop);
+    if (fixedTitles.length) {
+      const topEdge = Math.max(visibleTop, ...fixedTitles.map(cell => cell.getBoundingClientRect().bottom)) + GAP;
+      if (box.top < topEdge) container.scrollTop -= topEdge - box.top;
+    }
   }
 }
 

@@ -6,6 +6,14 @@ const workbook = { key: 'cornerstone_workbook', label: 'Cornerstone payroll work
 const staffOnly = { key: 'spike_email', label: 'Spike hours', portal: { submittable: false } } as unknown as PayrollIntakeDescriptor;
 
 describe('clientFileSending', () => {
+  it.each([
+    { portal: false, plan: true, viewer: false, reason: 'The client portal is off.' },
+    { portal: true, plan: false, viewer: false, reason: 'The company’s plan doesn’t include the client portal.' },
+    { portal: true, plan: true, viewer: true, reason: 'Only a client manager with a portal login can send files.' },
+  ])('is off when $reason even with a format set up', ({ portal, plan, viewer, reason }) => {
+    expect(clientFileSending({ client_portal_enabled: portal, client_view_only: viewer, portal_payroll_files_enabled: true }, plan))
+      .toEqual({ on: false, missing: [reason] });
+  });
   it('is on with the client’s format when the server says so', () => {
     expect(clientFileSending({ portal_payroll_files_enabled: true, payroll_intake_adapters: [staffOnly, workbook], payroll_intake_primary_portal_source: 'cornerstone_workbook' }))
       .toEqual({ on: true, format: 'Cornerstone payroll workbook', missing: [] });

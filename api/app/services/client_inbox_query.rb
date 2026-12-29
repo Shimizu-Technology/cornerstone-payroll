@@ -64,29 +64,32 @@ class ClientInboxQuery
   # Work the firm already sent and the client hasn't answered: payroll sent for
   # the client's approval, and files the firm asked for. Shown when nothing
   # waits on staff, so an empty list still says what is pending. Read only.
-  def waiting_on_client(scoped_companies = inbox_companies)
-    ids = scoped_companies.select(:id)
-    names = scoped_companies.pluck(:id, :name, :demo).to_h { |id, name, demo| [ id, { name: name, demo: demo } ] }
-    reviews = PayrollReviewPackage.summary.current.includes(:pay_period)
+  def waiting_on_client
+    ids = inbox_companies.select(:id)
+    reviews = PayrollReviewPackage.summary.current.preload(:pay_period, :company)
       .joins(:pay_period, :company)
-      .where(company_id: ids, status: "pending", pay_periods: { status: "approved" }, companies: { client_payroll_approval_required: true })
+      .where(company_id: ids, status: "pending", pay_periods: { status: "approved" })
+      .where("pay_periods.client_approval_retained = TRUE OR companies.client_payroll_approval_required = TRUE")
       .where.not(published_at: nil)
       .where("payroll_review_packages.changes_requested_at IS NULL OR payroll_review_packages.change_request_withdrawn_at IS NOT NULL")
       .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
-      .order(published_at: :desc).limit(WAITING_ON_CLIENT_LIMIT).to_a
-    files = PortalFileRequest.where(company_id: ids, status: "requested").order(created_at: :desc).limit(WAITING_ON_CLIENT_LIMIT).to_a
+      .order(published_at: :desc, id: :desc).limit(WAITING_ON_CLIENT_LIMIT)
+    files = PortalFileRequest.where(company_id: ids, status: "requested").preload(:company)
+      .order(created_at: :desc, id: :desc).limit(WAITING_ON_CLIENT_LIMIT)
     items = reviews.map do |package|
       period = package.pay_period
-      { kind: "payroll_review", company_id: package.company_id, title: "Payroll #{period.start_date.strftime('%b %-d')} – #{period.end_date.strftime('%b %-d, %Y')}",
-        detail: "Sent for the client's approval", since: package.published_at, pay_period_id: package.pay_period_id }
+      start_format = period.start_date.year == period.end_date.year ? "%b %-d" : "%b %-d, %Y"
+      waiting_client_item(package.company, "payroll_review", package.id,
+        title: "Payroll #{period.start_date.strftime(start_format)} – #{period.end_date.strftime('%b %-d, %Y')}",
+        detail: "Sent for the client's approval", since: package.published_at, pay_period_id: period.id)
     end
     items += files.map do |request|
-      { kind: "file_request", company_id: request.company_id, title: "File request: #{request.title}", detail: "Asked the client for a file",
-        since: request.created_at, thread_id: request.client_portal_thread_id }
+      waiting_client_item(request.company, "file_request", request.id,
+        title: "File request: #{request.title}", detail: "Asked the client for a file",
+        since: request.created_at, thread_id: request.client_portal_thread_id)
     end
     items.sort_by { |item| item[:since] }.reverse.first(WAITING_ON_CLIENT_LIMIT).map do |item|
-      company = names.fetch(item[:company_id], {})
-      item.merge(company_name: company[:name], demo: company[:demo] == true, since: item[:since].iso8601)
+      item.merge(since: item[:since].iso8601)
     end
   end
 
@@ -150,6 +153,11 @@ class ClientInboxQuery
   end
 
   private
+
+  def waiting_client_item(company, kind, id, **details)
+    { id: "#{kind}:#{id}", kind: kind, company_id: company.id, company_name: company.name,
+      demo: company.demo?, practice_copy: company.practice_copy?, **details }
+  end
 
   def accessible_ids
     # Unlike the legacy home-company fallback, an expired or deleted explicit

@@ -1,4 +1,5 @@
-import { ADMIN_RECORDS_CLIENT_YES, hasOpenChangeRequest, payrollClientCommitReason } from '@/lib/payrollClientCommitReason';
+import { clientApprovalRecordingGuidance, payrollClientCommitReason } from '@/lib/payrollClientCommitReason';
+import { useSupportSession } from '@/lib/support-session';
 
 import { PayrollPreviewCard } from '@/components/payroll/PayrollPreviewCard';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
@@ -173,9 +174,8 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
   const clientCommitReason = payrollClientCommitReason(payPeriod);
   // Approving also sends the preview when the client must approve it.
   const sendsToClient = payPeriod.client_payroll_approval_required === true;
-  // Waiting on the client, and this person can't record the client's yes.
-  const adminRecordsYes = Boolean(clientCommitReason) && payPeriod.status === 'approved' && !payPeriod.can_override_client_approval
-    && !hasOpenChangeRequest(payPeriod.payroll_review);
+  const supportSession = useSupportSession();
+  const recordingGuidance = clientApprovalRecordingGuidance(payPeriod, supportSession);
   const commitReason = props.sourceHold || expectedReason || financialReason || clientCommitReason || staleReason || (payPeriod.parallel_run ? 'Parallel comparison · cannot commit.' : !isApproved ? 'Approve the reviewed payroll before commitment.' : undefined);
   const fixTarget = props.sourceHold && step === 'commit' ? ['payroll-source-freshness', 'Review time check']
     : expectedReason
@@ -189,7 +189,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
     : step === 'commit' && !isApproved && !payPeriod.parallel_run ? ['payroll-results', 'Review and approve payroll']
     : ['payroll-blockers', 'Review payroll requirements'];
   const visibleReason = (message: string, kind: 'approval' | 'commit') => <p id={`${header ? 'header-' : ''}${kind}-required-reason`} className={`${header ? 'order-1 w-full' : 'mt-1'} break-words text-sm font-normal text-neutral-600`}>
-    {message}{kind === 'commit' && adminRecordsYes && !props.sourceHold && message === clientCommitReason ? ` ${ADMIN_RECORDS_CLIENT_YES}` : ''}{' '}{!processing && <Link className="ml-1 font-semibold text-primary-700 underline" to={`${payRunPath(props.companyId, payPeriod.id, 'work', { returnTo: props.returnTo })}#${fixTarget[0]}`} onClick={() => {
+    {message}{kind === 'commit' && recordingGuidance && !props.sourceHold && message === clientCommitReason ? ` ${recordingGuidance}` : ''}{' '}{!processing && <Link className="ml-1 font-semibold text-primary-700 underline" to={`${payRunPath(props.companyId, payPeriod.id, 'work', { returnTo: props.returnTo })}#${fixTarget[0]}`} onClick={() => {
       const target = document.getElementById(fixTarget[0]);
       for (let parent = target; parent; parent = parent.parentElement) if (parent instanceof HTMLDetailsElement) parent.open = true;
       target?.scrollIntoView?.({ block: 'start' }); target?.focus({ preventScroll: true });

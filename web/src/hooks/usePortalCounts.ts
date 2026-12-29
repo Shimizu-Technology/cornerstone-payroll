@@ -72,6 +72,7 @@ function startFeed(identity: string, role: string | undefined, companyId: number
     try {
       const data = role === 'client'
         ? await clientCounts(companyId)
+        // The Inbox page opts in to the list of work sent to clients.
         : (await clientInboxApi.counts()).data;
       if (!stopped && version === request) publish(data);
     } catch { if (!stopped && version === request) publish(null); }

@@ -9,7 +9,8 @@ import { Alert } from '@/components/ui/alert';
 
 import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
-import { ADMIN_RECORDS_CLIENT_YES, FIRM_APPROVED_TEXT, WAITING_FOR_CLIENT_TEXT, hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
+import { clientApprovalRecordingGuidance, FIRM_APPROVED_TEXT, WAITING_FOR_CLIENT_TEXT, hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
+import { useSupportSession } from '@/lib/support-session';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
@@ -76,6 +77,9 @@ export function PayRunBlockers({
   setImportModalOpen,
   setPayrollIntakeImportOpen
 }: PayRunSectionProps<'blockers'> & { part?: 'all' | 'hours' | 'approval' | 'lifecycle' }) {
+  const supportSession = useSupportSession();
+  const recordingGuidance = clientApprovalRecordingGuidance(payPeriod, supportSession);
+  const published = Boolean(payPeriod.payroll_review?.published_at);
   const ficaNote = payPeriod.annual_fica_review_note;
   const staleEmployees = payPeriod.stale_calculation_employees ?? [];
   const laterPayChanges = payPeriod.pay_changes_after_period ?? [];
@@ -188,7 +192,7 @@ export function PayRunBlockers({
                 </div>
                 <div>
                   <p className="font-semibold text-neutral-950">
-                    Client review revision {payPeriod.payroll_review.revision} · {payPeriod.payroll_review.status === 'approved' ? 'Approved' : payPeriod.payroll_review.status === 'changes_requested' ? 'Changes requested' : payPeriod.status === 'committed' ? 'Payroll finalized' : payPeriod.status === 'approved' ? (payPeriod.client_payroll_approval_required === false ? 'Client review disabled' : `${FIRM_APPROVED_TEXT} · ${WAITING_FOR_CLIENT_TEXT}`) : payPeriod.client_payroll_approval_required === true ? 'Not sent to the client yet' : 'Approve payroll to publish preview'}
+                    Client review revision {payPeriod.payroll_review.revision} · {payPeriod.payroll_review.status === 'approved' && published ? 'Approved' : payPeriod.payroll_review.status === 'changes_requested' ? 'Changes requested' : payPeriod.status === 'committed' ? 'Payroll finalized' : payPeriod.client_payroll_approval_required && !published ? 'Not sent to the client yet' : payPeriod.status === 'approved' ? (payPeriod.client_payroll_approval_required === false ? 'Client review disabled' : `${FIRM_APPROVED_TEXT} · ${WAITING_FOR_CLIENT_TEXT}`) : 'Approve payroll to publish preview'}
                   </p>
                   <p className="mt-1 text-sm leading-6 text-neutral-700">
                     Review ID <span className="font-mono font-semibold">{payPeriod.payroll_review.checksum_short}</span>. This ID changes whenever payroll inputs, source evidence, or calculation results change.
@@ -212,40 +216,41 @@ export function PayRunBlockers({
                   </div>}
                   {payPeriod.payroll_review.approval_method === 'cornerstone_override' ? (
                     <div className="mt-1 text-sm text-success-800">
-                      <p>Approved by Cornerstone for the client: {payPeriod.payroll_review.approved_by_name}, {payPeriod.payroll_review.approved_at && formatGuam(payPeriod.payroll_review.approved_at)}</p>
+                      <p>Approved by your firm for the client: {payPeriod.payroll_review.approved_by_name}, {payPeriod.payroll_review.approved_at && formatGuam(payPeriod.payroll_review.approved_at)}</p>
                       <p className="whitespace-pre-wrap break-words">{payPeriod.payroll_review.override_reason}</p>
                     </div>
-                  ) : payPeriod.payroll_review.status === 'approved' ? (
+                  ) : payPeriod.payroll_review.status === 'approved' && published ? (
                     <p className="mt-1 text-sm text-success-800">
                       Approved by {payPeriod.payroll_review.approved_by_name} via {payPeriod.payroll_review.approval_method === 'client_portal' ? 'client portal' : 'email attestation'}.
                     </p>
                   ) : (
-                    <p className="mt-1 text-sm text-warning-900">{payPeriod.status === 'committed' ? 'Payroll is finalized. This review is retained as history.' : payPeriod.payroll_review.status === 'changes_requested' ? "Resolve the client's change request before committing (unapprove to make changes)." : payPeriod.client_payroll_approval_required === false ? 'Client review is disabled. This preview is retained as history; staff can commit without a client decision.' : payPeriod.status === 'approved' ? 'Your firm approved this payroll and sent it to the client. The client approves it in their portal, then you can commit.' : payPeriod.client_payroll_approval_required === true ? '“Approve and send to client” approves this payroll for your firm and sends the preview to the client to approve.' : 'Staff approval publishes the preview for the client to review.'}</p>
+                    <p className="mt-1 text-sm text-warning-900">{payPeriod.status === 'committed' ? 'Payroll is finalized. This review is retained as history.' : payPeriod.payroll_review.status === 'changes_requested' ? "Resolve the client's change request before committing (unapprove to make changes)." : payPeriod.client_payroll_approval_required === false ? 'Client review is disabled. This preview is retained as history; staff can commit without a client decision.' : payPeriod.status === 'approved' && published ? 'Your firm approved this payroll and sent it to the client. The client approves it in their portal, then you can commit.' : payPeriod.client_payroll_approval_required === true ? '“Approve and send to client” approves this payroll for your firm and sends the preview to the client to approve.' : 'Staff approval publishes the preview for the client to review.'}</p>
                   )}
                 </div>
               </div>
             </div>
             {(() => {
+              if (recordingGuidance) return <p className="mt-3 text-sm text-neutral-800">{recordingGuidance}</p>;
               const review = payPeriod.payroll_review;
-              const waiting = payPeriod.status === 'approved' && review.status === 'pending' && payPeriod.client_payroll_approval_required !== false;
+              const waiting = payPeriod.status === 'approved' && review.status === 'pending' &&
+                payPeriod.client_payroll_approval_required && published && !hasOpenChangeRequest(review);
               if (!waiting) return null;
-              const canOverride = Boolean(payPeriod.company_id && payPeriod.can_override_client_approval && payPeriod.client_payroll_approval_required && review.published_at);
+              const canOverride = Boolean(payPeriod.company_id && payPeriod.can_override_client_approval);
               const canRecord = Boolean(payPeriod.can_record_client_approval);
-              // Only firm admins may record a client's yes (server policy override_client_approval).
-              if (!canOverride && !canRecord) return <p className="mt-3 text-sm text-neutral-800">{ADMIN_RECORDS_CLIENT_YES}</p>;
+              if (!canOverride && !canRecord) return null;
               return <div className="mt-4 space-y-3 border-t border-warning-200 pt-3">
-                <p className="text-sm font-semibold text-neutral-950">Did the client say yes outside the portal?</p>
+                <p className="text-sm font-semibold text-neutral-950">Did a client manager with a portal login say yes outside the portal?</p>
                 <div className="grid gap-3 lg:grid-cols-2">
                   {canRecord && <div className="space-y-2 rounded-lg bg-white/70 p-3">
                     <Button type="button" variant="outline" onClick={() => void openClientApproval()} disabled={clientApprovalLoading} className="bg-white">
                       {clientApprovalLoading ? 'Loading…' : 'Record Email Approval'}
                     </Button>
-                    <p className="text-sm text-neutral-700">Use this when the client wrote back to say yes, by email or another written message. You choose which client contact said yes and note where the message is kept. It counts as the client’s own approval.</p>
+                    <p className="text-sm text-neutral-700">Use this when the manager said yes in writing. Choose the manager and say where to find the message. This counts as the client’s approval.</p>
                   </div>}
                   {canOverride && payPeriod.company_id && <div className="space-y-2 rounded-lg bg-white/70 p-3">
                     <ClientApprovalOverride key={review.id} companyId={payPeriod.company_id} periodId={payPeriod.id}
                       revisionId={review.id} onDone={reloadClientReview} />
-                    <p className="text-sm text-neutral-700">Use this when the client said yes by phone or in person, or can’t answer in writing. Your firm approves for the client and writes a reason. The client sees that reason in their portal.</p>
+                    <p className="text-sm text-neutral-700">Use this when the manager said yes by phone or in person. Your firm approves for the client. The client can see the reason you give.</p>
                   </div>}
                 </div>
               </div>;

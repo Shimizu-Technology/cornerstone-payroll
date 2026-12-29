@@ -20,6 +20,17 @@ vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
     ? { isAdmin: false, hasCapability: (capability: string) => authMocks.capabilities.includes(capability) }
     : null,
 }));
+vi.mock('@/contexts/CompanyContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return {
+    ...actual,
+    useCompany: () => {
+      const context = actual.useCompany();
+      if (!authMocks.capabilities.includes('manage_client_configuration')) return context;
+      return { ...context, companies: [{ id: 34, client_capabilities: ['manage_client_configuration'] }] };
+    },
+  };
+});
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
 vi.mock('@/components/timekeeping/SelfApprovalSettings', () => ({ SelfApprovalSettings: () => <p>Self-approval settings</p> }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -272,7 +283,7 @@ describe('Client operating profile editor', () => {
 
     const ready = 'Ready: clients see the hours workbook in Pay period files.';
     const off = 'The client portal is off.';
-    expect(await screen.findByText(enabled ? ready : off)).toBeTruthy();
+    expect(await screen.findAllByText(enabled ? ready : off)).toHaveLength(enabled ? 1 : 2);
     expect(screen.queryByText(enabled ? off : ready)).toBeNull();
   });
 
@@ -365,6 +376,8 @@ describe('Client operating profile editor', () => {
   });
 
   it('warns when the saved rules use a disabled format and clears the warning for an enabled format', async () => {
+    authMocks.signedIn = true;
+    authMocks.capabilities = ['manage_client_configuration'];
     const revelVersion = { ...version, hours_source: 'intake_adapter', intake_adapter: 'mosa_revel' };
     vi.mocked(operatingProfileApi.get).mockResolvedValue({
       ...fixture,

@@ -81,6 +81,7 @@
       "body": {
         "data": {
           "unread_count": 2,
+          "unread_not_waiting": 0,
           "waiting_count": 2,
           "unread_messages": 2,
           "unread_documents": 0,
@@ -95,6 +96,7 @@
       "body": {
         "data": {
           "unread_count": 2,
+          "unread_not_waiting": 0,
           "waiting_count": 2,
           "unread_messages": 2,
           "unread_documents": 0,

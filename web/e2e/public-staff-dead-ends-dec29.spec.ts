@@ -5,12 +5,14 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 // EVIDENCE_DIR with CAPTURE_PREFIX (default after-).
 const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? 'test-results/evidence';
 const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
+const CAPTURE_ONLY = process.env.CAPTURE_ONLY?.split(',');
 // "before-" runs against the old screens only to take pictures, so checks there are soft.
 const check = PREFIX === 'before-' ? expect.soft : expect;
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
 
 async function shot(page: Page, name: string, width: number, fullPage = false): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
+  if (CAPTURE_ONLY && !CAPTURE_ONLY.includes(`${width}-${name}`)) return;
   await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage });
 }
 
@@ -40,8 +42,9 @@ async function baseRoutes(page: Page, extra?: Extra, user: Record<string, unknow
     if (path.endsWith('/comparison')) return json(route, { error: 'No earlier payday in this fixture' }, 404);
     if (path.endsWith('/tax_year_readiness')) return json(route, { verified_years: [2026, 2027], warnings: [] });
     if (path.endsWith('/auth/me')) {
+      const { entitlements, ...identity } = user;
       return json(route, { user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'admin', organization_id: 1, company_id: 1,
-        assigned_company_ids: [1], capabilities: ['payroll_operations'], ...user } });
+        assigned_company_ids: [1], capabilities: ['payroll_operations'], ...identity }, entitlements });
     }
     if (path.endsWith('/companies')) {
       return json(route, { companies: [{ id: 1, organization_id: 1, name: 'First client', active: true, payroll_environment: 'live', pay_frequency: 'biweekly', ...company }],
@@ -146,7 +149,7 @@ for (const viewport of VIEWPORTS) {
       await page.route('**/api/v1/admin/pay_periods/7', route => json(route, { pay_period: runWith({ status: 'calculated' }) }));
       await page.goto('/companies/1/pay-runs/7/work');
       const approve = page.getByRole('button', { name: 'Approve and send to client' }).first();
-      await check(approve).toBeVisible();
+      await check(approve).toBeVisible({ timeout: 15_000 });
       // The whole label must fit in the header button, phone included.
       const fits = await approve.evaluate(el => el.scrollWidth <= el.clientWidth + 1
         && el.getBoundingClientRect().right <= window.innerWidth);
@@ -160,7 +163,7 @@ for (const viewport of VIEWPORTS) {
         can_override_client_approval: false, can_record_client_approval: false }) }));
       await page.goto('/companies/1/pay-runs/7/work');
       await check(page.getByRole('link', { name: 'Approved by your firm · Waiting for the client to approve' })).toBeVisible();
-      await check(page.getByText('If the client said yes by phone or email, a firm admin can record it on this page.').first()).toBeVisible();
+      await check(page.getByText('If a client manager with a portal login said yes by phone or email, a firm admin can record it on this page.').first()).toBeVisible();
       await check(page.getByRole('link', { name: 'See the client approval status' }).first()).toBeVisible();
       await shot(page, 'waiting-for-client-staff', width);
       await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
@@ -174,8 +177,10 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/pay-runs/7/work');
       await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
       const card = page.locator('#payroll-client-review');
-      await check(card.getByText(/Use this when the client said yes by phone or in person/)).toBeVisible();
-      await check(card.getByText(/Use this when the client wrote back to say yes/)).toBeVisible();
+      const phoneApproval = card.getByText(/Use this when the manager said yes by phone or in person/);
+      await check(phoneApproval).toBeVisible();
+      await check(card.getByText(/Use this when the manager said yes in writing/)).toBeVisible();
+      if (PREFIX !== 'before-') await phoneApproval.scrollIntoViewIfNeeded();
       await shot(page, 'waiting-for-client-admin', width);
     });
   });
@@ -183,7 +188,7 @@ for (const viewport of VIEWPORTS) {
 
 // ── Item 4: Inbox counts and list agree ──
 const waitingOnClient = [
-  { kind: 'payroll_review', company_id: 1, company_name: 'First client', title: 'Payroll Dec 14 – Dec 27, 2026', detail: "Sent for the client's approval", since: '2026-12-28T05:00:00Z', pay_period_id: 7 },
+  { id: 'payroll_review:91', kind: 'payroll_review', company_id: 1, company_name: 'First client', title: 'Payroll Dec 21, 2026 – Jan 3, 2027', detail: "Sent for the client's approval", since: '2027-01-04T05:00:00Z', pay_period_id: 7 },
 ];
 const handledRow = { id: 4, key: 'payroll_review:4', company_id: 1, company_name: 'First client', kind: 'payroll_review', title: 'Payroll changes requested · Dec 14–27, 2026',
   activity_at: '2026-12-27T05:00:00Z', unread: false, waiting: false, sender_name: 'Pat Client', pay_period_id: 7, state: 'changes_requested',
@@ -191,9 +196,11 @@ const handledRow = { id: 4, key: 'payroll_review:4', company_id: 1, company_name
 const unreadRow = { id: 9, key: 'message:9', company_id: 1, company_name: 'First client', kind: 'message', title: 'Question about the change',
   activity_at: '2026-12-28T06:00:00Z', unread: true, waiting: false, sender_name: 'Pat Client' };
 const inboxRoutes: Extra = (path, route) => {
-  const status = new URL(route.request().url()).searchParams.get('status');
+  const query = new URL(route.request().url()).searchParams;
+  const status = query.get('status');
   if (path === '/admin/client_inbox/counts') {
-    return json(route, { data: { unread_count: 1, unread_not_waiting: 1, waiting_count: 0, unread_messages: 1, unread_documents: 0, pending_changes: 0 }, waiting_on_client: waitingOnClient }).then(() => true);
+    return json(route, { data: { unread_count: 1, unread_not_waiting: 1, waiting_count: 0, unread_messages: 1, unread_documents: 0, pending_changes: 0 },
+      waiting_on_client: query.get('include_waiting_on_client') === 'true' ? waitingOnClient : undefined }).then(() => true);
   }
   if (path === '/admin/client_inbox') {
     const data = status === 'unread' ? [unreadRow] : status === 'handled' || status === 'all' ? [unreadRow, handledRow] : [];
@@ -210,7 +217,9 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/app/client-inbox');
     await expect(page.getByText('No messages, files or requests are waiting on staff.')).toBeVisible();
     await check(page.getByText('1 unread item is already handled, so “Waiting on staff” doesn’t list it.')).toBeVisible();
-    await check(page.getByRole('heading', { name: 'Waiting on a client' })).toBeVisible();
+    const waiting = page.getByRole('button', { name: /Payroll Dec 21, 2026 – Jan 3, 2027/ });
+    await check(waiting).toBeVisible();
+    if (width === 1280 && PREFIX !== 'before-') await waiting.scrollIntoViewIfNeeded();
     await shot(page, 'inbox-waiting', width, true);
     await page.goto('/app/client-inbox?status=handled');
     await check(page.getByText(/Handled: the payroll was sent to the client again · Dec 28, 2026/)).toBeVisible();
@@ -262,7 +271,18 @@ for (const viewport of VIEWPORTS) {
     });
     expect(report.count).toBeGreaterThan(8);
     check(report.problems).toEqual([]);
+    if (width === 1280) {
+      const person = page.getByRole('rowgroup', { name: 'Riley Example' });
+      await check(person.getByRole('row').first()).toHaveCSS('border-bottom-width', '0px');
+      await check(person.getByRole('row').nth(1)).toHaveCSS('border-top-width', '0px');
+    }
     await shot(page, 'users-access', width, true);
+    if (width === 1280 && PREFIX !== 'before-') {
+      const person = page.getByRole('rowgroup', { name: 'Riley Example' });
+      await person.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(person.getByText('Payroll clients for')).toBeVisible();
+      await expect(person.getByRole('row').nth(1)).toHaveCSS('border-bottom-width', '0px');
+    }
   });
 }
 
@@ -276,7 +296,7 @@ const operatingProfile = {
   editable_keys: ['tips.default'], locked_keys: [], available_effective_dates: ['2026-12-14'], offering_presets: {}, connected_source_active: false,
   payroll_intake_source_types: ['cornerstone_workbook'],
 };
-const workbookOff = { portal_payroll_files_enabled: false, payroll_intake_source_types: ['cornerstone_workbook'], payroll_intake_primary_portal_source: null,
+const workbookOff = { client_portal_enabled: true, portal_payroll_files_enabled: false, payroll_intake_source_types: ['cornerstone_workbook'], payroll_intake_primary_portal_source: null,
   payroll_intake_adapters: [{ key: 'cornerstone_workbook', label: 'Cornerstone payroll workbook', source_label: 'Workbook', portal: { submittable: true } }] };
 const profileRoutes: Extra = (path, route) => {
   if (path.endsWith('/operating_profile')) return json(route, operatingProfile).then(() => true);
@@ -284,6 +304,29 @@ const profileRoutes: Extra = (path, route) => {
   if (path === '/admin/payroll_submission_periods') return json(route, { data: [], meta: { derives_from_schedule: false } }).then(() => true);
   return false;
 };
+
+test('staff without Client management see who can turn on file sending', async ({ page }) => {
+  await baseRoutes(page, profileRoutes, { role: 'accountant' }, { ...workbookOff, client_capabilities: ['payroll_operations'] });
+  await page.goto('/companies/1/operating-profile');
+  const card = page.locator('#client-can-do');
+  await expect(card.getByText(/A firm admin or a manager with Client management access/)).toBeVisible();
+  await expect(card.getByRole('link', { name: 'Turn on in Payroll file formats' })).toHaveCount(0);
+  await page.goto('/companies/1/payroll-submissions');
+  await expect(page.getByText(/A firm admin or a manager with Client management access/)).toBeVisible();
+  await expect(page.getByRole('link', { name: /Turn on .*Send payroll files here/ })).toHaveCount(0);
+});
+
+test('a plan without the client portal keeps file sending off with a format selected', async ({ page }) => {
+  await baseRoutes(page, profileRoutes, { role: 'org_admin', entitlements: { company_id: 1, organization_id: 1,
+    organization_modules: [], enforcement_mode: 'enforced', company_modules: ['core.payroll'] } },
+  { ...workbookOff, portal_payroll_files_enabled: true, payroll_intake_primary_portal_source: 'cornerstone_workbook' });
+  await page.goto('/companies/1/operating-profile');
+  const card = page.locator('#client-can-do');
+  await expect(card.getByText('Off', { exact: true })).toBeVisible();
+  await expect(card.getByText('The company’s plan doesn’t include the client portal.')).toBeVisible();
+  await page.goto('/companies/1/payroll-submissions');
+  await expect(page.getByText('The company’s plan doesn’t include the client portal.')).toBeVisible();
+});
 
 for (const viewport of VIEWPORTS) {
   const { width } = viewport;
@@ -314,10 +357,11 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator('#client-can-do')).toBeInViewport();
     });
 
-    test('page search finds it for "send files" and "payroll files"', async ({ page }) => {
+    test('page search jumps to the card even when the page and anchor are already open', async ({ page }) => {
       await baseRoutes(page, profileRoutes, { role: 'org_admin' }, workbookOff);
       await page.goto('/companies/1/operating-profile');
       await expect(page.getByRole('heading', { name: 'How this client runs' })).toBeVisible();
+      const card = page.locator('#client-can-do');
       for (const query of ['send files', 'payroll files']) {
         await page.keyboard.press('Control+k');
         const search = page.getByRole('textbox', { name: 'Find a page or client' });
@@ -326,9 +370,15 @@ for (const viewport of VIEWPORTS) {
         await expect(search).toHaveValue('');
         await search.pressSequentially(query);
         await expect(search).toHaveValue(query);
-        await check(page.getByRole('button', { name: /Let this client send payroll files/ })).toBeVisible();
+        const result = page.getByRole('button', { name: /Let this client send payroll files/ });
+        await check(result).toBeVisible();
         if (query === 'send files') await shot(page, 'search-send-files', width);
-        await page.keyboard.press('Escape');
+        if (PREFIX === 'before-') { await page.keyboard.press('Escape'); continue; }
+        await result.click();
+        await expect(page).toHaveURL(/#client-can-do$/);
+        await expect(card).toBeInViewport();
+        await expect(card).toBeFocused();
+        await page.getByText('Tips default', { exact: true }).last().evaluate(el => el.scrollIntoView({ block: 'end' }));
       }
     });
   });

@@ -320,7 +320,9 @@ RSpec.describe "Portal file requests", type: :request do
       "unread" => false, "state" => "requested", "thread_id" => request.client_portal_thread_id)
     # Asked and not answered: it waits on the client, and an empty staff list can say so.
     get "/api/v1/admin/client_inbox/counts"
-    expect(response.parsed_body.fetch("waiting_on_client")).to contain_exactly(include("kind" => "file_request",
+    expect(response.parsed_body).not_to have_key("waiting_on_client")
+    get "/api/v1/admin/client_inbox/counts", params: { include_waiting_on_client: "true" }
+    expect(response.parsed_body.fetch("waiting_on_client")).to contain_exactly(include("id" => "file_request:#{request.id}", "kind" => "file_request",
       "title" => "File request: Riley's timesheet", "thread_id" => request.client_portal_thread_id, "company_id" => company.id))
 
     as_client

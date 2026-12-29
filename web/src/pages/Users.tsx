@@ -1213,7 +1213,7 @@ export function Users() {
               </TableHeader>
                 {/* One row group per person: their details, then their actions on a full-width line. */}
                 {users.map((user) => (
-                  <TableBody key={user.id} aria-label={user.name} className="border-b border-neutral-200 last:border-b-0">
+                  <TableBody key={user.id} aria-label={user.name} className="divide-y-0 border-b border-neutral-200 last:border-b-0">
                     <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={`border-b-0 ${personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}`}>
                       <TableCell className="min-w-[11rem] whitespace-normal">
                         {editingId === user.id ? (

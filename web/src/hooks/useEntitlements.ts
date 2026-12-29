@@ -1,4 +1,4 @@
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useOptionalAuth } from '@/contexts/AuthContext';
 import {
   isStaffEntitlements, type AuthEntitlements, type LimitedAuthEntitlements, type StaffAuthEntitlements,
 } from '@/services/platform-entitlements';
@@ -44,7 +44,16 @@ function isLimitedEntitlements(value: AuthEntitlements | null | undefined): valu
  * the user is entitled to.
  */
 export function useEntitlements(): EntitlementAccess {
-  const { entitlements, entitlementsCompanyId, entitlementsRefreshing } = useAuth();
+  return entitlementAccess(useAuth());
+}
+
+export function useOptionalEntitlements(): EntitlementAccess {
+  return entitlementAccess(useOptionalAuth() ?? {});
+}
+
+function entitlementAccess({ entitlements, entitlementsCompanyId, entitlementsRefreshing }: Partial<Pick<
+  ReturnType<typeof useAuth>, 'entitlements' | 'entitlementsCompanyId' | 'entitlementsRefreshing'
+>>): EntitlementAccess {
   const staff = isStaffEntitlements(entitlements) ? entitlements : null;
   // Client logins: module keys for their selected company, nothing commercial.
   const limited = isLimitedEntitlements(entitlements) ? entitlements : null;
