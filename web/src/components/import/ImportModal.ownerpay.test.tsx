@@ -490,6 +490,34 @@ it('rechecks the people losing earlier hours when their file or client row decis
   expect(confirmation().checked).toBe(false);
 });
 
+it('needs an answer about the client’s hours when a finished file row is left out, then applies the decline', async () => {
+  mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
+  const data = preview([row({ source_row_id: 2, employee_id: 3, employee_name: 'Jordan Cook', pdf_employee_name: 'Cook, Jordan' })]);
+  data.client_change_prefill = { submission_id: 20, revision: 2, earlier_extra_hours: [
+    { employee_id: 1, employee_name: 'Avery Server', hours: '68', keep_counts: [1] },
+  ], rows: [
+    { change_index: 0, kind: 'extra_hours', employee_id: 1, employee_name: 'Avery Server', hours: '70', in_files: true,
+      extra_hours_mode: 'split', regular_hours: '70', overtime_hours: '0' },
+  ] };
+  open(data);
+  const confirmation = () => screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  fireEvent.click(confirmation());
+  expect(applyButton().disabled).toBe(false);
+  fireEvent.change(screen.getAllByLabelText('Outcome for Server, Avery')[0], { target: { value: 'excluded' } });
+  fireEvent.change(screen.getAllByLabelText('Reason for Server, Avery')[0], { target: { value: 'Pay this person next run' } });
+  fireEvent.click(confirmation());
+  expect(applyButton().disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('Don’t apply this change for Avery Server'));
+  fireEvent.change(screen.getByLabelText('Reason for declining Avery Server'), { target: { value: 'Pay these hours next run' } });
+  if (!confirmation().checked) fireEvent.click(confirmation());
+  expect(applyButton().disabled).toBe(false);
+  fireEvent.click(applyButton());
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
+    confirmed_extra_hours_removal_employee_ids: [1],
+    reviewed_changes: [expect.objectContaining({ change_index: 0, decision: 'decline', reason: 'Pay these hours next run' })],
+  }), expect.any(Function)));
+});
+
 it.each([true, false])('names a worker with a partial decline and clears confirmation (file row: %s)', async (inFiles) => {
   const data = preview(inFiles ? [row({ source_row_id: 2, employee_id: 99, employee_name: 'Jordan Worker',
     pdf_employee_name: null, regular_hours: 0, total_hours: 0, total_tips: 80, loan_deduction: 25 })] : []);

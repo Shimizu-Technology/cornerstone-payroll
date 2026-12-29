@@ -825,7 +825,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   })();
   const extraHoursReviewState = (row: (typeof clientChanges)[number]): ExtraHoursReviewEntry => extraHoursReviewMap.get(row.change_index)!;
   const changeRequiresAdjustmentReason = (row: (typeof clientChanges)[number]) => {
-    if (isNoPay(row) || clientDeclines[row.change_index]) return false;
+    if (isNoPay(row) || clientDeclines[row.change_index] || fileRowLeftOut(row)) return false;
     if (row.kind === 'owner_pay') {
       const value = clientChangeDrafts[row.change_index] ?? row.amount ?? '';
       return (Number(value) !== Number(row.amount) && !row.requires_pay_decision) || Boolean(clientPayChoices[row.change_index] && clientPayChoices[row.change_index] !== 'client');

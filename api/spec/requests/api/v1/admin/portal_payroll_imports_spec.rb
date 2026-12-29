@@ -1446,10 +1446,12 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         paid = order.zip([ 30, 41 ]).sum { |key, count| jobs.fetch(key).rate * count }
         expect(item.reload).to have_attributes(hours_worked: order.one? ? 30 : 71, gross_pay: paid)
 
-        # A rate staff set by hand is still theirs to keep.
-        item.update_columns(pay_rate: 33)
-        expect(PayrollSubmissions::ExtraHoursPaycheck.refusal(item: item, employee: manual_worker, pay_period: run,
-          source_row: nil, submission: period.submissions.order(:revision).last)).to include("saved entries")
+        # A rate staff set by hand is still theirs to keep, even another saved job's rate.
+        [ 33, (30 unless order.first == "bar") ].compact.each do |rate|
+          item.update_columns(pay_rate: rate)
+          expect(PayrollSubmissions::ExtraHoursPaycheck.refusal(item: item, employee: manual_worker, pay_period: run,
+            source_row: nil, submission: period.submissions.order(:revision).last)).to include("saved entries")
+        end
       end
     end
 
