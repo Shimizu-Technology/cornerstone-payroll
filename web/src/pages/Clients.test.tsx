@@ -48,7 +48,7 @@ const setSearchParams = vi.fn();
 
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
-  useLocation: () => ({ hash: window.location.hash, key: 'test' }),
+  useLocation: () => ({ hash: window.location.hash, search: window.location.search, key: 'test' }),
   useSearchParams: () => [emptySearchParams, setSearchParams],
   Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
 }));
@@ -1024,6 +1024,38 @@ describe('Client payroll file formats', () => {
       expect(document.activeElement).toBe(option);
       expect(option).toHaveProperty('checked', false);
     } finally {
+      window.history.replaceState({}, '', url);
+    }
+  });
+
+  it.each(['Cancel', 'Update Client'])('only jumps once after %s and when manually opening another client', async (action) => {
+    const url = window.location.href;
+    const second = { ...target, id: 44, name: 'Other Example Client' };
+    apiMocks.list.mockResolvedValue({ companies: [target, second] });
+    apiMocks.get.mockImplementation(async id => ({ company: { ...details, ...(id === second.id ? second : target) } }));
+    window.history.replaceState({}, '', `?edit=${target.id}#payroll-file-formats`);
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      const user = userEvent.setup();
+      render(<Clients />);
+      await screen.findByRole('group', { name: 'Payroll file formats' });
+      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Primary portal format' }));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole('button', { name: action }));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Payroll file formats' })).toBeNull());
+
+      for (const client of [second, target]) {
+        const row = screen.getByRole('row', { name: new RegExp(client.name) });
+        await user.click(within(row).getByRole('button', { name: 'Edit' }));
+        await screen.findByRole('group', { name: 'Payroll file formats' });
+        expect(document.activeElement).not.toBe(screen.getByRole('combobox', { name: 'Primary portal format' }));
+        expect(scroll).toHaveBeenCalledTimes(1);
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      }
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
       window.history.replaceState({}, '', url);
     }
   });

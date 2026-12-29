@@ -152,7 +152,9 @@ function workspaceGivesAccess(company: CompanyListItem): boolean {
 
 export function Clients() {
   const navigate = useNavigate();
-  const { hash, key: locationKey } = useLocation();
+  const { hash, search, key: locationKey } = useLocation();
+  const rawEdit = new URLSearchParams(search).get('edit');
+  const editCompanyId = rawEdit && /^\d+$/.test(rawEdit) ? Number(rawEdit) : null;
   // Sign in as or View As: no test workspace is made, retried, archived or restored,
   // since each gives or takes away staff and practice logins' access (the server refuses them).
   const supportSession = useSupportSession();
@@ -210,7 +212,7 @@ export function Clients() {
   const [editingCompanyType, setEditingCompanyType] = useState<'client' | 'demo' | null>(null);
   const [editingCanAdminister, setEditingCanAdminister] = useState(false);
   const [editingIsTestWorkspace, setEditingIsTestWorkspace] = useState(false);
-  const autoOpenedEditRef = useRef(false);
+  const autoOpenedEditRef = useRef<string | null>(null);
   const canEditField = (field: keyof CompanyFormData) => editableFields ? editableFields.includes(field) : canManageClients || ['phone', 'email', 'address_line1', 'address_line2', 'city', 'state', 'zip'].includes(field);
   const canEditCore = canEditField('bank_name') || canEditField('check_stock_type') || canEditField('simple_payroll_register_enabled');
   const [form, setForm] = useState<CompanyFormData>({ ...emptyForm });
@@ -218,21 +220,20 @@ export function Clients() {
   const selectedFormats = form.payroll_intake_source_types ?? [];
   const primaryFormat = form.payroll_intake_primary_portal_source ?? null;
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
-  const firstPortalFormat = formatOptions.find(option => option.portal_submittable);
   // How this client runs and Pay period files link straight to Payroll file formats.
   const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
+  const fileFormatsJumpRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!editingId || hash !== '#payroll-file-formats' || formatOptions.length === 0) return;
+    if (!showForm || !editingId || editingId !== editCompanyId || hash !== '#payroll-file-formats'
+      || fileFormatsJumpRef.current === locationKey) return;
     const fieldset = payrollFileFormatsRef.current;
-    const control = fieldset?.querySelector<HTMLElement>('select:not(:disabled)')
-      ?? fieldset?.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
-    if (!control) {
-      fieldset?.scrollIntoView?.({ block: 'start' });
-      return;
-    }
-    control.focus({ preventScroll: true });
-    control.scrollIntoView?.({ block: 'center' });
-  }, [editingId, formatOptions.length, hash, locationKey]);
+    if (!fieldset) return;
+    fileFormatsJumpRef.current = locationKey;
+    const control = fieldset.querySelector<HTMLElement>('select:not(:disabled)')
+      ?? fieldset.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
+    fieldset.scrollIntoView?.({ block: 'start' });
+    control?.focus({ preventScroll: true });
+  }, [editCompanyId, editingId, formatOptions.length, hash, locationKey, showForm]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -693,15 +694,12 @@ export function Clients() {
   handleEditRef.current = handleEdit;
 
   useEffect(() => {
-    if (autoOpenedEditRef.current || loading || companies.length === 0) return;
-    const rawEdit = new URLSearchParams(window.location.search).get('edit');
-    const editCompanyId = rawEdit && /^\d+$/.test(rawEdit) ? Number(rawEdit) : null;
-    if (!editCompanyId) return;
+    if (autoOpenedEditRef.current === locationKey || loading || !editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
     if (!match) return;
-    autoOpenedEditRef.current = true;
+    autoOpenedEditRef.current = locationKey;
     void handleEditRef.current(match.id);
-  }, [companies, loading]);
+  }, [companies, loading, editCompanyId, locationKey]);
 
   const handleOpenRename = (client: CompanyListItem) => {
     if (!canRenameClient(client) || client.migration_rehearsal_status === 'pending' || renameBusyRef.current) return;
@@ -1393,22 +1391,21 @@ export function Clients() {
             ) : (<>
 
             {editingId && formatOptions.length > 0 && (
-              <fieldset id={firstPortalFormat ? undefined : "payroll-file-formats"} ref={payrollFileFormatsRef} disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
+              <fieldset id="payroll-file-formats" ref={payrollFileFormatsRef} disabled={saving} className="mb-6 scroll-mt-24 lg:scroll-mt-44 space-y-2 rounded-lg border border-neutral-200 p-4">
                 <legend className="px-1 text-sm font-semibold text-neutral-900">Payroll file formats</legend>
                 <p className="text-sm text-neutral-700">Select the formats staff can import on the pay run. Leave all unchecked to turn off file imports.</p>
                 <div className="flex flex-wrap gap-x-5">
                   {formatOptions.map(option => (
                     <label key={option.key} className="flex min-h-11 items-center gap-2 text-sm">
                       <input type="checkbox" data-portal-format={option.portal_submittable || undefined}
-                        id={!portalFormats.length && option === firstPortalFormat ? 'payroll-file-formats' : undefined}
-                        className="scroll-mt-24 lg:scroll-mt-44" checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
+                        checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
                       {option.label}{!option.portal_submittable && <span className="text-neutral-600">(staff only)</span>}
                     </label>
                   ))}
                 </div>
                 {portalFormats.length > 0 ? (
                   <div className="max-w-md">
-                    <Select id="payroll-file-formats" className="scroll-mt-24 lg:scroll-mt-44" label="Primary portal format" value={primaryFormat ?? ''} onChange={event => setForm(prev => ({ ...prev, payroll_intake_primary_portal_source: event.target.value || null }))}>
+                    <Select label="Primary portal format" value={primaryFormat ?? ''} onChange={event => setForm(prev => ({ ...prev, payroll_intake_primary_portal_source: event.target.value || null }))}>
                       <option value="" disabled>Choose a format</option>
                       {portalFormats.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
                     </Select>

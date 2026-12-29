@@ -784,8 +784,12 @@ for (const width of retestWidths) {
     if (!retestBaseline) {
       await expect(option).toBeFocused();
       await expect(option).toBeInViewport({ ratio: 1 });
-      const bounds = await option.boundingBox();
-      expect(bounds!.y).toBeGreaterThan(72);
+      const legend = page.getByRole('group', { name: 'Payroll file formats' }).locator('legend');
+      await expect.poll(() => legend.evaluate(element => {
+        const sticky = document.querySelector(innerWidth < 1024 ? '[data-app-top-bar]' : '[data-page-header]');
+        return element.getBoundingClientRect().top - (sticky?.getBoundingClientRect().bottom ?? 0);
+      })).toBeGreaterThan(0);
+      await expect(legend).toBeInViewport({ ratio: 1 });
     }
     const evidence = process.env.RETEST_SMALL_3_EVIDENCE;
     if (evidence) await page.screenshot({ path: `${evidence}/${retestBaseline ? 'before' : 'after'}-${width}-file-format-focus.png` });
