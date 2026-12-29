@@ -1046,6 +1046,34 @@ describe('Client payroll file formats', () => {
       expect(screen.queryByText('Old edit failed')).toBeNull();
     });
 
+    it.each([false, true])('saving drops another edit still loading and starts no new one (refused: %s)', async refused => {
+      let finishOther!: () => void;
+      let finishSave!: () => void;
+      apiMocks.get.mockResolvedValueOnce({ company: details })
+        .mockReturnValueOnce(new Promise(resolve => { finishOther = () => resolve({ company: { ...details, ...second } }); }));
+      apiMocks.update.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finishSave = () => refused ? reject(new Error('Name is taken')) : resolve({ company: target });
+      }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      await screen.findByRole('heading', { name: 'Edit Client' });
+      fireEvent.click(editButton(second.name));
+      fireEvent.click(screen.getByRole('button', { name: 'Update Client' }));
+      expect(editButton(second.name)).toHaveProperty('disabled', true);
+
+      await act(async () => finishOther());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      await act(async () => finishSave());
+      if (refused) {
+        expect(screen.getByText('Name is taken')).toBeTruthy();
+        expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      } else {
+        await waitFor(() => expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull());
+      }
+      expect(apiMocks.get).toHaveBeenCalledTimes(2);
+    });
+
     it('ignores the cancelled edit and leaves a newer request loading', async () => {
       let finishCancelled!: (result: { company: typeof details }) => void;
       let finishNew!: (result: { company: typeof details }) => void;

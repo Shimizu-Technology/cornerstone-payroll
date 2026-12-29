@@ -815,6 +815,7 @@ export function Clients() {
 
     if (savingRef.current) return;
     savingRef.current = true;
+    cancelPendingEdit();
     setSaving(true);
     setFormError(null);
 
@@ -1775,7 +1776,7 @@ export function Clients() {
                               size="sm"
                               variant="outline"
                               onClick={() => handleEdit(c.id)}
-                              disabled={loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
+                              disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
                             >
                               <Pencil className="mr-1 h-4 w-4" />
                               {loadingEditId === c.id ? 'Loading...' : 'Edit'}
@@ -1921,7 +1922,7 @@ export function Clients() {
                                 variant="outline"
                                 onClick={() => handleEdit(c.id)}
                                 className="text-xs"
-                                disabled={loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
+                                disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
                               >
                                 {loadingEditId === c.id ? (
                                   <>

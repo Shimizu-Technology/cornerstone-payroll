@@ -336,6 +336,45 @@ describe('PayrollLiabilityCenter', () => {
     expect(within(drt).queryByText('Next estimated due date Sep 18, 2026')).toBeNull();
   });
 
+  const onSecondPage = async (): Promise<{ rerender: ReturnType<typeof render>['rerender']; props: Omit<Parameters<typeof PayrollLiabilityCenter>[0], 'center'> }> => {
+    const props = { selectedCompanyId: 7, loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
+    vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValueOnce({ ...fixture.remittance_estimates,
+      rows: [estimateRow(0, { estimated_latest_on: '2026-09-18' })], pagination: { page: 1, next_page: 2 } });
+    const { rerender } = render(<PayrollLiabilityCenter {...props} center={{ ...center, remittance_estimates_enabled: true }} />);
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+    fireEvent.click(screen.getByText('Due-date estimates'));
+    return { rerender, props };
+  };
+
+  it('stops using the first page when a later page fails, and reads both again on retry', async () => {
+    await onSecondPage();
+    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Due-date estimates could not be loaded.')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|estimates aren’t shown/)).toBeNull();
+
+    vi.mocked(getRemittanceEstimates).mockImplementation(async (_company, _signal, page) => ({ ...fixture.remittance_estimates,
+      rows: [estimateRow(page === 1 ? 0 : 2, { estimated_latest_on: page === 1 ? '2026-09-18' : '2026-09-25' })],
+      pagination: { page: page ?? 1, next_page: page === 1 ? 2 : null } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+  });
+
+  it('refreshes the first page when balances change while a later page is open', async () => {
+    const { rerender, props } = await onSecondPage();
+    vi.mocked(getRemittanceEstimates).mockImplementation(async (_company, _signal, page) => ({ ...fixture.remittance_estimates,
+      rows: page === 1 ? [estimateRow(0, { estimated_latest_on: '2026-09-22' })] : [], pagination: { page: page ?? 1, next_page: page === 1 ? 2 : null } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(2);
+
+    rerender(<PayrollLiabilityCenter {...props} center={{ ...center, remittance_estimates_enabled: true }} />);
+    expect(await screen.findByText('Next estimated due date Sep 22, 2026')).toBeTruthy();
+    expect(screen.getByText('Page 2')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(4);
+  });
+
   it('leaves out the pagination hint when the only page omits a payday', async () => {
     renderDueDates([estimateRow(0), estimateRow(1)]);
     await screen.findByText('Due-date estimates');

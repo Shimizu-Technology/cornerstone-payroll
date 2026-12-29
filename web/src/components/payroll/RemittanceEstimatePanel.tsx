@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CalendarClock, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange, shortDate } from '@/lib/display-date';
@@ -39,6 +39,9 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirs
   const enabled = flag !== false;
   const flagKnown = flag === true;
 
+  // Which balances the first page was last read for; empty after any failure.
+  const firstPageRevision = useRef<PayrollLiabilityCenter | null>(null);
+
   useLayoutEffect(() => () => onFirstPage(null), [onFirstPage]);
 
   useEffect(() => {
@@ -48,14 +51,23 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirs
       return;
     }
     const controller = new AbortController();
+    const showFirstPage = (result: RemittanceEstimates | null): void => {
+      if (controller.signal.aborted) return;
+      firstPageRevision.current = result && revision;
+      onFirstPage(result && { companyId, rows: result.rows, pagination: result.pagination });
+    };
     void getRemittanceEstimates(companyId, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
       setData(result);
       setError(null);
-      if (page === 1) onFirstPage({ companyId, rows: result.rows, pagination: result.pagination });
+      if (page === 1) showFirstPage(result);
+      // The agency headings read the first page, so a later page keeps it current too.
+      else if (firstPageRevision.current !== revision) {
+        void getRemittanceEstimates(companyId, controller.signal, 1).then(showFirstPage, () => showFirstPage(null));
+      }
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
-      if (page === 1) onFirstPage(null);
+      showFirstPage(null);
       // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 403/404 silent until the API sends it.
       if (!flagKnown && failure instanceof ApiError && [403, 404].includes(failure.status)) {
         setData(null);
