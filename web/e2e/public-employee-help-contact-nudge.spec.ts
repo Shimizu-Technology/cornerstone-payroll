@@ -9,7 +9,11 @@ const companyId = 3;
 const company = { id: companyId, name: 'Starfruit Lane Kitchen', organization_name: 'Tasa Bookkeeping', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' };
 const passed = (key: string, name: string) => ({ key, name, status: 'passed', detail: null });
 
-async function mockApi(page: Page, helpContacts: unknown[]): Promise<void> {
+async function mockApi(page: Page, helpContacts: unknown[], blocked = false): Promise<void> {
+  const missing = [
+    { key: 'subdomain', name: 'Company address', status: 'failed', detail: 'Set the company web address before turning on the employee app.' },
+    { key: 'rls_guard', name: 'Company isolation', status: 'failed', detail: null },
+  ];
   const user = {
     role: 'super_admin', capabilities: ['payroll_operations', 'manage_organization', 'manage_employee_app_switch', 'manage_client_administration'],
     company_capabilities: { [companyId]: ['manage_employee_app_switch', 'manage_client_administration'] },
@@ -19,11 +23,11 @@ async function mockApi(page: Page, helpContacts: unknown[]): Promise<void> {
     '/admin/employee_app_switch': { data: {
       company: { id: companyId, name: company.name, demo: true, live: false, subdomain_slug: 'starfruit' },
       switches: [
-        { key: 'employee_portal_enabled', label: 'Employee app', description: 'Employees can sign up and sign in.', on: false, open_today: false, feature: false, blocked_by: [] },
+        { key: 'employee_portal_enabled', label: 'Employee app', description: 'Employees can sign up and sign in.', on: false, open_today: false, feature: false, blocked_by: blocked ? missing.map(check => check.key) : [] },
       ],
       stays_off: [],
       readiness: {
-        checked_at: '2026-12-27T01:00:00Z', checks: [passed('company', 'Active client')], counsel_checks: { terms: passed('terms', 'Terms'), consent: passed('consent', 'Consent') }, switch_checks: {},
+        checked_at: '2026-12-27T01:00:00Z', checks: [passed('company', 'Active client'), ...(blocked ? missing : [])], counsel_checks: { terms: passed('terms', 'Terms'), consent: passed('consent', 'Consent') }, switch_checks: {},
         w4_checks: [],
         observed: { reported: true, fresh: true, verified: true, observed_at: '2026-12-27T00:59:00Z', revision: 'abc', rls_guard_mode: 'raise',
           rls_runtime_role_verified: true, rls_kill_switch_bypass: false, dependencies_healthy: true, answered_health_check: true, health_check_configured: true },
@@ -44,6 +48,24 @@ async function mockApi(page: Page, helpContacts: unknown[]): Promise<void> {
 }
 
 for (const width of [390, 1280]) {
+  test(`readiness checks direct firm and platform fixes to the right people at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await mockApi(page, [], true);
+    await page.goto(`/companies/${companyId}/employee-app/switch`);
+    const summary = page.getByRole('region', { name: /2 things to fix/ });
+    await expect(summary).toBeVisible();
+    if (!before) {
+      await expect(summary).toContainText('Ask the firm admin who handles employee app setup for this company.');
+      await expect(summary.locator('a[href^="tel:"]')).toHaveCount(0);
+      await expect(summary.getByRole('link', { name: 'support@shimizu-technology.com' })).toHaveAttribute('href', 'mailto:support@shimizu-technology.com');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    }
+    if (screenshotDir) {
+      await summary.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-staff-readiness.png` });
+    }
+  });
+
   test(`turning on the employee app asks for a Help contact at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await mockApi(page, []);

@@ -1,4 +1,4 @@
-import { CORNERSTONE_PAYROLL_PHONE, SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
+import { SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
@@ -275,8 +275,8 @@ function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
 
 function FixContact({ owner }: { owner: Owner }) {
   return owner === 'Cornerstone'
-    ? <>Call Cornerstone at <a className="underline" href={`tel:+1${CORNERSTONE_PAYROLL_PHONE.replaceAll('-', '')}`}>{CORNERSTONE_PAYROLL_PHONE}</a>.</>
-    : <>Email <a className="break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
+    ? <>Ask the firm admin who handles employee app setup for this company.</>
+    : <>Email <a className="inline-block max-w-full break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
 }
 
 function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string> }) {
