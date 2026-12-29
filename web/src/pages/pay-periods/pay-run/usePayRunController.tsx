@@ -1,3 +1,4 @@
+import type { ActionReason } from '@/components/ui/action-reason-dialog';
 import type { EditablePaycheck } from '@/components/payroll/PayrollItemEditModal';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { apiErrorCode } from '@/lib/api-error-code';
@@ -1242,35 +1243,46 @@ export function usePayRunController({
     }
   };
 
-  // changeRequestRevisionId: set by "Unapprove to make changes", the request it acts on.
-  const handleUnapprove = async (changeRequestRevisionId?: number): Promise<void> => {
+  const [unapproveAction, setUnapproveAction] = useState<ActionReason | null>(null);
+
+  // "Unapprove to make changes" passes the revision it acts on.
+  const handleUnapprove = (changeRequestRevisionId?: number): void => {
     if (!payPeriod) return;
-    const clientReviewWarning = payPeriod.client_payroll_approval_required && payPeriod.payroll_review?.published_at
+    const review = payPeriod.payroll_review;
+    const clientReviewWarning = payPeriod.client_payroll_approval_required && review?.published_at
       ? " This withdraws the client's review and any approval."
       : '';
-    const reason = window.prompt('Enter a reason for returning this payroll to Calculated.' + clientReviewWarning)?.trim();
-    if (reason == null) return;
-    if (reason.length < 10 || reason.length > 1000) {
-      setError('Enter a reason between 10 and 1,000 characters.');
-      return;
-    }
-    try {
-      setProcessingAction('unapprove');
-      setProcessing(true);
-      setError(null);
-      const response = changeRequestRevisionId ? await payPeriodsApi.unapprove(payPeriod.id, reason, changeRequestRevisionId) : await payPeriodsApi.unapprove(payPeriod.id, reason);
-      setPayPeriod(response.pay_period);
-      restoreWorksheetDraft(response.pay_period);
-      notify({ tone: 'success', message: 'Payroll returned to Calculated. Make your changes, then approve it again.' });
-    } catch (err) {
-      // The client took that request back meanwhile: show where things stand,
-      // then the message (a reload clears the page's error).
-      if (apiErrorCode(err) === 'change_request_not_open') await loadPayPeriod(payPeriod.id, true);
-      setError(err instanceof Error ? err.message : 'Failed to unapprove');
-    } finally {
-      setProcessing(false);
-      setProcessingAction(null);
-    }
+    const initialReason = review?.status === 'changes_requested'
+      ? Array.from(review.change_request_note?.trim() ?? '').slice(0, 1000).join('').trim()
+      : '';
+    setUnapproveAction({
+      title: 'Take back approval?',
+      description: 'This returns payroll to Calculated so you can make changes. You must approve it again.' + clientReviewWarning,
+      actionLabel: 'Take back approval',
+      focusFallback: () => document.querySelector<HTMLElement>('summary[aria-label="More payroll actions"]'),
+      initialReason,
+      minLength: 10,
+      maxLength: 1000,
+      submit: async (reason) => {
+        try {
+          setProcessingAction('unapprove');
+          setProcessing(true);
+          setError(null);
+          const response = changeRequestRevisionId
+            ? await payPeriodsApi.unapprove(payPeriod.id, reason, changeRequestRevisionId)
+            : await payPeriodsApi.unapprove(payPeriod.id, reason);
+          setPayPeriod(response.pay_period);
+          restoreWorksheetDraft(response.pay_period);
+          notify({ tone: 'success', message: 'Payroll returned to Calculated. Make your changes, then approve it again.' });
+        } catch (err) {
+          if (apiErrorCode(err) === 'change_request_not_open') await loadPayPeriod(payPeriod.id, true);
+          throw err;
+        } finally {
+          setProcessing(false);
+          setProcessingAction(null);
+        }
+      },
+    });
   };
 
   useEffect(() => {
@@ -1283,6 +1295,7 @@ export function usePayRunController({
     confirmedHighHoursRef.current = {};
     pendingHighHoursRef.current = null;
     setHighHoursPrompt(null);
+    setUnapproveAction(null);
   }, [companyId, payRunId]);
 
   useEffect(() => {
@@ -2033,7 +2046,7 @@ export function usePayRunController({
     reports: { companyId, finalRecordRefreshToken, isCommitted, isDraft, payPeriod, payRunId, payrollItems },
     timecardHistory: { isDraft, payPeriod },
     corrections: { commitRouteGenerationRef, correctionRouteGeneration, isCommitted, isCorrection, isVoided, loadPayPeriod, payPeriod, payRunId, returnTo, setCheckPrintRefreshToken, setPayPeriod, setPayrollItems },
-    dialogs: { revelSourceChoiceOpen,
+    dialogs: { unapproveAction, closeUnapprove: () => setUnapproveAction(null), revelSourceChoiceOpen,
       revelSourceApplied: revelSourceChoice?.applied ?? false, markRevelSourceApplied: () => setRevelSourceChoice(choice => choice && { ...choice, applied: true }),
       closeRevelSourceChoice: () => setRevelSourceChoice(null), sourceFreshness, activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
   } };

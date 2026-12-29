@@ -43,9 +43,12 @@ const newClientMocks = vi.hoisted(() => ({
 const refreshCompanies = vi.fn();
 const switchCompany = vi.fn();
 const navigate = vi.fn();
+const emptySearchParams = new URLSearchParams();
+const setSearchParams = vi.fn();
 
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
+  useSearchParams: () => [emptySearchParams, setSearchParams],
   Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
 }));
 vi.mock('@/services/newClient', async (importOriginal) => {

@@ -91,10 +91,10 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, []);
-  const unapprove = async () => {
-    await handleUnapprove();
+  const unapprove = () => {
     menu.current?.removeAttribute('open');
     menu.current?.querySelector('summary')?.focus();
+    handleUnapprove();
   };
   const connectedPaused = payPeriod.time_tracking?.connected_payroll?.enabled === false;
   const needsHours = isDraft && canImportTimeTracking && needsSourceCoverageAcknowledgement(payPeriod);

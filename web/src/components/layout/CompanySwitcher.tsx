@@ -1,18 +1,20 @@
 import { useState, useRef, useEffect, useId } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useCompany } from '@/contexts/CompanyContext';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
+import { addClientPath } from '@/lib/routes';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { clientLabels, isTestWorkspace, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 
 interface CompanySwitcherProps {
   /** Small heading above the client name, e.g. "Working on". */
   label?: string;
+  canAddClient?: boolean;
 }
 
-export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) {
+export function CompanySwitcher({ label = 'Working on', canAddClient = false }: CompanySwitcherProps) {
   const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const location = useLocation();
   const navigate = useNavigate();
@@ -78,6 +80,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
         {activeCompany && isTestWorkspace(activeCompany) && (
           <p className="mt-0.5 text-xs font-semibold text-amber-700">{activeCompany.practice_portal ? 'Practice copy · Client portal' : activeCompany.test_workspace_purpose_label || 'Test workspace'}{!activeCompany.practice_portal && !canWriteCompany(activeCompany) ? ' · Read-only' : ''}</p>
         )}
+        {canAddClient && <Link to={addClientPath} className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Add a client</Link>}
       </div>
     );
   }
@@ -151,6 +154,8 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
               className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 lg:text-[15px]"
             />
           </div>
+          {canAddClient && <Link to={addClientPath} onClick={() => setIsOpen(false)}
+            className="flex min-h-11 items-center border-b border-neutral-100 px-4 text-sm font-semibold text-primary-700">Add a client</Link>}
           <div className="max-h-64 overflow-y-auto">
           {productionCompanies.length === 0 && testWorkspaces.length === 0 && (
             <p className="px-4 py-4 text-sm text-neutral-700">No clients match “{query.trim()}”.</p>

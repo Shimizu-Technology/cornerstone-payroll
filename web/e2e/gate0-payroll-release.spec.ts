@@ -1799,9 +1799,11 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await openPayrollActions(page);
     await expect(page.getByRole('button', { name: 'Roll Back Approval' })).toBeVisible();
 
-    page.once('dialog', (dialog) => dialog.accept('Correct approval in the synthetic lifecycle test'));
     await openPayrollActions(page);
     await page.getByRole('button', { name: 'Roll Back Approval' }).click();
+    const unapproveDialog = page.getByRole('dialog', { name: 'Take back approval?' });
+    await unapproveDialog.getByRole('textbox', { name: 'Reason (required)' }).fill('Correct approval in the synthetic lifecycle test');
+    await unapproveDialog.getByRole('button', { name: 'Take back approval', exact: true }).click();
     await expect(page.locator('#payroll-results').getByRole('button', { name: 'Approve' })).toBeVisible();
 
     await page.locator('#payroll-results').getByRole('button', { name: 'Approve' }).click();
@@ -2337,7 +2339,6 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     try {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
-      page.on('dialog', async (dialog) => dialog.accept());
       await page.goto('/employee-loans');
       await page.getByRole('button', { name: 'Set up deduction', exact: true }).click();
       await page.getByRole('button', { name: /Recurring deduction — no balance/ }).click();
@@ -2358,7 +2359,11 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
       const transition = async (button: string, action: string, status: string): Promise<void> => {
         const saved = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith(`/employee_loans/${loanId}/${action}`));
+        if (action === 'stop') page.once('dialog', dialog => dialog.accept());
         await page.getByRole('button', { name: button, exact: true }).click();
+        if (action !== 'stop') {
+          await page.getByRole('dialog', { name: `${button}?` }).getByRole('button', { name: button, exact: true }).click();
+        }
         const response = await saved;
         expect(response.ok(), await response.text()).toBeTruthy();
         expect((await response.json()).loan.status).toBe(status);

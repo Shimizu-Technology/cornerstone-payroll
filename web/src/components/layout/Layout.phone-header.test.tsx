@@ -199,6 +199,7 @@ describe('Phone header says what the page acts on, and offers Find', () => {
       { id: 7, name: scope.companyName, organization_id: 1 },
       { id: 9, name: 'Second Client', organization_id: 2 },
     ];
+    scope.role = 'accountant';
     const onlyOne = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
     expect((onlyOne as HTMLButtonElement).disabled).toBe(true);
     expect(onlyOne.textContent).not.toContain('Client #');
@@ -212,6 +213,14 @@ describe('Phone header says what the page acts on, and offers Find', () => {
     expect((duplicate as HTMLButtonElement).disabled).toBe(false);
     expect(duplicate.textContent).toContain(`${scope.companyName} · Client #7`);
     expect(duplicate.getAttribute('aria-label')).toBe(`Working on ${scope.companyName} · Client #7. Switch client`);
+  });
+
+  it('lets an admin open the client picker to add another client', () => {
+    scope.role = 'admin';
+    scope.canSwitchCompany = false;
+    const scopeButton = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect((scopeButton as HTMLButtonElement).disabled).toBe(false);
+    expect(scopeButton.getAttribute('aria-label')).toContain('Switch client');
   });
 
   it('puts a Find button in the phone top bar', () => {

@@ -1,3 +1,4 @@
+import { captureReasonDialog, confirmTwice } from './reason-dialog';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 // Sending an invoice from one page (usability piece 6b). Every firm, client,
@@ -1114,4 +1115,60 @@ for (const viewport of VIEWPORTS) {
       expect(state.schedulesCreated).toBe(0);
     });
   });
+}
+
+for (const viewport of VIEWPORTS) {
+  for (const { openerLabel, action, endpoint } of [
+    { openerLabel: 'Reverse', action: 'Reverse payment', endpoint: 'payments/81/reverse' },
+    { openerLabel: 'Void', action: 'Void credit note', endpoint: 'credit_notes/82/void' },
+  ]) {
+    test(`${action} dialog at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      const invoice = seededInvoice();
+      await fixture(page, { profile: PROFILE, seed: { key: SEED_KEY, invoice, paid: 100 } });
+      let saved = false;
+      const detail = () => ({
+        invoice: {
+          ...invoice, deliveries: [], events: [],
+          payments: [{ id: 81, amount: 75, received_on: '2026-12-28', created_at: '2026-12-28T00:00:00Z', payment_method: 'Check',
+            reversed: saved && openerLabel === 'Reverse', reversal_reason: 'Entered on the example invoice in error.' }],
+          credit_notes: [{ id: 82, credit_number: 'CN-0001', total_amount: 25, issue_date: '2026-12-28', created_at: '2026-12-28T00:00:00Z',
+            status: saved && openerLabel === 'Void' ? 'voided' : 'issued', reason: 'Example credit', void_reason: 'Entered on the example invoice in error.' }],
+        },
+      });
+      await page.route('**/admin/invoices/71', route => json(route, detail()));
+      const requests: unknown[] = [];
+      await page.route(`**/admin/invoices/71/${endpoint}`, async route => {
+        requests.push(route.request().postDataJSON());
+        if (requests.length === 1) return json(route, { error: 'Example invoice action failed.' }, 422);
+        saved = true;
+        return json(route, detail());
+      });
+      await page.goto('/tools/invoices?invoice=71');
+      const opener = page.getByRole('button', { name: openerLabel, exact: true });
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name: `${action}?` });
+      const reason = dialog.getByRole('textbox');
+      const confirm = dialog.getByRole('button', { name: action, exact: true });
+      await captureReasonDialog(page, dialog, action.toLowerCase().replaceAll(' ', '-'));
+      await reason.fill('   ');
+      await confirm.click();
+      await expect(dialog.getByRole('alert')).toHaveText('Enter a reason.');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(opener).toBeFocused();
+      expect(requests).toHaveLength(0);
+
+      await opener.click();
+      const entered = 'Entered on the example invoice in error.';
+      await reason.fill(entered);
+      await confirmTwice(confirm);
+      await expect(dialog.getByRole('alert')).toHaveText('Example invoice action failed.');
+      await expect(reason).toHaveValue(entered);
+      expect(requests).toEqual([{ reason: entered }]);
+      await confirmTwice(confirm);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByText(entered, { exact: false })).toBeVisible();
+      expect(requests).toEqual([{ reason: entered }, { reason: entered }]);
+    });
+  }
 }

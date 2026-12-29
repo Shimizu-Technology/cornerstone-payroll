@@ -401,67 +401,70 @@ it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports wh
   vi.clearAllMocks();
   const user = userEvent.setup();
   const reason = 'Correct fixture approval';
-  const prompt = vi.spyOn(window, 'prompt').mockReturnValue(reason);
-  try {
-    const period = { ...initialPayPeriod, status: 'approved' } as PayPeriod;
-    apiMocks.get.mockResolvedValue({ pay_period: period });
-    apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
-    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
-    apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
-    const apiAction = action === 'commit' ? apiMocks.commit : apiMocks.unapprove;
-    apiAction.mockRejectedValue(new Error(`New ${action} rejected`));
-    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/reports']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
-    const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
-    for (const attempt of [1, 2]) {
-      if (attempt === 2) {
-        if (action === 'commit') await user.click(screen.getByRole('button', { name: 'Keep reviewing' }));
-        await user.click(screen.getByRole('link', { name: 'Go to reports' }));
-        expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/reports');
-      }
-      if (action === 'commit') {
-        await user.click(within(processing).getByRole('button', { name: 'Commit' }));
-        await user.click(await screen.findByRole('button', { name: 'Confirm commit' }));
-      } else {
-        await user.click(within(processing).getByLabelText('More payroll actions'));
-        await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
-      }
-      const feedback = await screen.findByText(`New ${action} rejected`);
-      expect(apiAction).toHaveBeenCalledTimes(attempt);
-      if (action === 'commit') {
-        expect(apiAction).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [] });
-        expect(feedback.closest('[role="dialog"]')).toBeTruthy();
-        continue;
-      }
-      expect(apiAction).toHaveBeenLastCalledWith(12, reason);
-      // A plain failure is an error toast on the tab in use; nothing to fix lives in the Payroll tab.
-      expect(feedback.closest('[data-feedback-portal] [role="alert"]')).toBeTruthy();
+  const period = { ...initialPayPeriod, status: 'approved' } as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  const apiAction = action === 'commit' ? apiMocks.commit : apiMocks.unapprove;
+  apiAction.mockRejectedValue(new Error(`New ${action} rejected`));
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/reports']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
+  for (const attempt of [1, 2]) {
+    if (attempt === 2) {
+      await user.click(screen.getByRole('button', { name: action === 'commit' ? 'Keep reviewing' : 'Cancel' }));
+      await user.click(screen.getByRole('link', { name: 'Go to reports' }));
       expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/reports');
     }
-  } finally { prompt.mockRestore(); }
+    if (action === 'commit') {
+      await user.click(within(processing).getByRole('button', { name: 'Commit' }));
+      await user.click(await screen.findByRole('button', { name: 'Confirm commit' }));
+    } else {
+      await user.click(within(processing).getByLabelText('More payroll actions'));
+      await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
+      await user.type(within(dialog).getByRole('textbox'), reason);
+      await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
+    }
+    const feedback = await screen.findByText(`New ${action} rejected`);
+    expect(apiAction).toHaveBeenCalledTimes(attempt);
+    if (action === 'commit') {
+      expect(apiAction).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [] });
+      expect(feedback.closest('[role="dialog"]')).toBeTruthy();
+      continue;
+    }
+    expect(apiAction).toHaveBeenLastCalledWith(12, reason);
+    expect(feedback.closest('[role="dialog"]')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: 'Reason (required)' }) as HTMLTextAreaElement).value).toBe(reason);
+    expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/reports');
+  }
 });
 
 it('sends the change request it unapproves for, and reloads when the client took it back meanwhile', async (): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();
-  const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Making the client change');
-  try {
-    const period = { ...initialPayPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: {
-      id: 44, revision: 2, status: 'changes_requested', published_at: '2026-11-17T00:00:00Z', change_request_open: true,
-      changes_requested_by_name: 'Pat Manager', change_request_note: 'Add hours', checksum_short: 'abc' } } as unknown as PayPeriod;
-    apiMocks.get.mockResolvedValue({ pay_period: period });
-    apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
-    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
-    apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
-    apiMocks.unapprove.mockRejectedValue(Object.assign(new Error('Pat Manager took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. Reload to see where it stands.'),
-      { status: 409, data: { code: 'change_request_not_open' } }));
-    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
-    const button = (await screen.findAllByRole('button', { name: 'Unapprove to make changes' }))[0];
-    const loads = apiMocks.get.mock.calls.length;
-    await user.click(button);
-    await waitFor(() => expect(apiMocks.unapprove).toHaveBeenLastCalledWith(12, 'Making the client change', 44));
-    await waitFor(() => expect(apiMocks.get.mock.calls.length).toBeGreaterThan(loads));
-    expect((await screen.findAllByText(/Pat Manager took back this request/)).length).toBeGreaterThan(0);
-  } finally { prompt.mockRestore(); }
+  const period = { ...initialPayPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: {
+    id: 44, revision: 2, status: 'changes_requested', published_at: '2026-11-17T00:00:00Z', change_request_open: true,
+    changes_requested_by_name: 'Pat Manager', change_request_note: 'Add hours', checksum_short: 'abc' } } as unknown as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  apiMocks.employeesList.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  apiMocks.unapprove.mockRejectedValue(Object.assign(new Error('Pat Manager took back this request, so the payroll is waiting for their approval again. Nothing was unapproved. Reload to see where it stands.'),
+    { status: 409, data: { code: 'change_request_not_open' } }));
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  const button = (await screen.findAllByRole('button', { name: 'Unapprove to make changes' }))[0];
+  const loads = apiMocks.get.mock.calls.length;
+  await user.click(button);
+  const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
+  const reasonField = within(dialog).getByRole('textbox') as HTMLTextAreaElement;
+  expect(reasonField.value).toBe('Add hours');
+  await user.clear(reasonField);
+  await user.type(reasonField, 'Making the client change');
+  await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
+  await waitFor(() => expect(apiMocks.unapprove).toHaveBeenLastCalledWith(12, 'Making the client change', 44));
+  await waitFor(() => expect(apiMocks.get.mock.calls.length).toBeGreaterThan(loads));
+  expect((await screen.findAllByText(/Pat Manager took back this request/)).length).toBeGreaterThan(0);
 });
 
 // PayPeriodDetail loads these pay-run tabs with React.lazy. Importing them once up front

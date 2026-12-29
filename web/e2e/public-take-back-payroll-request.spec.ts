@@ -1,3 +1,4 @@
+import { captureReasonDialog, confirmTwice } from './reason-dialog';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 // Piece 2a: a client manager takes back a change request on a payroll draft,
@@ -103,16 +104,16 @@ const staffPeriod = {
   payroll_items: items.map(item => ({ ...item, company_id: 97, check_status: 'prepared', effective_payment_delivery_method: item.payment_method })),
 };
 
-async function mockFirm(page: Page): Promise<void> {
+async function mockFirm(page: Page, getPeriod: () => unknown = () => staffPeriod, role = 'admin'): Promise<void> {
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
     if (path.endsWith('/comparison')) return json(route, { error: 'No prior period in this fixture' }, 404);
     if (path.endsWith('/cable_ticket')) return json(route, { error: 'Live updates unavailable in this fixture' }, 403);
     let body: unknown = { data: [], meta: { total_pages: 1 } };
-    if (path.endsWith('/auth/me')) body = { user: { id: 1, name: 'Dana Lead', email: 'dana.lead@example.test', role: 'admin', company_id: 97, assigned_company_ids: [97], capabilities: ['payroll_operations'] } };
+    if (path.endsWith('/auth/me')) body = { user: { id: 1, name: 'Dana Lead', email: 'dana.lead@example.test', role, company_id: 97, assigned_company_ids: [97], capabilities: ['payroll_operations'] } };
     else if (path.endsWith('/companies')) body = { companies: [company], current_company_id: 97, can_switch_company: false };
     else if (path.endsWith('/companies/97')) body = { company };
-    else if (path === '/admin/pay_periods/702') body = { pay_period: staffPeriod };
+    else if (path === '/admin/pay_periods/702') body = { pay_period: getPeriod() };
     else if (path.endsWith('/checks')) body = { checks: [], meta: { total: 0 } };
     else if (path.endsWith('/non_employee_checks')) body = { non_employee_checks: [] };
     else if (path.endsWith('/supplemental_pay_periods')) body = { supplemental_pay_periods: [] };
@@ -190,3 +191,74 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+for (const viewport of VIEWPORTS) {
+  test(`taking back payroll approval keeps the reason at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    let period = { ...staffPeriod, payroll_review: asked };
+    await mockFirm(page, () => period);
+    const requests: unknown[] = [];
+    await page.route('**/admin/pay_periods/702/unapprove', async route => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return json(route, { error: 'Could not take back approval. Try again.' }, 422);
+      period = { ...period, status: 'calculated' };
+      return json(route, { pay_period: { ...period, payroll_review: null } });
+    });
+    await page.goto('/companies/97/pay-runs/702/work');
+    const opener = page.getByRole('button', { name: 'Unapprove to make changes', exact: true }).first();
+    await opener.click();
+    const dialog = page.getByRole('dialog', { name: 'Take back approval?' });
+    const reason = dialog.getByRole('textbox');
+    const confirm = dialog.getByRole('button', { name: 'Take back approval', exact: true });
+    await expect(reason).toHaveValue(asked.change_request_note);
+    await expect(dialog).toContainText("This withdraws the client's review and any approval.");
+    await captureReasonDialog(page, dialog, 'take-back-approval');
+    await reason.fill('Short');
+    await confirm.click();
+    await expect(dialog.getByRole('alert')).toContainText('10 to 1,000 characters');
+    await expect(reason).toHaveValue('Short');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(opener).toBeFocused();
+    expect(requests).toHaveLength(0);
+
+    await opener.click();
+    await reason.fill('Correct the example hours.');
+    await confirmTwice(confirm);
+    await expect(dialog.getByRole('alert')).toContainText('Could not take back approval.');
+    await expect(reason).toHaveValue('Correct the example hours.');
+    expect(requests).toEqual([{ reason: 'Correct the example hours.', change_request_revision_id: asked.id }]);
+    await confirmTwice(confirm);
+    await expect(dialog).toHaveCount(0);
+    expect(requests).toHaveLength(2);
+  });
+}
+
+test('staff search and the phone client picker open the existing add client form', async ({ page }) => {
+  await mockFirm(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/companies/97/pay-runs/702/work');
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('dialog', { name: 'Find a page or client' });
+  await search.getByRole('textbox').fill('Add a client');
+  await search.getByRole('button', { name: /Add a client/ }).click();
+  await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/companies/97/pay-runs/702/work');
+  await page.getByRole('button', { name: /Switch client/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Switch client' });
+  await picker.getByRole('button', { name: /Add a client/ }).click();
+  await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toBeVisible();
+});
+
+test('staff who cannot add clients cannot find or open the new client form', async ({ page }) => {
+  await mockFirm(page, () => staffPeriod, 'accountant');
+  await page.goto('/companies/97/pay-runs/702/work');
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('dialog', { name: 'Find a page or client' });
+  await search.getByRole('textbox').fill('Add a client');
+  await expect(search.getByRole('button', { name: /Add a client/ })).toHaveCount(0);
+  await page.goto('/settings/clients?add=1');
+  await expect(page.getByRole('heading', { name: 'All clients' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toHaveCount(0);
+});

@@ -334,7 +334,7 @@ function NavGroup({
 
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
-  const { user, isAccountant, hasCapability } = useAuth();
+  const { user, isAdmin, isAccountant, hasCapability } = useAuth();
   const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
   const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
   // Empty in a support view (AuthContext), so View-As never offers the switch.
@@ -549,7 +549,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 : 'mt-3 rounded-2xl border-2 border-amber-200 bg-amber-50/70 px-1.5 pb-2'
             )}
           >
-            {!collapsed && <CompanySwitcher label={isClient ? 'Your company' : 'Working on'} />}
+            {!collapsed && <CompanySwitcher canAddClient={isAdmin && !isClient} label={isClient ? 'Your company' : 'Working on'} />}
             {!collapsed && !isClient && !activeCompany && (
               <p className="px-3 pb-1 pt-2 text-sm text-neutral-700">Choose a client to see its payroll and people.</p>
             )}

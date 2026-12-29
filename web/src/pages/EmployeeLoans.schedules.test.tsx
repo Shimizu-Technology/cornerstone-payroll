@@ -397,15 +397,15 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     });
     apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
     apiMocks.getLoanSchedule.mockRejectedValue(new Error('not needed'));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
 
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Truck loan has $60.00 carried from earlier paydays. It is added to the next scheduled deduction.'));
+    const dialog = screen.getByRole('dialog', { name: 'Resume?' });
+    expect(dialog.textContent).toContain('Truck loan has $60.00 carried from earlier paydays. It is added to the next scheduled deduction.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(apiMocks.reactivate).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
   });
 
   it('confirms pausing and resuming a deduction', async () => {
@@ -416,7 +416,6 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
     apiMocks.suspend.mockResolvedValue({ loan: pausedLoan });
     apiMocks.reactivate.mockResolvedValue({ loan: activeLoan });
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
@@ -424,13 +423,14 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
     apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Pause?' })).getByRole('button', { name: 'Pause' }));
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
 
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume?' })).getByRole('button', { name: 'Resume' }));
     expect(await screen.findByText('Truck loan resumed. It applies after the next recalculation.')).toBeTruthy();
     expect(screen.queryByText('Failed to resume deduction')).toBeNull();
-    confirmSpy.mockRestore();
   });
 
   it('warns once when a pause is saved but the loan list does not reload', async () => {
@@ -439,17 +439,16 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
     apiMocks.suspend.mockResolvedValue({ loan: { ...activeLoan, status: 'suspended' } });
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
     await screen.findByRole('button', { name: 'Pause' });
     apiMocks.listLoans.mockRejectedValueOnce(new Error('Could not load employee loans'));
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Pause?' })).getByRole('button', { name: 'Pause' }));
 
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
     expect(screen.queryByText('Could not load employee loans')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
-    confirmSpy.mockRestore();
   });
 });
