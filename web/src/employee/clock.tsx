@@ -4131,13 +4131,16 @@ export function ClockScreen(): ReactElement {
     </li>
   );
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
-  const changeDecisions = recentShifts.flatMap((shift) => {
-    const change = entryChangesByShift[shift.id];
-    const request = change?.changeRequest;
-    return change && (request?.status === 'approved' || request?.status === 'rejected')
-      ? [{ request, shiftDate: change.effective.clockedInAt }]
-      : [];
-  }).sort((a, b) => Date.parse(b.request.decidedAt ?? b.request.requestedAt) - Date.parse(a.request.decidedAt ?? a.request.requestedAt));
+  // A decision can arrive after its shift has rolled out of Recent shifts.
+  const changeDecisions = Object.values(entryChangesByShift).flatMap(({ changeRequest, effective }) =>
+    changeRequest?.status === 'approved' || changeRequest?.status === 'rejected'
+      ? [{
+          request: changeRequest,
+          shiftDate: effective.clockedInAt,
+          answeredAt: Date.parse(changeRequest.decidedAt ?? '') || 0,
+        }]
+      : [],
+  ).sort((a, b) => b.answeredAt - a.answeredAt);
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
   // once a record saves it is spent and the card does not pop back open.
@@ -4208,7 +4211,7 @@ export function ClockScreen(): ReactElement {
             })}
           </ul>
           {changeDecisions.length > 3 && (
-            <p className="mt-3 text-sm text-neutral-700">Find older answers on each shift’s card under Recent shifts.</p>
+            <p className="mt-3 text-sm text-neutral-700">For older answers, check the shift’s card if it’s still listed under Recent shifts.</p>
           )}
         </Card>
       )}

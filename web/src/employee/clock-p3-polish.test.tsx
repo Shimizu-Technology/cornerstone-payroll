@@ -325,19 +325,38 @@ describe('recent time change answers', () => {
     change_request: request,
   }));
 
-  it('shows only the three newest answers and points to the shift with the older answer', async () => {
+  it('includes a new answer for an older shift outside the 20 cards and points only to cards still listed', async () => {
+    const recentIds = Array.from({ length: 20 }, (_, index) => String(820 - index));
+    const outsideRecentShifts = [
+      { id: '800', decidedAt: '2026-12-06T08:00:00Z' },
+      { id: '799', decidedAt: '2026-12-05T08:00:00Z' },
+    ].map(({ id, decidedAt }) => ({
+      ...entryShifts[0], shift_id: id,
+      effective: { clocked_in_at: '2026-12-03T22:05:00Z', clocked_out_at: '2026-12-04T02:05:00Z', unpaid_break_seconds: 0 },
+      change_request: {
+        ...requests[0], id, shift_id: id, requested_at: '2026-12-04T03:00:00Z', decided_at: decidedAt,
+        decision_reason: `Checked shift ${id}.`,
+      },
+    }));
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,
-      'GET /employee/clock': () => Response.json(clockState(shiftIds.map(id => shift({ id })))),
-      'GET /employee/clock/entry_changes': () => Response.json({ shifts: entryShifts, withdrawn_entries: [] }),
+      'GET /employee/clock': () => Response.json(clockState(recentIds.map(id => shift({ id })), {
+        server_now: '2026-12-06T10:00:00Z',
+      })),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [...entryShifts, ...outsideRecentShifts], withdrawn_entries: [],
+      }),
     }));
     render(<EmployeeApp />);
     const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
     expect(answers.getAllByRole('listitem').map(item => within(item).getByText(/Reviewer note:/).textContent))
-      .toEqual(['Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.', 'Reviewer note: Checked shift 802.']);
-    expect(answers.getByText('Find older answers on each shift’s card under Recent shifts.')).toBeTruthy();
-    const older = within(await screen.findByTestId('entry-changes-801'));
-    expect(older.getByText('Reviewer note: Checked shift 801.')).toBeTruthy();
+      .toEqual(['Reviewer note: Checked shift 800.', 'Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.']);
+    expect(answers.getByText('For older answers, check the shift’s card if it’s still listed under Recent shifts.')).toBeTruthy();
+    const history = within(await screen.findByRole('list', { name: 'Recent shifts' }));
+    expect(history.getAllByRole('listitem')).toHaveLength(20);
+    expect(history.queryByTestId('entry-changes-800')).toBeNull();
+    expect(history.queryByTestId('entry-changes-799')).toBeNull();
+    expect(within(history.getByTestId('entry-changes-801')).getByText('Reviewer note: Checked shift 801.')).toBeTruthy();
   });
 
   it('drops a refusal when the same shift gets a new request waiting for review', async () => {
