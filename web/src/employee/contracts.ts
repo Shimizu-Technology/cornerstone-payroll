@@ -450,6 +450,12 @@ export interface StatementDetail extends StatementSummary {
   ytdNet: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
   ytdNote: string | null;
+  /**
+   * The last later payday in this stub's year that paid this person: its pay
+   * isn't in these year totals, though the year's W-2GU or 1099-NEC counts it.
+   * Null when this stub is the year's last.
+   */
+  laterPaydayOn: string | null;
   /** QuickBooks checks with recorded adjustments: "Includes recorded payroll adjustments." */
   note: string | null;
   /** Newest first; empty unless this stub is a corrected revision. */
@@ -534,6 +540,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
     ytdNote: text(body.ytd_note),
+    laterPaydayOn: isoDate(body.later_payday_on),
     note: text(body.adjustment_note) ?? text(body.note),
     earlierVersions: earlierVersions(body.earlier_versions),
     ytdChanged: bool(body.ytd_changed),
@@ -578,7 +585,7 @@ export function parseTaxForms(data: unknown): TaxForm[] {
 // for a former job. Pay is as of today; `change` is a change scheduled to
 // reach the next paycheck ({ rate | per_period, annual, effective_on }), or
 // null. effective_on is null when the next check is already calculated at a
-// different amount. first_hired_on is set only after a rehire. No SSN or
+// different amount, and then pay_date names that check's payday. first_hired_on is set only after a rehire. No SSN or
 // bank numbers.
 
 export type PayFrequency = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly';
@@ -592,7 +599,7 @@ export interface JobRate {
    * change starting before its period ends, or (effectiveOn null) the rate
    * an already calculated check pays.
    */
-  change: { rate: Money; effectiveOn: string | null } | null;
+  change: { rate: Money; effectiveOn: string | null; payDate?: string | null } | null;
 }
 
 /** A salary or fee the next paycheck will use, when it differs from today's (effectiveOn as for JobRate). */
@@ -600,6 +607,8 @@ export interface PeriodPayChange {
   perPeriod: Money;
   annual: Money | null;
   effectiveOn: string | null;
+  /** With effectiveOn null: the payday of the calculated check that pays this. */
+  payDate?: string | null;
 }
 
 export type JobPay =
@@ -629,13 +638,13 @@ export interface EmployeeJob {
 function rateChange(value: unknown): JobRate['change'] {
   const change = record(value);
   const rate = money(change?.rate);
-  return rate ? { rate, effectiveOn: isoDate(change?.effective_on) } : null;
+  return rate ? { rate, effectiveOn: isoDate(change?.effective_on), payDate: isoDate(change?.pay_date) } : null;
 }
 
 function periodPayChange(value: unknown): PeriodPayChange | null {
   const change = record(value);
   const perPeriod = money(change?.per_period);
-  return perPeriod ? { perPeriod, annual: money(change?.annual), effectiveOn: isoDate(change?.effective_on) } : null;
+  return perPeriod ? { perPeriod, annual: money(change?.annual), effectiveOn: isoDate(change?.effective_on), payDate: isoDate(change?.pay_date) } : null;
 }
 
 function jobPay(value: unknown): JobPay | null {

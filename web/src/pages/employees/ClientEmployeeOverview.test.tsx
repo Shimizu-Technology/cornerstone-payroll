@@ -337,6 +337,9 @@ describe('ClientEmployeeOverview', () => {
     apiMocks.update.mockResolvedValue({ data: dina, change_request: { id: 41, profile_address: false } });
     expect(await screen.findByText(/Address-only changes can be reviewed by another manager or your payroll firm/)).toBeTruthy();
     expect(screen.getByText(/payment method, name, birth date, hire date, or email/)).toBeTruthy();
+    // Two edit buttons, each saying what it edits.
+    expect(screen.getByRole('link', { name: 'Edit employee' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Edit contact for Dina Deposit' }).textContent?.trim()).toBe('Edit contact');
     fireEvent.click(screen.getByRole('button', { name: 'Edit contact for Dina Deposit' }));
     fireEvent.change(screen.getByLabelText('Email for Dina Deposit'), { target: { value: 'dina.review@example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Dina Deposit' }));

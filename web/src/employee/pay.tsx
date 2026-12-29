@@ -284,6 +284,19 @@ function YearSoFar({ latest }: { latest: StatementSummary }): ReactElement {
 }
 
 /**
+ * Only when this person was paid again this year after this stub: its totals
+ * stop here, so they won't match the year's tax form, which counts it all.
+ */
+function LaterPaydayNote({ later, contractor }: { later: string; contractor: boolean }): ReactElement {
+  const year = later.slice(0, 4);
+  return (
+    <p className="emp-hint">
+      These totals stop at this pay stub. Your {year} {contractor ? '1099-NEC' : 'W-2GU'} also counts what you were paid after it, through {shortDate(later)}.
+    </p>
+  );
+}
+
+/**
  * The year's totals as of one stub. A contractor sees one "Paid this year", the same figure the PDF
  * prints under that name (round 1, I1 and I2); an employee sees take-home and pay before taxes.
  */
@@ -1184,6 +1197,7 @@ export function StubDetailView({
             <h3 className="emp-h3">This year so far</h3>
             <YearTotals ytdNet={stub.ytdNet} ytdGross={stub.ytdGross} />
             {stub.ytdNote && <p role="status" className="emp-hint">{stub.ytdNote}</p>}
+            {stub.laterPaydayOn && <LaterPaydayNote later={stub.laterPaydayOn} contractor={contractor} />}
           </section>
         )}
 

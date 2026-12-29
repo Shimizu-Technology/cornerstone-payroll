@@ -93,9 +93,14 @@ module EmployeeProfiles
     end
 
     # A calculated check paying something other than today's amount. It has
-    # no start date of its own, so the app says "Your next paycheck uses ...".
+    # no start date of its own, so the app says which payday it is for
+    # ("Your Dec 31 paycheck uses ...").
     def next_check_change(today_value, check_value)
-      { rate: money(check_value), effective_on: nil } if check_value && check_value.to_d != today_value.to_d
+      { rate: money(check_value), effective_on: nil, pay_date: next_check_pay_date } if check_value && check_value.to_d != today_value.to_d
+    end
+
+    def next_check_pay_date
+      next_period.pay_date&.iso8601 if next_check
     end
 
     # The pay version payroll will use for the next paycheck, when it starts after today.
@@ -156,8 +161,8 @@ module EmployeeProfiles
 
       upcoming = current[:type] == "salary" ? salary(later) : flat_fee(later)
       changed = upcoming[:per_period] && upcoming[:per_period] != current[:per_period]
-      effective_on = next_check ? nil : upcoming_compensation.effective_on.iso8601
-      current.merge(change: (upcoming.merge(effective_on: effective_on).except(:type) if changed))
+      dates = next_check ? { effective_on: nil, pay_date: next_check_pay_date } : { effective_on: upcoming_compensation.effective_on.iso8601 }
+      current.merge(change: (upcoming.merge(dates).except(:type) if changed))
     end
 
     # The pay basis the calculated check used, with the rate it paid.

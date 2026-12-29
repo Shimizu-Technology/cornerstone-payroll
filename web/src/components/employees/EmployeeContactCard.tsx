@@ -286,7 +286,8 @@ export function EmployeeContactCard({
         {!editing && canEdit && (
           <Button ref={editButtonRef} variant="outline" size="sm" aria-label={`Edit contact for ${name}`} onClick={() => startEditing()} className="min-h-11 sm:min-h-9">
             <Pencil className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
-            Edit
+            {/* Says what it edits: the page's other button edits the whole employee. */}
+            Edit contact
           </Button>
         )}
       </CardHeader>

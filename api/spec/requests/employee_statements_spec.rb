@@ -451,6 +451,75 @@ RSpec.describe "Employee statements", type: :request do
       expect(document.reload.payment_line).to eq("Check #40125")
     end
 
+    it "names this person's later payday in the same year that the stub's year totals leave out" do
+      # Next year's dates, so the former link's access dates below are still ahead.
+      year = PayrollBusinessClock.today.year + 1
+      day = ->(month, mday, plus = 0) { Date.new(year + plus, month, mday) }
+      earlier = stub_on(day.call(12, 17))
+      # Paid, with no stub posted yet: the W-2GU counts it, the Dec 17 stub can't.
+      item_for(period_on(day.call(12, 31)))
+      latest_of_year = stub_on(day.call(12, 24))
+      next_year = stub_on(day.call(1, 7, 1))
+      # Not counted: reversed pay, a run that isn't committed, and other people's pay.
+      reversed = item_for(period_on(day.call(12, 29)))
+      reversal = { payroll_reversed_at: Time.current, payroll_reversal_reason: "Paid in error",
+        payroll_reversed_by_id: create(:user, role: :admin, company: company).id }
+      reversed.update_columns(**reversal)
+      item_for(create(:pay_period, company: company, start_date: day.call(12, 14), end_date: day.call(12, 20),
+        pay_date: day.call(12, 30), status: "calculated"))
+      coworker = create(:employee, company: company)
+      coworker_stub = post_stub!(item_for(period_on(day.call(11, 5)), coworker))
+      other_company = create(:company, organization: organization)
+      enable_stubs!(other_company)
+      elsewhere = create(:employee, company: other_company, first_name: "Jordan", last_name: "Reyes")
+      elsewhere_link = EmployeeAccountLink.create!(user: worker, company: other_company, employee: elsewhere, status: "active")
+      elsewhere_stub = post_stub!(item_for(period_on(day.call(11, 5), other_company), elsewhere))
+
+      later = lambda do |document, headers: headers_for|
+        get "/api/v1/employee/statements/#{document.id}", headers: headers
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("later_payday_on")
+      end
+      expect(later.call(earlier)).to eq(day.call(12, 31).iso8601)
+      expect(later.call(latest_of_year)).to eq(day.call(12, 31).iso8601)
+      expect(later.call(next_year)).to be_nil
+      # Neither a coworker's later pay nor this person's pay at another company counts.
+      coworker_login = create(:user, role: :portal_employee, company: company, clerk_id: "user_coworker")
+      coworker_link = EmployeeAccountLink.create!(user: coworker_login, company: company, employee: coworker, status: "active")
+      expect(later.call(coworker_stub, headers: headers_for(coworker_link, subject: "user_coworker"))).to be_nil
+      expect(later.call(elsewhere_stub, headers: headers_for(elsewhere_link))).to be_nil
+      # The list never carries it.
+      expect(list.fetch("statements")).to all(satisfy { |row| !row.key?("later_payday_on") })
+
+      # A former (view-only) link reads the same answer for a stub it can
+      # still open, and never hears of a payday past its access window.
+      link.update!(status: "former", former_at: Time.current, former_access_until: day.call(2, 1, 1).in_time_zone(PayrollBusinessClock::TIME_ZONE))
+      expect(later.call(earlier)).to eq(day.call(12, 31).iso8601)
+      link.update!(former_access_until: day.call(12, 28).in_time_zone(PayrollBusinessClock::TIME_ZONE).end_of_day)
+      expect(later.call(earlier)).to eq(day.call(12, 24).iso8601)
+    end
+
+    it "counts later pay the way the year's totals do: a voided check and a second run that day, not reversed pay" do
+      year = PayrollBusinessClock.today.year + 1
+      stub = stub_on(Date.new(year, 12, 17))
+      later = lambda do |document|
+        get "/api/v1/employee/statements/#{document.id}", headers: headers_for
+        response.parsed_body.fetch("later_payday_on")
+      end
+      expect(later.call(stub)).to be_nil
+
+      bonus = item_for(period_on(Date.new(year, 12, 17)))
+      expect(later.call(stub)).to eq("#{year}-12-17")
+      expect(later.call(post_stub!(bonus))).to be_nil
+
+      last = item_for(period_on(Date.new(year, 12, 31)))
+      last.update_columns(voided: true)
+      expect(later.call(stub)).to eq("#{year}-12-31")
+      last.update_columns(payroll_reversed_at: Time.current, payroll_reversal_reason: "Paid in error",
+        payroll_reversed_by_id: create(:user, role: :admin, company: company).id)
+      expect(later.call(stub)).to eq("#{year}-12-17")
+    end
+
     it "serves the frozen PDF with no-store, and refuses a file that changed in storage" do
       document = stub_on(Date.new(2026, 10, 8))
       get "/api/v1/employee/statements/#{document.id}/pdf", headers: headers_for

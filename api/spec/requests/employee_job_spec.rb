@@ -152,8 +152,29 @@ RSpec.describe "Employee job", type: :request do
         committed_check!(employee)
         correction!(employee, today - 1, pay_rate: 18)
         expect(job_for.dig("pay", "rates")).to eq([
-          { "label" => nil, "rate" => "18.00", "change" => { "rate" => "15.00", "effective_on" => nil } }
+          { "label" => nil, "rate" => "18.00", "change" => { "rate" => "15.00", "effective_on" => nil, "pay_date" => (today + 9).iso8601 } }
         ])
+      end
+
+      it "names that check's payday only to the worker it pays, at its own company" do
+        committed_check!(employee)
+        correction!(employee, today - 1, pay_rate: 18)
+
+        other_company = create(:company, organization: organization, name: "Bravo Cafe")
+        enable_employee_app!(other_company)
+        elsewhere = create(:employee, company: other_company, pay_rate: 18, department: create(:department, company: other_company))
+        elsewhere_link = EmployeeAccountLink.create!(user: worker, company: other_company, employee: elsewhere, status: "active")
+        expect(job_for(elsewhere_link).dig("pay", "rates")).to eq([ { "label" => nil, "rate" => "18.00", "change" => nil } ])
+
+        coworker = create(:employee, company: company, pay_rate: 18)
+        login = create(:user, role: :portal_employee, company: company, clerk_id: "user_coworker")
+        coworker_link = EmployeeAccountLink.create!(user: login, company: company, employee: coworker, status: "active")
+        expect(job_for(coworker_link, subject: "user_coworker").dig("pay", "rates")).to eq([ { "label" => nil, "rate" => "18.00", "change" => nil } ])
+
+        # A former (view-only) link sees no job at all, so no payday either.
+        link.update!(status: "former", former_at: Time.current, former_access_until: 1.year.from_now)
+        get "/api/v1/employee/job", headers: bearer("user_jordan").merge("X-Employee-Link-Id" => link.id.to_s)
+        expect(response.parsed_body.fetch("job")).to be_nil
       end
 
       it "reads each job from the check's wage-rate lines" do
@@ -182,7 +203,7 @@ RSpec.describe "Employee job", type: :request do
 
         expect(job_for(salary_link, subject: "user_salary").fetch("pay")).to eq(
           "type" => "salary", "per_period" => "2200.00", "annual" => "57200.00",
-          "change" => { "per_period" => "2000.00", "annual" => "52000.00", "effective_on" => nil }
+          "change" => { "per_period" => "2000.00", "annual" => "52000.00", "effective_on" => nil, "pay_date" => (today + 9).iso8601 }
         )
       end
     end

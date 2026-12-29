@@ -69,3 +69,28 @@ export function paydayIsFinished(period: { status?: string; client_state?: strin
   const finished = ['approved', 'paid', 'committed', 'voided'];
   return period.status === 'paid' || finished.includes(period.client_state ?? '') || finished.includes(period.client_payroll_status ?? '');
 }
+
+/**
+ * A payday the client sent files for, or that is paid, with nothing left for
+ * them to do: no file the firm asked for is still missing, no payroll waits
+ * for their approval, and the last word in its conversation isn't a question
+ * from the firm. `questionWaiting` is null while that isn't known yet, and the
+ * answer is then no, so the page never says nothing is owed by mistake.
+ */
+export function nothingOwedForPayday(period: {
+  status?: string;
+  client_state?: string | null;
+  client_payroll_status?: string | null;
+  current_revision?: number | null;
+  file_requests?: { status: string }[];
+}, questionWaiting: boolean | null): boolean {
+  if (questionWaiting !== false || period.client_state === 'voided') return false;
+  const sentOrPaid = Boolean(period.current_revision) || period.status === 'paid'
+    || ['paid', 'committed'].includes(period.client_state ?? '') || period.client_payroll_status === 'committed';
+  if (!sentOrPaid) return false;
+  const filesMissing = period.client_state === 'files_requested' || Boolean(period.file_requests?.some(request => request.status === 'requested'));
+  // Payroll is done, but the page still says "Requested files outstanding".
+  if (period.status === 'in_review' && period.client_payroll_status === 'committed') return false;
+  const approvalWaiting = period.client_state === 'pending' || period.client_payroll_status === 'pending';
+  return !filesMissing && !approvalWaiting;
+}

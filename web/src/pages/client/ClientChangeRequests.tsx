@@ -196,6 +196,17 @@ export function ClientChangeRequests() {
           </nav>
         )}
         {showingContactChanges && profileRequestsEnabled ? <ContactChangeActivity /> : <>
+        <div className="space-y-1">
+        {/* Leaving is asked for on the person's own page; say where. */}
+        {!viewOnly && <p className="text-sm text-neutral-700">
+          Someone left? Open <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link> and choose the person.{' '}
+          {clientManaged ? <>Select <strong>Terminate</strong> on their page.</> : <>Their page has the step to tell {firm} their last day.</>}
+        </p>}
+        {/* Messages are kept apart; this only says where their progress is. */}
+        <p className="text-sm text-neutral-700">
+          Asked {firm} something in a message? Replies are in <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/messages">Messages</Link>.
+        </p>
+        </div>
         <div className="flex flex-col gap-4 md:flex-row">
           <Input aria-label="Search employees" value={search} onChange={(e) => { pendingSelection.current = null; setSearch(e.target.value); }} placeholder="Search employees..." className="max-w-md" />
           <Select aria-label="Request status" value={status} onChange={(e) => { pendingSelection.current = null; setStatus(e.target.value); }} className="w-full md:w-44">
