@@ -216,8 +216,22 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     )
 
     presenter = AuditLogPresenter.new(workflow_log)
-    expect(presenter.headline).to eq("Audit Admin update quarterly compliance packet task report record")
+    expect(presenter.headline).to eq("Audit Admin updated the quarterly compliance packet task")
     expect(presenter.headline).not_to include("accessed")
+  end
+
+  it "writes settings changes as short sentences in activity history" do
+    log = build(:audit_log, user: admin, company:, organization:, action: "update_company_workweek",
+      record_type: "CompanyWorkweek", record_id: 1)
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin changed the workweek")
+
+    log.action = "module_switch#turned_on"
+    log.record_type = "CompanyModuleSwitch"
+    log.metadata = { "key" => RemittanceEstimateReadiness::KEY }
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned on Remittance estimates")
+
+    log.action = "settings#recheck_example"
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck example” for company module switch record")
   end
 
   it "filters a user's successful sign-ins by exact security event" do
