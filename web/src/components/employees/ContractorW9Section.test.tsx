@@ -436,6 +436,25 @@ it('tells the page whether the upload form is on screen', async () => {
   expect(onShown).not.toHaveBeenCalledWith(true);
 });
 
+it('tells the page the upload form is gone when W-9 collection closes while the page stays open', async () => {
+  vi.spyOn(contractorW9Api, 'get')
+    .mockResolvedValueOnce({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true }) })
+    .mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: false }) });
+  vi.spyOn(contractorW9Api, 'uploadPaper').mockResolvedValue({ data: {} } as never);
+  const onShown = vi.fn();
+  render(<FeedbackProvider><MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" onUploadFormShown={onShown} /></MemoryRouter></FeedbackProvider>);
+  await screen.findByText('Upload signed paper W-9', { selector: 'h4' });
+  await waitFor(() => expect(onShown).toHaveBeenLastCalledWith(true));
+
+  await userEvent.upload(screen.getByLabelText(/Signed Form W-9 scan/), new File(['%PDF-1.4'], 'w9.pdf', { type: 'application/pdf' }));
+  await userEvent.type(screen.getByLabelText('Date received'), '2026-12-20');
+  await userEvent.click(screen.getByRole('checkbox', { name: /complete and legible/ }));
+  await userEvent.click(screen.getByRole('button', { name: 'Upload signed paper W-9' }));
+
+  await waitFor(() => expect(screen.queryByText('Upload signed paper W-9', { selector: 'h4' })).toBeNull());
+  await waitFor(() => expect(onShown).toHaveBeenLastCalledWith(false));
+});
+
 it('confirms a paper W-9 upload inline and with a toast', async () => {
   vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true }) });
   const upload = vi.spyOn(contractorW9Api, 'uploadPaper').mockResolvedValue({ data: {} } as never);

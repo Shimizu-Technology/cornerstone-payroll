@@ -148,7 +148,13 @@ export function EmployerStep({ checklist, step, onSaved }: {
   ) : editable === null ? (
     <p className="text-sm text-neutral-600" role="status">Checking what you can edit…</p>
   ) : null;
-  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{hasContactIssue && editLookup}{ssaAddress}{filingSettings}</>;
+  // Only people who may change a contact detail get its Edit; tell everyone else who can.
+  const contactNote = hasContactIssue && editable && step.issues.some((issue) => (
+    issue.field && CONTACT_EDIT_NAMES[issue.field] && !editable.includes(issue.field)
+  )) ? (
+    <p className="text-sm text-neutral-700">A manager or admin can change the filing contact on this page.</p>
+  ) : null;
+  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{contactNote}{hasContactIssue && editLookup}{ssaAddress}{filingSettings}</>;
 
   const editableFields = fields.filter((field) => editable?.includes(field));
   const lockedFields = editable ? fields.filter((field) => !editable.includes(field)) : [];
@@ -171,6 +177,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
   return (
     <div className="space-y-4">
       <IssueList issues={step.issues} action={issueAction} />
+      {contactNote}
       {ssaAddress}
       {filingSettings}
       {editLookup ?? (

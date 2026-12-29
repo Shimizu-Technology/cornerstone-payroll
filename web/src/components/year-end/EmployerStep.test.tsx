@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { EmployerStep } from './EmployerStep';
@@ -44,14 +44,14 @@ it('puts an Edit beside a flagged employer email that opens the email field', as
   const email = await screen.findByLabelText('Employer contact email');
   await waitFor(() => expect(document.activeElement).toBe(email));
   expect((email as HTMLInputElement).value).toBe('payroll@tumon.invalidending');
+  expect(screen.queryByText(/A manager or admin can change/)).toBeNull();
   expect(companiesApi.get).toHaveBeenCalledWith(7, 7);
 });
 
-it('offers no Edit to someone who cannot change the contact details', async () => {
+it('offers no Edit to someone who cannot change the contact details, and says who can', async () => {
   vi.mocked(companiesApi.get).mockResolvedValue({ company: { kind_of_employer: 'N', email: 'payroll@tumon.invalidending', editable_fields: [] } } as unknown as Awaited<ReturnType<typeof companiesApi.get>>);
   render(<MemoryRouter><EmployerStep checklist={checklist} step={employerStep([emailIssue])} onSaved={vi.fn()} /></MemoryRouter>);
-  await waitFor(() => expect(companiesApi.get).toHaveBeenCalledWith(7, 7));
-  await act(async () => { await vi.mocked(companiesApi.get).mock.results[0].value; });
+  expect(await screen.findByText('A manager or admin can change the filing contact on this page.')).toBeTruthy();
   expect(screen.getByText(emailIssue.message)).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Edit employer/ })).toBeNull();
 });
