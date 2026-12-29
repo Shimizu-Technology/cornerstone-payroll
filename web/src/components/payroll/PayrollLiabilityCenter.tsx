@@ -194,7 +194,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                   <div>
                     <h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3>
                     <p className="mt-2 text-sm text-neutral-600">{balanceText(outstanding)} across all unpaid paydays.</p>
-                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} showEstimates={Boolean(showEstimates)} asOf={center.as_of} />
+                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} estimatesLoaded={Boolean(showEstimates && firstPage?.companyId === center.company_id)} asOf={center.as_of} />
                   </div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
@@ -275,10 +275,10 @@ function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label
 
 const paydayMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 
-function AgencyDueDates({ obligations, estimateByObligation, showEstimates, asOf }: {
+function AgencyDueDates({ obligations, estimateByObligation, estimatesLoaded, asOf }: {
   obligations: PayrollLiabilityCenterObligation[];
   estimateByObligation: Map<string, RemittanceEstimateRow>;
-  showEstimates: boolean;
+  estimatesLoaded: boolean;
   asOf: string;
 }) {
   if (obligations.every(row => row.outstanding_amount <= 0)) return null;
@@ -292,13 +292,15 @@ function AgencyDueDates({ obligations, estimateByObligation, showEstimates, asOf
     if (row.outstanding_amount <= 0) continue;
     const estimate = estimateByObligation.get(`${row.pay_period_id}:${row.authority}`);
     const deposit = estimate?.tax_deposit_date;
-    if (row.due_date) typedDates.push(row.due_date);
-    if (showEstimates && !estimate) missingEstimates = true;
+    // The date staff set replaces the estimate for that same payment.
+    if (row.due_date) {
+      typedDates.push(row.due_date);
+      continue;
+    }
+    if (estimatesLoaded && !estimate) missingEstimates = true;
     if (deposit?.draft) {
-      if (!row.due_date) {
-        hasDraft = true;
-        if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
-      }
+      hasDraft = true;
+      if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
     } else {
       const estimated = deposit?.status === 'deposit_due' ? deposit.due_on : estimate?.estimated_latest_on;
       if (estimated) estimatedDates.push(estimated);

@@ -264,19 +264,34 @@ describe('PayrollLiabilityCenter', () => {
       selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
   }
 
-  it.each(['2026-09-13', '2026-09-23'])('leads with an earlier estimate when the staff-entered date is %s', async date => {
+  it.each(['2026-09-13', '2026-09-23'])('leads with another payday’s earlier estimate when a staff-entered date is %s', async date => {
     renderDueDates([
-      estimateRow(0, { estimated_latest_on: '2026-09-18' }),
-      estimateRow(1, { estimated_latest_on: '2026-09-12' }),
+      estimateRow(0),
+      estimateRow(1, { estimated_latest_on: '2026-09-18' }),
       estimateRow(2),
     ], { obligations: [
       { ...center.obligations[0], due_date: date }, center.obligations[1], center.obligations[2],
     ] });
     expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
-    expect(screen.getByText('The estimated due date of Sep 12, 2026 has passed.')).toBeTruthy();
-    expect(screen.queryByText('Next estimated due date Sep 12, 2026')).toBeNull();
     if (date < center.as_of) expect(screen.getByText('Earliest overdue date Sep 13, 2026')).toBeTruthy();
     else expect(screen.queryByText('Next due date Sep 23, 2026')).toBeNull();
+  });
+
+  it.each(['2026-09-10', '2026-09-18'])('uses the staff-entered date instead of the same payday’s %s estimate', async estimated => {
+    renderDueDates([
+      estimateRow(0, { estimated_latest_on: estimated }), estimateRow(1), estimateRow(2),
+    ], { obligations: center.obligations.map((row, i) => i === 0 ? { ...row, due_date: '2026-09-23' } : row) });
+    await screen.findByText('Due-date estimates');
+    expect(screen.getByText('Next due date Sep 23, 2026')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|has passed/)).toBeNull();
+  });
+
+  it('does not say estimates are missing while they are still loading', () => {
+    vi.mocked(getRemittanceEstimates).mockReturnValue(new Promise(() => {}));
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true }}
+      selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(screen.getAllByText('No staff-entered due date').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
   });
 
   it('describes a past estimate without calling it the next date or saying payment is overdue', async () => {
