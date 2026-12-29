@@ -89,7 +89,10 @@ export function Page({ title, actions, before, children }: { title: string; acti
   useDocumentTitle(title);
 
   useEffect(() => {
-    document.scrollingElement?.scrollTo?.(0, 0);
+    // A link to a part of this screen (My info's pay stub card) already scrolled there when the
+    // part was on screen first; the reset waits for parts that load later, which scroll themselves.
+    const hash = window.location.hash.slice(1);
+    if (!hash || !document.getElementById(decodeURIComponent(hash))) document.scrollingElement?.scrollTo?.(0, 0);
     if (takeHeadingFocusRequest()) heading.current?.focus({ preventScroll: true });
   }, []);
 

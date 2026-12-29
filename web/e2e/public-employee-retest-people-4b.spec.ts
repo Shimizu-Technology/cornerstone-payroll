@@ -110,7 +110,28 @@ for (const width of [390, 1280]) {
         await noSidewaysScroll(page);
         await line.getByRole('link', { name: 'Change how you get pay stubs' }).click();
         await expect(page).toHaveURL(/\/my-info.*#delivery-pay_statements$/);
-        await expect(page.locator('#delivery-pay_statements')).toBeFocused();
+        const card = page.locator('#delivery-pay_statements');
+        await expect(card).toBeFocused();
+        // The answers were already loaded, so the card is there at once: the page's own scroll reset must not undo the jump.
+        await page.waitForTimeout(300);
+        await expect(card).toBeInViewport();
+        expect((await card.boundingBox())!.y).toBeGreaterThanOrEqual(0);
+      });
+    });
+
+    test('a link straight to My info\'s pay stub card still lands there when the answers load slowly', async ({ page }) => {
+      await open(page, '/pay', 'keep_paper');
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await page.unroute('**/api/v1/employee/delivery_consents**');
+      await page.route('**/api/v1/employee/delivery_consents**', async (route: Route) => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        await json(route, { paper_delivery_continues: true, consents: [consent('pay_statements', 'keep_paper'), consent('w2gu', 'keep_paper')] });
+      });
+      await page.goto(`/my-info?${tenantQuery}#delivery-pay_statements`);
+      await check(async () => {
+        const card = page.locator('#delivery-pay_statements');
+        await expect(card).toBeFocused();
+        await expect(card).toBeInViewport();
       });
     });
 
