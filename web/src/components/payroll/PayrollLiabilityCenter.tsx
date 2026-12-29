@@ -10,6 +10,7 @@ import { Card } from '@/components/ui/card';
 import { LiabilityDueDateEditor } from './LiabilityDueDateEditor';
 import { formatCurrency } from '@/lib/utils';
 import { payrollLiabilityCenterApi } from '@/services/api';
+import type { RemittanceEstimateRow } from '@/services/remittance-estimates';
 import type {
   PayrollLiabilityCenter as PayrollLiabilityCenterData,
   PayrollLiabilityCenterObligation,
@@ -24,6 +25,8 @@ interface Props {
   center: PayrollLiabilityCenterData | null;
   selectedCompanyId: number | null;
   loading: boolean;
+  estimateSettingsPath?: string;
+  paydayId?: number;
   error: string | null;
   onPrepare: (obligations: PayrollLiabilityCenterObligation[]) => void;
   onUpdated: (center: PayrollLiabilityCenterData) => void;
@@ -62,12 +65,19 @@ const CATEGORY_LABELS: Record<string, string> = {
 // Every unpaid amount always shows, whatever its date, so last December's
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
-export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
+export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, onPrepare, onUpdated }: Props) {
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
   const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
+  const [firstPage, setFirstPage] = useState<{ companyId: number; rows: RemittanceEstimateRow[] } | null>(null);
+  const showEstimates = center && center.remittance_estimates_enabled !== false &&
+    (selectedCompanyId === null || selectedCompanyId === center.company_id);
+  const estimateByObligation = useMemo(() => new Map(
+    (showEstimates && firstPage && firstPage.companyId === center?.company_id ? firstPage.rows : [])
+      .map(row => [`${row.pay_period_id}:${row.authority}`, row]),
+  ), [center?.company_id, firstPage, showEstimates]);
 
   const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
   const paidHistory = useMemo(() => (center?.obligations ?? [])
@@ -113,11 +123,25 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
 
   if (!center) return null;
 
+  const paydayObligations = paydayId === undefined ? [] : center.obligations.filter(row => row.pay_period_id === paydayId);
   return (
     <Card className="@container overflow-hidden">
+      {paydayId !== undefined && (
+        <section aria-labelledby="this-payday-taxes" className="space-y-3 border-b border-neutral-200 p-4 sm:p-6">
+          <h2 id="this-payday-taxes" className="text-base font-semibold text-neutral-950">
+            This payday{paydayObligations[0] && ` · ${formatDate(paydayObligations[0].pay_date)}`}
+          </h2>
+          {paydayObligations.length ? (
+            <div className="grid gap-2 @min-[36rem]:grid-cols-2">
+              {paydayObligations.map(row => <Summary key={row.key} label={row.authority} value={row.calculated_amount}
+                valueLabel="Taxes for this payday" detail={balanceText(row.outstanding_amount)} />)}
+            </div>
+          ) : <p className="text-sm text-neutral-600">No tax or withholding amounts are recorded for this payday.</p>}
+        </section>
+      )}
       <div className="space-y-4 border-b border-neutral-200 p-4 sm:p-6">
         <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-3">
-          <Summary label="Still owed" detail="Every unpaid payroll, any date" value={unpaidOwed} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
+          <Summary label={unpaidOwed < 0 ? 'Overpaid' : 'Still owed'} detail="All unpaid paydays" value={Math.abs(unpaidOwed)} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
           <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
           <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
         </div>
@@ -127,14 +151,14 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         </div>
       </div>
 
-      {center.remittance_estimates_enabled !== false && (selectedCompanyId === null || selectedCompanyId === center.company_id) && (
-        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} />
+      {showEstimates && (
+        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} onFirstPage={setFirstPage} />
       )}
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 
       <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, newest first</span></h2>
-      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. The app doesn’t work out legal deposit deadlines on its own.</p>
+      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. Estimates are shown separately from dates staff enter.</p>
       {unpaidGroups.length === 0 ? (
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
@@ -146,7 +170,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across {obligations.length} payroll {obligations.length === 1 ? 'obligation' : 'obligations'}.</p></div>
+                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{balanceText(outstanding)} across all unpaid paydays.</p></div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
@@ -158,10 +182,12 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                         <div className="col-span-full @min-[64rem]:col-span-1"><p className="text-xs font-semibold text-neutral-600">What this includes</p><div className="mt-2 flex flex-wrap gap-2">{obligation.categories.map((category) => <span key={category.category} className="rounded-lg bg-neutral-100 px-2 py-1 text-xs text-neutral-700">{CATEGORY_LABELS[category.category] || category.category.replaceAll('_', ' ')} · {formatCurrency(category.amount)}</span>)}</div></div>
                         <Amount label="Calculated" value={obligation.calculated_amount} />
                         <Amount label="Paid" value={obligation.paid_amount} tone="success" />
-                        <Amount label="Still owed" value={obligation.outstanding_amount} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
+                        <Amount label={obligation.outstanding_amount < 0 ? 'Overpaid by' : 'Still owed'} value={Math.abs(obligation.outstanding_amount)} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
                         <div className="col-span-full @min-[64rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
-                            obligation={obligation} saving={savingKey === obligation.key} disabled={savingKey !== null}
+                            obligation={obligation} displayEstimate={estimateByObligation.get(`${obligation.pay_period_id}:${obligation.authority}`)}
+                            settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} firm={sentenceStart(firm)}
+                            saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}
@@ -217,9 +243,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
   );
 }
 
-function Summary({ label, detail, value, tone = 'default' }: { label: string; detail: string; value: number; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
+function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label: string; detail: string; value: number; valueLabel?: string; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
   const valueClass = { default: 'text-neutral-950', success: 'text-success-700', warning: 'text-warning-800', danger: 'text-danger-700' }[tone];
-  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p><p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-500">{detail}</p></div>;
+  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p>{valueLabel && <p className="mt-2 text-xs text-neutral-600">{valueLabel}</p>}<p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-600">{detail}</p></div>;
+}
+
+function balanceText(amount: number) {
+  return amount < 0 ? `Overpaid by ${formatCurrency(-amount)}` : `Still owed ${formatCurrency(amount)}`;
 }
 
 /** Each agency's unpaid payrolls, newest payday first. */

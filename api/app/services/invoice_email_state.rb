@@ -29,6 +29,7 @@ class InvoiceEmailState
   ACTIVE = %w[pending queued sending].freeze
   # The email service remembers a provider key (invoice-send-<id>) this long.
   RETRY_WINDOW = 24.hours
+  SENDER_SETUP_ERROR = "Invoice sender email is not configured"
   TEXT_EVENTS = %w[email_scheduled email_schedule_updated].freeze
 
   # kind: deleted, stopped, unsendable, active, acknowledge, changed or state.
@@ -100,7 +101,7 @@ class InvoiceEmailState
   def next_action
     return "none" if invoice.archived?
     return "send" if invoice.draft?
-    return "none" if unsendable_reason || active || last_sent
+    return "none" if unsendable_reason || active || last_sent || sender_setup_pending?
     return "send" unless latest
     return "send_again" if latest.status == "cancelled"
 
@@ -291,6 +292,9 @@ class InvoiceEmailState
     return "Nothing more will be sent." if invoice.archived?
     return unsendable_reason if unsendable_reason
     return nil if active || last_sent
+    if sender_setup_pending?
+      return "Ask Shimizu Technology to set up invoice email at support@shimizu-technology.com. Once it’s set up, reopen this invoice to send it."
+    end
 
     case next_action
     when "send_again"
@@ -304,6 +308,12 @@ class InvoiceEmailState
 
       "To send it with the standard message for #{money(due_now)}, press Send and confirm."
     end
+  end
+
+  def sender_setup_pending?
+    return false unless stopped&.status == "failed" && plain_error(stopped.last_error) == "#{SENDER_SETUP_ERROR}."
+
+    !StagingMailTransport.available? || (stopped.sender_email.blank? && ENV["INVOICE_MAILER_FROM_EMAIL"].blank?)
   end
 
   def acknowledge_message

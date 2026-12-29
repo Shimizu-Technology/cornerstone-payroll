@@ -105,9 +105,16 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
   end
 
   describe "authorization and visibility" do
-    it "refuses client users" do
-      client = create(:user, company: company_a, organization: org, role: "client", platform_owner: false)
-      actor_ref[:user] = client
+    %w[manager viewer].each do |level|
+      it "refuses client users with #{level} access" do
+        actor_ref[:user] = create(:user, :with_client_assignment, company: company_a, role: "client", client_access_level: level, platform_owner: false)
+        get path
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+
+    it "refuses employees" do
+      actor_ref[:user] = create(:user, company: company_a, organization: org, role: "employee", platform_owner: false)
       get path
       expect(response).to have_http_status(:forbidden)
     end
@@ -213,6 +220,41 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       row = body.fetch("data").find { |candidate| candidate.fetch("key") == key }
       expect(row).to be_present, "missing #{key}"
       row.values_at("stage", "next_owner")
+    end
+
+    it "shows current file status only for open portal paydays" do
+      waiting = create(:pay_period, company: portal_co, **period_dates(1))
+      sent = PayrollSubmissionPeriod.create!(source: "schedule", company: portal_co, status: "submitted", **period_dates(2))
+      sent.submissions.create!(company: portal_co, revision: 1, submitted_at: Time.current,
+        content_fingerprint: "synthetic-content", request_fingerprint: "synthetic-request")
+      create(:pay_period, company: manual_co, **period_dates(3))
+
+      result = board
+      rows = rows_for(result, portal_co)
+      expect(rows.find { |row| row["pay_period_id"] == waiting.id }).to include("client_files_status" => "not_sent")
+      expect(rows.find { |row| row["submission_period_id"] == sent.id }).to include("client_files_status" => "waiting")
+      expect(rows_for(result, manual_co).sole).not_to have_key("client_files_status")
+    end
+
+    it "waits for files applied only to a voided payroll with or without a correction run" do
+      dates = period_dates(1)
+      original = create(:pay_period, :committed, company: portal_co, **dates)
+      files = PayrollSubmissionPeriod.create!(company: portal_co, pay_period: original, source: "pay_period", status: "submitted", **dates)
+      revision = files.submissions.create!(company: portal_co, revision: 1, submitted_at: Time.current,
+        content_fingerprint: "synthetic-content", request_fingerprint: "synthetic-request")
+      import = PayrollImportRecord.create!(pay_period: original, status: "applied")
+      PayrollSubmissionImport.create!(payroll_submission: revision, current_submission: revision, payroll_import: import,
+        source_route: "portal", selected_by: admin, applied_at: Time.current)
+      original.update_columns(correction_status: "voided", voided_at: Time.current, void_reason: "Synthetic void")
+
+      expect(rows_for(board, portal_co).sole).to include("source" => "submission_period",
+        "pay_period_id" => nil, "submission_period_id" => files.id, "client_files_status" => "waiting")
+
+      correction = create(:pay_period, company: portal_co, correction_status: "correction", run_purpose: "correction",
+        run_purpose_source: "system_correction", source_pay_period: original, **dates)
+      original.update_columns(superseded_by_id: correction.id)
+      expect(rows_for(board, portal_co).sole).to include("source" => "pay_period",
+        "pay_period_id" => correction.id, "submission_period_id" => files.id, "client_files_status" => "waiting")
     end
 
     it "derives each pre-commit stage from authoritative Payroll records" do

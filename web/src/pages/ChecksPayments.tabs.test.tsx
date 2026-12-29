@@ -94,6 +94,15 @@ it('opens the tab a link names', async () => {
   expect(screen.getByRole('tab', { name: 'Check register' }).getAttribute('aria-selected')).toBe('true');
 });
 
+it('clears the linked payday and company when changing tabs', async () => {
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=taxes-owed&payday=29&company=7');
+  await user.click(await screen.findByRole('tab', { name: 'Check register' }));
+  expect(screen.getByLabelText('Location').textContent).toBe('/checks-payments?tab=register');
+  await user.click(screen.getByRole('tab', { name: 'Taxes owed' }));
+  expect(screen.getByLabelText('Location').textContent).toBe('/checks-payments?tab=taxes-owed');
+});
+
 it('asks the server for each page and filter, and shows the server’s count and total for the whole set', async () => {
   const user = userEvent.setup();
   renderPage();

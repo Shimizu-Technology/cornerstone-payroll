@@ -3066,6 +3066,7 @@ export interface CheckRegisterRow {
   /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
   check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
+  committed_payroll?: boolean;
   check_number: string;
   previous_check_numbers: string[];
   payee: string;

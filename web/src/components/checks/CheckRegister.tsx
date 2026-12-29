@@ -1,3 +1,4 @@
+import { payRunPath } from '@/lib/routes';
 import { formatDate } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -256,6 +257,10 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
               // wide screen it keeps the columns lined up.
               const hasDetails = Boolean(issue || row.issuance_reference || row.latest_reconciliation_event);
               const openPath = rowPath(row, companyId);
+              const printPath = !readOnly && companyId && row.pay_period_id && row.committed_payroll &&
+                row.source_type === 'payroll_item' && row.issue_state === 'planned' &&
+                (row.status === 'unprepared' || row.status === 'prepared')
+                ? payRunPath(companyId, row.pay_period_id, 'checks') : null;
               const lostPath = !readOnly && offersLostCheck(row) ? rowPath(row, companyId, true) : null;
               return (
               <div key={`${row.source_type}-${row.source_id}`}
@@ -280,6 +285,9 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                     {formatCurrency(row.amount)} · Register date {formatDate(row.register_date) || '—'}
                     {row.previous_check_numbers.length > 0 ? ` · Replaces ${row.previous_check_numbers.map((number) => `#${number}`).join(', ')}` : ''}
                   </p>
+                  {printPath && <p className="mt-1 text-sm text-neutral-700">
+                    This check hasn’t printed yet. <Link className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline" to={printPath}>Print from this payday’s Paychecks</Link>.
+                  </p>}
                 </div>
                 <div className={`text-sm leading-6 text-neutral-600${hasDetails ? '' : ' hidden lg:block'}`} data-testid={hasDetails ? undefined : 'register-row-no-details'}>
                   {issue && <p>{issue}</p>}

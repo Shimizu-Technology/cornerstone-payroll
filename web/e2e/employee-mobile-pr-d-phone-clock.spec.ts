@@ -78,9 +78,9 @@ const switchedYesterday = shift({
   ],
 });
 
-async function mockClock(page: Page, now: string, state: Record<string, unknown>): Promise<void> {
+async function mockClock(page: Page, now: string, state: Record<string, unknown>, nextPayday: string | null = null): Promise<void> {
   await page.clock.setFixedTime(new Date(now));
-  await mockEmployeeApi(page, { context: { ...context, features: { ...context.features, phone_clock: true } } });
+  await mockEmployeeApi(page, { context: { ...context, next_payday: nextPayday, features: { ...context.features, phone_clock: true } } });
   await page.route('**/api/v1/employee/clock**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
     if (path === '/employee/clock') {
@@ -99,6 +99,57 @@ for (const width of [390, 1280]) {
     test.beforeEach(async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await signIn(page);
+    });
+
+    test('Home shows the payday weekday and countdown without moving Clock in', async ({ page }) => {
+      const now = '2026-12-07T07:55:00+10:00';
+      const clockState = { status: 'clocked_out', active_shift: null };
+      await mockClock(page, now, clockState);
+      await page.goto(`/?${tenantQuery}`);
+      const clockIn = page.getByRole('link', { name: /^Clock in$/i }).or(page.getByRole('button', { name: /^Clock in$/i }));
+      await expect(clockIn).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const clockBefore = await clockIn.boundingBox();
+
+      await mockClock(page, now, clockState, '2026-12-11');
+      await page.reload();
+      const payday = page.getByText('Next payday', { exact: true });
+      await expect(payday).toBeVisible();
+      await expect(clockIn).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const before = process.env.E2E_BEFORE === '1';
+      if (!before) {
+        const paydayCard = page.getByRole('region', { name: 'Next payday' });
+        await expect(paydayCard).toContainText('Friday, Dec 11');
+        await expect(paydayCard).toContainText('In 4 days');
+        await expect(paydayCard).toBeInViewport({ ratio: 1 });
+        expect(await clockIn.boundingBox()).toEqual(clockBefore);
+        await expectNoSidewaysScroll(page);
+      }
+      const prefix = before ? 'before' : 'after';
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${prefix}-${width}-employee-home.png` });
+      if (width === 390) {
+        await page.addStyleTag({ content: 'html { font-size: 53px !important; }' });
+        if (!before) {
+          await expectNoSidewaysScroll(page);
+          const paydayCard = page.getByRole('region', { name: 'Next payday' });
+          expect(await paydayCard.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0);
+          await paydayCard.evaluate(node => {
+            const headerBottom = document.querySelector('.emp-top')?.getBoundingClientRect().bottom ?? 0;
+            window.scrollBy(0, node.getBoundingClientRect().top - headerBottom - 16);
+          });
+          const header = await page.getByRole('banner').boundingBox();
+          const card = await paydayCard.boundingBox();
+          const nav = page.getByRole('navigation', { name: 'Main' });
+          const navBox = await nav.boundingBox();
+          expect(card!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
+          expect(card!.y + card!.height).toBeLessThan(navBox!.y);
+          expect(await nav.getByRole('link').evaluateAll(links => links.every(link => link.scrollWidth <= link.clientWidth))).toBe(true);
+        } else {
+          await payday.scrollIntoViewIfNeeded();
+        }
+        if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${prefix}-${width}-employee-home-largest-text.png` });
+      }
     });
 
     test('a first-time worker with a list of categories starts on their primary site (#14)', async ({ page }) => {

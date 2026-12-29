@@ -108,6 +108,7 @@ describe('PayrollLiabilityCenter', () => {
   beforeEach(() => {
     apiMocks.updateDueDate.mockReset();
     vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
+    vi.mocked(getDueDateEstimate).mockReset().mockResolvedValue(null);
     recordingMocks.get.mockReset().mockResolvedValue({ withdraw_only: false, next_page: null, periods: [], reservations: [], settlements: [] });
   });
   afterEach(cleanup);
@@ -225,6 +226,30 @@ describe('PayrollLiabilityCenter', () => {
       due_date: '2026-09-20',
     }));
     expect(onUpdated).toHaveBeenCalledWith(updated);
+  });
+
+  it('uses one estimates request for blank dates and only loads context for the opened editor', async () => {
+    const row = {
+      ...fixture.remittance_estimates.rows[0],
+      pay_period_id: 18,
+      authority: 'United States Treasury',
+      tax_deposit_date: { status: 'deposit_due', due_on: '2026-09-18', draft: true, activation_id: 1, rule: 'monthly' },
+    } as const;
+    vi.mocked(getRemittanceEstimates).mockResolvedValue({
+      ...fixture.remittance_estimates, rows: [row], pagination: { page: 1, next_page: 2 },
+    });
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(await screen.findByText(/Draft deposit estimate Sep 18, 2026/)).toBeTruthy();
+    expect(screen.getAllByText(/No due date entered/)).toHaveLength(2);
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+    expect(getDueDateEstimate).not.toHaveBeenCalled();
+
+    const editor = screen.getByLabelText('Due date for United States Treasury 2026-08-31');
+    expect(editor).toHaveProperty('value', '');
+    fireEvent.focus(editor);
+    fireEvent.change(editor, { target: { value: '2026-09-20' } });
+    expect(getDueDateEstimate).toHaveBeenCalledExactlyOnceWith(7, 18, 'United States Treasury', expect.any(AbortSignal));
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
   });
 
   it('shows the optional reason for a later date and submits it with the reviewed date', async () => {

@@ -55,7 +55,7 @@ class InvoiceScheduledSender
     invoice = schedule.invoice
     artifact = invoice.primary_artifact
     raise ArgumentError, "An issued PDF is required before sending" unless artifact&.content_type == "application/pdf"
-    raise ArgumentError, "Invoice sender email is not configured" if !StagingMailTransport.available? || schedule.sender_email.blank?
+    raise ArgumentError, InvoiceEmailState::SENDER_SETUP_ERROR if !StagingMailTransport.available? || schedule.sender_email.blank?
 
     bytes = InvoiceArtifactStorageService.new.download(artifact)
     raise ArgumentError, "Invoice artifact is unavailable" if bytes.nil?
