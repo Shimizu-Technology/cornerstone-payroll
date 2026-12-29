@@ -4,7 +4,7 @@ module Api
   module V1
     module Admin
       class EmployeeLoansController < BaseController
-        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :suspend, :reactivate, :stop,
+        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :undo_paid_off, :suspend, :reactivate, :stop,
           :loan_schedule, :waive_scheduled_carry ]
 
         # GET /api/v1/admin/employee_loans
@@ -150,6 +150,16 @@ module Api
           )
           render json: { loan: loan_payload(@loan.reload, include_transactions: true) }
         rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/employee_loans/:id/undo_paid_off
+        def undo_paid_off
+          skip_default_audit_log!
+          input = params.permit(:status, :reason, :expected_version)
+          @loan.undo_paid_off!(status: input[:status], reason: input[:reason], actor: current_user, expected_version: input[:expected_version])
+          render json: { loan: loan_payload(@loan.reload, include_transactions: true) }
+        rescue ArgumentError, LoanSchedules::Ledger::InvariantViolation => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -391,6 +401,7 @@ module Api
           }
 
           if include_transactions
+            payload[:payoff_undo] = loan.payoff_undo_preview if loan.paid_off?
             payload[:transactions] = loan.loan_transactions.chronological.map do |txn|
               {
                 id: txn.id,
@@ -403,6 +414,7 @@ module Api
                 source: txn.source,
                 recorded_by_name: txn.recorded_by&.name,
                 pay_period_id: txn.pay_period_id,
+                reverses_transaction_id: txn.reverses_transaction_id,
                 created_at: txn.created_at
               }
             end

@@ -25,7 +25,7 @@ class LoanTransaction < ApplicationRecord
 
   scope :payments, -> { where(transaction_type: "payment") }
   scope :additions, -> { where(transaction_type: "addition") }
-  scope :chronological, -> { order(transaction_date: :asc, created_at: :asc) }
+  scope :chronological, -> { order(transaction_date: :asc, created_at: :asc, id: :asc) }
 
   private
 

@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 
-export interface ActionReason {
+interface ActionReasonFields {
   title: string;
   description: string;
   actionLabel: string;
@@ -12,11 +12,21 @@ export interface ActionReason {
   optional?: boolean;
   minLength?: number;
   maxLength?: number;
-  submit: (reason: string) => Promise<void>;
   focusFallback?: () => HTMLElement | null;
 }
 
-export function ActionReasonDialog({ action, onClose }: { action: ActionReason; onClose: () => void }) {
+export type ActionReason<Choice extends string = string> = ActionReasonFields & (
+  | { choice?: undefined; submit: (reason: string) => Promise<void> }
+  | {
+    choice: {
+      label: string;
+      options: { value: Choice; label: string; description?: string }[];
+      submit: (reason: string, choice: Choice) => Promise<void>;
+    };
+  }
+);
+
+export function ActionReasonDialog<Choice extends string>({ action, onClose }: { action: ActionReason<Choice>; onClose: () => void }) {
   const [returnFocusRef] = useState(() => {
     const opener = document.activeElement;
     return {
@@ -28,6 +38,7 @@ export function ActionReasonDialog({ action, onClose }: { action: ActionReason; 
     };
   });
   const [reason, setReason] = useState(action.initialReason ?? '');
+  const [choice, setChoice] = useState<Choice>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
@@ -35,6 +46,7 @@ export function ActionReasonDialog({ action, onClose }: { action: ActionReason; 
   const limitsId = useId();
   const errorId = useId();
   const descriptionId = useId();
+  const choiceId = useId();
   const limits = action.maxLength == null
     ? undefined
     : `Enter ${action.minLength} to ${action.maxLength.toLocaleString('en-US')} characters.`;
@@ -46,6 +58,10 @@ export function ActionReasonDialog({ action, onClose }: { action: ActionReason; 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting.current) return;
+    if (action.choice && choice === undefined) {
+      setError('Choose what happens to deductions.');
+      return;
+    }
     const trimmed = reason.trim();
     const length = Array.from(trimmed).length;
     if (!action.optional && (length < (action.minLength ?? 1) || length > (action.maxLength ?? Infinity))) {
@@ -56,7 +72,11 @@ export function ActionReasonDialog({ action, onClose }: { action: ActionReason; 
     setBusy(true);
     setError('');
     try {
-      await action.submit(trimmed);
+      if (action.choice && choice !== undefined) {
+        await action.choice.submit(trimmed, choice);
+      } else if (!action.choice) {
+        await action.submit(trimmed);
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The action failed. Try again.');
@@ -74,6 +94,21 @@ export function ActionReasonDialog({ action, onClose }: { action: ActionReason; 
           <DialogDescription id={descriptionId}>{action.description}</DialogDescription>
         </DialogHeader>
         <form noValidate onSubmit={submit} className="mt-4 space-y-2">
+          {action.choice && (
+            <fieldset className="mb-4 space-y-2" disabled={busy}>
+              <legend className="mb-2 text-sm font-medium">{action.choice.label}</legend>
+              {action.choice.options.map((option) => (
+                <label key={option.value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 text-sm has-[:checked]:border-primary-500">
+                  <input className="mt-0.5 size-4 shrink-0 accent-primary-600" type="radio" name={choiceId} value={option.value}
+                    checked={choice === option.value} onChange={() => setChoice(option.value)} required />
+                  <span>
+                    <span className="block font-medium">{option.label}</span>
+                    {option.description && <span className="mt-0.5 block text-neutral-600">{option.description}</span>}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <label htmlFor={reasonId} className="block text-sm font-medium">
             {action.optional ? "Why? (kept in the loan's history, optional)" : 'Reason (required)'}
           </label>

@@ -80,8 +80,9 @@ class InstallmentLoanReportPdfGenerator
     pdf.start_new_page if pdf.cursor < 80
 
     loan = snapshot[:loan]
-    status_text = snapshot[:status_as_of].to_s.capitalize
-    status_text += " (#{loan.paid_off_date.strftime('%m/%d/%Y')})" if snapshot[:status_as_of] == "paid_off" && loan.paid_off_date.present? && loan.paid_off_date <= as_of_date
+    status_text = snapshot[:status_as_of].to_s.humanize
+    payoff_date = snapshot[:paid_off_date_as_of]
+    status_text += " (#{payoff_date.strftime('%m/%d/%Y')})" if payoff_date && payoff_date <= as_of_date
 
     pdf.font_size(9) do
       pdf.text "#{loan.name} — Original: #{fmt(loan.original_amount)} | Balance as of #{as_of_date.strftime('%m/%d/%Y')}: #{fmt(snapshot[:balance_as_of])} | Status: #{status_text}",
@@ -118,18 +119,23 @@ class InstallmentLoanReportPdfGenerator
       width: pdf.bounds.width * 0.85,
       cell_style: { size: 7, padding: [ 3, 5 ], border_color: BORDER_GRAY }
     )
-    if transactions.any? { |txn| payment_reversal?(txn) }
+    reversals = transactions.select { |txn| payment_reversal?(txn) }
+    if reversals.any? { |txn| txn.source == "payroll" }
       pdf.move_down 2
       pdf.font_size(7) { pdf.text "Reversed: a payroll payment added back to the loan when its payroll was voided.", color: TEXT_MUTED }
+    end
+    if reversals.any? { |txn| txn.source == "manual" }
+      pdf.move_down 2
+      pdf.font_size(7) { pdf.text "Payoff undone: a manual payment added back to the loan balance.", color: TEXT_MUTED }
     end
     pdf.move_down 6
   end
 
-  # A voided payroll's payment stays in the history; its reversal shows
-  # beside it so the Payments column nets to what was actually repaid.
+  # Original payments and their reversals both appear so the Payments column
+  # nets to what was actually repaid.
   def payment_cell(txn)
     return "(#{fmt(txn.amount)})" if txn.transaction_type == "payment"
-    return "#{fmt(txn.amount)} reversed" if payment_reversal?(txn)
+    return "#{fmt(txn.amount)} #{txn.source == 'manual' ? 'payoff undone' : 'reversed'}" if payment_reversal?(txn)
 
     "—"
   end

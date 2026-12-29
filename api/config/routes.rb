@@ -1847,6 +1847,7 @@ Rails.application.routes.draw do
             post :record_payment
             post :record_addition
             post :mark_paid_off
+            post :undo_paid_off
             post :suspend
             post :reactivate
             post :stop

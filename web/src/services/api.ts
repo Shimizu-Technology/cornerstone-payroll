@@ -6308,6 +6308,8 @@ export const employeeLoansApi = {
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/record_addition`, { amount, date, notes }),
   markPaidOff: (id: number, date?: string, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/mark_paid_off`, { date, notes }),
+  undoPaidOff: (id: number, status: import('@/types').LoanPayoffUndoStatus, reason: string, version: string) =>
+    api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/undo_paid_off`, { status, reason, expected_version: version }),
   suspend: (id: number, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/suspend`, { notes }),
   reactivate: (id: number, notes?: string) =>

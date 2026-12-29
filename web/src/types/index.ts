@@ -3368,6 +3368,7 @@ export interface W2GuMarkReadyResponse {
 // ----------------
 
 export type LoanStatus = 'active' | 'paid_off' | 'suspended' | 'stopped';
+export type LoanPayoffUndoStatus = 'active' | 'suspended';
 export type LoanTrackingMode = 'balance_tracked' | 'recurring_no_balance';
 
 export interface EmployeeLoan {
@@ -3391,6 +3392,9 @@ export interface EmployeeLoan {
   last_deduction_date?: string;
   start_date?: string;
   paid_off_date?: string;
+  payoff_undo?:
+    | { allowed: true; balance_to_restore: string; carry_to_restore: string; version: string }
+    | { allowed: false; reason: string };
   stopped_at?: string;
   stopped_by_name?: string | null;
   status: LoanStatus;
@@ -3414,6 +3418,7 @@ export interface LoanTransaction {
   source: 'opening_balance' | 'payroll' | 'manual';
   recorded_by_name?: string | null;
   pay_period_id?: number;
+  reverses_transaction_id?: number | null;
   created_at: string;
 }
 

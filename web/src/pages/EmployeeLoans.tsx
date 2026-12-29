@@ -12,7 +12,7 @@ import { Header } from '@/components/layout/Header';
 import { LoanScheduleDetailPanel } from '@/components/loans/LoanScheduleDetailPanel';
 import { employeeLoansApi, employeesApi } from '@/services/api';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanSchedule, LoanTransaction } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanPayoffUndoStatus, LoanSchedule, LoanTransaction } from '@/types';
 
 const guamToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam' }).format(new Date());
 
@@ -22,6 +22,9 @@ const STATUS_COLORS: Record<string, string> = {
   suspended: 'bg-yellow-100 text-yellow-700',
   stopped: 'bg-red-100 text-red-700',
 };
+
+const transactionLabel = (txn: LoanTransaction) =>
+  txn.source === 'manual' && txn.reverses_transaction_id ? 'Payoff undone' : txn.transaction_type;
 
 export default function EmployeeLoans() {
   const [loans, setLoans] = useState<EmployeeLoan[]>([]);
@@ -65,7 +68,7 @@ export default function EmployeeLoans() {
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [recordingAddition, setRecordingAddition] = useState(false);
   const [expandingId, setExpandingId] = useState<number | null>(null);
-  const [loanReasonAction, setLoanReasonAction] = useState<ActionReason | null>(null);
+  const [loanReasonAction, setLoanReasonAction] = useState<ActionReason<LoanPayoffUndoStatus> | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -354,7 +357,7 @@ export default function EmployeeLoans() {
     const { actionLabel, details, request, success, failure } = {
       paidOff: {
         actionLabel: 'Mark Paid Off',
-        details: 'This sets the balance to $0 and keeps the loan history. You can’t undo this payoff in the app. Use Pause to stop deductions only for now.',
+        details: 'This sets the balance to $0 and keeps the loan history. You can undo this payoff while it is still the latest loan transaction. Use Pause to stop deductions only for now.',
         request: (note: string) => employeeLoansApi.markPaidOff(loan.id, undefined, note || 'Marked paid off from Employee Loans page'),
         success: `${loan.name || 'Loan'} marked paid off.`,
         failure: 'Failed to mark loan paid off',
@@ -394,6 +397,43 @@ export default function EmployeeLoans() {
           setLoanActionId(null);
         }
       },
+    });
+  };
+
+  const openUndoPayoff = (loan: EmployeeLoan) => {
+    const payoff = loan.payoff_undo;
+    if (!payoff?.allowed) return;
+
+    const balance = formatCurrency(Number(payoff.balance_to_restore));
+    const carried = Number(payoff.carry_to_restore);
+    const carryDescription = carried > 0 ? ` This includes ${formatCurrency(carried)} carried from earlier paydays.` : '';
+    setLoanReasonAction({
+      title: 'Undo paid off?',
+      description: `${loan.employee_name} · ${loan.name}. Balance after undo: ${balance}.${carryDescription}`,
+      actionLabel: 'Undo paid off',
+      variant: 'primary',
+      choice: {
+        label: 'What should happen to deductions?',
+        options: [
+          { value: 'active', label: 'Start taking deductions again', description: 'Applies after the next payroll recalculation.' },
+          { value: 'suspended', label: 'Keep deductions paused', description: 'You can resume deductions later.' },
+        ],
+        submit: async (reason, status) => {
+          setLoanActionId(loan.id);
+          setLoanActionError(null);
+          const next = status === 'active' ? 'Deductions apply after the next recalculation.' : 'Deductions are paused.';
+          try {
+            const outcome = await run(() => employeeLoansApi.undoPaidOff(loan.id, status, reason, payoff.version), {
+              success: `Payoff undone for ${loan.name}. ${next}`, error: 'Could not undo the payoff.', silent: () => true,
+              refresh: res => keepUpdatedLoanVisible(res.loan),
+            });
+            if (!outcome.ok) throw new Error(outcome.message);
+          } finally {
+            setLoanActionId(null);
+          }
+        },
+      },
+      focusFallback: () => document.getElementById(`loan-row-${loan.id}`),
     });
   };
 
@@ -800,8 +840,18 @@ export default function EmployeeLoans() {
                     <div className="mb-4 grid grid-cols-1 gap-2 rounded-2xl border border-gray-200 bg-white p-3 sm:flex sm:flex-wrap sm:items-center [&>button]:w-full sm:[&>button]:w-auto">
                       <div className="sm:mr-auto">
                         <p className="text-sm font-semibold text-gray-900">Deduction status controls</p>
-                        <p className="text-xs text-gray-500">Pause temporarily, close permanently, or remove an accidental record without rewriting history.</p>
+                        {expandedLoan.status !== 'paid_off' && (
+                          <p className="text-xs text-gray-500">Pause temporarily, close permanently, or remove an accidental record without rewriting history.</p>
+                        )}
+                        {expandedLoan.payoff_undo?.allowed === false && (
+                          <p className="mt-1 text-sm text-gray-700">{expandedLoan.payoff_undo.reason}</p>
+                        )}
                       </div>
+                      {expandedLoan.payoff_undo?.allowed && (
+                        <Button size="sm" onClick={() => openUndoPayoff(expandedLoan)} disabled={loanActionId === loan.id}>
+                          Undo paid off
+                        </Button>
+                      )}
                       {loan.tracking_mode === 'balance_tracked' && loan.status !== 'paid_off' && (
                         <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id}>
                           Mark Paid Off
@@ -817,9 +867,11 @@ export default function EmployeeLoans() {
                           Resume
                         </Button>
                       )}
-                      <Button size="sm" variant="danger" onClick={() => handleDeleteLoan(expandedLoan)} disabled={loanActionId === loan.id}>
-                        Delete Accidental {loan.tracking_mode === 'recurring_no_balance' ? 'Deduction' : 'Loan'}
-                      </Button>
+                      {(expandedLoan.status !== 'paid_off' || !expandedLoan.transactions?.some(txn => txn.transaction_type === 'payment')) && (
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteLoan(expandedLoan)} disabled={loanActionId === loan.id}>
+                          Delete Accidental {loan.tracking_mode === 'recurring_no_balance' ? 'Deduction' : 'Loan'}
+                        </Button>
+                      )}
                     </div>
 
                     {loan.tracking_mode === 'recurring_no_balance' && !['paid_off', 'stopped'].includes(loan.status) && (
@@ -875,10 +927,10 @@ export default function EmployeeLoans() {
                       <>
                       <div className="space-y-3 sm:hidden" aria-label="Loan transaction history">
                         {(expandedLoan.transactions as LoanTransaction[]).map(txn => (
-                          <section key={txn.id} className="rounded-xl border border-neutral-200 bg-white p-3" aria-label={`${txn.transaction_type} on ${txn.transaction_date}`}>
+                          <section key={txn.id} className="rounded-xl border border-neutral-200 bg-white p-3" aria-label={`${transactionLabel(txn)} on ${txn.transaction_date}`}>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <p className="text-sm font-semibold text-neutral-900">{txn.transaction_date}</p>
-                              <Badge variant="outline" className={txn.transaction_type === 'payment' ? 'text-green-700' : 'text-blue-700'}>{txn.transaction_type}</Badge>
+                              <Badge variant="outline" className={txn.transaction_type === 'payment' ? 'text-green-700' : 'text-blue-700'}>{transactionLabel(txn)}</Badge>
                             </div>
                             <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
                               {expandedLoan.tracking_mode === 'balance_tracked' && <div><dt className="text-xs text-neutral-500">Before</dt><dd>{fmt(Number(txn.balance_before || 0))}</dd></div>}
@@ -908,7 +960,7 @@ export default function EmployeeLoans() {
                               <td className="py-1 pr-4">{txn.transaction_date}</td>
                               <td className="py-1 pr-4">
                                 <Badge variant="outline" className={txn.transaction_type === 'payment' ? 'text-green-700' : 'text-blue-700'}>
-                                  {txn.transaction_type}
+                                  {transactionLabel(txn)}
                                 </Badge>
                               </td>
                               {expandedLoan.tracking_mode === 'balance_tracked' && <td className="py-1 pr-4 text-right">{fmt(Number(txn.balance_before || 0))}</td>}

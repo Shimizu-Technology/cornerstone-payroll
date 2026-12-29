@@ -15,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
   recordPayment: vi.fn(),
   waiveScheduledCarry: vi.fn(),
   reactivate: vi.fn(),
+  undoPaidOff: vi.fn(),
   suspend: vi.fn(),
   listEmployees: vi.fn(),
 }));
@@ -29,6 +30,7 @@ vi.mock('@/services/api', () => ({
     recordPayment: apiMocks.recordPayment,
     waiveScheduledCarry: apiMocks.waiveScheduledCarry,
     reactivate: apiMocks.reactivate,
+    undoPaidOff: apiMocks.undoPaidOff,
     suspend: apiMocks.suspend,
   },
   employeesApi: { list: apiMocks.listEmployees },
@@ -450,5 +452,97 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
     expect(screen.queryByText('Could not load employee loans')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('undoing a paid-off loan', () => {
+  const paidLoan: EmployeeLoan = {
+    id: 51, employee_id: 10, employee_name: 'Alex Rivera', name: 'Tool loan',
+    tracking_mode: 'balance_tracked', status: 'paid_off', original_amount: 400,
+    current_balance: 0, principal_amount_known: true, carried_amount: '0.00',
+    created_at: '2026-11-01', updated_at: '2026-11-20',
+    transactions: [{
+      id: 301, transaction_type: 'payment', source: 'manual', amount: 287.10,
+      transaction_date: '2026-11-20', created_at: '2026-11-20',
+    }],
+    payoff_undo: { allowed: true, balance_to_restore: '287.10', carry_to_restore: '45.25', version: 'payoff-version' },
+  };
+
+  const openLoan = async (loan = paidLoan) => {
+    apiMocks.listLoans.mockResolvedValue({ loans: [loan] });
+    apiMocks.getLoan.mockResolvedValue({ loan });
+    render(<EmployeeLoans />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter loans by status' }), { target: { value: 'paid_off' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera.*Tool loan/ }));
+  };
+
+  const openDialog = async () => {
+    await openLoan();
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo paid off' }));
+    return within(await screen.findByRole('dialog', { name: 'Undo paid off?' }));
+  };
+
+  it('shows the worker, loan, exact balance and carry, and requires a choice and reason', async () => {
+    const dialog = await openDialog();
+    expect(dialog.getByText(/Alex Rivera · Tool loan.*\$287\.10.*\$45\.25/)).toBeTruthy();
+    const start = dialog.getByRole('radio', { name: /Start taking deductions again/ }) as HTMLInputElement;
+    const pause = dialog.getByRole('radio', { name: /Keep deductions paused/ }) as HTMLInputElement;
+    expect([start.checked, pause.checked]).toEqual([false, false]);
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+    expect(dialog.getByRole('alert').textContent).toBe('Choose what happens to deductions.');
+    fireEvent.click(start);
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+    expect(dialog.getByRole('alert').textContent).toBe('Enter a reason.');
+    expect(apiMocks.undoPaidOff).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['active', /Start taking deductions again/, /Deductions apply after the next recalculation/],
+    ['suspended', /Keep deductions paused/, /Deductions are paused/],
+  ] as const)('submits the explicit %s choice and refreshes the visible loan', async (status, choice, message) => {
+    apiMocks.getLoanSchedule.mockResolvedValue({ loan_schedule: {} });
+    const dialog = await openDialog();
+    const reopened: EmployeeLoan = { ...paidLoan, status, current_balance: 287.10, payoff_undo: undefined };
+    apiMocks.undoPaidOff.mockResolvedValue({ loan: reopened });
+    apiMocks.listLoans.mockResolvedValue({ loans: [reopened] });
+
+    fireEvent.click(dialog.getByRole('radio', { name: choice }));
+    fireEvent.change(dialog.getByLabelText('Reason (required)'), { target: { value: ' Wrong worker ' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Undo paid off' }));
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(apiMocks.undoPaidOff).toHaveBeenCalledExactlyOnceWith(51, status, 'Wrong worker', 'payoff-version');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByRole('combobox', { name: 'Filter loans by status' }) as HTMLSelectElement).value).toBe(status);
+    expect(await screen.findByRole('button', { name: /Alex Rivera.*Tool loan/ })).toBeTruthy();
+  });
+
+  it('sends one request on a double click and keeps the reason and choice after an error', async () => {
+    let rejectRequest: (error: Error) => void = () => {};
+    apiMocks.undoPaidOff.mockReturnValue(new Promise((_resolve, reject) => { rejectRequest = reject; }));
+    const dialog = await openDialog();
+    const reason = dialog.getByLabelText('Reason (required)') as HTMLTextAreaElement;
+    const choice = dialog.getByRole('radio', { name: /Keep deductions paused/ }) as HTMLInputElement;
+    fireEvent.click(choice);
+    fireEvent.change(reason, { target: { value: 'Wrong worker' } });
+
+    const button = dialog.getByRole('button', { name: 'Undo paid off' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(apiMocks.undoPaidOff).toHaveBeenCalledTimes(1);
+    rejectRequest(new Error('This loan changed after the payoff.'));
+
+    expect((await dialog.findByRole('alert')).textContent).toBe('This loan changed after the payoff.');
+    expect(reason.value).toBe('Wrong worker');
+    expect(choice.checked).toBe(true);
+  });
+
+  it('shows the server explanation in place of the Undo button when payroll paid it off', async () => {
+    const explanation = 'Payroll paid off this loan. Void or correct that payroll to restore the balance.';
+    await openLoan({ ...paidLoan, payoff_undo: { allowed: false, reason: explanation } });
+    expect(await screen.findByText(explanation)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo paid off' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete Accidental Loan' })).toBeNull();
   });
 });

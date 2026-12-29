@@ -10,16 +10,17 @@ class InstallmentLoanReportBuilder
   end
 
   def loans
-    company.employee_loans
+    loans = company.employee_loans
       .where(tracking_mode: "balance_tracked")
       .includes(:employee, loan_transactions: :pay_period)
-      .order("employees.last_name ASC, employees.first_name ASC, employee_loans.name ASC")
-      .map { |loan| loan_snapshot(loan) }
+      .order("employees.last_name ASC, employees.first_name ASC, employee_loans.name ASC").to_a
+    zero_payoff_dates = EmployeeLoan.undone_zero_payoff_dates(company: company, loan_ids: loans.map(&:id), as_of_date: as_of_date)
+    loans.map { |loan| loan_snapshot(loan, zero_payoff_dates[loan.id]) }
   end
 
   private
 
-  def loan_snapshot(loan)
+  def loan_snapshot(loan, zero_payoff_date)
     all_transactions = loan.loan_transactions.chronological.to_a
     if @pay_period_scope
       allowed_ids = @pay_period_scope.where(company_id: company.id).pluck(:id)
@@ -37,14 +38,23 @@ class InstallmentLoanReportBuilder
       end
     end
     transactions = all_transactions.select { |txn| txn.transaction_date <= as_of_date }
+    balance = balance_as_of(loan, all_transactions, transactions)
+    status = zero_payoff_date ? "paid_off" : status_as_of(loan, transactions)
 
     {
       loan: loan,
       employee: loan.employee,
       transactions: transactions,
-      balance_as_of: balance_as_of(loan, all_transactions, transactions),
-      status_as_of: status_as_of(loan, transactions)
+      balance_as_of: zero_payoff_date ? 0.to_d : balance,
+      status_as_of: status,
+      paid_off_date_as_of: paid_off_date_as_of(loan, transactions, status, zero_payoff_date)
     }
+  end
+
+  def paid_off_date_as_of(loan, transactions, status, zero_payoff_date)
+    return unless status == "paid_off"
+
+    zero_payoff_date || loan.paid_off_date || transactions.last&.transaction_date
   end
 
   def balance_as_of(loan, all_transactions, transactions)

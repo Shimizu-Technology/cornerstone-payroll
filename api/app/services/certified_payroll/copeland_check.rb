@@ -230,23 +230,26 @@ module CertifiedPayroll
         return "#{prefix}'s opening balance #{money(loan.opening_balance)} is more than the #{money(loan.original_amount)} lent, " \
           "which would collect interest or fees from covered pay (29 CFR 3.5(b)). Correct the loan before approving."
       end
-      # A raise that was itself reversed, and the adjustment a payroll void or
-      # reversal writes to put back a payroll payment (EmployeeLoan#
-      # reverse_payroll_payment!: same loan, same amount), lend nothing new.
+      # Reversing a payment restores the same amount to the same loan without
+      # lending new money, whether the payment was made manually or in payroll.
       reversed = LoanTransaction.where(employee_loan_id: loan.id).where.not(reverses_transaction_id: nil).select(:reverses_transaction_id)
       raised = LoanTransaction.where(employee_loan_id: loan.id, transaction_type: "adjustment")
         .where("balance_after > balance_before").where.not(id: reversed).to_a
-        .reject { |adjustment| payroll_payment_reversal?(adjustment) }
+        .reject { |adjustment| loan_payment_reversal?(adjustment) }
       return if raised.empty?
 
       "#{prefix}'s balance was raised by an adjustment, which would collect interest or fees from covered pay " \
         "(29 CFR 3.5(b)). Reverse the adjustment, or record added money lent as an addition."
     end
 
-    def payroll_payment_reversal?(adjustment)
+    def loan_payment_reversal?(adjustment)
       payment = adjustment.reverses_transaction
-      adjustment.source == "payroll" && payment.present? && payment.employee_loan_id == adjustment.employee_loan_id && payment.transaction_type == "payment" &&
-        payment.source == "payroll" && payment.amount.to_d == adjustment.amount.to_d
+      return false unless payment && payment.employee_loan_id == adjustment.employee_loan_id && payment.transaction_type == "payment" &&
+        payment.source == adjustment.source && payment.amount == adjustment.amount
+      return true if payment.source == "payroll"
+
+      payment.source == "manual" && payment.balance_before == payment.amount && payment.balance_after&.zero? &&
+        adjustment.balance_before&.zero? && adjustment.balance_after == adjustment.amount
     end
 
     def money(amount)
