@@ -74,6 +74,8 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
+    // Only a move to another conversation starts over: on first show, a very quick Send keeps its message.
+    if (keyRef.current === draftKey) return;
     keyRef.current = draftKey;
     setDraft(readDraft(draftKey));
     setError(null);
