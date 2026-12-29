@@ -55,6 +55,8 @@ for (const width of [390, 1280]) {
     const summary = page.getByRole('region', { name: /2 things to fix/ });
     await expect(summary).toBeVisible();
     if (!before) {
+      await expect(summary).toContainText('Tasa Bookkeeping fixes this.');
+      await expect(page.getByRole('main')).not.toContainText('Cornerstone fixes');
       await expect(summary).toContainText('Ask the firm admin who handles employee app setup for this company.');
       await expect(summary.locator('a[href^="tel:"]')).toHaveCount(0);
       await expect(summary.getByRole('link', { name: 'support@shimizu-technology.com' })).toHaveAttribute('href', 'mailto:support@shimizu-technology.com');

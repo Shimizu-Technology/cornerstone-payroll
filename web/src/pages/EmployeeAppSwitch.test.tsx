@@ -18,6 +18,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
+    activeOrganizationName: 'Tasa Bookkeeping',
     activeCompany: { id: 6, name: 'Example Grill' } as unknown as CompanyListItem,
     activeCompanyId: 6,
     loading: false,
@@ -160,9 +161,9 @@ describe('EmployeeAppSwitch', () => {
     expect(within(w4).queryByText(/fixes this/)).toBeNull();
     for (const [name, note] of [
       ['Self-service signing text', 'No final Form W-4 edition is available for 2026.'],
-      ['Guam DRT answer or in-house position', 'To use it later, Cornerstone records the Guam DRT answer or the in-house position first.'],
+      ['Guam DRT answer or in-house position', 'To use it later, your firm records the Guam DRT answer or the in-house position first.'],
       ['Two-step sign-in for self-service W-4', 'To use it later, Shimizu Technology turns on two-step sign-in first.'],
-      ['Electronic delivery consent wording', 'To use it later, Cornerstone loads the approved consent wording first.'],
+      ['Electronic delivery consent wording', 'To use it later, your firm loads the approved consent wording first.'],
     ]) expect(within(screen.getByText(name).closest('li') as HTMLElement).getByText(note)).toBeTruthy();
     expect(document.body.textContent).not.toContain('REQUIRE_MFA');
     const consent = screen.getByText('Electronic delivery consent wording').closest('li') as HTMLElement;
@@ -252,7 +253,7 @@ describe('EmployeeAppSwitch', () => {
 
     const w4 = (await screen.findByText('Digital W-4 is on')).closest('li') as HTMLElement;
     expect(within(w4).getByText('Not ready')).toBeTruthy();
-    expect(within(w4).getByText('Cornerstone fixes this')).toBeTruthy();
+    expect(within(w4).getByText('Tasa Bookkeeping fixes this')).toBeTruthy();
     expect(screen.getByText(/1 check needs attention/)).toBeTruthy();
   });
 
@@ -441,9 +442,9 @@ describe('EmployeeAppSwitch', () => {
     const summary = (await screen.findByRole('heading', { name: 'Not ready yet: 2 things to fix' })).closest('section') as HTMLElement;
     expect(within(summary).getByText(/Two-step sign-in is turned on/)).toBeTruthy();
     expect(within(summary).getByText(/Shimizu Technology fixes this/)).toBeTruthy();
-    expect(within(summary).getByText(/Cornerstone fixes this/)).toBeTruthy();
+    expect(within(summary).getByText(/Tasa Bookkeeping fixes this/)).toBeTruthy();
 
-    // Cornerstone's own check explains itself; the platform check's setting names are tucked away.
+    // The firm's own check explains itself; the platform check's setting names are tucked away.
     const subdomain = screen.getByText("The company's web address is set", { selector: 'p' }).closest('li') as HTMLElement;
     expect(within(subdomain).getByText("Set this company's subdomain on its employee app settings first.").closest('details')).toBeNull();
     const mfa = screen.getByText('Two-step sign-in is turned on', { selector: 'p' }).closest('li') as HTMLElement;
@@ -510,7 +511,7 @@ describe('EmployeeAppSwitch', () => {
     const summary = (await screen.findByRole('heading', { name: 'Not ready yet: 1 thing to fix' })).closest('section') as HTMLElement;
     expect(within(summary).getByText('These checks must pass before the employee app can turn on:')).toBeTruthy();
     expect(within(summary).getByText(/The employee app terms and privacy notice are ready/)).toBeTruthy();
-    expect(within(summary).getByText(/Cornerstone fixes this/)).toBeTruthy();
+    expect(within(summary).getByText(/Tasa Bookkeeping fixes this/)).toBeTruthy();
     expect(within(summary).queryByText(/passes/)).toBeNull();
   });
 });

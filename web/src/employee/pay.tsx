@@ -375,6 +375,11 @@ export function HomeTab(): ReactElement {
       )}
       <NextPayday />
       <JobLine />
+      {session.info.features.phoneClock && (
+        <Suspense fallback={null}>
+          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
+        </Suspense>
+      )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
       {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
@@ -402,11 +407,6 @@ export function HomeTab(): ReactElement {
             <div className="emp-wide-only"><QuestionsCard /></div>
           </div>
         </div>
-      )}
-      {session.info.features.phoneClock && (
-        <Suspense fallback={null}>
-          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
-        </Suspense>
       )}
     </Page>
   );

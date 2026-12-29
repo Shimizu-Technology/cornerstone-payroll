@@ -309,15 +309,27 @@ class PayrollHistoryQuery
     linked = portal_periods.where(pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
     unlinked_runs = open_runs.reject { |period| linked.key?(period.id) }
     matched = {}
+    shared_dates = {}
     if unlinked_runs.any?
       dates = unlinked_runs.map { |period| [ period.start_date, period.end_date ] }.uniq
-      matched = portal_periods.where(pay_period_id: nil, [ :start_date, :end_date ] => dates)
+      # The same rule as FirmPayrollRunBoardQuery: files match a payroll by date
+      # only when no other open payroll has those dates. Counted in the
+      # database, because the other payroll may be on another page.
+      shared_dates = PayPeriod.where(company_id: @company_id, status: FirmPayrollRunBoardQuery::UNCOMMITTED_STATUSES,
+        [ :start_date, :end_date ] => dates).where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+        .group(:start_date, :end_date).having("COUNT(*) > 1").count
+      matched = portal_periods.where([ :start_date, :end_date ] => dates).left_joins(:pay_period)
+        .where("pay_periods.id IS NULL OR pay_periods.correction_status = 'voided'")
         .index_by { |period| [ period.start_date, period.end_date ] }
     end
     statuses = PayrollSubmissions::FileStatus.new(linked.values + matched.values)
-    open_runs.to_h do |period|
-      files = linked[period.id] || matched[[ period.start_date, period.end_date ]]
-      [ period.id, statuses.for(files, pay_period_id: period.id) ]
+    open_runs.each_with_object({}) do |period, result|
+      dates = [ period.start_date, period.end_date ]
+      files = linked[period.id] || matched[dates]
+      # Files are here but could belong to either payroll: say nothing instead of guessing.
+      next if files && !linked.key?(period.id) && shared_dates.key?(dates)
+
+      result[period.id] = statuses.for(files, pay_period_id: period.id)
     end
   end
 

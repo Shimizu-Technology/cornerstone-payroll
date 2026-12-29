@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import {
   employeeAppSwitchApi, switchRequest,
@@ -231,31 +232,31 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   );
 }
 
-type Owner = 'Cornerstone' | 'Shimizu Technology';
+type Owner = 'firm' | 'platform';
 
 // Plain names for the server's checks. The server's own wording, with its
 // setting names, stays under Technical details for whoever fixes it.
 const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; laterNote?: string; turnOnFirst?: string }> = {
-  company: { label: 'This is an active client or a demo company', owner: 'Cornerstone' },
-  mfa: { label: 'Two-step sign-in is turned on', owner: 'Shimizu Technology' },
-  rls_guard: { label: "The employee app reads only this company's records", owner: 'Shimizu Technology' },
-  rls_database: { label: "The database keeps each company's records apart", owner: 'Shimizu Technology' },
-  authorized_parties: { label: 'Sign-in works only from our own web addresses', owner: 'Shimizu Technology' },
-  subdomain: { label: "The company's web address is set", owner: 'Cornerstone' },
-  employee_service: { label: "The employee app's server is running", owner: 'Shimizu Technology' },
-  terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
-  consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone', offLabel: 'Electronic delivery consent wording',
-    laterNote: 'To use it later, Cornerstone loads the approved consent wording first.' },
+  company: { label: 'This is an active client or a demo company', owner: 'firm' },
+  mfa: { label: 'Two-step sign-in is turned on', owner: 'platform' },
+  rls_guard: { label: "The employee app reads only this company's records", owner: 'platform' },
+  rls_database: { label: "The database keeps each company's records apart", owner: 'platform' },
+  authorized_parties: { label: 'Sign-in works only from our own web addresses', owner: 'platform' },
+  subdomain: { label: "The company's web address is set", owner: 'firm' },
+  employee_service: { label: "The employee app's server is running", owner: 'platform' },
+  terms: { label: 'The employee app terms and privacy notice are ready', owner: 'firm' },
+  consent: { label: 'The electronic delivery consent wording is ready', owner: 'firm', offLabel: 'Electronic delivery consent wording',
+    laterNote: 'To use it later, your firm loads the approved consent wording first.' },
   // counsel_text has no laterNote: the server's detail also covers a year with no final W-4 edition.
   // offLabel, laterNote and turnOnFirst: "Digital W-4 is on" reads as already done while it's off,
   // and the server's details are a mix of instructions and statements.
-  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4',
+  w4_digital: { label: 'Digital W-4 is on', owner: 'firm', offLabel: 'Digital W-4',
     laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
-  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text' },
+  counsel_text: { label: 'Self-service signing text is ready', owner: 'firm', offLabel: 'Self-service signing text' },
   // The position may be ours and not Guam DRT's, so the server's detail always shows which one it is.
-  drt_answer: { label: 'Guam DRT answer or in-house position is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer or in-house position',
-    laterNote: 'To use it later, Cornerstone records the Guam DRT answer or the in-house position first.' },
-  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
+  drt_answer: { label: 'Guam DRT answer or in-house position is recorded', owner: 'firm', offLabel: 'Guam DRT answer or in-house position',
+    laterNote: 'To use it later, your firm records the Guam DRT answer or the in-house position first.' },
+  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'platform', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
     laterNote: 'To use it later, Shimizu Technology turns on two-step sign-in first.' },
 };
 
@@ -273,8 +274,13 @@ function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
   return (notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check);
 }
 
+function OwnerName({ owner }: { owner: Owner }) {
+  const firm = useFirmName();
+  return <>{owner === 'firm' ? sentenceStart(firm) : 'Shimizu Technology'}</>;
+}
+
 function FixContact({ owner }: { owner: Owner }) {
-  return owner === 'Cornerstone'
+  return owner === 'firm'
     ? <>Ask the firm admin who handles employee app setup for this company.</>
     : <>Email <a className="inline-block max-w-full break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
 }
@@ -315,7 +321,7 @@ function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks
               {blocking.map((key) => (
                 <li key={key} className="[overflow-wrap:anywhere]">
                   {names[key] ?? key}
-                  <span className="text-neutral-600"> · {CHECK_COPY[key]?.owner ?? 'Shimizu Technology'} fixes this. <FixContact owner={CHECK_COPY[key]?.owner ?? 'Shimizu Technology'} /></span>
+                  <span className="text-neutral-600"> · <OwnerName owner={CHECK_COPY[key]?.owner ?? 'platform'} /> fixes this. <FixContact owner={CHECK_COPY[key]?.owner ?? 'platform'} /></span>
                 </li>
               ))}
             </ul>
@@ -340,15 +346,15 @@ function waivedLabel(key: string): string {
 
 function hasPlainCheckDetail(check: ReadinessCheck): boolean {
   const copy = CHECK_COPY[check.key];
-  return copy?.owner === 'Cornerstone' || copy?.showDetail === true || check.status === 'waived';
+  return copy?.owner === 'firm' || copy?.showDetail === true || check.status === 'waived';
 }
 
 function CheckRow({ check, scope, offFeature, showDiagnostics }: {
   check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean;
 }) {
-  const owner = CHECK_COPY[check.key]?.owner ?? 'Shimizu Technology';
+  const owner = CHECK_COPY[check.key]?.owner ?? 'platform';
   const notNeeded = isNotNeeded(check, offFeature);
-  // Cornerstone's own checks and waivers explain themselves in plain words;
+  // The firm's own checks and waivers explain themselves in plain words;
   // the platform checks name server settings, so they stay in the details.
   const plainDetail = hasPlainCheckDetail(check);
   const laterNote = notNeeded ? CHECK_COPY[check.key]?.laterNote : undefined;
@@ -370,7 +376,7 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
-        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong>{owner} fixes this</strong>. <FixContact owner={owner} /></p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong><OwnerName owner={owner} /> fixes this</strong>. <FixContact owner={owner} /></p>}
         {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
         {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
