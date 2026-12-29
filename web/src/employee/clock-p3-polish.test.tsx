@@ -359,6 +359,21 @@ describe('recent time change answers', () => {
     expect(within(history.getByTestId('entry-changes-801')).getByText('Reviewer note: Checked shift 801.')).toBeTruthy();
   });
 
+  it('keeps the newest shifts when answers share a time or have none', async () => {
+    const shifts = entryShifts.map(entry => ({
+      ...entry, change_request: { ...entry.change_request, decided_at: entry.shift_id === '804' ? null : '2026-12-06T00:00:00Z' },
+    }));
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(shiftIds.map(id => shift({ id })))),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts, withdrawn_entries: [] }),
+    }));
+    render(<EmployeeApp />);
+    const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+    expect(answers.getAllByText(/Reviewer note:/).map(note => note.textContent))
+      .toEqual(['Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.', 'Reviewer note: Checked shift 802.']);
+  });
+
   it('drops a refusal when the same shift gets a new request waiting for review', async () => {
     const rejected = entryShifts[2];
     const latest = {

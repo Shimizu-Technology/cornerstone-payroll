@@ -94,7 +94,7 @@ for (const width of [390, 1280]) {
     await expect(top).toBeVisible();
     await expect(next).toHaveAttribute('form', 'employee-w4-step');
     expect(await worksheet.evaluate((element) => {
-      const submit = document.querySelector('button[data-after-instructions]');
+      const submit = document.querySelector('button[aria-label="Continue after instructions"]');
       return !!submit && !!(element.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING);
     })).toBe(true);
     await next.evaluate(element => element.scrollIntoView({ block: 'center' }));
@@ -152,7 +152,7 @@ for (const width of [390, 1280]) {
     await expect(error).toBeFocused();
     await expect(error).toBeInViewport({ ratio: 1 });
     await shoot(page, 'refused', width);
-    await bottom.click();
+    await top.click();
     await expect(error).toHaveText('This draft has expired or changed. Reopen Withholding to continue.');
     await expect(error).toBeFocused();
     await expect(error).toBeInViewport({ ratio: 1 });

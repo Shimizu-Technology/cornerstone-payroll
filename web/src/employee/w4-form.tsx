@@ -178,13 +178,12 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const errorContainer = useRef<HTMLDivElement>(null);
-  const submittedAfterInstructions = useRef(false);
+  // Saving turns the buttons off, which drops focus. A refusal takes it to the message, on screen.
   useEffect(() => {
-    if (busy || error === null || !submittedAfterInstructions.current) return;
+    if (busy || error === null) return;
     const container = errorContainer.current;
     const message = container?.querySelector<HTMLElement>('[role="alert"]');
     if (!container || !message) return;
-    submittedAfterInstructions.current = false;
     message.tabIndex = -1;
     message.focus({ preventScroll: true });
     container.scrollIntoView({ block: 'start' });
@@ -270,7 +269,6 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
 
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    submittedAfterInstructions.current = (event.nativeEvent as SubmitEvent).submitter?.hasAttribute('data-after-instructions') ?? false;
     if (screen === 'confirm' && draft?.review) {
       const payload = { draft_id: draft.id, payload_sha256: draft.review.payload_sha256 };
       void perform(async () => {
@@ -316,8 +314,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const actions = (afterInstructions = false): ReactElement => (
     <div className="flex flex-wrap gap-2">
       <EmpButton type="submit" form="employee-w4-step" className="emp-clear-tabbar"
-        aria-label={afterInstructions ? `${submitLabel} after instructions` : undefined}
-        data-after-instructions={afterInstructions || undefined}
+        aria-label={afterInstructions && !busy ? `${submitLabel} after instructions` : undefined}
         disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
         {submitLabel}
       </EmpButton>

@@ -4132,15 +4132,16 @@ export function ClockScreen(): ReactElement {
   );
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
   // A decision can arrive after its shift has rolled out of Recent shifts.
-  const changeDecisions = Object.values(entryChangesByShift).flatMap(({ changeRequest, effective }) =>
+  const changeDecisions = Object.entries(entryChangesByShift).flatMap(([shiftId, { changeRequest, effective }]) =>
     changeRequest?.status === 'approved' || changeRequest?.status === 'rejected'
       ? [{
           request: changeRequest,
           shiftDate: effective.clockedInAt,
-          answeredAt: Date.parse(changeRequest.decidedAt ?? '') || 0,
+          shiftId: Number(shiftId),
+          answeredAt: Date.parse(changeRequest.decidedAt ?? changeRequest.requestedAt),
         }]
       : [],
-  ).sort((a, b) => b.answeredAt - a.answeredAt);
+  ).sort((a, b) => b.answeredAt - a.answeredAt || b.shiftId - a.shiftId);
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
   // once a record saves it is spent and the card does not pop back open.

@@ -25,10 +25,11 @@ const apiMocks = vi.hoisted(() => ({
   refreshCompanies: vi.fn(),
 }));
 
+const company = vi.hoisted(() => ({ id: 7, name: 'Cornerstone Client', demo: false, timekeeping_used: true }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     activeCompanyId: 7,
-    activeCompany: { id: 7, name: 'Cornerstone Client' },
+    activeCompany: company,
     refreshCompanies: apiMocks.refreshCompanies,
   }),
 }));
@@ -64,6 +65,7 @@ describe('TimeTrackingSources AIRE account connection', () => {
     Object.values(apiMocks).forEach((mock) => mock.mockReset());
     apiMocks.list.mockResolvedValue({ time_tracking_sources: [source] });
     window.history.replaceState({}, '', '/time-tracking-sources');
+    company.timekeeping_used = true;
   });
 
   it('points to the active client’s tablet pairing page', async () => {
@@ -74,6 +76,14 @@ describe('TimeTrackingSources AIRE account connection', () => {
     expect(link.getAttribute('href')).toBe('/companies/7/timekeeping-kiosks');
     await user.tab();
     expect(document.activeElement).toBe(link);
+  });
+
+  it('leaves the tablet link out for a client that has never used the phone clock', async () => {
+    company.timekeeping_used = false;
+    apiMocks.getAireAccountLink.mockResolvedValue({ account_link: { connected: false } });
+    render(<TimeTrackingSources />);
+    expect((await screen.findAllByText('AIRE')).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'Time-clock kiosks' })).toBeNull();
   });
 
   it('shows the source during Sign in as but saves, connects and disconnects nothing, and says why once', async () => {
