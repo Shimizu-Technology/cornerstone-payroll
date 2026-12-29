@@ -1562,6 +1562,7 @@ export function PayPeriods() {
                     <span><span className="block text-sm font-semibold text-neutral-900">Include recurring employee setup</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Adds each employee’s recurring earnings, deductions, loans, retirement, employer contributions, and extra withholding. Special runs leave these out unless you choose this.</span></span>
                   </label>
                 </div>
+                {creatingBonus && <p className="mt-3 text-sm text-neutral-600">After you create this pay period, choose who gets a bonus and enter each amount.</p>}
                 {formData.run_purpose === 'off_cycle_tips' && <p className="mt-3 text-xs font-medium text-primary-800">Tips-only runs exclude ordinary salary and automatic flat-fee contractor pay.</p>}
                 {formData.run_purpose !== 'regular' && formData.run_purpose !== 'off_cycle_tips' && formData.includes_base_salary && <p className="mt-3 text-xs font-medium text-warning-800">You deliberately enabled base salary for a non-regular run. Verify this is intended before calculating payroll.</p>}
                 {formData.run_purpose !== 'regular' && formData.includes_recurring_items && <p className="mt-3 text-xs font-medium text-warning-800">You deliberately enabled recurring employee setup for a special run. Review every recurring item before calculating payroll.</p>}
