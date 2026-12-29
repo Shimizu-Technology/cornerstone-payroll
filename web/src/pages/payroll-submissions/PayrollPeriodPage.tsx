@@ -1,4 +1,4 @@
-import { clientPeriodState, paydayIsFinished } from '@/lib/clientPeriodState';
+import { clientPeriodState, nothingOwedForPayday, paydayIsFinished } from '@/lib/clientPeriodState';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
@@ -131,6 +131,20 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   useEffect(() => {
     if (loaded && window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'start' });
   }, [loaded]);
+  // Whether the firm's message is the last word in this payday's conversation:
+  // a question waiting for the client. null until known (or if it can't be
+  // read), and the page then never says nothing is owed.
+  const threadId = audience === 'client' ? period?.thread_id ?? null : null;
+  const [lastWord, setLastWord] = useState<{ threadId: number | null; waiting: boolean | null }>({ threadId: null, waiting: false });
+  useEffect(() => {
+    if (!loaded || threadId === null) return;
+    let live = true;
+    Promise.resolve().then(() => clientPayrollSubmissionsApi.threads.get(threadId))
+      .then(({ data }) => { if (live) setLastWord({ threadId, waiting: data.status === 'open' && data.latest_message?.author_audience === 'staff' }); })
+      .catch(() => { if (live) setLastWord({ threadId, waiting: null }); });
+    return () => { live = false; };
+  }, [loaded, threadId]);
+  const questionWaiting = threadId === null ? false : lastWord.threadId === threadId ? lastWord.waiting : null;
   // Staff mark a period seen only once it is actually shown in the
   // foreground, and only through the latest client update on screen.
   useEffect(() => {
@@ -192,6 +206,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
           {/* The status reads here, once, as it does on the home page. */}
           {audience === 'client' && state.sentence && <p className="text-sm text-neutral-700">{state.sentence}</p>}
+          {audience === 'client' && nothingOwedForPayday(period, questionWaiting) && <p className="text-sm font-semibold text-success-800">You don’t owe us anything for this payday.</p>}
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
               {period.client_payroll_status === 'committed' ? 'View payroll' : 'Open payroll preview'}

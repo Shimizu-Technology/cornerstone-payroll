@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { PayrollPeriodPage } from './PayrollPeriodPage';
@@ -502,4 +502,62 @@ it('does not ask when saving moves the same pay period to its permanent address,
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(router.state.location.pathname).toBe('/companies/2/payroll-submissions/9');
   confirm.mockRestore();
+});
+
+describe('says plainly when nothing is owed for a payday', () => {
+  const NOTHING_OWED = 'You don’t owe us anything for this payday.';
+  const shows = async (detail: PeriodDetail) => {
+    mocks.get.mockResolvedValue({ data: detail });
+    renderAt('client');
+    await screen.findByRole('heading', { name: 'What you sent' });
+    // The conversation is read after the page appears; let it answer.
+    await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return screen.queryByText(NOTHING_OWED) !== null;
+  };
+
+  it('says it once the files are sent and nothing is waiting, for a manager and a viewer', async () => {
+    expect(await shows(period())).toBe(true);
+    cleanup();
+    mocks.viewOnly = true;
+    expect(await shows(period())).toBe(true);
+  });
+
+  it('says it for a paid payday', async () => {
+    expect(await shows(period({ status: 'paid', status_label: 'Paid', client_state: 'committed', client_payroll_status: 'committed', current_revision: null, submissions: [], allowed_actions: ['message'] }))).toBe(true);
+  });
+
+  it('does not say it before anything is sent', async () => {
+    expect(await shows(period({ status: 'waiting_for_files', status_label: 'Waiting for files', client_state: 'waiting_for_files', current_revision: null, submissions: [] }))).toBe(false);
+  });
+
+  it('does not say it while a file the firm asked for is missing', async () => {
+    const request = { id: 1, thread_id: 55, title: 'Timecards', category: 'payroll_source', status: 'requested' as const, status_label: 'Requested' };
+    mocks.threadGet.mockResolvedValue({ data: { id: 55, status: 'open', latest_message: { author_audience: 'client' } } });
+    expect(await shows(period({ thread_id: 55, client_state: 'files_requested', file_requests: [request] as PeriodDetail['file_requests'] }))).toBe(false);
+  });
+
+  it('does not say it while a payroll waits for their approval', async () => {
+    expect(await shows(period({ status: 'draft_ready', client_state: 'pending', client_payroll_status: 'pending', review_pay_period_id: 40 }))).toBe(false);
+  });
+
+  it('does not say it while a question from the firm waits for an answer, and says it once they answered', async () => {
+    mocks.threadGet.mockResolvedValue({ data: { id: 55, status: 'open', latest_message: { author_audience: 'staff' } } });
+    expect(await shows(period({ thread_id: 55 }))).toBe(false);
+    expect(mocks.threadGet).toHaveBeenCalledWith(55);
+    cleanup();
+    mocks.threadGet.mockResolvedValue({ data: { id: 55, status: 'open', latest_message: { author_audience: 'client' } } });
+    expect(await shows(period({ thread_id: 55 }))).toBe(true);
+  });
+
+  it('does not say it when the conversation could not be read', async () => {
+    mocks.threadGet.mockRejectedValue(new Error('offline'));
+    expect(await shows(period({ thread_id: 55 }))).toBe(false);
+  });
+
+  it('is never shown to staff', async () => {
+    renderAt('staff');
+    await screen.findByRole('heading', { name: 'What the client sent' });
+    expect(screen.queryByText(NOTHING_OWED)).toBeNull();
+  });
 });
