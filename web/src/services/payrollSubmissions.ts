@@ -21,8 +21,6 @@ export type ChangeRow = {
   wage_rate?: string;
   /** Sent only: the saved job's rate the form showed. The server refuses the row if its own rate differs, and never stores this. */
   shown_rate?: string;
-  /** Marked None only because the job or person couldn't be used then: not the client saying none. */
-  skipped_unavailable?: boolean;
   availability_error?: string;
   last_period_amount?: string;
   employee_id?: number;

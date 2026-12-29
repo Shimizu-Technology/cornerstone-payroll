@@ -222,15 +222,6 @@ RSpec.describe 'Configured entry import provenance' do
     end
   end
 
-  it 'never records a none the client could only check because the entry was unavailable, even once it is back' do
-    answer = revision(1, 'skipped' => true, 'skipped_unavailable' => true, 'label' => "Jordan's hours")
-    service = PayrollSubmissions::ImportChanges.new(submission: answer, pay_period: period)
-    expect(service.manual_review_warnings.join).to include("couldn't fill in 'Jordan's hours'", 'Check their notes')
-    service.apply_to([], reviewed: [], confirmed: true)
-    expect { service.apply_period_decisions!(actor: nil) }.not_to change(PayrollEntryResolution, :count)
-    expect(service.review_decisions).to include(include(decision: 'stale_none', standing_change_id: field.id))
-  end
-
   it 'stores audited none provenance and replaces only client resolutions on a new revision' do
     first = revision(1, 'skipped' => true)
     service = PayrollSubmissions::ImportChanges.new(submission: first, pay_period: period)

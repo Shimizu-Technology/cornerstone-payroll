@@ -18,7 +18,6 @@ export function statusVariant(status: SubmissionStatus): 'default' | 'success' |
 
 export function changeSummary(row: ChangeRow): string {
   const who = row.employee_name || (row.employee_names?.length ? row.employee_names.join(', ') : '');
-  if (row.skipped_unavailable) return [who, 'Couldn’t be filled in; see the notes'].filter(Boolean).join(' · ');
   if (row.skipped) return [who, 'Not this period'].filter(Boolean).join(' · ');
   const parts: string[] = [];
   switch (row.kind) {

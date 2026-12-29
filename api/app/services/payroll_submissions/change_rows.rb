@@ -114,15 +114,13 @@ module PayrollSubmissions
         end
         result.merge!("standing_change_id" => item.id, "employee_id" => item.employee_id, "label" => item.display_label)
         availability_error = item.availability_error(rates_on: @rates_on)
-        if ActiveModel::Type::Boolean.new.cast(row["skipped"])
-          # A default nobody can fill in now (the job or the person is gone) can always be skipped.
-          # That isn't the client saying "none", so the row says why and the import never records it as one.
-          @errors[key] << "#{item.display_label}: enter a value; None this period is not allowed." unless item.allow_none? || availability_error
-          return result.merge("skipped" => true, "skipped_unavailable" => (true if availability_error), "employee_wage_rate_id" => item.employee_wage_rate_id).compact
-        end
         @errors[key] << availability_error if availability_error
+        if ActiveModel::Type::Boolean.new.cast(row["skipped"])
+          @errors[key] << "#{item.display_label}: enter a value; None this period is not allowed." unless item.allow_none?
+          return result.merge("skipped" => true, "employee_wage_rate_id" => item.employee_wage_rate_id).compact
+        end
       elsif ActiveModel::Type::Boolean.new.cast(row["skipped"])
-        @errors[key] << "Only an every-period default can be marked None this period."
+        @errors[key] << "Only an every-period default can be marked Not this period."
       end
       case spec[:employee]
       when :required

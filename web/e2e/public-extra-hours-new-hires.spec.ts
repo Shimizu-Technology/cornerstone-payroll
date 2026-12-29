@@ -165,6 +165,25 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await picture(page, takenBack, 'no-takes-back', { view: true });
     });
 
+    test('An every-period entry whose job is gone comes off in one press, and typed hours move to the notes', async ({ page }) => {
+      await mockClient(page);
+      await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: {
+        ...period, standing_changes: [{ kind: 'extra_hours', standing_change_id: 5, employee_id: 12, employee_name: 'Mara Example', employee_wage_rate_id: 30, wage_rate_label: 'Cook', label: 'Mara Example · Cook', required: true, allow_none: false }],
+      } }));
+      await page.goto('/payroll-files/9');
+      const off = page.getByRole('button', { name: 'Take this entry off: Mara Example · Cook' });
+      await expect(off).toBeVisible();
+      await page.getByLabel('Regular hours: Mara Example · Cook').fill('4');
+      await picture(page, off, 'every-period-job-gone', { view: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await off.click();
+      await expect(off).toHaveCount(0);
+      const notes = page.getByLabel('Notes for Cornerstone (optional)');
+      await expect(notes).toHaveValue('Mara Example · Cook: 4 regular hours');
+      await expect(notes).toBeFocused();
+      await picture(page, notes, 'every-period-taken-off', { view: true });
+    });
+
     test('New hire: the hire date year stops at 4 digits, a half-typed date is refused, and the W-4 date is staff’s to set', async ({ page }) => {
       await mockStaff(page);
       await page.goto('/companies/1/employees/new');
