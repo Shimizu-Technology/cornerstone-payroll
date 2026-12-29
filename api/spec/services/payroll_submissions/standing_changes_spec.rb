@@ -34,13 +34,32 @@ RSpec.describe PayrollSubmissions::StandingChanges do
     expect { PayrollSubmissions::ChangeRows.normalize!([ { kind: "owner_pay", amount: "100", basis: "each" } ], company_id: company.id) }.to raise_error(PayrollSubmissions::ChangeRows::Invalid)
   end
 
-  it "rejects inactive defaults including explicit skips" do
+  it "rejects a value for an inactive default, and always takes None this period for one" do
+    # Even where None this period is off: nobody could fill the entry in, and the client must be able to send.
+    default.update!(allow_none: false)
     owner.update!(status: "inactive")
     row = { kind: "owner_pay", standing_change_id: default.id, employee_id: owner.id, amount: "1" }
     expect(described_class.new(company: company, before_pay_date: Date.current).rows.sole[:availability_error]).to include("inactive")
     expect { PayrollSubmissions::ChangeRows.normalize!([ row ], company_id: company.id) }.to raise_error(PayrollSubmissions::ChangeRows::Invalid)
-    expect { PayrollSubmissions::ChangeRows.normalize!([ row.merge(skipped: true) ], company_id: company.id) }.to raise_error(PayrollSubmissions::ChangeRows::Invalid, /inactive/)
+    skip = row.merge(skipped: true)
+    stored = PayrollSubmissions::ChangeRows.normalize!([ skip ], company_id: company.id).sole
+    expect(stored).to include("skipped" => true, "standing_change_id" => default.id)
+    expect(stored).not_to have_key("amount")
     expect(default.reload).to be_active
+  end
+
+  it "takes None this period, never hours, for an every-period entry whose saved job is gone" do
+    worker = create(:employee, company: company)
+    rate = create(:employee_wage_rate, employee: worker)
+    hours = PayrollStandingChange.create!(company: company, employee: worker, kind: "extra_hours", employee_wage_rate: rate, required: true, allow_none: false)
+    default.update!(active: false)
+    row = { kind: "extra_hours", standing_change_id: hours.id, employee_id: worker.id, employee_wage_rate_id: rate.id }
+    expect { PayrollSubmissions::ChangeRows.normalize!([ row.merge(skipped: true) ], company_id: company.id) }.to raise_error(PayrollSubmissions::ChangeRows::Invalid, /not allowed/)
+    change_wage_rate!(rate, active: false)
+    expect { PayrollSubmissions::ChangeRows.normalize!([ row.merge(regular_hours: "4") ], company_id: company.id) }.to raise_error(PayrollSubmissions::ChangeRows::Invalid, /missing or inactive/)
+    stored = PayrollSubmissions::ChangeRows.normalize!([ row.merge(skipped: true, hours: "4") ], company_id: company.id).sole
+    expect(stored).to include("skipped" => true)
+    expect(stored.keys).not_to include("hours", "wage_rate")
   end
 end
 

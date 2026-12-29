@@ -114,11 +114,12 @@ module PayrollSubmissions
         end
         result.merge!("standing_change_id" => item.id, "employee_id" => item.employee_id, "label" => item.display_label)
         availability_error = item.availability_error(rates_on: @rates_on)
-        @errors[key] << availability_error if availability_error
         if ActiveModel::Type::Boolean.new.cast(row["skipped"])
-          @errors[key] << "#{item.display_label}: enter a value; None this period is not allowed." unless item.allow_none?
+          # A default nobody can fill in now (the job or the person is gone) can always be skipped.
+          @errors[key] << "#{item.display_label}: enter a value; None this period is not allowed." unless item.allow_none? || availability_error
           return result.merge("skipped" => true, "employee_wage_rate_id" => item.employee_wage_rate_id).compact
         end
+        @errors[key] << availability_error if availability_error
       elsif ActiveModel::Type::Boolean.new.cast(row["skipped"])
         @errors[key] << "Only an every-period default can be marked Not this period."
       end
