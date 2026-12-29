@@ -16,9 +16,11 @@ interface CompanySwitcherProps {
   /** Small heading above the client name, e.g. "Working on". */
   label?: string;
   canAddClient?: boolean;
+  /** Closes the phone menu when a link in here opens a page. */
+  onNavigate?: () => void;
 }
 
-export function CompanySwitcher({ label = 'Working on', canAddClient = false }: CompanySwitcherProps) {
+export function CompanySwitcher({ label = 'Working on', canAddClient = false, onNavigate }: CompanySwitcherProps) {
   const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const location = useLocation();
   const navigate = useNavigate();
@@ -52,22 +54,30 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
   // The open panel lives inside the scrolling menu, which cuts off whatever runs
   // past its bottom edge. Fit the panel to the room there so the last client can
   // always be reached, moving the switcher to the top of the menu when it's tight.
+  // A search that empties the list can shrink the menu and move it back, so fit
+  // again as the search changes; while the menu scrolls, only the height follows.
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    const panel = panelRef.current;
+    const menu = panel?.closest('nav');
+    if (!isOpen || !panel || !menu) return;
+    const roomBelow = (): number => menu.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8;
+    const setHeight = (): void => { panel.style.maxHeight = `${Math.min(TALLEST_PANEL, Math.max(96, roomBelow()))}px`; };
     const fitPanel = (): void => {
-      const panel = panelRef.current;
-      const menu = panel?.closest('nav');
-      if (!panel || !menu || !dropdownRef.current) return;
-      const roomBelow = (): number => menu.getBoundingClientRect().bottom - panel.getBoundingClientRect().top - 8;
-      if (roomBelow() < COMFORTABLE_PANEL) {
-        menu.scrollTop += Math.max(0, dropdownRef.current.getBoundingClientRect().top - menu.getBoundingClientRect().top);
+      panel.style.maxHeight = `${TALLEST_PANEL}px`;
+      const switcher = dropdownRef.current;
+      if (switcher && roomBelow() < Math.min(COMFORTABLE_PANEL, panel.scrollHeight)) {
+        menu.scrollTop += Math.max(0, switcher.getBoundingClientRect().top - menu.getBoundingClientRect().top);
       }
-      panel.style.maxHeight = `${Math.min(TALLEST_PANEL, Math.max(96, roomBelow()))}px`;
+      setHeight();
     };
     fitPanel();
     window.addEventListener('resize', fitPanel);
-    return () => window.removeEventListener('resize', fitPanel);
-  }, [isOpen]);
+    menu.addEventListener('scroll', setHeight, { passive: true });
+    return () => {
+      window.removeEventListener('resize', fitPanel);
+      menu.removeEventListener('scroll', setHeight);
+    };
+  }, [isOpen, normalizedQuery]);
 
   const toggleOpen = (): void => {
     setQuery('');
@@ -105,7 +115,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
         {activeCompany && isTestWorkspace(activeCompany) && (
           <p className="mt-0.5 text-xs font-semibold text-amber-700">{activeCompany.practice_portal ? 'Practice copy · Client portal' : activeCompany.test_workspace_purpose_label || 'Test workspace'}{!activeCompany.practice_portal && !canWriteCompany(activeCompany) ? ' · Read-only' : ''}</p>
         )}
-        {canAddClient && <Link to={addClientPath} className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Add a client</Link>}
+        {canAddClient && <Link to={addClientPath} onClick={onNavigate} className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Add a client</Link>}
       </div>
     );
   }
@@ -158,7 +168,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
             setIsOpen(false);
             triggerRef.current?.focus();
           }
-        }} className="absolute left-1 right-1 z-50 mt-1 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
+        }} className="absolute left-1 right-1 z-50 mt-1 max-h-[364px] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
           <div className="border-b border-neutral-100 p-2">
             <label htmlFor={searchId} className="sr-only">Search clients</label>
             <input
@@ -179,7 +189,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false }: 
               className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 lg:text-[15px]"
             />
           </div>
-          {canAddClient && <Link to={addClientPath} onClick={() => setIsOpen(false)}
+          {canAddClient && <Link to={addClientPath} onClick={() => { setIsOpen(false); onNavigate?.(); }}
             className="flex min-h-11 items-center border-b border-neutral-100 px-4 text-sm font-semibold text-primary-700">Add a client</Link>}
           <div>
           {productionCompanies.length === 0 && testWorkspaces.length === 0 && (

@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
@@ -42,6 +42,7 @@ export function ActionReasonDialog<Choice extends string>({ action, onClose }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  const mounted = useRef(true);
   const reasonId = useId();
   const limitsId = useId();
   const errorId = useId();
@@ -49,7 +50,12 @@ export function ActionReasonDialog<Choice extends string>({ action, onClose }: {
   const choiceId = useId();
   const limits = action.maxLength == null
     ? undefined
-    : `Enter ${action.minLength} to ${action.maxLength.toLocaleString('en-US')} characters.`;
+    : `Enter ${action.minLength ?? 1} to ${action.maxLength.toLocaleString('en-US')} characters.`;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const close = () => {
     if (!submitting.current) onClose();
@@ -77,9 +83,10 @@ export function ActionReasonDialog<Choice extends string>({ action, onClose }: {
       } else if (!action.choice) {
         await action.submit(trimmed);
       }
-      onClose();
+      // Already gone (the page moved on): don't close whatever is open now.
+      if (mounted.current) onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The action failed. Try again.');
+      setError(err instanceof Error && err.message.trim() ? err.message : 'The action failed. Try again.');
     } finally {
       submitting.current = false;
       setBusy(false);

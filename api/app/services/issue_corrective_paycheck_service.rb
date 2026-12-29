@@ -60,6 +60,7 @@ class IssueCorrectivePaycheckService
   class UnsupportedEmployeeError < CorrectionError; end
   class MissingHistoricalContextError < CorrectionError; end
   class StalePreviewError < CorrectionError; end
+  class InvalidInputError < CorrectionError; end
 
   # Fields the operator can override when issuing a correction. Anything
   # not provided falls back to the original item's value.
@@ -326,6 +327,10 @@ class IssueCorrectivePaycheckService
   # ---------------------------------------------------------------------
   def validate_for_preview!
     raise OriginalNotFoundError, "Original payroll item not found for employee in this pay period" if original_item.nil?
+    # "500abc" would pay 500.00 as a custom earning (PayrollAmountText).
+    if (amount_problem = PayrollAmountText.first_message(@corrected_inputs, %w[custom_earnings custom_deductions], person: @employee.full_name))
+      raise InvalidInputError, amount_problem
+    end
     assert_original_payroll_included!
     pending_resolution = TimeTracking::PaymentCancellationBridge.resolution_blocker_for(original_item)
     raise InvalidStateError, pending_resolution if pending_resolution

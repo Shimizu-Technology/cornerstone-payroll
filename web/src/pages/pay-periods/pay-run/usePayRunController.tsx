@@ -34,6 +34,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
+import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
@@ -47,6 +48,10 @@ function documentBlockedEmployeesFrom(err: unknown): NewHireDocumentGap[] {
   const data = err.data as { code?: string; blocked_employees?: NewHireDocumentGap[] } | undefined;
   return data?.code === 'new_hire_documents_required' && Array.isArray(data.blocked_employees) ? data.blocked_employees : [];
 }
+
+/** What someone taking back approval was shown about the client's review. */
+const reviewState = (review: PayPeriod['payroll_review']): string =>
+  review ? [review.id, review.status, review.published_at ?? '', hasOpenChangeRequest(review)].join('|') : '';
 
 const SAVED_RELOAD_FAILED = 'Your changes were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; don\'t enter or import the hours again.';
 const SOURCE_CANCELED_NOTICE = 'Recalculation canceled. You can keep editing the worksheet.';
@@ -136,6 +141,7 @@ export function usePayRunController({
   const sourceHold = payPeriod?.status === 'approved' ? payrollTimeHold(sourceFreshness) : undefined;
   const [commitPeriodId, setCommitPeriodId] = useState<number | null>(null);
   const commitInFlightRef = useRef(false);
+  const unapproveInFlightRef = useRef(false);
   const commitRouteGenerationRef = useRef(0);
   const refreshInFlightRouteRef = useRef<number | null>(null);
   const activePageScopeRef = useRef({ companyId, payRunId });
@@ -251,6 +257,8 @@ export function usePayRunController({
   worksheetDraftPayloadRef.current = worksheetDraftPayload;
   const payPeriodRef = useRef(payPeriod);
   payPeriodRef.current = payPeriod;
+  const processingRef = useRef(processing);
+  processingRef.current = processing;
   const applyWorksheetOverlay = useCallback((overlay: PayRunWorksheetDraftPayload | null | undefined) => {
     if (!worksheetDraftHasEdits(overlay)) return;
     applyWorksheetDraftPayload(overlay, {
@@ -341,6 +349,7 @@ export function usePayRunController({
     silent = false,
     preserveInputs = false,
     preserveLocalDelta?: { baseline: PayRunWorksheetDraftPayload; omitHoursForEmployeeId?: string; conflictMessage?: string },
+    requireWholeWorksheet = false,
   ): Promise<'loaded' | 'superseded' | 'failed'> => {
     // A late input-preserving reload for a run the user has left must not
     // supersede the current run's load or touch any state.
@@ -349,7 +358,7 @@ export function usePayRunController({
     // Saved check, correction and payment changes invalidate the final record
     // even if the surrounding pay-run reload subsequently fails.
     setFinalRecordRefreshToken(token => token + 1);
-    const requiresSavedSourceWorksheet = savedImportReloadRequiredRef.current;
+    const requiresSavedSourceWorksheet = requireWholeWorksheet || savedImportReloadRequiredRef.current;
     const retainInputs = preserveInputs && !requiresSavedSourceWorksheet;
     const isCurrentRequest = (): boolean => loadRequestIdRef.current === requestId;
 
@@ -1249,10 +1258,15 @@ export function usePayRunController({
   const handleUnapprove = (changeRequestRevisionId?: number): void => {
     if (!payPeriod) return;
     const review = payPeriod.payroll_review;
+    const openedReview = reviewState(review);
+    const scope = { companyId, payRunId, generation: commitRouteGenerationRef.current };
+    const isCurrentRoute = (): boolean => scope.companyId === activePageScopeRef.current.companyId &&
+      scope.payRunId === activePageScopeRef.current.payRunId && scope.generation === commitRouteGenerationRef.current;
     const clientReviewWarning = payPeriod.client_payroll_approval_required && review?.published_at
       ? " This withdraws the client's review and any approval."
       : '';
-    const initialReason = review?.status === 'changes_requested'
+    // The client's own words are the reason only when this answers their open request.
+    const initialReason = changeRequestRevisionId != null && review?.id === changeRequestRevisionId && review.status === 'changes_requested'
       ? Array.from(review.change_request_note?.trim() ?? '').slice(0, 1000).join('').trim()
       : '';
     setUnapproveAction({
@@ -1264,6 +1278,18 @@ export function usePayRunController({
       minLength: 10,
       maxLength: 1000,
       submit: async (reason) => {
+        // The page keeps refreshing behind this window, so check again what it was opened for.
+        const current = payPeriodRef.current;
+        if (!isCurrentRoute()) return;
+        if (savedImportReloadRequiredRef.current) throw new Error('Close this window and reload the saved payroll first.');
+        if (processingRef.current || commitInFlightRef.current || refreshInFlightRouteRef.current !== null) throw new Error('This payroll is busy with another change. Wait for it to finish, then try again.');
+        if (current?.id !== payPeriod.id || current.status !== 'approved' || current.correction_status === 'voided') {
+          throw new Error('This payroll changed while this window was open. Close it and check where the payroll stands.');
+        }
+        if (reviewState(current.payroll_review) !== openedReview) {
+          throw new Error("The client's review changed while this window was open. Close it, read the review, then try again if you still need to.");
+        }
+        unapproveInFlightRef.current = true;
         try {
           setProcessingAction('unapprove');
           setProcessing(true);
@@ -1271,15 +1297,20 @@ export function usePayRunController({
           const response = changeRequestRevisionId
             ? await payPeriodsApi.unapprove(payPeriod.id, reason, changeRequestRevisionId)
             : await payPeriodsApi.unapprove(payPeriod.id, reason);
+          if (!isCurrentRoute()) return;
           setPayPeriod(response.pay_period);
           restoreWorksheetDraft(response.pay_period);
           notify({ tone: 'success', message: 'Payroll returned to Calculated. Make your changes, then approve it again.' });
         } catch (err) {
+          if (!isCurrentRoute()) return;
           if (apiErrorCode(err) === 'change_request_not_open') await loadPayPeriod(payPeriod.id, true);
           throw err;
         } finally {
-          setProcessing(false);
-          setProcessingAction(null);
+          if (isCurrentRoute()) {
+            unapproveInFlightRef.current = false;
+            setProcessing(false);
+            setProcessingAction(null);
+          }
         }
       },
     });
@@ -1296,6 +1327,12 @@ export function usePayRunController({
     pendingHighHoursRef.current = null;
     setHighHoursPrompt(null);
     setUnapproveAction(null);
+    // Its late answer is ignored, so it can't free this page's buttons itself.
+    if (unapproveInFlightRef.current) {
+      unapproveInFlightRef.current = false;
+      setProcessing(false);
+      setProcessingAction(null);
+    }
   }, [companyId, payRunId]);
 
   useEffect(() => {
@@ -1436,7 +1473,9 @@ export function usePayRunController({
       : [...previous, updated]);
     // The worksheet would otherwise calculate from the hours it had before this save.
     setHoursMap(previous => ({ ...previous, ...worksheetHoursOf(updated) }));
-    if (payPeriod) void loadPayPeriod(payPeriod.id, true).then(result => {
+    // The whole worksheet has to load: without its loans and fields, the next
+    // calculation would leave them out.
+    if (payPeriod) void loadPayPeriod(payPeriod.id, true, false, undefined, true).then(result => {
       if (result !== 'failed') return;
       savedImportReloadRequiredRef.current = true;
       setSavedImportReloadRequired(true);

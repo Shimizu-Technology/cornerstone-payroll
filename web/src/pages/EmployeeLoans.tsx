@@ -853,17 +853,17 @@ export default function EmployeeLoans() {
                         </Button>
                       )}
                       {loan.tracking_mode === 'balance_tracked' && loan.status !== 'paid_off' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Mark Paid Off
                         </Button>
                       )}
                       {loan.status === 'active' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'pause')} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'pause')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Pause
                         </Button>
                       )}
                       {loan.status === 'suspended' && (
-                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'resume')} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'resume')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Resume
                         </Button>
                       )}

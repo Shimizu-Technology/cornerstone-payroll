@@ -14,8 +14,12 @@ class PayrollLiabilityCheckAllocationService
 
   # exact_amounts ({ entry_id => amount }) reserves those amounts as they are,
   # for a payment that takes over another one's reservation.
-  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, exact_amounts: nil, recording_remittance: false)
+  # linking_old_payment: the first link of a check made before its payroll's
+  # taxes were tracked (PayrollLiabilityOldFitCheckLink), which may already be
+  # paid; a paid payment's links still never change once made.
+  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, exact_amounts: nil, recording_remittance: false, linking_old_payment: false)
     @non_employee_check = non_employee_check
+    @linking_old_payment = linking_old_payment
     @line_amounts = line_amounts
     @exact_amounts = exact_amounts
     @recording_remittance = recording_remittance
@@ -29,7 +33,7 @@ class PayrollLiabilityCheckAllocationService
       Company.lock.find(non_employee_check.company_id)
       payment = NonEmployeeCheck.lock.find(non_employee_check.id)
       raise Error, "A voided payment cannot reserve liabilities" if payment.voided?
-      raise Error, "A paid payment cannot change its liability allocation" if payment.paid_at.present?
+      raise Error, "A paid payment cannot change its liability allocation" if payment.paid_at.present? && !@linking_old_payment
       raise Error, "Select at least one payroll liability" if entry_ids.empty?
       raise Error, "This payment already has liability allocations" if payment.payroll_liability_check_allocations.exists?
 
