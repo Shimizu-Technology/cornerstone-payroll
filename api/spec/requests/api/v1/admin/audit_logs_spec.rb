@@ -242,6 +242,9 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
 
     log.metadata = { "switch_key" => "future.switch" }
     expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned off Firm payroll settings")
+
+    log.subject_name = nil
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned off a feature")
   end
 
   it "filters a user's successful sign-ins by exact security event" do

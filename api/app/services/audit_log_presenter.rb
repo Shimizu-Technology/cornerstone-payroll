@@ -332,7 +332,7 @@ class AuditLogPresenter
     else
       ModuleSwitch::LABELS[metadata["key"]]
     end
-    label ||= subject
+    label ||= log.subject_name.presence || "a feature"
     "#{direction} #{label}"
   end
 
