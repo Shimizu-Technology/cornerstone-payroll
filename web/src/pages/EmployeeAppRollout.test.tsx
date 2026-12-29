@@ -348,7 +348,7 @@ describe('Employee app rollout', () => {
     }
 
     await user.click(screen.getByRole('button', { name: 'Invite Sample One' }));
-    expect(await screen.findByText('Invite queued for Sample One. The email goes out in a minute or so.')).toBeTruthy();
+    expect(await screen.findByText('Sending the invite to Sample One. The email goes out in a minute or so.')).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledTimes(1);
     expect(mocks.post.mock.calls[0][0]).toBe('/client/employee_app_rollout/7/invite');
     expect(mocks.post.mock.calls[0][1]).toMatchObject({ employee_ids: [21], delivery: 'email' });

@@ -200,8 +200,8 @@ for (const width of [390, 1280]) {
       }
       await shot(page, '07-rollout-row-invite', width, true);
       await invite.dblclick();
-      await expect(page.getByText('Invite queued for Avery Synthetic. The email goes out in a minute or so.')).toBeVisible();
-      await page.getByText('Invite queued for Avery Synthetic').scrollIntoViewIfNeeded();
+      await expect(page.getByText('Sending the invite to Avery Synthetic. The email goes out in a minute or so.')).toBeVisible();
+      await page.getByText('Sending the invite to Avery Synthetic').scrollIntoViewIfNeeded();
       await shot(page, '08-rollout-row-invite-queued', width);
       expect(calls.invites).toHaveLength(1);
       expect(calls.invites[0].body).toMatchObject({ employee_ids: [1], delivery: 'email' });
@@ -223,7 +223,7 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: /^Invite (Casey|Emery)/ }).filter({ visible: true })).toHaveCount(0);
       await shot(page, '10-status-row-invite', width);
       await invite.click();
-      await expect(page.getByText('Invite queued for Avery Synthetic. The email goes out in a minute or so.').filter({ visible: true })).toBeVisible();
+      await expect(page.getByText('Sending the invite to Avery Synthetic. The email goes out in a minute or so.').filter({ visible: true })).toBeVisible();
       expect(calls.invites).toHaveLength(1);
     });
 

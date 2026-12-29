@@ -39,7 +39,7 @@ describe('RowInvite', () => {
     renderRow({ onFinished });
 
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Invite Sample One' }));
-    expect(await screen.findByText('Invite queued for Sample One. The email goes out in a minute or so.')).toBeTruthy();
+    expect(await screen.findByText('Sending the invite to Sample One. The email goes out in a minute or so.')).toBeTruthy();
     expect(screen.queryByText(/sent/i)).toBeNull();
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
       { employee_ids: [21], delivery: 'email', request_key: expect.any(String) }, { companyId: 7 });
@@ -58,7 +58,7 @@ describe('RowInvite', () => {
     renderRow({ copies: 2, onFinished });
 
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(screen.getByTestId('copy-0')).getByRole('button', { name: 'Invite Sample One' }));
-    expect(await within(screen.getByTestId('copy-1')).findByText(/Invite queued for Sample One/)).toBeTruthy();
+    expect(await within(screen.getByTestId('copy-1')).findByText(/Sending the invite to Sample One/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Invite Sample One' })).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
     expect(within(screen.getByTestId('copy-0')).getByText('Invite email sent.')).toBeTruthy();
@@ -74,7 +74,7 @@ describe('RowInvite', () => {
     mocks.get.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
     renderRow({ onFinished });
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Invite Sample One' }));
-    await screen.findByText(/Invite queued for Sample One/);
+    await screen.findByText(/Sending the invite to Sample One/);
     await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
     expect(await screen.findByText('Check this person’s app status.')).toBeTruthy();
     expect(onFinished).toHaveBeenCalledTimes(1);
@@ -101,7 +101,7 @@ describe('RowInvite', () => {
     await user.click(screen.getByRole('button', { name: 'Invite Sample One' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Network error');
     await user.click(screen.getByRole('button', { name: 'Invite Sample One' }));
-    await screen.findByText(/Invite queued for Sample One/);
+    await screen.findByText(/Sending the invite to Sample One/);
     expect(mocks.post.mock.calls[1][1].request_key).toBe(mocks.post.mock.calls[0][1].request_key);
   });
 

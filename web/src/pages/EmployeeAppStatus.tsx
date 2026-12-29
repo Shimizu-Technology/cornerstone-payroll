@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { AccountCell, AnswerCell, TermsFact } from '@/components/employee-app/AppStatusFacts';
-import { RowInvite } from '@/components/employee-app/RowInvite';
+import { RowInvite, sendingInvite } from '@/components/employee-app/RowInvite';
 import { useRowInvites } from '@/components/employee-app/useRowInvites';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -263,7 +263,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       <MobileField label="App account" value={<>
-                        <AccountCell account={row.account} showLastOpened />
+                        <AccountCell account={row.account} showLastOpened sending={sendingInvite(rowInvites, row.id)} />
                         {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
                       </>} className="col-span-2" />
                       <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
@@ -295,7 +295,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-normal">
-                        <AccountCell account={row.account} showLastOpened />
+                        <AccountCell account={row.account} showLastOpened sending={sendingInvite(rowInvites, row.id)} />
                         {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
                       </TableCell>
                       <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>

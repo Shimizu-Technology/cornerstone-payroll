@@ -12,7 +12,7 @@ import {
   employeeAppRolloutApi, formatEmployeeAppDate, newRequestKey,
   type InviteBatch, type PersonState, type RolloutPerson,
 } from '@/services/employee-app-rollout-api';
-import { RowInvite } from './RowInvite';
+import { RowInvite, sendingInvite } from './RowInvite';
 import { useRowInvites, type RowInvites } from './useRowInvites';
 
 type Filter = 'all' | 'needs_attention' | PersonState;
@@ -42,6 +42,8 @@ const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning
 // A state this page doesn't know yet (a newer API with an older page still
 // open): a plain badge, no detail line, and no filter count, instead of a crash.
 const UNKNOWN_BADGE = { label: 'See their record', variant: 'default' } as const;
+// Invite tapped on this row, email not out yet: never "Not invited" beside it.
+const SENDING_BADGE = { label: 'Sending the invite', variant: 'info' } as const;
 
 const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string> = {
   missing: 'No email on file. Add one to invite them.',
@@ -279,7 +281,9 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRu
   notice: string | null;
   onSaved: (text: string) => void;
 }) {
-  const badge = (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
+  const badge = sendingInvite(rowInvites, person.id)
+    ? SENDING_BADGE
+    : (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
   const note = detail(person, audience, canEdit, firm);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>

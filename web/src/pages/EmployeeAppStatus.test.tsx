@@ -247,7 +247,7 @@ describe('Employee app status report', () => {
     expect(within(table).queryByRole('button', { name: 'Invite Ana Sample' })).toBeNull();
     expect(within(table).queryByRole('button', { name: 'Invite Ben Example' })).toBeNull();
     await user.click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
-    expect(await within(table).findByText('Invite queued for Cy Placeholder. The email goes out in a minute or so.')).toBeTruthy();
+    expect(await within(table).findByText('Sending the invite to Cy Placeholder. The email goes out in a minute or so.')).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
       expect.objectContaining({ employee_ids: [3], delivery: 'email' }), { companyId: 7 });
   });
@@ -374,11 +374,15 @@ describe('Employee app status report', () => {
       await waitFor(() => expect(inviteButtons()).toHaveLength(2));
 
       await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
-      const queued = 'Invite queued for Cy Placeholder. The email goes out in a minute or so.';
+      const queued = 'Sending the invite to Cy Placeholder. The email goes out in a minute or so.';
       expect(await within(table).findByText(queued)).toBeTruthy();
       // The phone copy says the same, with no second Invite left to tap.
       expect(within(list).getByText(queued)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Invite Cy Placeholder' })).toBeNull();
+      // The row reads as being invited straight away, never "Not invited" beside the sending line.
+      const cyRow = within(table).getByText(queued).closest('tr') as HTMLElement;
+      expect(within(cyRow).getByText('Sending the invite')).toBeTruthy();
+      expect(within(cyRow).queryByText('Not invited')).toBeNull();
 
       const loadsBefore = rolloutLoads();
       await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
