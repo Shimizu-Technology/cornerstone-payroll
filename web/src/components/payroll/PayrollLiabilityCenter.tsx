@@ -1,5 +1,5 @@
 import { RemittanceEstimatePanel } from './RemittanceEstimatePanel';
-import { formatDate, formatDateRange } from '@/lib/display-date';
+import { formatDate, formatDateRange, parseDay } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
@@ -80,6 +80,15 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   ), [center?.company_id, firstPage, showEstimates]);
 
   const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
+  const unpaidByMonth = useMemo(() => {
+    const months = new Map<string, number>();
+    for (const { pay_date, outstanding_amount } of center?.obligations ?? []) {
+      if (outstanding_amount === 0) continue;
+      const month = pay_date.slice(0, 7);
+      months.set(month, (months.get(month) ?? 0) + Math.round(outstanding_amount * 100));
+    }
+    return [...months].sort(([a], [b]) => b.localeCompare(a));
+  }, [center]);
   const paidHistory = useMemo(() => (center?.obligations ?? [])
     .filter((obligation) => obligation.status === 'paid'
       && (!paidFrom || obligation.pay_date >= paidFrom) && (!paidTo || obligation.pay_date <= paidTo))
@@ -145,6 +154,17 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
           <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
           <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
         </div>
+        {unpaidByMonth.length > 0 && <section aria-labelledby="owed-by-payday-month">
+          <h2 id="owed-by-payday-month" className="text-sm font-semibold text-neutral-950">Balance by payday month</h2>
+          <dl className="mt-2 grid gap-2 text-sm @min-[36rem]:grid-cols-2 @min-[60rem]:grid-cols-3">
+            {unpaidByMonth.map(([month, cents]) => (
+              <div key={month} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-neutral-50 px-3 py-2">
+                <dt className="text-neutral-700">{paydayMonth.format(parseDay(`${month}-01`)!)}</dt>
+                <dd className="font-semibold tabular-nums text-neutral-950">{balanceText(cents / 100)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>}
         <div className="grid gap-3 text-sm leading-6 text-neutral-700 @min-[48rem]:grid-cols-2">
           <p><span className="font-semibold text-neutral-900">Guam Department of Revenue and Taxation (DRT)</span> gets the Guam income tax withheld from paychecks, paid by check to the Treasurer of Guam.</p>
           <p><span className="font-semibold text-neutral-900">United States Treasury</span> gets Social Security and Medicare (employee and employer shares), usually paid through EFTPS.</p>
@@ -170,7 +190,11 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{balanceText(outstanding)} across all unpaid paydays.</p></div>
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3>
+                    <p className="mt-2 text-sm text-neutral-600">{balanceText(outstanding)} across all unpaid paydays.</p>
+                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} asOf={center.as_of} />
+                  </div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
@@ -246,6 +270,50 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
 function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label: string; detail: string; value: number; valueLabel?: string; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
   const valueClass = { default: 'text-neutral-950', success: 'text-success-700', warning: 'text-warning-800', danger: 'text-danger-700' }[tone];
   return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p>{valueLabel && <p className="mt-2 text-xs text-neutral-600">{valueLabel}</p>}<p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-600">{detail}</p></div>;
+}
+
+const paydayMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+
+function AgencyDueDates({ obligations, estimateByObligation, asOf }: {
+  obligations: PayrollLiabilityCenterObligation[];
+  estimateByObligation: Map<string, RemittanceEstimateRow>;
+  asOf: string;
+}) {
+  if (obligations.every(row => row.outstanding_amount <= 0)) return null;
+
+  const dueDates: string[] = [];
+  const estimatedDates: string[] = [];
+  const draftDates: string[] = [];
+  let hasDraft = false;
+  for (const row of obligations) {
+    if (row.outstanding_amount <= 0) continue;
+    const estimate = estimateByObligation.get(`${row.pay_period_id}:${row.authority}`);
+    const deposit = estimate?.tax_deposit_date;
+    if (row.due_date) dueDates.push(row.due_date);
+    if (deposit?.draft) {
+      hasDraft = true;
+      if (deposit.status === 'deposit_due') draftDates.push(deposit.due_on);
+    } else if (!row.due_date) {
+      const estimated = deposit?.status === 'deposit_due' ? deposit.due_on : estimate?.estimated_latest_on;
+      if (estimated) estimatedDates.push(estimated);
+    }
+  }
+
+  dueDates.sort();
+  const nextDue = dueDates.find(date => date >= asOf);
+  const overdue = dueDates[0] < asOf ? dueDates[0] : undefined;
+  const estimated = estimatedDates.sort()[0];
+  const draft = draftDates.sort()[0];
+  return <>
+    {nextDue && <p className="mt-1 text-sm font-medium text-neutral-950">Next due date {formatDate(nextDue)}</p>}
+    {overdue && <p className="mt-1 text-sm font-medium text-warning-900">Earliest overdue date {formatDate(overdue)}</p>}
+    {!nextDue && !overdue && <p className="mt-1 text-sm font-medium text-neutral-950">
+      {estimated ? `Next estimated due date ${formatDate(estimated)}` : 'No due date set'}
+    </p>}
+    {hasDraft && <p className="mt-1 text-sm text-warning-900">
+      {draft ? `Draft due date ${formatDate(draft)}. ` : ''}Guam DRT hasn’t confirmed the draft rule yet.
+    </p>}
+  </>;
 }
 
 function balanceText(amount: number) {

@@ -254,7 +254,7 @@ function TaxDepositDetails({ proposal }: { proposal: TaxDepositDate }) {
   const cutoff = proposal.status === 'deposit_due' ? proposal.eftps_cutoff_chst : undefined;
   const target = proposal.status === 'deposit_due' ? proposal.firm_target_on : undefined;
   return <>
-    {proposal.draft && <p className="font-semibold text-warning-900">Draft rule — DRT confirmation pending</p>}
+    {proposal.draft && <p className="font-semibold text-warning-900">Guam DRT hasn’t confirmed the draft rule yet.</p>}
     {proposal.status === 'deposit_due' ? (
       <p className="font-semibold text-neutral-950">
         {proposal.draft ? 'Draft Form 500 deposit date' : 'Statutory deposit date'} {formatDate(proposal.due_on)}

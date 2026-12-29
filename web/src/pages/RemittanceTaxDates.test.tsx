@@ -65,7 +65,7 @@ it('labels draft dates, hides acceptance when a firm date exists, and scopes the
   expect(screen.getByRole('link', { name: 'Check printing setup' }).getAttribute('href')).toBe('/check-settings');
   const user = userEvent.setup();
   await user.click(await screen.findByText('Due-date estimates'));
-  expect(screen.getByText('Draft rule — DRT confirmation pending')).toBeTruthy();
+  expect(screen.getByText('Guam DRT hasn’t confirmed the draft rule yet.')).toBeTruthy();
   expect(screen.getByText('Firm due date Jan 12, 2027')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Use statutory date' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Use firm target' })).toBeNull();
