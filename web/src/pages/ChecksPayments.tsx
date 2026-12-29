@@ -606,7 +606,8 @@ export function ChecksPayments() {
       const number = created.check_number;
       notify({ tone: 'success', message: submitted.payment_method === 'check' && !number
         ? `Draft check to ${payload.payable_to} saved without a number. Add a number before printing it.`
-        : `Check to ${payload.payable_to} created.` });
+        : submitted.payment_method === 'check' ? `Check to ${payload.payable_to} created.`
+          : `Draft ${submitted.payment_method === 'eftps' ? 'EFTPS ' : ''}payment to ${payload.payable_to} saved.` });
       if (!sameClient()) return;
       // And on the Payments view, where the new payment can be shown.
       const landHere = tabRef.current === 'payments';

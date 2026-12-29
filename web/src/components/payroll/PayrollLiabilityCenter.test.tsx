@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -192,6 +192,27 @@ describe('PayrollLiabilityCenter', () => {
     expect(screen.getByText('Employee Social Security · $62.00')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Prepare $124.00' }));
     expect(onPrepare).toHaveBeenCalledWith([center.obligations[1]]);
+  });
+
+  it.each([false, true])('offers receipt recording only when permitted (withdraw-only %s)', async (withdrawOnly) => {
+    const obligation = center.obligations[1];
+    const onPrepare = vi.fn();
+    recordingMocks.get.mockResolvedValue({ withdraw_only: withdrawOnly, next_page: null,
+      periods: [{ id: obligation.pay_period_id }], reservations: [], settlements: [] });
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_recording_enabled: true }} selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} />);
+
+    if (withdrawOnly) {
+      await waitFor(() => expect(recordingMocks.get).toHaveBeenCalled());
+      expect(screen.queryByRole('button', { name: 'Already paid? Record it' })).toBeNull();
+      return;
+    }
+    const rowActions = screen.getByRole('button', { name: 'Prepare $124.00' }).parentElement!;
+    await userEvent.click(await within(rowActions).findByRole('button', { name: 'Already paid? Record it' }));
+    expect(await screen.findByRole('dialog', { name: 'Record payment' })).toBeTruthy();
+    expect((screen.getByLabelText('Recipient') as HTMLSelectElement).value).toBe(obligation.authority);
+    expect(screen.getByLabelText('Payment date', { exact: true })).toBeTruthy();
+    expect(screen.getByLabelText('Confirmation number')).toBeTruthy();
+    expect(onPrepare).not.toHaveBeenCalled();
   });
 
   it('marks a firm date from a draft DRT rule in the date editor', () => {

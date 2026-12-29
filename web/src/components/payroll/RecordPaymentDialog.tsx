@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -68,18 +68,21 @@ function mergeById<T extends { id: number }>(current: T[], next: T[]): T[] {
   return [...new Map([...current, ...next].map((row) => [row.id, row])).values()];
 }
 
+type RecordAction = (obligation: PayrollLiabilityCenterObligation) => ReactNode;
+
 interface RecordingProps {
   center: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
+  children?: (recordAction?: RecordAction) => ReactNode;
 }
 
 export function RemittanceRecordingPanel(props: RecordingProps) {
   const { activeCompanyId, scopeChangePending } = useCompany();
-  if (scopeChangePending || (activeCompanyId !== null && activeCompanyId !== props.center.company_id)) return null;
+  if (scopeChangePending || (activeCompanyId !== null && activeCompanyId !== props.center.company_id)) return props.children?.() ?? null;
   return <CompanyRemittanceRecordingPanel {...props} />;
 }
 
-function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) {
+function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: RecordingProps) {
   const companyId = center.company_id;
   const flag = center.remittance_recording_enabled;
   const enabled = flag !== false;
@@ -87,8 +90,10 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pagination = useRef<AbortController | null>(null);
-  const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
+  const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof; obligation?: PayrollLiabilityCenterObligation } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
   const [notice, setNotice] = useState('');
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const focusNotice = useRef(false);
   const [fetchError, setFetchError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
@@ -133,10 +138,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     return () => controller.abort();
   }, [companyId, enabled, flagKnown, center, refresh]);
 
-  if (!recording) {
-    if (fetchError) return <p role="alert" className="p-4 text-sm">{fetchError}</p>;
-    return notice ? <p role="status" className="p-4 text-sm">{notice}</p> : null;
-  }
+  useEffect(() => {
+    if (editor || !focusNotice.current || !noticeRef.current) return;
+    focusNotice.current = false;
+    noticeRef.current.focus();
+  }, [editor, notice, recording]);
+
+  if (!recording) return <>
+    {children?.()}
+    {fetchError ? <p role="alert" className="p-4 text-sm">{fetchError}</p>
+      : notice && <p ref={noticeRef} tabIndex={-1} role="status" className="p-4 text-sm">{notice}</p>}
+  </>;
 
   const loadMore = async () => {
     if (!recording.next_page || loadingMore) return;
@@ -169,6 +181,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
   const saved = (status: string, withdrawnId?: number) => {
     if (!mounted.current) return;
 
+    focusNotice.current = editor?.kind === 'payment' && Boolean(editor.obligation);
     setEditor(null);
     setFetchError('');
     setNotice(status);
@@ -193,14 +206,19 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
 
   const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !payment.has_remittance_proof);
 
-  return (
+  const canRecord = (payPeriodId: number) => !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
+  return (<>
+    {children?.((obligation) => canRecord(obligation.pay_period_id) && (
+      <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11 w-full whitespace-normal"
+        onClick={() => setEditor({ kind: 'payment', obligation })}>Already paid? Record it</Button>
+    ))}
     <section className="space-y-4 border-t border-neutral-200 p-4 sm:p-6" aria-label="Payment and wage evidence">
       {!recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => recording.periods.some(({ id }) => id === pay_period_id))}>Record payment</Button>
+        <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => canRecord(pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>}
       {fetchError && <p className="text-sm text-danger-800" role="alert">{fetchError}</p>}
-      {notice && <p className="text-sm text-neutral-800" role="status">{notice}</p>}
+      {notice && <p ref={noticeRef} tabIndex={-1} className="text-sm text-neutral-800" role="status">{notice}</p>}
       {!recording.withdraw_only && hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
       {recording.settlements.length > 0 && (
         <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
@@ -225,13 +243,13 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
       {recording.next_page && <Button type="button" variant="outline" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more evidence and payrolls'}</Button>}
       {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={(status) => saved(status, editor.proof.id)} />}
       {!recording.withdraw_only && editor?.kind === 'payment' && (
-        <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />
+        <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} initialObligation={editor.obligation} onClose={() => setEditor(null)} onSaved={saved} />
       )}
       {!recording.withdraw_only && editor?.kind === 'wages' && (
         <WageDeliveryDialog companyId={companyId} periods={recording.periods} onClose={() => setEditor(null)} onSaved={saved} />
       )}
     </section>
-  );
+  </>);
 }
 
 function lineKey(periodId: number, category: string) {
@@ -246,17 +264,18 @@ function cents(text: string | number) {
   return Math.round((Number(text) || 0) * 100);
 }
 
-export function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: {
+export function RecordPaymentDialog({ center, recording, previous, initialObligation, onClose, onSaved }: {
   center: PayrollLiabilityCenter;
   recording: RecordingContext;
   previous?: RecordedProof;
+  initialObligation?: PayrollLiabilityCenterObligation;
   onClose: () => void;
   onSaved: (status: string) => void;
 }) {
   const visiblePeriods = new Set(recording.periods.map(({ id }) => id).concat(previous?.intended_allocation.map(({ pay_period_id }) => pay_period_id) ?? []));
   const visibleObligations = center.obligations.filter(({ pay_period_id }) => visiblePeriods.has(pay_period_id));
   const first = visibleObligations[0];
-  const [authority, setAuthority] = useState(previous?.authority ?? first?.authority ?? '');
+  const [authority, setAuthority] = useState(previous?.authority ?? initialObligation?.authority ?? first?.authority ?? '');
   const [payer, setPayer] = useState(previous?.payer ?? 'cornerstone');
   const [method, setMethod] = useState(previous?.method ?? 'ach');
   const [evidenceKind, setEvidenceKind] = useState(previous?.evidence_kind ?? 'reference_only');
@@ -275,7 +294,8 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
   const pending = useRef(false);
   const requestKey = useRef(crypto.randomUUID());
 
-  const obligations = visibleObligations.filter((obligation) => obligation.authority === authority);
+  const obligations = visibleObligations.filter((obligation) => obligation.authority === authority)
+    .sort((a, b) => Number(b.key === initialObligation?.key) - Number(a.key === initialObligation?.key));
   const lines = obligations.flatMap((obligation) =>
     obligation.categories.map(({ category, amount, outstanding_amount, unreserved_amount }) => ({
       obligation, category, open: outstanding_amount ?? amount, unreserved: unreserved_amount ?? amount,
@@ -339,9 +359,10 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
       });
       const unapplied = Number(result.settlement.unapplied_amount);
       setDirty(false);
+      const success = method === 'eftps' ? 'EFTPS payment recorded.' : 'Payment recorded.';
       onSaved(unapplied > 0
-        ? `Payment recorded. ${formatCurrency(unapplied)} unapplied. ${result.review_message ?? 'Review with the recipient.'}`
-        : result.review_message ?? 'Payment recorded.');
+        ? `${success} ${formatCurrency(unapplied)} unapplied. ${result.review_message ?? 'Review with the recipient.'}`
+        : result.review_message ?? success);
     } catch (caught) {
       const match = duplicateReceipt(caught);
       if (match) {
@@ -364,7 +385,7 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
       <DialogContent className="w-full max-w-2xl">
         <DialogHeader>
           <DialogTitle>{previous ? 'Correct payment evidence' : 'Record payment'}</DialogTitle>
-          <DialogDescription>Enter the payer and the breakdown on the recipient’s receipt. Any amount that cannot be applied stays available for review.</DialogDescription>
+          <DialogDescription>Use the receipt to record a payment you already made. Enter the payer and receipt amounts. Any amount that cannot be applied stays available for review.</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onChange={() => { setDirty(true); setDuplicate(null); }} onSubmit={(event) => {
           event.preventDefault();
