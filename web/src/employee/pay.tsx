@@ -330,7 +330,7 @@ function FormerNotice(): ReactElement | null {
   );
 }
 
-function NextPayday({ compact = false }: { compact?: boolean }): ReactElement | null {
+function NextPayday(): ReactElement | null {
   const { state, isFormer } = useReadySession();
   const date = state.info.nextPayday;
   // A date the API is sure of, or the confirmed schedule's expected one (§8a); never for former employees, and never an amount.
@@ -338,22 +338,16 @@ function NextPayday({ compact = false }: { compact?: boolean }): ReactElement | 
   // Counted in Guam days, whatever zone the phone is set to.
   const until = daysUntilLabel(date, today());
   if (!until) return null;
-  if (compact) return (
-    <div className="emp-home-payday shrink-0 text-right text-neutral-900">
-      <p className="text-[11px] leading-[13px] font-semibold text-neutral-600">Next payday</p>
-      <p className="text-sm leading-[17px] font-bold">{shortDate(date)}{state.info.nextPaydayExpected && ' · Expected'}</p>
-    </div>
-  );
   return (
-    <div className="emp-payday">
+    <section className="emp-payday" aria-label="Next payday">
       <CalendarDays aria-hidden="true" className="size-6 shrink-0 text-[var(--action)]" />
       <div className="min-w-0 flex-1">
         <p className="emp-label-quiet">Next payday</p>
-        <p className="font-bold">{weekdayDate(date)}</p>
+        <p className="emp-payday-date">{weekdayDate(date)}</p>
+        <p className="emp-payday-countdown">{until}</p>
         {state.info.nextPaydayExpected && <p className="emp-hint">Expected. The date is set when payroll starts.</p>}
       </div>
-      <Chip tone="brand">{until}</Chip>
-    </div>
+    </section>
   );
 }
 
@@ -368,7 +362,7 @@ export function HomeTab(): ReactElement {
   const name = session.info.firstName;
   const stubsOn = session.info.features.stubs;
   return (
-    <Page title={name ? `Hi, ${name}` : 'Welcome'} actions={session.info.features.phoneClock && <NextPayday compact />}>
+    <Page title={name ? `Hi, ${name}` : 'Welcome'}>
       {/* Go paperless sends the worker to the top of Home: its confirmation shows here, in view. */}
       <DeliveryNotice />
       <FormerNotice />
@@ -379,13 +373,8 @@ export function HomeTab(): ReactElement {
           <ClockHomeCard key={`clock:${session.link.id}`} />
         </Suspense>
       )}
+      <NextPayday />
       <JobLine />
-      {!session.info.features.phoneClock && <NextPayday />}
-      {session.info.features.phoneClock && (
-        <Suspense fallback={null}>
-          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
-        </Suspense>
-      )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
       {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
@@ -413,6 +402,11 @@ export function HomeTab(): ReactElement {
             <div className="emp-wide-only"><QuestionsCard /></div>
           </div>
         </div>
+      )}
+      {session.info.features.phoneClock && (
+        <Suspense fallback={null}>
+          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
+        </Suspense>
       )}
     </Page>
   );
