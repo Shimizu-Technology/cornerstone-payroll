@@ -461,12 +461,14 @@ export function PayPeriods() {
     if (readOnlyWorkspace) return;
     const startingCheckNumber = formData.starting_check_number.trim();
 
-    const createDateError = payRunDateError(formData.run_purpose, formData.start_date, formData.end_date);
+    const startDate = formData.run_purpose === 'bonus' ? formData.pay_date : formData.start_date;
+    const endDate = formData.run_purpose === 'bonus' ? formData.pay_date : formData.end_date;
+    const createDateError = payRunDateError(formData.run_purpose, startDate, endDate);
     if (createDateError) {
       setCreateError(createDateError);
       return;
     }
-    if (formData.pay_date < formData.end_date) {
+    if (formData.pay_date < endDate) {
       setCreateError('Pay date must be on or after end date');
       return;
     }
@@ -486,6 +488,8 @@ export function PayPeriods() {
       setError(null);
       const created = await payPeriodsApi.create({
         ...formData,
+        start_date: startDate,
+        end_date: endDate,
         starting_check_number: startingCheckNumber,
       }, createPayDateConfirmed);
       if (!isCurrentMutation()) return;
@@ -494,7 +498,7 @@ export function PayPeriods() {
       setCurrentNextCheckNumber(null);
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
       setCreatePayDateConfirmed(false);
-      notify({ tone: 'success', message: `Pay period created for ${formatDateRange(formData.start_date, formData.end_date)}.` });
+      notify({ tone: 'success', message: formData.run_purpose === 'bonus' ? `Bonus payroll created for ${formatDate(formData.pay_date)}.` : `Pay period created for ${formatDateRange(startDate, endDate)}.` });
       // Only a regular run makes the period ready; a bonus or off-cycle run for the same dates doesn't.
       if (activeCompanyId && formData.run_purpose === 'regular') {
         notifyPayPeriodReadinessChanged({ companyId: activeCompanyId, startDate: formData.start_date, endDate: formData.end_date });
@@ -747,6 +751,7 @@ export function PayPeriods() {
     && (!payDate || !goLiveGate.effective_on || payDate >= goLiveGate.effective_on)
   );
   const comparisonOnlyForSelectedPayDate = isComparisonOnlyPayDate(formData.pay_date);
+  const creatingBonus = formData.run_purpose === 'bonus';
 
   // Suggest dates only when the client has an explicit boundary rule. Manual
   // schedules intentionally start blank so a legacy assumption is never
@@ -1505,7 +1510,7 @@ export function PayPeriods() {
             )}
             {createError && <ActionFeedback retryKey={createErrorFeedbackAttempt} tone="error" message={createError} />}
             <div className="grid gap-4 py-4">
-              <div className="rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-medium leading-5 text-primary-800">{scheduleContext}</div>
+              {!creatingBonus && <div className="rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-medium leading-5 text-primary-800">{scheduleContext}</div>}
               <div className="rounded-xl border border-neutral-200 bg-neutral-50/80 p-4">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
@@ -1515,7 +1520,17 @@ export function PayPeriods() {
                       value={formData.run_purpose}
                       onChange={(event) => {
                         const runPurpose = event.target.value as PayRunPurpose;
-                        setFormData({ ...formData, run_purpose: runPurpose, includes_base_salary: runPurpose === 'regular', includes_recurring_items: runPurpose === 'regular' });
+                        const changingBonus = creatingBonus || runPurpose === 'bonus';
+                        if (changingBonus) {
+                          createDatesEditedRef.current = runPurpose === 'bonus';
+                          setCreatePayDateConfirmed(false);
+                        }
+                        setFormData({
+                          ...formData,
+                          ...(changingBonus ? { start_date: '', end_date: '', pay_date: '' } : {}),
+                          run_purpose: runPurpose, includes_base_salary: runPurpose === 'regular', includes_recurring_items: runPurpose === 'regular',
+                        });
+                        if (creatingBonus) void setDefaultDates();
                       }}
                     >
                       {Object.entries(RUN_PURPOSE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -1546,7 +1561,7 @@ export function PayPeriods() {
                 {formData.run_purpose !== 'regular' && formData.includes_recurring_items && <p className="mt-3 text-xs font-medium text-warning-800">You deliberately enabled recurring employee setup for a special run. Review every recurring item before calculating payroll.</p>}
                 {formData.run_purpose === 'regular' && !formData.includes_recurring_items && <p className="mt-3 text-xs font-medium text-warning-800">Recurring employee setup is excluded from this regular payroll. Confirm that every recurring deduction and contribution should be skipped.</p>}
               </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {!creatingBonus && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="start_date">Start Date</Label>
                   <Input
@@ -1574,10 +1589,10 @@ export function PayPeriods() {
                   />
                 </div>
                 {allowsSingleDay(formData.run_purpose) && <p className="text-xs leading-5 text-neutral-600 sm:col-span-2">Paying it on one day? Use the same start and end date.</p>}
-              </div>
+              </div>}
               <div className="space-y-2">
-                <TaxYearWarning companyId={activeCompanyId} payDate={formData.pay_date} />
-                <Label htmlFor="pay_date">Pay Date</Label>
+                {(!creatingBonus || formData.pay_date) && <TaxYearWarning companyId={activeCompanyId} payDate={formData.pay_date} />}
+                <Label htmlFor="pay_date">{creatingBonus ? 'Bonus payday' : 'Pay Date'}</Label>
                 <Input
                   id="pay_date"
                   type="date"
@@ -1599,11 +1614,12 @@ export function PayPeriods() {
                   required
                 />
               </div>
-              <PaydayTimingWarning endDate={formData.end_date} payDate={formData.pay_date} regular={formData.run_purpose === 'regular'} />
-              <PaydayRuleNotice startDate={formData.start_date} endDate={formData.end_date} payDate={formData.pay_date}
+              {creatingBonus && formData.pay_date && <p className="text-sm text-neutral-700">Pay period: {formatDate(formData.pay_date)} (one day).</p>}
+              {!creatingBonus && <PaydayTimingWarning endDate={formData.end_date} payDate={formData.pay_date} regular={formData.run_purpose === 'regular'} />}
+              {!creatingBonus && <PaydayRuleNotice startDate={formData.start_date} endDate={formData.end_date} payDate={formData.pay_date}
                 regular={formData.run_purpose === 'regular'} confirmed={createPayDateConfirmed}
                 onConfirmedChange={setCreatePayDateConfirmed} onDecision={setCreatePaydayDecision}
-                onUseDate={(date) => { createDatesEditedRef.current = true; setFormData((current) => ({ ...current, pay_date: date })); setCreatePayDateConfirmed(false); }} />
+                onUseDate={(date) => { createDatesEditedRef.current = true; setFormData((current) => ({ ...current, pay_date: date })); setCreatePayDateConfirmed(false); }} />}
               {!comparisonOnlyForSelectedPayDate && <div className="space-y-2">
                 <Label htmlFor="starting_check_number">Starting Check Number (optional)</Label>
                 <Input

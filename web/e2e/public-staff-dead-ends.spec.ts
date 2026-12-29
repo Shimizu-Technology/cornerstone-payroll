@@ -108,8 +108,10 @@ async function fixture(page: Page, options: Options = {}) {
           scope_cue: 'All clients you can see', eastern_time_cutoff_message: '', eligible_companies: [] } });
     }
     if (path === '/admin/employees' && new URL(request.url()).searchParams.get('eligible_pay_period_id') === '5') {
-      return json(route, { data: [{ id: 70, company_id: 1, first_name: 'Casey', last_name: 'Example', employment_type: 'hourly', pay_rate: 12, status: 'active', pay_frequency: 'biweekly' }],
-        meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 100 } });
+      return json(route, { data: [
+        { id: 70, company_id: 1, first_name: 'Casey', last_name: 'Example', employment_type: 'hourly', pay_rate: 12, status: 'active', pay_frequency: 'biweekly' },
+        { id: 71, company_id: 1, first_name: 'Jordan', last_name: 'Sample', employment_type: 'hourly', pay_rate: 12, status: 'active', pay_frequency: 'biweekly' },
+      ], meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 100 } });
     }
     if (path.endsWith('/checks')) return json(route, { checks: [], meta: { total: 0 } });
     if (path.endsWith('/non_employee_checks')) return json(route, { non_employee_checks: [] });
@@ -199,6 +201,13 @@ for (const viewport of VIEWPORTS) {
       const form = page.getByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
       await expect(form).toBeVisible();
       await form.getByLabel('Run purpose').selectOption('bonus');
+      if (after) {
+        await expect(form.getByLabel('Start Date')).toHaveCount(0);
+        await expect(form.getByLabel('End Date')).toHaveCount(0);
+        await expect(form.getByLabel('Bonus payday')).toHaveValue('');
+        await form.getByLabel('Bonus payday').fill('2026-12-24');
+        await expect(form.getByText(/one day/)).toBeVisible();
+      }
       await shot(page, '4a-one-day-bonus-form', width);
       const created = after ? page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/v1/admin/pay_periods')) : null;
       await form.getByRole('button', { name: /^Create/ }).click();
@@ -223,6 +232,10 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Enter bonus amounts').first()).toBeVisible();
       await expect(page.getByText('What comes next')).toBeVisible();
       await expect(page.getByText('Enter Hours', { exact: true })).toHaveCount(0);
+      const enterPay = page.getByRole('button', { name: 'Enter pay', exact: true });
+      await enterPay.focus();
+      await enterPay.press('Enter');
+      await expect(page.getByRole('textbox', { name: 'Bonus this payroll for Jordan Sample' })).toBeFocused();
     });
 
     test('the pay period list does not move while the notice above it loads', async ({ page }) => {
