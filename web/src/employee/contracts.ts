@@ -450,6 +450,12 @@ export interface StatementDetail extends StatementSummary {
   ytdNet: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
   ytdNote: string | null;
+  /**
+   * The last later payday in this stub's year that paid this person: its pay
+   * isn't in these year totals, though the year's W-2GU or 1099-NEC counts it.
+   * Null when this stub is the year's last.
+   */
+  laterPaydayOn: string | null;
   /** QuickBooks checks with recorded adjustments: "Includes recorded payroll adjustments." */
   note: string | null;
   /** Newest first; empty unless this stub is a corrected revision. */
@@ -534,6 +540,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
     ytdNote: text(body.ytd_note),
+    laterPaydayOn: isoDate(body.later_payday_on),
     note: text(body.adjustment_note) ?? text(body.note),
     earlierVersions: earlierVersions(body.earlier_versions),
     ytdChanged: bool(body.ytd_changed),

@@ -43,6 +43,9 @@ class EmployeeStatements
     @access_until = (context.former_access_until&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.to_date || Date.new(1900) if context.former?)
   end
 
+  # A former link's last visible pay date; nil for a current link.
+  attr_reader :access_until
+
   def page(year: nil, page: 1)
     rows = ordered_union(year: year).limit(PAGE_SIZE + 1).offset((page - 1) * PAGE_SIZE)
       .pluck(Arel.sql("statements.source"), Arel.sql("statements.row_id"))

@@ -81,8 +81,24 @@ class EmployeeStatements
             payment_line: version.payment_line, corrected: version.correction_revision?, ytd_changed: version.ytd_changed? }
         end,
         ytd_changed: document.ytd_changed?,
+        later_payday_on: later_payday_on,
         note: nil
       )
+    end
+
+    # The last payday later in this stub's year that paid this person. Its pay
+    # isn't in this stub's year totals, though the year's W-2GU or 1099-NEC
+    # counts it, so the app says so. Nil when this stub is the year's last.
+    # A former link never hears of a payday past its access window.
+    def later_payday_on
+      pay_date = item.pay_period.pay_date
+      return unless pay_date
+
+      last_day = [ pay_date.end_of_year, @statements.access_until ].compact.min
+      PayrollItem.reportable.not_voided.joins(:pay_period).merge(PayPeriod.reportable_committed)
+        .where(company_id: item.company_id, employee_id: item.employee_id)
+        .where(pay_periods: { pay_date: pay_date.next_day..last_day })
+        .maximum("pay_periods.pay_date")&.iso8601
     end
 
     # Only a regular check compares, with the regular check before it, and
