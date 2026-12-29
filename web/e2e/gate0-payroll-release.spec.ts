@@ -1176,7 +1176,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(historicalContractorRow).toContainText('$25.00/hr');
     await expect(
       historicalContractorRow.getByRole('cell').nth(headerLabels.indexOf('Hours')),
-    ).toHaveText('4');
+    ).toHaveText('4.00');
 
     const registerSearch = page.locator('#payroll-results').getByRole('textbox', { name: 'Search employees', exact: true });
     await registerSearch.fill('Alpha');

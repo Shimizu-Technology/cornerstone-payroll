@@ -21,6 +21,11 @@ module Api
           render json: { error: error.message, code: "hours_source_conflict", hours_source_conflict: error.details }, status: :conflict
         end
 
+        rescue_from PayrollHoursLimit::ConfirmationRequired do |error|
+          render json: { error: error.message, code: "high_hours_confirmation_required", high_hours_question: error.question },
+            status: :unprocessable_entity
+        end
+
         # Raised inside the pay-run lock, so the transaction has rolled back.
         rescue_from PayPeriodWorksheetDrafts::Error do |error|
           render json: error.as_json, status: error.status
@@ -41,12 +46,21 @@ module Api
           :staff
         end
 
+        def high_hours_confirmation(employee_id)
+          confirmations = params[:high_hours_confirmations]
+          row = confirmations[employee_id.to_s] if confirmations.is_a?(ActionController::Parameters)
+          return unless row.is_a?(ActionController::Parameters)
+
+          row.permit(:regular, :overtime, :holiday,
+            wage_rates: [ :employee_wage_rate_id, :label, :regular_hours, :overtime_hours, :holiday_hours ])
+        end
+
         def hours_source_write
           @hours_source_write ||= begin
             choices = params.permit(hours_source_choices: {})[:hours_source_choices]&.to_h.to_h
               .select { |_employee_id, choice| choice.is_a?(Hash) && choice["token"].is_a?(String) }
             payload = request.media_type == "application/json" ? JSON.parse(request.raw_post.presence || "{}") : request.request_parameters
-            operation = Digest::SHA256.hexdigest([ request.request_method, request.path, request.query_string, payload.except("hours_source_choices") ].to_json)
+            operation = Digest::SHA256.hexdigest([ request.request_method, request.path, request.query_string, payload.except("hours_source_choices", "high_hours_confirmations") ].to_json)
             HoursSources::Write.new(actor: current_user, choices: choices, operation: operation)
           end
         end

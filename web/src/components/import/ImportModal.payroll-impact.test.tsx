@@ -49,7 +49,7 @@ it('blocks apply until a missing choice is supplied and submits only the selecte
   fireEvent.change(screen.getAllByRole('combobox', { name: 'Job and rate for Alex Example' })[0], { target: { value: '21' } });
   expect((button as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(button);
-  await waitFor(() => expect(apply).toHaveBeenCalledWith(9, expect.objectContaining({ wage_rate_choices: { '7': 21 } })));
+  await waitFor(() => expect(apply).toHaveBeenCalledWith(9, expect.objectContaining({ wage_rate_choices: { '7': 21 } }), expect.any(Function)));
 });
 
 it('keeps a changed rate selection through an apply error and retry', async () => {

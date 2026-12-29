@@ -257,7 +257,7 @@ module PayrollIntake
     # the outer Company + PayPeriod lock via `with_import_lock`.
     def apply_reviewed_import!(import_record:, matched_data:, disposition_plan:, tips_paid_out_from_tips:,
                                selection: nil, client_changes: nil, source_waivers: [], hand_edited_hours: [],
-                               unpaid_owners: {})
+                               unpaid_owners: {}, confirm_hours_for: nil)
       raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
       raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
       session.documents.in_package_order.each do |document|
@@ -300,6 +300,7 @@ module PayrollIntake
           )
           refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
+          confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
 
           import_record.update!(
             status: "applied",
@@ -344,6 +345,7 @@ module PayrollIntake
           end
           refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
+          confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
 
           import_record.update!(
             status: "applied",
@@ -726,6 +728,18 @@ module PayrollIntake
 
         name = item.employee.full_name
         results[:errors] << { employee_id: item.employee_id, name: name, error: "#{name}: #{message}", code: "too_many_hours" }
+      end
+    end
+
+    def confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
+      extra_hours_ids = Array(client_changes&.review_decisions)
+        .filter_map { |row| row[:employee_id].to_i if row[:kind] == "extra_hours" && row[:decision] == "apply" }
+      paid_ids = results[:success].map { |row| row[:employee_id].to_i }
+
+      pay_period.payroll_items.where(employee_id: extra_hours_ids & paid_ids).includes(:employee).find_each do |item|
+        PayrollHoursLimit.require_confirmation!(PayrollHoursLimit.hours_of(item), hours_before[item.employee_id],
+          period: pay_period, employee: item.employee, confirmation: confirm_hours_for&.call(item.employee_id),
+          wage_rates: item.wage_rate_hours)
       end
     end
 

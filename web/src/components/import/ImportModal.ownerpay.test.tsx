@@ -258,8 +258,37 @@ it('fills per-owner boxes from client changes, permits edits and requires explic
       { change_index: 0, amount: '4495.00', reason: 'Client confirmed correction' },
       { change_index: 1, regular_hours: '68', overtime_hours: '0', hours: '68', baseline_regular_hours: '40.0', baseline_overtime_hours: '0.0' },
     ],
-  })));
+  }), expect.any(Function)));
   expect(mocks.createItem).not.toHaveBeenCalled(); expect(mocks.updateItem).not.toHaveBeenCalled();
+});
+
+it('keeps edited hours in the file review when staff go back from a high-hours question', async () => {
+  const data = preview([]);
+  data.client_change_prefill = { submission_id: 20, revision: 2, rows: [
+    { change_index: 0, kind: 'extra_hours', employee_id: 1, employee_name: 'Avery Server', hours: '120',
+      extra_hours_mode: 'split', regular_hours: '120', overtime_hours: '0', employee_wage_rate_id: 7,
+      wage_rate_label: 'Maintenance', wage_rate: '35.0', baseline_regular_hours: '40.0', baseline_overtime_hours: '0.0' },
+  ] };
+  mocks.applyImport.mockImplementation(async (_runId, _data, confirmHighHours) => {
+    if (!await confirmHighHours({ employeeId: 1, name: 'Avery Server', message: '170 hours in 14 days is more than 12 hours a day.' })) {
+      throw new ApiError('Canceled', 422, undefined, { code: 'high_hours_canceled' });
+    }
+    return { results: { success: [], errors: [] }, pay_period: { id: 9 } };
+  });
+  const applied = open(data);
+  const hours = screen.getByLabelText('Regular hours for Avery Server') as HTMLInputElement;
+  fireEvent.change(hours, { target: { value: '130' } });
+  fireEvent.change(screen.getByLabelText("Reason for changing Avery Server's entry"), { target: { value: 'Reviewed with the client' } });
+  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(applyButton());
+  expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Go back and fix' }));
+  await waitFor(() => expect(applyButton().disabled).toBe(false));
+  expect(hours.value).toBe('130');
+  expect(applied).not.toHaveBeenCalled();
+  fireEvent.click(applyButton());
+  fireEvent.click(await screen.findByRole('button', { name: 'These hours are right' }));
+  await waitFor(() => expect(applied).toHaveBeenCalledOnce());
 });
 
 it('offers prefill only after selecting the pending revision on the pay-run route', () => {
@@ -347,7 +376,7 @@ it('requires a deliberate pay choice when client and existing or workbook pay di
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [expect.objectContaining({ pay_choice: 'workbook', saved_period_pay: '4500.0', workbook_period_pay: '4000' })] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [expect.objectContaining({ pay_choice: 'workbook', saved_period_pay: '4500.0', workbook_period_pay: '4000' })] }), expect.any(Function)));
 });
 
 it('asks before the client’s owner pay replaces saved pay even when the owner’s file row replaces nothing', async () => {
@@ -365,7 +394,7 @@ it('asks before the client’s owner pay replaces saved pay even when the owner�
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner\./));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [2] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [2] }), expect.any(Function)));
 });
 
 it('names each person once in the replace confirmation', async () => {
@@ -381,7 +410,7 @@ it('names each person once in the replace confirmation', async () => {
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner, Jordan Worker\./));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [2, 99] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [2, 99] }), expect.any(Function)));
 });
 
 it('lets staff decline an invalid client row with a required reason and records the decision', async () => {
@@ -398,7 +427,7 @@ it('lets staff decline an invalid client row with a required reason and records 
   fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: 0, hours: '68', decision: 'decline', reason: 'Not working this period' }] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: 0, hours: '68', decision: 'decline', reason: 'Not working this period' }] }), expect.any(Function)));
 });
 
 function skippedOwnerPreview() {
@@ -419,7 +448,7 @@ it('requires a fresh amount or reasoned no-pay decision for earlier client owner
   fireEvent.click(screen.getByLabelText(/I checked the owner pay/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: -2, amount: '3000' }] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: -2, amount: '3000' }] }), expect.any(Function)));
   expect(mocks.updateItem).not.toHaveBeenCalled();
 });
 
@@ -439,7 +468,7 @@ it.each(['no-pay choice', 'row exclusion'])('applies %s as a reasoned no-pay dec
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
     reviewed_changes: [{ change_index: -2, amount: '', decision: 'no_pay', reason: 'Client confirmed no pay' }],
     rows: expect.arrayContaining([expect.objectContaining({ id: 2, disposition: 'excluded', disposition_reason: 'Client confirmed no pay' })]),
-  })));
+  }), expect.any(Function)));
 });
 
 it('keeps adjustment and decline reasons independent', () => {
@@ -523,7 +552,7 @@ it('shows live regular/overtime hours and gross pay delta for biweekly workweek 
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
     confirm_client_changes: true,
     reviewed_changes: [{ change_index: 0, hours: '6.5', workweek: 1, baseline_regular_hours: '75.0', baseline_overtime_hours: '5.0', reason: 'Worked in week 1 per timesheet' }],
-  })));
+  }), expect.any(Function)));
 });
 
 it('shows live split preview (+$155.00 for 4 reg + 2.5 OT at $20/hr) and blocks pending unclassified rows until staff picks a week or split', async () => {
@@ -566,7 +595,7 @@ it('shows live split preview (+$155.00 for 4 reg + 2.5 OT at $20/hr) and blocks 
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
     reviewed_changes: [{ change_index: 0, regular_hours: '4', overtime_hours: '2.5', hours: '6.5', baseline_regular_hours: '70.0', baseline_overtime_hours: '2.0' }],
-  })));
+  }), expect.any(Function)));
 });
 
 it('shows straight-time preview with 0 OT for 1099 contractors', () => {
@@ -800,7 +829,7 @@ it('clamps single-workweek Apply payload to week 1 and clears client-change conf
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
     reviewed_changes: [expect.objectContaining({ change_index: 0, workweek: 1, preview_token: 'tok-single-week' })],
-  })));
+  }), expect.any(Function)));
 });
 
 it('disables the job and rate selector while a rematch is loading', async () => {
@@ -854,7 +883,7 @@ it('asks before replacing a row another import saved and sends only the people i
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [1] })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [1] }), expect.any(Function)));
 });
 
 it('shows each row’s tips and whether they go on the check or were already paid out', () => {

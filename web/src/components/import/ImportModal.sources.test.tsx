@@ -118,7 +118,7 @@ it('keeps Apply off until the workbook is added or no tips or loans is confirmed
   fireEvent.click(within(checklist).getByLabelText('No tips or loans this period'));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ no_tips_or_loans: true })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ no_tips_or_loans: true }), expect.any(Function)));
 });
 
 it('adds the workbook from the review and keeps the outcomes already chosen', async () => {
@@ -157,7 +157,7 @@ it('lists hand-entered hours that Revel would replace and asks first', async () 
   fireEvent.click(within(section).getByLabelText('Replace the hand-entered hours with the Revel hours above.'));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_hours_overwrite: true })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_hours_overwrite: true }), expect.any(Function)));
 });
 
 const sha256 = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, '0')).join('');

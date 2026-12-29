@@ -142,3 +142,32 @@ it('opens with focus on the first value, not on the Lost check link above it', a
   render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, company_id: 7, status: 'committed' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
   await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByDisplayValue('40')));
 });
+
+it('asks before replacing a check with high hours and keeps the inputs on Go back', async () => {
+  const user = userEvent.setup();
+  const item = { id: 9, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 80, overtime_hours: 6, gross_pay: 1200, net_pay: 1000, check_number: '1002' } as PayrollItem;
+  const onReplaced = vi.fn();
+  mocks.replaceCheckPreview.mockResolvedValue({ mode: 'in_place', original: { gross_pay: 1200, net_pay: 1000 },
+    corrected: { gross_pay: 2550, net_pay: 2200, holiday_hours: 84 }, meta: { is_zero_change: false } });
+  mocks.replaceCheck.mockImplementation(async (_id, _data, confirmHighHours) => {
+    if (!await confirmHighHours({ employeeId: 2, name: 'Synthetic Employee', message: '170 hours in 14 days is more than 12 hours a day.' })) {
+      throw Object.assign(new Error('Canceled'), { data: { code: 'high_hours_canceled' } });
+    }
+    return { payroll_item: item };
+  });
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={onReplaced} />);
+  const holiday = screen.getByLabelText(/Holiday/i);
+  await user.type(holiday, '84');
+  await user.type(screen.getByPlaceholderText(/./), 'Returned uncashed with wrong hours');
+  const submit = screen.getAllByRole('button').at(-1) as HTMLButtonElement;
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+  await user.click(submit);
+  expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Go back and fix' }));
+  expect((holiday as HTMLInputElement).value).toBe('84');
+  expect(onReplaced).not.toHaveBeenCalled();
+  await user.click(submit);
+  await user.click(await screen.findByRole('button', { name: 'These hours are right' }));
+  expect(onReplaced).toHaveBeenCalledOnce();
+});

@@ -1207,7 +1207,8 @@ module Api
             reason:              params[:reason],
             actor:               current_user,
             notes:               params[:notes],
-            expected_review_digest: params[:expected_review_digest]
+            expected_review_digest: params[:expected_review_digest],
+            high_hours_confirmation: high_hours_confirmation(employee.id)
           )
 
           render json: {
