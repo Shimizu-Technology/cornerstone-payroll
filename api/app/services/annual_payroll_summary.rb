@@ -224,7 +224,22 @@ class AnnualPayrollSummary
       end_date: Date.new(year, 12, 31),
       year: year
     )
-    { year: year }.merge(period_row(period))
+    row = { year: year }.merge(period_row(period))
+    # Only this year's row needs it (Reports says where a part-year total starts).
+    row[:first_scheduled_pay_date] = first_scheduled_pay_date(year)&.iso8601 if year == PayrollBusinessClock.today.year
+    row
+  end
+
+  # The client's first payday of the year by the pay schedule in effect on
+  # January 1, or nil when there isn't one or its dates are set by hand
+  # (then nobody can tell whether earlier paydays are missing).
+  def first_scheduled_pay_date(year)
+    schedule = CompanyPaySchedule.for_date(company.id, Date.new(year, 1, 1))
+    return nil if schedule.nil? || schedule.manual_dates?
+
+    PaydayRule.year_calendar(schedule, year).fetch(:pay_dates)
+      .filter_map { |row| Date.iso8601(row.fetch(:pay_on).to_s) }
+      .select { |date| date.year == year }.min
   end
 
   def available_years

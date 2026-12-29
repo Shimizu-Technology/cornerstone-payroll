@@ -76,15 +76,26 @@ it('"See every year" is a router link to the annual totals, a new history entry'
   expect(router.state.historyAction).toBe('PUSH');
 });
 
-it('says it counts only payroll the firm ran here, and from which payday, when earlier months are missing', () => {
-  renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 7, cornerstone_payroll_count: 7, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
-  expect(screen.getByText(/This counts only payroll .* ran here, starting with the Sep 17, 2026 payday\. Earlier 2026 paydays aren't included\./)).toBeTruthy();
+it('says it counts only payroll the firm ran here when the first payday counted is after the schedule’s first payday', () => {
+  renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 7, cornerstone_payroll_count: 7, first_cornerstone_pay_date: '2026-09-17', first_scheduled_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText(/This counts only payroll .* ran here, starting with the Sep 17, 2026 payday\. Earlier 2026 paydays aren’t included\./)).toBeTruthy();
   cleanup();
-  // A year that starts in early January has nothing missing to point out.
-  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  // Late in January is still missing paydays when the schedule's first one was earlier: no fixed cutoff.
+  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-23', first_scheduled_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText(/starting with the Jan 23, 2026 payday/)).toBeTruthy();
+  cleanup();
+  // The first payday counted is the schedule's first: nothing missing to point out.
+  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09', first_scheduled_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
   expect(screen.queryByText(/This counts only payroll/)).toBeNull();
+  expect(screen.queryByText(/Counts paydays from/)).toBeNull();
   cleanup();
   // With earlier records the total already includes them.
-  renderCard(<ClientYearPayrollCost years={[row(2026, { quickbooks_record_count: 4, cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
+  renderCard(<ClientYearPayrollCost years={[row(2026, { quickbooks_record_count: 4, cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-09-17', first_scheduled_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  expect(screen.queryByText(/This counts only payroll|Counts paydays from/)).toBeNull();
+});
+
+it('always names the first payday counted when the schedule can’t tell the year’s first payday', () => {
+  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09', first_scheduled_pay_date: null })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText('Counts paydays from Jan 9, 2026.')).toBeTruthy();
   expect(screen.queryByText(/This counts only payroll/)).toBeNull();
 });

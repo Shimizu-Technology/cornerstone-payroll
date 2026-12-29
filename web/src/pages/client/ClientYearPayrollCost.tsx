@@ -28,9 +28,19 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
   const unconfirmed = row?.unconfirmed_employer_paycheck_count ?? 0;
   const firm = useFirmName();
   const { search } = useLocation();
-  // No earlier records for the year and a first payday after early January:
-  // a part-year total says where it starts.
+  // No earlier records for the year: a part-year total says where it starts.
   const onlyHere = Boolean(row && row.cornerstone_payroll_count > 0 && !earlierRecords);
+  // Where the total starts: when the pay schedule tells the client's first
+  // payday of the year, say so only if the first one counted came later;
+  // without that, always name the first payday counted.
+  const firstCounted = onlyHere ? row?.first_cornerstone_pay_date ?? null : null;
+  const firstScheduled = row?.first_scheduled_pay_date ?? null;
+  const startNote = !firstCounted ? null
+    : firstScheduled
+      ? firstCounted > firstScheduled
+        ? `This counts only payroll ${firm} ran here, starting with the ${formatDate(firstCounted)} payday. Earlier ${currentYear} paydays aren’t included.`
+        : null
+      : `Counts paydays from ${formatDate(firstCounted)}.`;
   const paydays = !row ? 'No finished paydays yet this year'
     : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
       : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';
@@ -45,10 +55,8 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
             <p className="text-sm text-neutral-600">
               {currentYear} · {paydays}
             </p>
-            {onlyHere && row?.first_cornerstone_pay_date && row.first_cornerstone_pay_date > `${currentYear}-01-14` && (
-              <p className="max-w-3xl text-sm font-medium leading-6 text-neutral-800">
-                This counts only payroll {firm} ran here, starting with the {formatDate(row.first_cornerstone_pay_date)} payday. Earlier {currentYear} paydays aren&apos;t included.
-              </p>
+            {startNote && (
+              <p className="max-w-3xl text-sm font-medium leading-6 text-neutral-800">{startNote}</p>
             )}
             {unconfirmed > 0 && (
               <p className="max-w-3xl text-sm font-medium leading-6 text-amber-800">
