@@ -29,7 +29,8 @@ RSpec.describe "W-9 in the employee app", type: :request do
   def portal_on!(target, tax_forms: true)
     TenantScope.with_company(target.id) do
       target.client_operating_profiles.create!(
-        effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
+        # Before the fixed Dec 29 below, so the app is on whatever day the specs run.
+        effective_on: Date.new(2026, 12, 1), version: 1, offering: "payroll_service", hours_source: "manual",
         employee_portal_enabled: true,
         options: { "subdomain_enabled" => false, "employee_portal" => { "features" => { "tax_forms" => tax_forms } } }
       )
