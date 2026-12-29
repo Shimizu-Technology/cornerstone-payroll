@@ -29,7 +29,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     refreshCompanies: vi.fn(),
     activeCompanyId: 1,
-    activeCompany: { id: 1, pay_frequency: 'biweekly', client_capabilities: ['manage_client_configuration'], w9_digital_enabled: mocks.w9Digital, w9_signed_form_uploads_enabled: mocks.w9Uploads },
+    activeCompany: { id: 1, pay_frequency: 'biweekly', client_capabilities: ['manage_client_configuration'], w9_digital_enabled: mocks.w9Digital },
   }),
 }));
 
@@ -48,7 +48,13 @@ vi.mock('@/components/employees/EmployeeClassificationTransitionDialog', () => (
   EmployeeClassificationTransitionDialog: () => null,
 }));
 vi.mock('@/components/employees/EmployeeWorkProfilePanel', () => ({ EmployeeWorkProfilePanel: () => null }));
-vi.mock('@/components/employees/ContractorW9Section', () => ({ ContractorW9Section: () => <section>W-9 section</section> }));
+vi.mock('@/components/employees/ContractorW9Section', async () => {
+  const { useEffect } = await import('react');
+  return { ContractorW9Section: ({ onUploadFormShown }: { onUploadFormShown?: (shown: boolean) => void }) => {
+    useEffect(() => { onUploadFormShown?.(mocks.w9Uploads); return () => onUploadFormShown?.(false); }, [onUploadFormShown]);
+    return <section>W-9 section</section>;
+  } };
+});
 
 vi.mock('@/services/employee-notes-api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/employee-notes-api')>();
@@ -118,7 +124,7 @@ describe('EmployeeForm contractor W-9 hints', () => {
     renderForm();
     await screen.findByDisplayValue('Avery');
     expect(await screen.findByText('The business name and EIN boxes appear when you choose Business Entity.')).toBeTruthy();
-    expect(screen.getByText(/To record the date a W-9 came in, upload the signed copy under “Digital Form W-9 & signed paper copies” below\./)).toBeTruthy();
+    expect(await screen.findByText(/To record the date a W-9 came in, upload the signed copy under “Digital Form W-9 & signed paper copies” below\./)).toBeTruthy();
   });
 
   it('does not point to a W-9 section that is not there', async () => {
@@ -129,12 +135,10 @@ describe('EmployeeForm contractor W-9 hints', () => {
     expect(screen.queryByText(/To record the date a W-9 came in/)).toBeNull();
   });
 
-  it.each([['switched off', false, null], ['closed for this worker', true, '2026-12-01T00:00:00Z']])('does not send anyone to an upload form that is %s', async (_why, uploads, closedAt) => {
-    mocks.w9Uploads = uploads;
-    mocks.getEmployee.mockResolvedValue({ data: { ...contractor, w9_intake_closed_at: closedAt } });
+  it('says nothing about an upload form that is not on screen', async () => {
+    mocks.w9Uploads = false;
     renderForm();
-    await screen.findByDisplayValue('Avery');
-    await screen.findByText('The business name and EIN boxes appear when you choose Business Entity.');
+    await screen.findByText('W-9 section');
     expect(screen.queryByText(/To record the date a W-9 came in/)).toBeNull();
   });
 });

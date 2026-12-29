@@ -316,7 +316,7 @@ RSpec.describe "W-2GU official copies", type: :request do
     download("employee")
 
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body["error"]).to include("Cornerstone does not file 2026 W-2s")
+    expect(response.parsed_body["error"]).to include("#{company.organization.name} does not file 2026 W-2s")
     expect(copy_logs).to be_empty
   end
 

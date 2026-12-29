@@ -56,6 +56,15 @@ it('offers no Edit to someone who cannot change the contact details', async () =
   expect(screen.queryByRole('button', { name: /^Edit employer/ })).toBeNull();
 });
 
+it('says when it cannot check who may edit, and tries again', async () => {
+  vi.mocked(companiesApi.get).mockRejectedValueOnce(new Error('offline'));
+  render(<MemoryRouter><EmployerStep checklist={checklist} step={employerStep([emailIssue])} onSaved={vi.fn()} /></MemoryRouter>);
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not check which employer details you can edit');
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('button', { name: 'Edit employer email' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('offers no Edit beside issues the contact form cannot fix', () => {
   render(<MemoryRouter><EmployerStep checklist={checklist}
     step={employerStep([{ code: 'EMPLOYER_EFILE_INVALID', message: 'Social Security wage base differs' }])} onSaved={vi.fn()} /></MemoryRouter>);

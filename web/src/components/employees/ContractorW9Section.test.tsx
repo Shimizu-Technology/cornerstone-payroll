@@ -418,6 +418,24 @@ it.each([
   expect(screen.queryAllByText(/reached the wrong person/)).toHaveLength(shown ? 1 : 0);
 });
 
+it('tells the page whether the upload form is on screen', async () => {
+  const get = vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true }) });
+  const onShown = vi.fn();
+  const section = () => render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" onUploadFormShown={onShown} /></MemoryRouter>);
+  const { unmount } = section();
+  await screen.findByText('Upload signed paper W-9', { selector: 'h4' });
+  expect(onShown).toHaveBeenLastCalledWith(true);
+  unmount();
+  expect(onShown).toHaveBeenLastCalledWith(false);
+
+  onShown.mockClear();
+  get.mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: false }) });
+  section();
+  await waitFor(() => expect(screen.queryByText('Loading W-9 details…')).toBeNull());
+  expect(screen.queryByText('Upload signed paper W-9', { selector: 'h4' })).toBeNull();
+  expect(onShown).not.toHaveBeenCalledWith(true);
+});
+
 it('confirms a paper W-9 upload inline and with a toast', async () => {
   vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true }) });
   const upload = vi.spyOn(contractorW9Api, 'uploadPaper').mockResolvedValue({ data: {} } as never);

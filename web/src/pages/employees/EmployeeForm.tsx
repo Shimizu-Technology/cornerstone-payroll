@@ -259,6 +259,7 @@ export function EmployeeForm() {
   const [searchParams] = useSearchParams();
   const isEditing = Boolean(id);
   const { user, isClient, isClientViewer, isSuperAdmin, hasCapability } = useAuth();
+  const [w9UploadFormShown, setW9UploadFormShown] = useState(false);
   const [notesCount, setNotesCount] = useState<EmployeeNotesCount | null>(null);
   const canRevealHiddenNotes = Boolean(
     hasCapability?.('reveal_hidden_employee_notes') || isSuperAdmin || user?.role === 'org_admin',
@@ -2709,8 +2710,7 @@ export function EmployeeForm() {
                     />
                     <span className="text-sm text-gray-700">W-9 on file</span>
                   </label>
-                  {isEditing && loadedEmployee && companyId && activeCompany?.w9_digital_enabled === true && activeCompany.w9_signed_form_uploads_enabled === true && !loadedEmployee.w9_intake_closed_at
-                    && (isClient ? canWriteClientEmployeeProfile(activeCompany) : canWriteCompany(activeCompany)) && (
+                  {w9UploadFormShown && (
                     <p className="mt-1 text-xs text-gray-500">
                       To record the date a W-9 came in, upload the signed copy under “Digital Form W-9 &amp; signed paper copies” below.
                     </p>
@@ -2770,6 +2770,7 @@ export function EmployeeForm() {
                   audience={isClient ? 'client' : 'staff'}
                   readOnly={isClient ? !canWriteClientEmployeeProfile(activeCompany) : !canWriteCompany(activeCompany)}
                   defaultEmail={form.email || loadedEmployee.email}
+                  onUploadFormShown={setW9UploadFormShown}
                 />
               )}
             </CardContent>

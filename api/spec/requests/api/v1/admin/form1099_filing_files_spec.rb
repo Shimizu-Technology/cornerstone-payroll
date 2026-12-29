@@ -23,7 +23,7 @@ RSpec.describe "1099 filing files", type: :request do
     %w[draft final].each do |mode|
       get "/api/v1/admin/reports/form_1099_pub1220", params: { year: 2026, mode: mode }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("Record that Cornerstone files")
+      expect(response.parsed_body["error"]).to include("Record that your firm files")
     end
   end
 

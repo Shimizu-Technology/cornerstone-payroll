@@ -140,7 +140,15 @@ export function EmployerStep({ checklist, step, onSaved }: {
     </dl>
   );
   const ssaAddress = <EmployerSsaAddress checklist={checklist} step={step} onSaved={onSaved} />;
-  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{ssaAddress}{filingSettings}</>;
+  const editLookup = permissionError ? (
+    <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/40 p-3">
+      <p className="text-sm text-danger-800">Could not check which employer details you can edit. Check your connection and try again.</p>
+      <Button size="sm" variant="outline" className="mt-2" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>Try again</Button>
+    </div>
+  ) : editable === null ? (
+    <p className="text-sm text-neutral-600" role="status">Checking what you can edit…</p>
+  ) : null;
+  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{hasContactIssue && editLookup}{ssaAddress}{filingSettings}</>;
 
   const editableFields = fields.filter((field) => editable?.includes(field));
   const lockedFields = editable ? fields.filter((field) => !editable.includes(field)) : [];
@@ -165,14 +173,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
       <IssueList issues={step.issues} action={issueAction} />
       {ssaAddress}
       {filingSettings}
-      {permissionError ? (
-        <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/40 p-3">
-          <p className="text-sm text-danger-800">Could not check which employer details you can edit. Check your connection and try again.</p>
-          <Button size="sm" variant="outline" className="mt-2" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>Try again</Button>
-        </div>
-      ) : editable === null ? (
-        <p className="text-sm text-neutral-600" role="status">Checking what you can edit…</p>
-      ) : (
+      {editLookup ?? (
         <>
           {editableFields.length > 0 && (
             <form
