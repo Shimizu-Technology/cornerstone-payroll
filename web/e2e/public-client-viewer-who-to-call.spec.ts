@@ -395,7 +395,8 @@ for (const viewport of VIEWPORTS) {
         await expect(line).toContainText(`Urgent? Call or email ${FIRM}:`);
         await expectContact(line);
         await expect(page.getByText(/can look but not change anything/)).toHaveCount(0);
-        if (!phone) await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+        // The reply box and the new-message box each have their own Send.
+        if (!phone) await expect(page.getByRole('button', { name: 'Send', exact: true }).first()).toBeVisible();
       }
       await shot(page, 'manager-messages', viewport.width);
 

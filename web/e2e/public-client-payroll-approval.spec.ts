@@ -128,7 +128,11 @@ test('client reviews complex payroll and explicitly approves the exact calculati
   await expect(payrollTable.getByRole('columnheader', { name: 'Loans' })).toBeVisible();
 
   const approveButton = page.getByRole('button', { name: 'Approve this payroll' });
-  await expect(approveButton).toBeDisabled();
+  // Tapping Approve before the box says what to do and moves to the box.
+  await approveButton.click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Check the box above first, then tap Approve this payroll.' })).toBeVisible();
+  await expect(page.getByRole('checkbox')).toBeFocused();
+  expect(approvalPayload).toBeNull();
   await page.getByLabel('Note for Cornerstone (needed to request changes)').fill('Looks correct.');
   await page.getByRole('checkbox').check();
   const approvalResponse = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes('/api/v1/client/pay_periods/702/approve_review'));
@@ -173,7 +177,7 @@ test('client can find and review every payroll amount on a narrow phone before a
   for (const amount of ['$4,000.00', '$926.00', '$200.00', '$150.00', '$75.00', '$1,351.00', '$2,649.00', '$2,500.00', '$541.25', '$125.00', '$666.25', '$1,833.75']) {
     await expect(mobileDetails.getByText(amount, { exact: true }).first()).toBeVisible();
   }
-  await expect(page.getByRole('button', { name: 'Approve this payroll' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Approve this payroll' })).toBeVisible();
   const detailsTop = await mobileDetails.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
   const approvalBottom = await page.getByRole('heading', { name: 'Draft payroll' }).evaluate((node) => node.getBoundingClientRect().bottom + window.scrollY);
   expect(approvalBottom).toBeLessThan(detailsTop);

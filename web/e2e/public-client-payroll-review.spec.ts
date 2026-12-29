@@ -214,7 +214,7 @@ for (const viewport of VIEWPORTS) {
       if (after) {
         const question = page.getByText('Just have a question?');
         await expect(question).toContainText('Just have a question? Send a message. You can still approve.');
-        await expect(page.getByRole('link', { name: 'Send a message' })).toHaveAttribute('href', '/messages?thread_id=55');
+        await expect(page.getByRole('link', { name: 'Send a message' })).toHaveAttribute('href', '/messages?thread_id=55&compose=1');
         await page.getByRole('button', { name: 'Approve this payroll' }).scrollIntoViewIfNeeded();
       } else {
         await page.getByRole('button', { name: 'Request changes' }).scrollIntoViewIfNeeded();
