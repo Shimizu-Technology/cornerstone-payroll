@@ -21,7 +21,7 @@ module PayrollSubmissions
 
         employee = Employee.find_by(company_id: @period.company_id, id: row["employee_id"])
         existing = @period.payroll_items.find_by(employee_id: employee.id) if employee
-        rate = active_rate(employee, row["employee_wage_rate_id"]) if row["kind"] == "extra_hours"
+        rate = row_rate(employee, row) if row["kind"] == "extra_hours"
         previous = existing&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
         source = source_rows.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
         pay = pay_state(existing, source)
@@ -39,7 +39,7 @@ module PayrollSubmissions
           {}
         end
         { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name,
-          standing_change_id: row["standing_change_id"], revision: @submission.revision,
+          standing_change_id: row["standing_change_id"], revision: @submission.revision, rate_source: row["rate_source"],
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
           wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), error: availability_error(row, employee),
           overwrite_required: overwrite_required?(existing),
@@ -405,8 +405,9 @@ module PayrollSubmissions
           overtime_hours: "0",
           hours_mode: "straight_time",
           employee_wage_rate_id: change[:employee_wage_rate_id],
+          rate_source: change[:rate_source],
           rate: rate
-        }
+        }.compact
         outcome
       when "split"
         if input[:regular_hours].to_s.strip.empty? && input[:overtime_hours].to_s.strip.empty?
@@ -437,8 +438,9 @@ module PayrollSubmissions
           overtime_hours: PayrollIntake::ExtraHoursPolicy.format_hours(outcome[:delta_overtime_hours]),
           hours_mode: "split",
           employee_wage_rate_id: change[:employee_wage_rate_id],
+          rate_source: change[:rate_source],
           rate: rate
-        }
+        }.compact
         outcome
       when "workweek"
         workweeks = Array(change[:workweeks])
@@ -477,8 +479,9 @@ module PayrollSubmissions
           baseline_week2_hours: running_state[:week2_hours].to_s("F"),
           hours_mode: "workweek",
           employee_wage_rate_id: change[:employee_wage_rate_id],
+          rate_source: change[:rate_source],
           rate: rate
-        }
+        }.compact
         outcome
       else
         raise ArgumentError, "Choose regular/overtime hours or a workweek for #{change[:employee_name]} before applying."
@@ -508,7 +511,8 @@ module PayrollSubmissions
       # already named the saved job for these hours. Hours of their own still
       # need a staff choice, so only preselect when they have none. The
       # client's job also replaces the primary-job fallback for equal rates.
-      if row[:payroll_setup_only] && own_hours(change[:employee_id]).zero? && (row[:selected_wage_rate_id].blank? || row[:wage_rate_needs_review])
+      # The regular pay rate has no saved job to preselect.
+      if change[:rate_source].nil? && row[:payroll_setup_only] && own_hours(change[:employee_id]).zero? && (row[:selected_wage_rate_id].blank? || row[:wage_rate_needs_review])
         row[:selected_wage_rate_id] = change[:employee_wage_rate_id]
         row[:wage_rate_needs_review] = false
       end
@@ -588,11 +592,19 @@ module PayrollSubmissions
       employee&.wage_rates_on(@period.end_date)&.find { |rate| rate.id.to_s == id.to_s }
     end
 
+    # The row's saved job, or the person's regular pay rate on the period end
+    # date (nil once they have a saved job or no usable hourly rate).
+    def row_rate(employee, row)
+      return RegularPayRate.for(employee, @period.end_date) if RegularPayRate.regular?(row) && employee
+
+      active_rate(employee, row["employee_wage_rate_id"])
+    end
+
     def legacy_manual_row?(row)
       return false if row["standing_change_id"]
 
       (row["kind"] == "owner_pay" && !row["employee_id"]) ||
-        (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"])
+        (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"] && !RegularPayRate.regular?(row))
     end
 
     def availability_error(row, employee)
@@ -611,12 +623,28 @@ module PayrollSubmissions
         return "#{employee.full_name} is excluded from this pay period. Resolve this client change before applying."
       end
       return "#{employee.full_name} no longer uses variable salary." if row["kind"] == "owner_pay" && !employee.payroll_compensation_on(@period.end_date).variable_salary?
-      if row["kind"] == "extra_hours"
+      if row["kind"] == "extra_hours" && RegularPayRate.regular?(row)
+        return regular_rate_error(employee, row)
+      elsif row["kind"] == "extra_hours"
         rate = active_rate(employee, row["employee_wage_rate_id"])
         unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && rate.rate == row["wage_rate"].to_d
           return "Saved job and rate are missing, inactive or changed for #{employee.full_name}. Resolve this client change before applying."
         end
       end
+      nil
+    end
+
+    def regular_rate_error(employee, row)
+      date = @period.end_date
+      name = employee.full_name
+      return "#{name} has a saved job now, added after the client sent these hours. Enter them on the worksheet against the right job, or decline with a reason." if employee.wage_rates_on(date).any?
+
+      rate = RegularPayRate.for(employee, date)
+      return "#{name} has no hourly rate payroll can use for these hours. Resolve this client change before applying." unless rate
+      if rate.rate != row["wage_rate"].to_d
+        return "#{name}'s regular pay rate changed after the client sent these hours ($#{format('%.2f', row['wage_rate'].to_d)} then, $#{format('%.2f', rate.rate)} now). Ask the client to send these hours again, or decline with a reason."
+      end
+
       nil
     end
   end

@@ -439,7 +439,7 @@ it('adds per-person owner pay and extra hours split on an explicitly selected sa
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
-  fireEvent.change(screen.getByLabelText('Saved job and rate'), { target: { value: '7' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
   fireEvent.change(screen.getByLabelText('Overtime hours'), { target: { value: '2.5' } });
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
@@ -447,6 +447,29 @@ it('adds per-person owner pay and extra hours split on an explicitly selected sa
   expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([
     expect.objectContaining({ employee_id: 173, employee_wage_rate_id: 7, regular_hours: '4', overtime_hours: '2.5' }),
   ]);
+});
+
+it('offers the regular pay rate for an hourly person with no saved job, and sends no rate', async () => {
+  mocks.employees.mockResolvedValue([
+    { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '18.0' },
+    { id: 181, name: 'Noa Norate', hourly: true, wage_rates: [] },
+  ]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.getByText(/Only people paid by the hour are listed/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
+  expect(screen.getByText('Noa Norate has no hourly rate on file for this payday. Write the hours in the note below and ask Tasa Bookkeeping to add the rate.')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
+  expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Regular pay rate · $18.00/hr']);
+  fireEvent.change(job, { target: { value: 'regular' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, rate_source: 'regular', regular_hours: '4', overtime_hours: '0' });
 });
 
 it('asks which workweek for biweekly computed-overtime periods and auto-selects for weekly single-workweek periods', async () => {
@@ -472,12 +495,12 @@ it('asks which workweek for biweekly computed-overtime periods and auto-selects 
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
-  fireEvent.change(screen.getByLabelText('Saved job and rate'), { target: { value: '7' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '6.5' } });
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   send();
   expect(mocks.submit).not.toHaveBeenCalled();
-  expect(fieldError().textContent).toMatch(/Choose an employee, saved job, workweek/);
+  expect(fieldError().textContent).toMatch(/Choose an employee, a job and a workweek/);
 
   fireEvent.click(screen.getByRole('button', { name: 'Week 2 (Jun 21–27)' }));
   send();
@@ -506,7 +529,7 @@ it('asks which workweek for biweekly computed-overtime periods and auto-selects 
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
-  fireEvent.change(screen.getByLabelText('Saved job and rate'), { target: { value: '7' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '5' } });
   expect(screen.queryByRole('button', { name: /Week 1/ })).toBeNull();
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
@@ -538,7 +561,7 @@ it('keeps 1099 contractor extra hours straight time without workweek or OT split
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '174' } });
-  fireEvent.change(screen.getByLabelText('Saved job and rate'), { target: { value: '8' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '8' } });
   expect(screen.queryByRole('button', { name: /Week 1/ })).toBeNull();
   expect(screen.getByText(/1099 contractor · straight time only/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '6.5' } });
@@ -552,7 +575,7 @@ it('keeps 1099 contractor extra hours straight time without workweek or OT split
 it('hides unavailable fields from the client', () => {
   render(<SubmissionForm period={{ ...period, standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 173, employee_name: 'Jordan Worker', availability_error: 'Saved job and rate are missing or inactive.' }] }} onSent={vi.fn()} />);
   expect(screen.queryByText(/Jordan Worker/)).toBeNull();
-  expect(screen.queryByLabelText('Saved job and rate')).toBeNull();
+  expect(screen.queryByLabelText('Which job (and pay rate)')).toBeNull();
 });
 
 

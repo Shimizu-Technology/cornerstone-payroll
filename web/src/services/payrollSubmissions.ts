@@ -17,6 +17,8 @@ export type ChangeRow = {
   skipped?: boolean;
   contractor?: boolean;
   employee_wage_rate_id?: number;
+  /** Extra hours at the person's own hourly rate, for someone with no saved job. */
+  rate_source?: 'regular';
   wage_rate_label?: string;
   wage_rate?: string;
   availability_error?: string;
@@ -85,13 +87,13 @@ export type PeriodDetail = PeriodSummary & {
   standing_changes?: ChangeRow[];
   submissions: SubmissionRevision[]; drafts: SubmissionDraft[]; history: SubmissionHistoryEvent[];
 };
-export type PickerEmployee = { id: number; name: string; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
+export type PickerEmployee = { id: number; name: string; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; wage_rates?: { id: number; label: string; rate: string | number | null }[]; /** Shown only; the server resolves the rate. */ regular_rate?: string };
 type Detail = { data: PeriodDetail };
 /** matches: null when the report's dates couldn't be read. */
 export type HoursReportCheck = { start_date: string | null; end_date: string | null; matches: boolean | null };
 
 const encode = (ref: string): string => encodeURIComponent(ref);
-type EmployeeRow = { id: number; first_name: string; last_name: string; employment_type?: string; salary_type?: string; contractor_pay_type?: string; wage_rates?: { id?: number; label: string; rate: string | number | null }[] };
+type EmployeeRow = { id: number; first_name: string; last_name: string; employment_type?: string; salary_type?: string; contractor_pay_type?: string; pay_rate?: string | number | null; wage_rates?: { id?: number; label: string; rate: string | number | null }[] };
 type EmployeePage = { data: EmployeeRow[]; meta: PaginationMeta };
 const EMPLOYEE_PAGE_SIZE = 200;
 const MAX_EMPLOYEE_PAGES = 50;
@@ -107,7 +109,17 @@ export async function loadAllEmployees(fetchPage: (page: number) => Promise<Empl
   }
   const seen = new Set<number>();
   return rows.filter(row => !seen.has(row.id) && seen.add(row.id))
-    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }));
+    .map(row => {
+      const wageRates = row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null);
+      const hourly = row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly');
+      const ownRate = Number(row.pay_rate);
+      return {
+        id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), wage_rates: wageRates,
+        ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly, contractor: row.employment_type === 'contractor' } : {}),
+        // Someone hourly with no saved job is paid at their own rate.
+        ...(hourly && !wageRates?.length && Number.isFinite(ownRate) && ownRate > 0 ? { regular_rate: String(row.pay_rate) } : {}),
+      };
+    });
 }
 
 type SharedPeriodApi = {

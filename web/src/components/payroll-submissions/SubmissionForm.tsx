@@ -29,13 +29,13 @@ function resolveExtraHoursConfig(period: PeriodDetail, descriptor: PayrollIntake
 
 function rowFields(row: ChangeRow, extraMode?: 'split' | 'workweek' | 'straight_time', singleWorkweek?: boolean): ChangeRow {
   const {
-    kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id,
+    kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id, rate_source,
     hours, regular_hours, overtime_hours, workweek,
     amount, basis, name, starting_wage, new_wage, wage_unit, start_date, effective_date,
     deduction_action, description, note,
   } = row;
   const payload: Record<string, unknown> = {
-    kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id,
+    kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id, rate_source,
     amount, basis, name, starting_wage, new_wage, wage_unit, start_date, effective_date,
     deduction_action, description, note,
   };
@@ -414,7 +414,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     return 'split';
   };
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
-    <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => update(row.key, { employee_id: e.target.value ? Number(e.target.value) : undefined, employee_wage_rate_id: undefined })}>
+    <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => update(row.key, { employee_id: e.target.value ? Number(e.target.value) : undefined, employee_wage_rate_id: undefined, rate_source: undefined })}>
       <option value="">Choose employee</option>
       {employees.filter(employee => row.kind === 'owner_pay' ? employee.variable_salary !== false : row.kind === 'extra_hours' ? employee.hourly !== false : true).map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
     </Select>
@@ -497,7 +497,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         return !row.employee_id || !/^\d+(\.\d{1,2})?$/.test(row.amount || '') || Number(row.amount) <= 0 || Number(row.amount) > 10_000_000;
       }
       if (row.kind === 'extra_hours') {
-        if (!row.employee_id || !row.employee_wage_rate_id) return true;
+        if (!row.employee_id || (!row.employee_wage_rate_id && row.rate_source !== 'regular')) return true;
         const mode = extraHoursModeForRow(row);
         if (mode === 'split') {
           const regText = (row.regular_hours ?? '').trim();
@@ -521,10 +521,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     });
     if (invalidRow) {
       const message = invalidRow.kind === 'extra_hours' && extraHoursModeForRow(invalidRow) === 'split'
-        ? 'Choose an employee, saved job, and enter regular hours and/or overtime hours (at least one greater than zero).'
+        ? 'Choose an employee and a job, and enter regular hours and/or overtime hours (at least one greater than zero).'
         : invalidRow.kind === 'extra_hours' && extraHoursModeForRow(invalidRow) === 'workweek'
-          ? 'Choose an employee, saved job, workweek, and enter extra hours greater than zero (up to 168 per week).'
-          : 'Choose an employee and enter a positive amount or hours, with a saved job for extra hours. Skip any every-period row you do not need.';
+          ? 'Choose an employee, a job and a workweek, and enter extra hours greater than zero (up to 168 per week).'
+          : 'Choose an employee and enter a positive amount or hours, with a job for extra hours. Skip any every-period row you do not need.';
       block({ changes: [message] });
       return;
     }
@@ -769,17 +769,32 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
                 {row.availability_error && !row.skipped && <p role="alert" className="mb-2 text-sm text-danger-700">{row.availability_error}</p>}
                 <p className="mb-2 text-xs text-neutral-600">{hint}</p>
+                {row.kind === 'extra_hours' && !row.standing_change_id && <p className="mb-2 text-xs text-neutral-600">Only people paid by the hour are listed. For someone on a salary or a flat fee, write what to pay in the note.</p>}
                 <fieldset disabled={row.skipped} className="grid min-w-0 gap-3 sm:grid-cols-2">
                   {['owner_pay', 'extra_hours', 'paid_leave', 'wage_change', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
                   {row.kind === 'paid_leave' && <Input label="Hours" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })} />}
-                  {row.kind === 'extra_hours' && <Select label="Saved job and rate" value={row.employee_wage_rate_id || ''} disabled={!!row.standing_change_id} onChange={e => update(row.key, { employee_wage_rate_id: Number(e.target.value) || undefined })}>
-                    <option value="">Choose saved job</option>
-                    {employees.find(employee => employee.id === row.employee_id)?.wage_rates?.map(rate => {
-                      const numericRate = rate.rate == null ? NaN : Number(rate.rate);
-                      const formattedRate = Number.isFinite(numericRate) ? `${formatCurrency(numericRate)}/hr` : rate.rate != null ? `$${rate.rate}/hr` : null;
-                      return <option key={rate.id} value={rate.id}>{formattedRate ? `${rate.label} · ${formattedRate}` : rate.label}</option>;
-                    })}
-                  </Select>}
+                  {row.kind === 'extra_hours' && (() => {
+                    const chosen = employees.find(employee => employee.id === row.employee_id);
+                    const jobs = chosen?.wage_rates || [];
+                    // No saved job: payroll pays every hour at the person's own hourly rate,
+                    // and the server works that rate out again. The browser only shows it.
+                    const regular = !jobs.length && chosen?.regular_rate ? chosen.regular_rate : null;
+                    const noRate = Boolean(chosen && !jobs.length && !regular);
+                    return <div className="min-w-0 space-y-1">
+                      <Select label="Which job (and pay rate)" value={row.rate_source === 'regular' ? 'regular' : row.employee_wage_rate_id || ''} disabled={!!row.standing_change_id}
+                        aria-describedby={noRate ? `no-rate-${row.key}` : undefined}
+                        onChange={e => update(row.key, e.target.value === 'regular' ? { rate_source: 'regular', employee_wage_rate_id: undefined } : { employee_wage_rate_id: Number(e.target.value) || undefined, rate_source: undefined })}>
+                        <option value="">Choose a job</option>
+                        {jobs.map(rate => {
+                          const numericRate = rate.rate == null ? NaN : Number(rate.rate);
+                          const formattedRate = Number.isFinite(numericRate) ? `${formatCurrency(numericRate)}/hr` : rate.rate != null ? `$${rate.rate}/hr` : null;
+                          return <option key={rate.id} value={rate.id}>{formattedRate ? `${rate.label} · ${formattedRate}` : rate.label}</option>;
+                        })}
+                        {regular && <option value="regular">Regular pay rate · {formatCurrency(Number(regular))}/hr</option>}
+                      </Select>
+                      {noRate && <p id={`no-rate-${row.key}`} className="text-sm text-warning-800">{chosen!.name} has no hourly rate on file for this payday. Write the hours in the note below and ask {firm} to add the rate.</p>}
+                    </div>;
+                  })()}
                   {row.kind === 'extra_hours' && (() => {
                     const extraMode = extraHoursModeForRow(row);
                     if (extraMode === 'split') {
