@@ -1,3 +1,4 @@
+import { ActionReasonDialog } from '@/components/ui/action-reason-dialog';
 
 
 import { Button } from '@/components/ui/button';
@@ -26,6 +27,8 @@ import { PayRunClientFiles } from './PayRunBlockers';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunDialogs({
+  unapproveAction,
+  closeUnapprove,
   activeCompany,
   activeIntakeAdapter,
   aireRecordsOpen,
@@ -99,6 +102,7 @@ export function PayRunDialogs({
 }: PayRunSectionProps<'dialogs'>) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(Number(companyId));
   return (<>
+    {unapproveAction && <ActionReasonDialog action={unapproveAction} onClose={closeUnapprove} />}
     <Dialog open={revelSourceChoiceOpen} onOpenChange={open => { if (!open) closeRevelSourceChoice(); }}>
       <DialogContent>
         <DialogHeader>

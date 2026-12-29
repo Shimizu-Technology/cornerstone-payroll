@@ -30,6 +30,8 @@ async function openForm({ approvalRequired = true } = {}) {
   const user = userEvent.setup();
   render(<MemoryRouter><ClientInviteCard companyId={11} companyName="Harbor Finch Kitchen" approvalRequired={approvalRequired} /></MemoryRouter>);
   await user.click(screen.getByRole('button', { name: 'Invite someone' }));
+  // The form moves focus to the name a frame after it opens; typing before that lands in the wrong box.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Their name')));
   return user;
 }
 

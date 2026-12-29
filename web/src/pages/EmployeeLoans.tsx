@@ -1,3 +1,4 @@
+import { ActionReasonDialog, type ActionReason } from '@/components/ui/action-reason-dialog';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { refreshWarning, useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -64,6 +65,7 @@ export default function EmployeeLoans() {
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [recordingAddition, setRecordingAddition] = useState(false);
   const [expandingId, setExpandingId] = useState<number | null>(null);
+  const [loanReasonAction, setLoanReasonAction] = useState<ActionReason | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -341,62 +343,58 @@ export default function EmployeeLoans() {
     setExpandedLoan(res.loan);
   };
 
-  const handleMarkPaidOff = async (loan: EmployeeLoan) => {
-    const confirmed = window.confirm(
-      `Mark ${loan.employee_name}'s ${loan.name} as paid off? This will set the balance to $0 and keep the loan history for audit.`
-    );
-    if (!confirmed) return;
-
-    setLoanActionId(loan.id);
-    setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
-      const paidOff = `${loan.name || 'Loan'} marked paid off.`;
-      await keepUpdatedLoanVisible(res.loan).then(
-        () => notify({ tone: 'success', message: paidOff }),
-        () => notify({ tone: 'warning', message: refreshWarning(paidOff) }),
-      );
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
-    } finally {
-      setLoanActionId(null);
-    }
-  };
-
-  const handleSuspend = async (loan: EmployeeLoan) => {
-    const confirmed = window.confirm(
-      `Pause ${loan.employee_name}'s ${loan.name}? It will not be deducted until it is resumed.`
-    );
-    if (!confirmed) return;
-
-    setLoanActionId(loan.id);
-    setLoanActionError(null);
-    const outcome = await run(() => employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page'), {
-      success: `${loan.name} paused. It won't be taken from paychecks until you resume it.`, error: 'Failed to pause deduction', silent: () => true,
-      refresh: res => keepUpdatedLoanVisible(res.loan),
-    });
-    if (!outcome.ok) setLoanActionError(outcome.message);
-    setLoanActionId(null);
-  };
-
-  const handleReactivate = async (loan: EmployeeLoan) => {
+  const openLoanAction = (loan: EmployeeLoan, action: 'paidOff' | 'pause' | 'resume') => {
     const carried = Number(loan.carried_amount ?? 0);
     const carriedText = carried > 0
       ? ` ${loan.name} has ${formatCurrency(carried)} carried from earlier paydays.${loanSchedulesEnabled ? ' It is added to the next scheduled deduction.' : ''}`
       : '';
-    const confirmed = window.confirm(
-      `Resume ${loan.employee_name}'s ${loan.name}? It may be deducted from future paychecks after recalculation.${carriedText}`
-    );
-    if (!confirmed) return;
-
-    setLoanActionId(loan.id);
-    setLoanActionError(null);
-    const outcome = await run(() => employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page'), {
-      success: `${loan.name} resumed. It applies after the next recalculation.`, error: 'Failed to resume deduction', silent: () => true,
-      refresh: res => keepUpdatedLoanVisible(res.loan),
+    const balance = loan.tracking_mode === 'balance_tracked'
+      ? `Current balance: ${fmt(Number(loan.current_balance || 0))}.`
+      : 'This deduction has no tracked balance.';
+    const { actionLabel, details, request, success, failure } = {
+      paidOff: {
+        actionLabel: 'Mark Paid Off',
+        details: 'This sets the balance to $0 and keeps the loan history. You can’t undo this payoff in the app. Use Pause to stop deductions only for now.',
+        request: (note: string) => employeeLoansApi.markPaidOff(loan.id, undefined, note || 'Marked paid off from Employee Loans page'),
+        success: `${loan.name || 'Loan'} marked paid off.`,
+        failure: 'Failed to mark loan paid off',
+      },
+      pause: {
+        actionLabel: 'Pause',
+        details: 'Deductions will stop until you resume them.',
+        request: (note: string) => employeeLoansApi.suspend(loan.id, note || 'Paused from Employee Loans page'),
+        success: `${loan.name} paused. It won't be taken from paychecks until you resume it.`,
+        failure: 'Failed to pause deduction',
+      },
+      resume: {
+        actionLabel: 'Resume',
+        details: 'This may be deducted from future paychecks after recalculation.' + carriedText,
+        request: (note: string) => employeeLoansApi.reactivate(loan.id, note || 'Resumed from Employee Loans page'),
+        success: `${loan.name} resumed. It applies after the next recalculation.`,
+        failure: 'Failed to resume deduction',
+      },
+    }[action];
+    setLoanReasonAction({
+      title: `${actionLabel}?`,
+      description: `${loan.employee_name} · ${loan.name}. ${balance} ${details}`,
+      actionLabel,
+      variant: action === 'paidOff' ? 'danger' : 'primary',
+      optional: true,
+      focusFallback: () => document.getElementById(`loan-row-${loan.id}`),
+      submit: async (note) => {
+        setLoanActionId(loan.id);
+        setLoanActionError(null);
+        try {
+          const outcome = await run(() => request(note), {
+            success, error: failure, silent: () => true,
+            refresh: res => keepUpdatedLoanVisible(res.loan),
+          });
+          if (!outcome.ok) throw new Error(outcome.message);
+        } finally {
+          setLoanActionId(null);
+        }
+      },
     });
-    if (!outcome.ok) setLoanActionError(outcome.message);
-    setLoanActionId(null);
   };
 
   const handleStop = async (loan: EmployeeLoan) => {
@@ -445,6 +443,7 @@ export default function EmployeeLoans() {
 
   return (
     <>
+      {loanReasonAction && <ActionReasonDialog action={loanReasonAction} onClose={() => setLoanReasonAction(null)} />}
       <Header
         title="Loans & deductions"
         description="Track installment balances and open-ended payroll deductions"
@@ -655,6 +654,7 @@ export default function EmployeeLoans() {
                 <button
                   type="button"
                   className="flex w-full flex-col gap-3 p-4 text-left hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-600 sm:flex-row sm:items-center sm:justify-between"
+                  id={`loan-row-${loan.id}`}
                   onClick={() => handleExpandLoan(loan.id)}
                   aria-expanded={expandedLoanId === loan.id}
                 >
@@ -803,17 +803,17 @@ export default function EmployeeLoans() {
                         <p className="text-xs text-gray-500">Pause temporarily, close permanently, or remove an accidental record without rewriting history.</p>
                       </div>
                       {loan.tracking_mode === 'balance_tracked' && loan.status !== 'paid_off' && (
-                        <Button size="sm" variant="outline" onClick={() => handleMarkPaidOff(expandedLoan)} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'paidOff')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Mark Paid Off
                         </Button>
                       )}
                       {loan.status === 'active' && (
-                        <Button size="sm" variant="outline" onClick={() => handleSuspend(expandedLoan)} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'pause')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Pause
                         </Button>
                       )}
                       {loan.status === 'suspended' && (
-                        <Button size="sm" variant="outline" onClick={() => handleReactivate(expandedLoan)} disabled={loanActionId === loan.id}>
+                        <Button size="sm" variant="outline" onClick={() => openLoanAction(expandedLoan, 'resume')} disabled={loanActionId === loan.id || recordingPayment || recordingAddition}>
                           Resume
                         </Button>
                       )}

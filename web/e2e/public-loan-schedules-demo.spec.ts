@@ -1,3 +1,4 @@
+import { captureReasonDialog, confirmTwice, reasonDialogViewports } from './reason-dialog';
 import { expect, test, type Page } from '@playwright/test';
 
 // Synthetic demo script journey for scheduled loan deductions
@@ -628,3 +629,61 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
   }
   await expect(linkedLoans.getByText(/November \$100\.00 \(not taken Nov 15\) = up to \$100\.00/)).toBeVisible();
 });
+
+for (const viewport of reasonDialogViewports) {
+  for (const { label, endpoint, starting, ending, canned } of [
+    { label: 'Mark Paid Off', endpoint: 'mark_paid_off', starting: 'active', ending: 'paid_off', canned: 'Marked paid off from Employee Loans page' },
+    { label: 'Pause', endpoint: 'suspend', starting: 'active', ending: 'suspended', canned: 'Paused from Employee Loans page' },
+    { label: 'Resume', endpoint: 'reactivate', starting: 'suspended', ending: 'active', canned: 'Resumed from Employee Loans page' },
+  ]) {
+    test(`${label} loan dialog at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      let loan = {
+        id: 201, employee_id: 101, employee_name: 'Employee Alpha', name: 'Example truck loan',
+        tracking_mode: 'balance_tracked', opening_balance: 1000, current_balance: 900,
+        payment_amount: 100, scheduled: true, schedule_active: starting === 'active',
+        status: starting, deduction_schedule: 'second_payday_of_month', carried_amount: '60.00', transactions: [],
+      };
+      await installBaseRoutes(page, {
+        getLoans: () => ({ loans: [loan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: true }),
+        getLoanDetail: () => ({ loan }),
+      });
+      await page.route('**/admin/employee_loans/201/loan_schedule', route => route.fulfill({ status: 404 }));
+      const notes: string[] = [];
+      await page.route(`**/admin/employee_loans/201/${endpoint}`, async route => {
+        notes.push(route.request().postDataJSON().notes);
+        if (notes.length < 3) return route.fulfill({ status: 422, json: { error: 'Example loan action failed.' } });
+        loan = { ...loan, status: ending, current_balance: ending === 'paid_off' ? 0 : 900 };
+        return route.fulfill({ json: { loan } });
+      });
+      await page.goto('/employee-loans');
+      await page.getByRole('button', { name: /Employee Alpha.*Example truck loan/ }).click();
+      const opener = page.getByRole('button', { name: label, exact: true });
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name: `${label}?` });
+      const why = dialog.getByRole('textbox');
+      const confirm = dialog.getByRole('button', { name: label, exact: true });
+      await expect(dialog).toContainText('Employee Alpha · Example truck loan. Current balance: $900.00.');
+      if (endpoint === 'mark_paid_off') await expect(dialog).toContainText('Use Pause to stop deductions only for now.');
+      if (endpoint === 'reactivate') await expect(dialog).toContainText('$60.00 carried from earlier paydays.');
+      await captureReasonDialog(page, dialog, endpoint);
+      await why.fill('Discard this example.');
+      await why.press('Escape');
+      await expect(opener).toBeFocused();
+      expect(notes).toHaveLength(0);
+      await opener.click();
+      await expect(why).toHaveValue('');
+      await confirmTwice(confirm);
+      await expect(dialog.getByRole('alert')).toHaveText('Example loan action failed.');
+      expect(notes).toEqual([canned]);
+      await why.fill('Requested by the example employee.');
+      await confirmTwice(confirm);
+      await expect(dialog.getByRole('alert')).toHaveText('Example loan action failed.');
+      await expect(why).toHaveValue('Requested by the example employee.');
+      expect(notes).toEqual([canned, 'Requested by the example employee.']);
+      await confirmTwice(confirm);
+      await expect(dialog).toHaveCount(0);
+      expect(notes).toEqual([canned, 'Requested by the example employee.', 'Requested by the example employee.']);
+    });
+  }
+}

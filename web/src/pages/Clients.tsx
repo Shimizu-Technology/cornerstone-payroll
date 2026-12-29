@@ -5,7 +5,7 @@ import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Fragment, useState, useEffect, useCallback, useId, useRef, type ReactElement } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -383,12 +383,12 @@ export function Clients() {
     }
   };
 
-  const handleCloseRehearsal = () => {
+  const handleCloseRehearsal = useCallback(() => {
     setRehearsalSourceId(null);
     setRehearsalPreview(null);
     setRehearsalConfirmed(false);
     setRehearsalError(null);
-  };
+  }, [setRehearsalError]);
 
   const handleCreateRehearsal = async () => {
     if (!rehearsalSourceId || !rehearsalPreview?.historical_import_batch_id || !rehearsalConfirmed) return;
@@ -422,7 +422,7 @@ export function Clients() {
     void refreshPromotionPreview(company.id);
   };
 
-  const handleClosePromotion = () => {
+  const handleClosePromotion = useCallback(() => {
     promotionPreviewRequestIdRef.current += 1;
     setPromotionRehearsalId(null);
     setPromotionPreview(null);
@@ -430,7 +430,7 @@ export function Clients() {
     setPromotionConfirmed(false);
     setPromotionError(null);
     setPromotionAction(null);
-  };
+  }, [setPromotionError]);
 
   const handleCreatePromotionBackup = async () => {
     if (!promotionRehearsalId || !promotionPreview?.ready_to_back_up || !promotionConfirmed) return;
@@ -494,7 +494,7 @@ export function Clients() {
     navigate(`/companies/${companyId}/pay-runs`);
   };
 
-  const handleAddNew = () => {
+  const handleAddNew = useCallback(() => {
     setWorkspaceBuilderOpen(false);
     handleCloseRehearsal();
     handleClosePromotion();
@@ -518,7 +518,18 @@ export function Clients() {
     }).catch(() => {
       if (capacityRequestRef.current === requestId) setCapacityStatus('unavailable');
     });
-  };
+  }, [handleCloseRehearsal, handleClosePromotion, setFormError]);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('add') !== '1') return;
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete('add');
+      return next;
+    }, { replace: true });
+    if (canManageClients) handleAddNew();
+  }, [searchParams, setSearchParams, canManageClients, handleAddNew]);
 
   const handleOpenWorkspaceBuilder = () => {
     setShowForm(false);
