@@ -81,6 +81,54 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     expect(hourly.reload.retirement_rate).to be_nil
   end
 
+  it "with all four rates blank, sends a W-4 and a raise in one save, and staff approve both without touching the rates" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    create(:pay_period, company: company, start_date: Date.new(2026, 12, 14), end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31))
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    update = EmployeeChangeRequest.find(response.parsed_body.dig("change_request", "id"))
+    w4 = EmployeeChangeRequest.find(response.parsed_body.dig("w4_request", "id"))
+    # Only the raise goes for approval: the blank rates and the form's 0s are the same.
+    expect(update.proposed_changes.keys).to eq([ "pay_rate" ])
+    expect(update.original_values.keys).to eq([ "pay_rate" ])
+
+    patch "/api/v1/admin/employee_change_requests/#{update.id}/approve", headers: headers(admin), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    target = w4.reload.w4_timing.default_target
+    post "/api/v1/admin/w4_reviews/#{w4.id}/apply", headers: headers(admin), as: :json,
+      params: { effective_on: target.effective_on, target_pay_date: target.pay_date }
+    expect(response).to have_http_status(:ok), response.body
+
+    expect(update.reload.status).to eq("approved")
+    expect(w4.reload.status).to eq("approved")
+    expect(hourly.reload.pay_rate.to_f).to eq(16.5)
+    expect(hourly.slice(:retirement_rate, :roth_retirement_rate, :employer_retirement_match_rate, :employer_roth_match_rate).values).to all(be_nil)
+  end
+
+  it "saves a direct change beside blank rates without writing the rates" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).except(:w4_paper_entry, :received_on, :w4_paper_receipt).merge(job_title: "Line cook") },
+      headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(hourly.reload.job_title).to eq("Line cook")
+    expect(hourly.retirement_rate).to be_nil
+    expect(EmployeeChangeRequest.where(employee: hourly)).to be_empty
+  end
+
+  it "still counts a blank against 0 as a change for fields outside the rates and extra withholding" do
+    service = ClientEmployeeUpdateService.new(employee: hourly, attrs: {}, requested_by: manager, company: company)
+    hourly.update_columns(department_id: nil)
+    expect(service.send(:attribute_changed?, :department_id, 0)).to be(true)
+    hourly.update_columns(additional_withholding: nil, retirement_rate: nil)
+    expect(service.send(:attribute_changed?, :additional_withholding, 0)).to be(false)
+    expect(service.send(:attribute_changed?, :retirement_rate, "")).to be(false)
+    expect(service.send(:attribute_changed?, :retirement_rate, 0.05)).to be(true)
+  end
+
   it "sends an employee update too only when the form also changes something the firm approves" do
     patch "/api/v1/client/employees/#{hourly.id}",
       params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json

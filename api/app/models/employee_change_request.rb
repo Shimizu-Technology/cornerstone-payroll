@@ -777,6 +777,8 @@ class EmployeeChangeRequest < ApplicationRecord
     basis = safe_attrs.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
     # A contractor's TIN another contractor record here already has is refused (F8).
     employee.check_duplicate_contractor_tin = true
+    # A rate left blank on file isn't part of this request.
+    employee.blank_rates_read_as_zero = true
     employee.update!(safe_attrs) if safe_attrs.present?
     if payment_delivery_method_requested
       EmployeePaymentDefaultService.new(
