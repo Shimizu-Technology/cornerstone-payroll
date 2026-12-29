@@ -7,6 +7,9 @@ import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { AskFirm } from '@/components/client-portal/AskFirm';
+import { useFirmName } from '@/hooks/useFirmName';
 import { formatGuamDateTime } from '@/lib/utils';
 import {
   notificationSettingsApi,
@@ -38,6 +41,8 @@ const SKIP_REASONS: Record<string, string> = {
 export function NotificationSettings(): ReactElement {
   const navigate = useNavigate();
   const { switchCompany } = useCompany();
+  const isClient = useOptionalAuth()?.isClient === true;
+  const firm = useFirmName();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [modes, setModes] = useState<Record<string, NotificationDeliveryMode>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -117,6 +122,22 @@ export function NotificationSettings(): ReactElement {
               <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm leading-6 text-blue-900">
                 Email delivery is off for now. Your choices are saved and alerts are recorded, but no email is sent until email sending is turned on for the app.
               </p>
+            )}
+
+            {isClient && (
+              // Payroll reminders are the firm's setting, and this page can't read who is on them.
+              <Card>
+                <CardHeader>
+                  <CardTitle>Reminder before files are due</CardTitle>
+                  <CardDescription>
+                    Only {firm} can set up a reminder email before your payroll files are due. This page can’t show whether one is on for you, so ask {firm} to turn one on or check.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <AskFirm question="Want a reminder before files are due?" subject="Reminder before payroll files are due"
+                    body="Can you send me a reminder email before our payroll files are due? If one is already on for me, please let me know." />
+                </CardContent>
+              </Card>
             )}
 
             <Card>

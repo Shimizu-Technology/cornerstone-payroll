@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotificationSettings } from './NotificationSettings';
 import type { NotificationSettings as Settings } from '@/services/portal-notifications-api';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), navigate: vi.fn(), switchCompany: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), navigate: vi.fn(), switchCompany: vi.fn(), isClient: false }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isClient: mocks.isClient, isClientViewer: false, user: { id: 5 } }) }));
 vi.mock('@/services/portal-notifications-api', () => ({ notificationSettingsApi: { get: mocks.get, update: mocks.update } }));
 vi.mock('react-router', () => ({ useNavigate: () => mocks.navigate }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ switchCompany: mocks.switchCompany, activeCompany: null }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ switchCompany: mocks.switchCompany, activeCompany: null, activeCompanyId: 7, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
 const settings: Settings = {
   email_delivery_enabled: false,
@@ -29,6 +30,7 @@ describe('NotificationSettings', () => {
   afterEach(cleanup);
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.isClient = false;
     mocks.get.mockResolvedValue({ data: settings });
     mocks.update.mockImplementation(async (modes: Record<string, string>) => ({
       data: { ...settings, categories: settings.categories.map((category) => ({ ...category, delivery_mode: modes[category.key] })) },
@@ -44,6 +46,20 @@ describe('NotificationSettings', () => {
     expect(screen.getByText('Email delivery is off for now.')).toBeTruthy();
     expect(screen.getByText(/In the next daily digest/)).toBeTruthy();
     expect(screen.queryByText('Clients with no account team')).toBeNull();
+  });
+
+  it('tells a client only the firm sets a reminder before files are due, with a way to ask; staff don’t see it', async () => {
+    mocks.isClient = true;
+    render(<NotificationSettings />);
+    expect(await screen.findByText('Reminder before files are due')).toBeTruthy();
+    expect(screen.getByText(/Only Tasa Bookkeeping can set up a reminder email before your payroll files are due\. This page can’t show whether one is on for you/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/messages?compose=1');
+    cleanup();
+    mocks.isClient = false;
+    render(<NotificationSettings />);
+    await screen.findByText('Email alerts');
+    expect(screen.queryByText('Reminder before files are due')).toBeNull();
   });
 
   it('saves only after a change and confirms', async () => {
