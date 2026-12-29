@@ -83,6 +83,12 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
     return true;
   }, [put]);
 
+  // Still waiting on this group: false once a newer read has settled the row, so a late answer can't undo it.
+  const waitingOn = useCallback((personId: number, batchId: number): boolean => {
+    const value = latestSteps.current.get(personId);
+    return (value?.kind === 'queued' || value?.kind === 'unconfirmed') && value.batchId === batchId;
+  }, []);
+
   // The panel read this group (or found it gone): the row's unfinished invite follows it.
   useEffect(() => {
     for (const [personId, value] of latestSteps.current) {
@@ -124,10 +130,14 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
           const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId, signal);
           const readAt = Date.now();
           callbacks.current.onRead?.(data);
-          for (const personId of people) if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt });
+          for (const personId of people.filter((id) => waitingOn(id, batchId))) {
+            if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt });
+          }
         } catch (caught) {
           if (!groupGone(caught)) throw caught;
-          for (const personId of people) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+          const waiting = people.filter((id) => waitingOn(id, batchId));
+          if (!waiting.length) continue;
+          for (const personId of waiting) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
           callbacks.current.onGone?.(batchId);
           callbacks.current.onFinished?.();
         }
@@ -166,9 +176,12 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
     put(personId, { kind: 'unconfirmed', batchId, checking: true });
     try {
       const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId);
+      if (!waitingOn(personId, batchId)) return;
       callbacks.current.onRead?.(data);
       if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt: Date.now() });
     } catch (caught) {
+      const now = latestSteps.current.get(personId);
+      if (now?.kind !== 'unconfirmed' || now.batchId !== batchId) return;
       if (groupGone(caught)) {
         put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
         callbacks.current.onGone?.(batchId);
@@ -177,7 +190,7 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
         put(personId, { kind: 'unconfirmed', batchId, checking: false });
       }
     }
-  }, [audience, companyId, put, settle, steps]);
+  }, [audience, companyId, put, settle, steps, waitingOn]);
 
   const step = useCallback((personId: number) => steps.get(personId) ?? IDLE, [steps]);
   const used = useCallback((personId: number) => steps.has(personId), [steps]);

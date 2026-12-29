@@ -48,10 +48,13 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
     try {
       ({ data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal));
     } catch (caught) {
+      if (finishedRef.current) return;
       if (!onGone || !groupGone(caught)) throw caught;
       onGone(batch.id);
       return;
     }
+    // A row read the end of this group while this answer was on its way: it's old news.
+    if (finishedRef.current) return;
     setBatch(data);
     onRead?.(data);
     setReadAt(Date.now());

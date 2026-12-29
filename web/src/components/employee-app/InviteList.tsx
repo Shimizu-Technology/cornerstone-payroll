@@ -85,7 +85,7 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
 
 type Pending = { operation: InviteBatch['operation']; ids: number[]; scope: 'everyone' | 'selected'; key: string };
 
-export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, groupUnconfirmed, group, goneGroupId, onGroupRead, onGroupGone, recordPath, refresh, onStarted }: {
+export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, groupUnconfirmed, reloading = false, group, goneGroupId, onGroupRead, onGroupGone, recordPath, refresh, onStarted }: {
   people: RolloutPerson[];
   companyId: number;
   audience: 'admin' | 'client';
@@ -94,6 +94,8 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   groupRunning: boolean;
   /** The running group couldn't be read for a while, so nothing here says it's still going out. */
   groupUnconfirmed?: boolean;
+  /** Who can be invited is loading again: inviting waits for it. */
+  reloading?: boolean;
   /** The group in the progress panel as last read, and one the server no longer has; a row that reads one says so back. */
   group?: InviteBatch | null;
   goneGroupId?: number | null;
@@ -117,6 +119,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const firm = useFirmName();
   const canAct = canManage && enabled;
+  const paused = groupRunning || reloading;
   // One result per person; each finished invite reloads who can be invited.
   const rowInvites = useRowInvites({
     companyId, audience, group, goneGroupId, onStarted, onRead: onGroupRead, onGone: onGroupGone, onFinished: refresh,
@@ -171,11 +174,11 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
       {canAct && (
         <div className="space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-            <Button type="button" wrap disabled={groupRunning || invitable.length === 0}
+            <Button type="button" wrap disabled={paused || invitable.length === 0}
               onClick={() => confirm('invite', invitable.map((person) => person.id), 'everyone')}>
               Invite everyone not yet invited ({invitable.length})
             </Button>
-            <Button type="button" variant="outline" wrap disabled={groupRunning || resendable.length === 0}
+            <Button type="button" variant="outline" wrap disabled={paused || resendable.length === 0}
               onClick={() => confirm('resend', resendable.map((person) => person.id), 'everyone')}>
               Resend to everyone still pending ({resendable.length})
             </Button>
@@ -221,7 +224,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
         <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white sm:max-h-[36rem] sm:overflow-y-auto">
           {shown.map((person) => (
             <PersonRow key={person.id} person={person} audience={audience} companyId={companyId} canAct={canAct} canEdit={canManage}
-              firm={firm} groupRunning={groupRunning} rowInvites={rowInvites}
+              firm={firm} paused={paused} rowInvites={rowInvites}
               selectable={canAct && invitable.length > 0}
               checked={selectedIds.includes(person.id)} recordPath={recordPath}
               onToggle={() => setSelected((previous) => previous.includes(person.id) ? previous.filter((id) => id !== person.id) : [...previous, person.id])}
@@ -236,7 +239,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
       {canAct && selectedIds.length > 0 && (
         <div data-testid="invite-selected-bar"
           className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] sm:mx-0 sm:rounded-xl sm:border">
-          <Button type="button" disabled={groupRunning} onClick={() => confirm('invite', selectedIds, 'selected')}>
+          <Button type="button" disabled={paused} onClick={() => confirm('invite', selectedIds, 'selected')}>
             Invite selected ({selectedIds.length})
           </Button>
           <Button type="button" variant="ghost" onClick={() => setSelected([])}>Clear</Button>
@@ -274,14 +277,14 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   );
 }
 
-function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRunning, rowInvites, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
+function PersonRow({ person, audience, companyId, canAct, canEdit, firm, paused, rowInvites, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
   person: RolloutPerson;
   audience: 'admin' | 'client';
   companyId: number;
   canAct: boolean;
   canEdit: boolean;
   firm: string;
-  groupRunning: boolean;
+  paused: boolean;
   rowInvites: RowInvites;
   selectable: boolean;
   checked: boolean;
@@ -328,7 +331,7 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, firm, groupRu
         {/* Once Invite is tapped the row keeps its result, though the reload drops can_invite. */}
         {((canAct && person.can_invite) || rowInvites.used(person.id)) && !editing && (
           <div className="pb-1 sm:col-start-2">
-            <RowInvite personId={person.id} personName={person.name} invites={rowInvites} disabled={groupRunning} />
+            <RowInvite personId={person.id} personName={person.name} invites={rowInvites} disabled={paused} />
           </div>
         )}
         {editing && <EmailEditor person={person} audience={audience} companyId={companyId} firm={firm} onCancel={() => onEdit(false)} onSaved={onSaved} />}

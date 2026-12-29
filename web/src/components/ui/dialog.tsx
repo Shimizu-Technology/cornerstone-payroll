@@ -297,8 +297,15 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       const current = document.activeElement;
       const index = focusable.indexOf(current as HTMLElement);
       // Focus on something outside the cycle (a tabindex="-1" heading) moves to its neighbor, not across the dialog.
-      const following = index >= 0 ? index + 1 : focusable.findIndex((element) => current
-        && Boolean(current.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
+      // Feedback controls come after the dialog's, wherever their portal sits in the page.
+      const dialog = dialogElement();
+      const comesAfterCurrent = (element: HTMLElement): boolean => {
+        if (!current) return false;
+        if (dialog?.contains(current) && !dialog.contains(element)) return true;
+        if (current.closest('[data-feedback-portal]') && dialog?.contains(element)) return false;
+        return Boolean(current.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
+      };
+      const following = index >= 0 ? index + 1 : focusable.findIndex(comesAfterCurrent);
       const after = following < 0 ? focusable.length : following;
       const before = index >= 0 ? index - 1 : after - 1;
       const next = event.shiftKey ? (before < 0 ? focusable.length - 1 : before) : after % focusable.length;

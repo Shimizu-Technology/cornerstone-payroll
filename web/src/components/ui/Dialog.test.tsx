@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -354,4 +355,27 @@ it('moves from a focused tabindex -1 heading to its neighbors, and starts on a c
   heading.focus();
   await user.tab({ shift: true });
   expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Two' }));
+});
+
+it('reaches a notice’s controls after the dialog’s, even when the notice comes first in the page', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<>
+    {createPortal(<div data-feedback-portal=""><button type="button">Dismiss notice</button></div>, document.body)}
+    <Dialog open onOpenChange={vi.fn()}><DialogContent>
+      <DialogTitle>Steps</DialogTitle>
+      <a href="/only">Only</a>
+      <p tabIndex={-1}>Last note</p>
+    </DialogContent></Dialog>
+  </>);
+  const notice = screen.getByText('Dismiss notice').parentElement!;
+  const portal = screen.getByRole('dialog');
+  expect(notice.compareDocumentPosition(portal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const user = userEvent.setup();
+  const note = screen.getByText('Last note');
+  note.focus();
+  await user.tab();
+  expect(document.activeElement?.textContent).toBe('Dismiss notice');
+  note.focus();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Only' }));
 });

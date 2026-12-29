@@ -56,7 +56,9 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
   const activeDemo = useCompany().activeCompany?.demo;
   const firm = useFirmName();
   const showGroup = useCallback((next: InviteBatch) => setLatestGroup((previous) => newestRead(previous, next)), []);
-  const refresh = useCallback(() => setAttempt((value) => value + 1), []);
+  // Until the reload lands, the list may still offer an invite to someone just invited.
+  const [reloading, setReloading] = useState(false);
+  const refresh = useCallback(() => { setReloading(true); setAttempt((value) => value + 1); }, []);
   const dropGroup = useCallback((batchId: number) => { setGoneGroup(batchId); refresh(); }, [refresh]);
   const getRollout = useCallback(() => employeeAppRolloutApi(companyId, audience).get(), [companyId, audience]);
 
@@ -66,6 +68,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
       if (!current) return;
       setRollout(data);
       setLoadError('');
+      setReloading(false);
       if (data.invite_batch) showGroup(data.invite_batch);
     }).catch(() => {
       if (current) setLoadError('Could not load the company rollout. Try again.');
@@ -116,7 +119,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
               {shownGroup && <InviteGroupProgress batch={shownGroup} companyId={companyId} audience={audience} recordPath={recordPath}
                 onFinished={refresh} onRead={showGroup} onGone={dropGroup} onUnconfirmed={setGroupUnconfirmed} onHide={() => setHiddenGroup(shownGroup.id)} />}
               <InviteList people={rollout.people ?? []} companyId={companyId} audience={audience} enabled={rollout.enabled}
-                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} groupUnconfirmed={groupUnconfirmed}
+                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} groupUnconfirmed={groupUnconfirmed} reloading={reloading}
                 group={group} goneGroupId={goneGroup} onGroupRead={showGroup} onGroupGone={dropGroup} recordPath={recordPath} refresh={refresh}
                 onStarted={(batch) => { showGroup(batch); setHiddenGroup(null); }} />
             </CardContent>

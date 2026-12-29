@@ -63,6 +63,12 @@ const batch = (overrides: Partial<InviteBatch> = {}): InviteBatch => ({
   started_at: '2026-12-12T01:00:00Z', finished_at: null, started_by: 'Restaurant Owner', results: [], ...overrides,
 });
 
+function deferred() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 describe('Employee app rollout', () => {
   afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.useRealTimers(); auth.capabilities = []; auth.isClientViewer = false; });
 
@@ -166,19 +172,19 @@ describe('Employee app rollout', () => {
     failing = false;
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(progress.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(progress.getByRole('heading', { name: 'Sending invites' })).toBeTruthy());
-    expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
+    expect(await screen.findByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
   });
 
   describe('one person’s row and the progress panel', () => {
     // Invite one person, then two minutes without being able to read the group.
     async function unreadable() {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const server: { group: () => Promise<{ data: InviteBatch }> } = {
+      const server: { group: () => Promise<{ data: InviteBatch }>; rollout: () => Promise<{ data: Rollout }> } = {
+        rollout: () => Promise.resolve({ data: { ...rollout, people } }),
         group: () => Promise.reject(Object.assign(new Error('Unavailable'), { status: 503 })),
       };
       mocks.post.mockResolvedValue({ data: batch({ total: 1 }) });
-      mocks.get.mockImplementation((path: string) => (path.includes('/batches/') ? server.group()
-        : Promise.resolve({ data: { ...rollout, people } })));
+      mocks.get.mockImplementation((path: string) => (path.includes('/batches/') ? server.group() : server.rollout()));
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
       await user.click(await screen.findByRole('button', { name: 'Invite Sample One' }));
@@ -196,8 +202,30 @@ describe('Employee app rollout', () => {
       server.group = () => Promise.resolve({ data: sent });
       await user.click(panel.getByRole('button', { name: 'Check again' }));
       expect(await panel.findByRole('heading', { name: 'Invites finished' })).toBeTruthy();
-      expect(row.getByText('Invite email sent.')).toBeTruthy();
+      expect(await row.findByText('Invite email sent.')).toBeTruthy();
       expect(screen.queryByText(/couldn’t confirm/)).toBeNull();
+    });
+
+    it.each([
+      ['an old running answer', () => Promise.resolve({ data: batch({ total: 1 }) })],
+      ['a failure', () => Promise.reject(Object.assign(new Error('Unavailable'), { status: 503 }))],
+    ])('keep a confirmed send when the other check comes back late with %s', async (_name, late) => {
+      for (const first of ['panel', 'row'] as const) {
+        const { server, user, panel, row } = await unreadable();
+        await wait();
+        const held = deferred();
+        server.group = async () => { await held.promise; return late(); };
+        const buttons = { panel: panel.getByRole('button', { name: 'Check again' }), row: row.getByRole('button', { name: /Check again/ }) };
+        await user.click(buttons[first === 'panel' ? 'row' : 'panel']);
+        server.group = () => Promise.resolve({ data: sent });
+        await user.click(buttons[first]);
+        expect(await panel.findByRole('heading', { name: 'Invites finished' })).toBeTruthy();
+        expect(await row.findByText('Invite email sent.')).toBeTruthy();
+        await act(async () => { held.resolve(); await vi.advanceTimersByTimeAsync(50); });
+        expect(panel.getByRole('heading', { name: 'Invites finished' })).toBeTruthy();
+        expect(row.getByText('Invite email sent.')).toBeTruthy();
+        cleanup();
+      }
     });
 
     it('show the same result when the row’s check reads it, finished or still going', async () => {
@@ -206,20 +234,25 @@ describe('Employee app rollout', () => {
       server.group = () => Promise.resolve({ data: batch({ total: 1 }) });
       await user.click(row.getByRole('button', { name: /Check again/ }));
       expect(await panel.findByRole('heading', { name: 'Sending invites' })).toBeTruthy();
-      expect(row.getByText(/Sending the invite to Sample One/)).toBeTruthy();
+      expect(await row.findByText(/Sending the invite to Sample One/)).toBeTruthy();
       server.group = () => Promise.resolve({ data: sent });
       await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
       expect(await panel.findByRole('heading', { name: 'Invites finished' })).toBeTruthy();
-      expect(row.getByText('Invite email sent.')).toBeTruthy();
+      expect(await row.findByText('Invite email sent.')).toBeTruthy();
     });
 
-    it('both stop when the server no longer has the group', async () => {
+    it('both stop when the server no longer has the group, and inviting waits for the list to load again', async () => {
       const { server, row } = await unreadable();
       server.group = () => Promise.reject(Object.assign(new Error('Not found'), { status: 404 }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
-      expect(row.getByText('Check this person’s app status.')).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Invite progress' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (2)' })).toHaveProperty('disabled', false);
+      const reload = deferred();
+      server.rollout = async () => { await reload.promise; return { data: { ...rollout, people: people.slice(1) } }; };
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(await row.findByText('Check this person’s app status.')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Invite progress' })).toBeNull());
+      expect(screen.queryByText(/Invites are going out now/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (2)' })).toHaveProperty('disabled', true);
+      await act(async () => { reload.resolve(); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (1)' })).toHaveProperty('disabled', false));
     });
   });
 
