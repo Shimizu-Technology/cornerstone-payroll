@@ -102,6 +102,15 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
   const primarySource = payPeriod.hours_sources?.primary.key;
   const primaryFile = primaryFileForEmptyDraft(props);
   const showConnectedInHeader = needsHours || (isDraft && primarySource === 'connected_app' && canImportTimeTracking && !payrollItems.length);
+  const draftOrInProgress = !isCommitted && !isVoided;
+  const menuIntakeAdapters = draftOrInProgress ? enabledIntakeAdapters.filter(adapter => adapter !== primaryFile) : [];
+  const showMenuTimeImport = draftOrInProgress && canImportTimeTracking && !showConnectedInHeader;
+  const showMenuRecalculate = draftOrInProgress && isCalculated && canEditPayPeriod;
+  const showMenuRefresh = canEditPayPeriod && payrollItems.length > 0;
+  const showMenuPayDate = isCommitted && !isVoided;
+  const showMenuCorrections = isCommitted || isVoided || payPeriod.run_purpose === 'correction';
+  const hasMenuActions = hasLinkedAireRecord || showMenuPayDate || showMenuRecalculate || menuIntakeAdapters.length > 0
+    || showMenuTimeImport || showMenuRefresh || isApproved || showMenuCorrections;
   const recalculationIsNext = isCalculated &&
     (hasPendingCalculationChanges || (payPeriod.stale_calculation_employees?.length ?? 0) > 0);
   const recalculating = processing && processingAction === 'calculate';
@@ -119,17 +128,16 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
     {isApproved && <BusyStatus className="order-last w-full" busy={processing && processingAction === 'unapprove'}>Unapproving payroll…</BusyStatus>}
     <div className="flex min-w-0 max-w-full items-start gap-2 max-sm:grow max-sm:justify-end">
     <PayrollPreviewCard key={payPeriod.id} payPeriod={payPeriod} compact onDownloaded={props.onPreviewDownloaded} />
-    <details ref={menu} className="relative shrink-0" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); menu.current?.removeAttribute('open'); menu.current?.querySelector('summary')?.focus(); } }}>
+    {hasMenuActions && <details ref={menu} className="relative shrink-0" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); menu.current?.removeAttribute('open'); menu.current?.querySelector('summary')?.focus(); } }}>
       <summary aria-label="More payroll actions" className="flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center rounded-full border border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden"><MoreHorizontal className="h-5 w-5" aria-hidden="true" /></summary>
       <div className="absolute right-0 top-full z-30 mt-2 flex max-h-[70vh] w-72 max-w-[calc(100vw-2rem)] flex-col items-stretch gap-2 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-3 shadow-lg" onClick={event => { if ((event.target as HTMLElement).closest('button:not(:disabled), a') && !(event.target as HTMLElement).closest('[data-payroll-unapprove]')) { menu.current?.removeAttribute('open'); menu.current?.querySelector('summary')?.focus(); } }}>
         {hasLinkedAireRecord && <Button variant="outline" onClick={() => setAireRecordsOpen(true)}>View linked time record</Button>}
-        {isCommitted && !isVoided && <>
+        {showMenuPayDate && <>
           {canLinkAireRecord && !hasLinkedAireRecord && <Button variant="outline" onClick={openHours}>Link time tracking record</Button>}
           <Button variant="outline" onClick={openPayDateCorrection}>Correct Pay Date</Button>
         </>}
-        {!isCommitted && !isVoided && <>
-          {isCalculated && canEditPayPeriod && <PayrollCalculateAction props={props} compact describedBy="payroll-menu-recalculate-reason" />}
-          {enabledIntakeAdapters.filter(adapter => adapter !== primaryFile).map((adapter) => (
+          {showMenuRecalculate && <PayrollCalculateAction props={props} compact describedBy="payroll-menu-recalculate-reason" />}
+          {menuIntakeAdapters.map((adapter) => (
             <Button key={adapter.key} variant="outline" onClick={() => openIntakeAdapter(adapter.key)}
               aria-description={payPeriod.hours_sources ? (payPeriod.hours_sources.primary.key === adapter.key ? 'Primary hours source' : 'Secondary hours source') : undefined}>
               {intakeMenuLabel(adapter)}{payPeriod.hours_sources && (
@@ -137,21 +145,20 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
               )}
             </Button>
           ))}
-          {canImportTimeTracking && !showConnectedInHeader && <Button variant="outline" disabled={connectedPaused} onClick={openHours}
+          {showMenuTimeImport && <Button variant="outline" disabled={connectedPaused} onClick={openHours}
             aria-description={payPeriod.hours_sources ? (payPeriod.hours_sources.primary.key === 'connected_app' ? 'Primary hours source' : 'Secondary hours source') : undefined}>
             Import time tracking{payPeriod.hours_sources && (
               <span aria-hidden="true" className="ml-auto text-xs text-neutral-600">{payPeriod.hours_sources.primary.key === 'connected_app' ? 'Primary' : 'Secondary'}</span>
             )}
           </Button>}
-        </>}
-        {canEditPayPeriod && payrollItems.length > 0 && <div>
+        {showMenuRefresh && <div>
           <Button className="w-full" variant="outline" disabled={processing || savedImportReloadRequired || hasStagedWorksheetChanges} title={hasStagedWorksheetChanges ? 'Calculate your worksheet edits first so they are saved.' : undefined} onClick={() => { setRefreshRecurring(payPeriod.includes_recurring_items); setRefreshBaseSalary(payPeriod.includes_base_salary); setRefreshSetupOpen(true); }}>Refresh current setup</Button>
           {hasStagedWorksheetChanges && <p className="mt-1 text-xs text-neutral-600">Calculate your worksheet edits first, then refresh current setup.</p>}
         </div>}
         {isApproved && <Button data-payroll-unapprove variant="outline" loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void unapprove()} disabled={processing || savedImportReloadRequired}>Roll Back Approval</Button>}
-        {(isCommitted || isVoided || payPeriod.run_purpose === 'correction') && <Link className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700" to={route('activity', '#payroll-corrections')}>Payroll corrections</Link>}
+        {showMenuCorrections && <Link className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700" to={route('activity', '#payroll-corrections')}>Payroll corrections</Link>}
       </div>
-    </details>
+    </details>}
     </div>
     {isApproved && payPeriod.run_purpose === 'regular' && !!payPeriod.excluded_employee_ids?.length && <div className="order-2 flex w-full flex-wrap items-center gap-2 text-sm text-neutral-600"><p>{payPeriod.excluded_employee_ids.length} removed from this run. Unapprove to add someone back.</p><Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void handleUnapprove()}>Unapprove to add someone back</Button></div>}
   </section>;

@@ -18,6 +18,15 @@ function calculatedHeader(overrides: Partial<ComponentProps<typeof PayRunProcess
   } as ComponentProps<typeof PayRunProcessingActions>;
 }
 
+it.each(['draft', 'calculated'] as const)('hides More payroll actions for a %s with no menu entries', (status) => {
+  const props = calculatedHeader({
+    isDraft: status === 'draft', isCalculated: status === 'calculated', canEditPayPeriod: status === 'draft', payrollItems: [],
+  });
+  props.payPeriod.status = status;
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  expect(screen.queryByLabelText('More payroll actions')).toBeNull();
+});
+
 it('offers a single Revel import and labels the secondary file imports', async () => {
   const props = calculatedHeader({ isCalculated: false, isDraft: true, payrollItems: [] });
   props.payPeriod.hours_sources = {
