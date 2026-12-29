@@ -47,7 +47,8 @@ RSpec.describe "Employee context and help", type: :request do
   describe "GET /api/v1/employee/context" do
     it "returns the employee's first name, link status, switches and no unsettled payday" do
       expect(context).to eq(
-        "first_name" => "Jordan", "status" => "active", "worker_type" => "w2", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
+        "first_name" => "Jordan", "payroll_firm_name" => company.organization.name,
+        "status" => "active", "worker_type" => "w2", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
         # Not paid here yet, so no form is promised (EmployeeProfiles::TaxFormsDue).
         "tax_forms_due" => nil,
