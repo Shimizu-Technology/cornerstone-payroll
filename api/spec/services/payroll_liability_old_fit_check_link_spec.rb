@@ -109,7 +109,7 @@ RSpec.describe PayrollLiabilityOldFitCheckLink do
     end
 
     it "matches the payee whatever the spacing" do
-      check = fit_check(auto_generated_type: nil, payable_to: " Treasurer  of  Guam ")
+      check = fit_check(auto_generated_type: nil, payable_to: "\tTreasurer  of  Guam\n")
 
       expect(backfill).to include(errors: [])
       expect(check.payroll_liability_check_allocations.sum(:amount)).to eq(100)

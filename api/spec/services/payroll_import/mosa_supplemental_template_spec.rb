@@ -203,6 +203,9 @@ RSpec.describe PayrollImport::LoanTipExcelParser, "generated MoSa template" do
     {
       { reimbursement: "1,00" } => /ONE-TIME COMPONENTS row 2: Amount: \u201C1,00\u201D has a comma in the wrong place/,
       { owner_period_pay: "9,00.00" } => /OWNER PERIOD PAY row 2: Pay this employee: \u201C9,00\.00\u201D has a comma/,
+      { reimbursement: "1,00." } => /ONE-TIME COMPONENTS row 2: Amount: \u201C1,00\.\u201D has a comma/,
+      { reimbursement: "0,500" } => /ONE-TIME COMPONENTS row 2: Amount: \u201C0,500\u201D has a comma/,
+      { tips_boh: "1,00." } => /EMPLOYEE CHANGES row 2: \u201C1,00\.\u201D has a comma/,
       { tips_boh: "1,2" } => /EMPLOYEE CHANGES row 2: \u201C1,2\u201D has a comma/
     }.each do |cells, message|
       file = generated_workbook(employee_id: 44, employee_name: "Avery Example", **cells)

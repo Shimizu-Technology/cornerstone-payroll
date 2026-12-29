@@ -35,7 +35,7 @@ module PayrollImport
     class MalformedAmount < InvalidWorkbook; end
 
     # "1,000", "$12,345.67": commas only between groups of three digits.
-    GROUPED_AMOUNT = /\A[-+]?\$?\s*[-+]?\d{1,3}(?:,\d{3})+(?:\.\d*)?\z/
+    GROUPED_AMOUNT = /\A[-+]?\$?\s*[-+]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?\z/
 
     TIPS_BOH_SHEET = "TIPS - BOH"
     TIPS_FOH_SHEET = "TIPS - FOH"
@@ -650,7 +650,7 @@ module PayrollImport
     def plain_amount(value)
       text = value.to_s.strip
       plain = text.delete("$,")
-      if text.include?(",") && Float(plain, exception: false) && !text.match?(GROUPED_AMOUNT)
+      if text.include?(",") && BigDecimal(plain, exception: false) && !text.match?(GROUPED_AMOUNT)
         raise MalformedAmount,
               "\u201C#{text.truncate(40)}\u201D has a comma in the wrong place. Type only the number, like 1000.00."
       end

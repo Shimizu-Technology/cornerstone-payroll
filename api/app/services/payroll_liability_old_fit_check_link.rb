@@ -67,7 +67,7 @@ class PayrollLiabilityOldFitCheckLink
     scope = NonEmployeeCheck.active.where(company_id: period.company_id, pay_period_id: period.id)
     scope.where(auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
       .or(scope.where(check_type: "tax_deposit")
-        .where("REGEXP_REPLACE(LOWER(BTRIM(payable_to)), '[[:space:]]+', ' ', 'g') = ?", PAYEE.downcase))
+        .where("BTRIM(REGEXP_REPLACE(LOWER(payable_to), '[[:space:]]+', ' ', 'g')) = ?", PAYEE.downcase))
       .where.not(id: PayrollLiabilityCheckAllocation.where(company_id: period.company_id).select(:non_employee_check_id))
       .order(:id).to_a
   end
