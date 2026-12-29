@@ -183,7 +183,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
     : calculationFailures.length ? ['payroll-feedback', 'Review payroll errors']
     : standaloneLoanConflicts.length ? ['payroll-loan-inputs', 'Review loan inputs']
     : staleCalculation ? ['payroll-stale-calculation', 'Review changed employee details']
-    : hasPendingCalculationChanges || !payrollItems.length ? ['payroll-loan-inputs', 'Review hours and pay']
+    : hasPendingCalculationChanges || !payrollItems.length ? ['payroll-hours-and-pay', 'Review hours and pay']
     : step === 'commit' && !isApproved && !payPeriod.parallel_run ? ['payroll-results', 'Review and approve payroll']
     : ['payroll-blockers', 'Review payroll requirements'];
   const visibleReason = (message: string, kind: 'approval' | 'commit') => <p id={`${header ? 'header-' : ''}${kind}-required-reason`} className={`${header ? 'order-1 w-full' : 'mt-1'} break-words text-sm font-normal text-neutral-600`}>

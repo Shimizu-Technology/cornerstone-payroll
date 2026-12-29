@@ -77,7 +77,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
         const step = document.getElementById('payroll-hours') as HTMLDetailsElement | null;
         if (step) step.open = true;
         if (payPeriod.run_purpose === 'bonus') focusBonusAmount(id);
-        else document.getElementById('payroll-loan-inputs')?.scrollIntoView({ block: 'start' });
+        else document.getElementById('payroll-hours-and-pay')?.scrollIntoView({ block: 'start' });
       }} />
     {/* Imported rows replace what was on screen, as after any other import. */}
     <PayRunClientFiles key={`client-files-${payPeriod.id}`} payPeriod={payPeriod} canEdit={sections.roster.canEditPayPeriod && !sections.roster.financialActionsHeld}
@@ -89,11 +89,13 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       <div id="payroll-blockers" tabIndex={-1} className="space-y-3"><PayRunBlockers {...sections.blockers} part="hours" /></div>
       <div id="time-tracking-hours"><PayRunSourceCheckpoint {...sections.source} /></div>
       {hasFeedback && state.current === 'hours' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
-      <div id="payroll-loan-inputs" tabIndex={-1} className="scroll-mt-16 space-y-4">
-        <PayRunLoanInputs {...sections.loans} />
+      <div id="payroll-hours-and-pay" tabIndex={-1} className="scroll-mt-16 space-y-4">
         <PayRunRoster {...sections.roster} onEnterPay={focusBonusAmount} />
         <PayRunHoursWorksheet {...sections.hours} bonusFocusId={bonusFocus?.runId === payPeriod.id ? bonusFocus.employeeId : undefined}
           onBonusFocusHandled={clearBonusFocus} />
+      </div>
+      <div id="payroll-loan-inputs" tabIndex={-1} className="scroll-mt-16">
+        <PayRunLoanInputs {...sections.loans} />
       </div>
       <PayRunSavedRecords {...sections.results} /><PayRunTimecardOcr {...sections.ocr} /><PayRunEmptyState {...sections.empty} />
     </Step>
