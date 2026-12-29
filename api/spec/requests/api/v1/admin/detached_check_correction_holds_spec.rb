@@ -91,16 +91,17 @@ RSpec.describe "Detached legacy check holds", :check_write_guard, :detached_chec
         params: stop_payment_params(printed)).record_void_proof!
     end
 
+    # The check is dated 2026, so from January its year is confirmed first; the hold must still refuse it.
     def refused_everywhere!
       target = PayrollItem.find(printed.item.id)
       expect { target.mark_package_prepared!(user: check.admin) }.to raise_error(policy::Refusal, policy::RETIRED_PDF)
       expect do
         target.mark_delivered!(user: check.admin, delivered_on: PayrollBusinessClock.today.iso8601, delivery_method: "hand_delivery",
           attestation: true, expected_check_number: target.check_number, expected_net_pay: target.net_pay.to_s,
-          expected_fingerprint: target.issue_fingerprint)
+          expected_fingerprint: target.issue_fingerprint, year_change_confirmed: true)
       end.to raise_error(ArgumentError, /#{Regexp.escape(policy::RETIRED_PDF)}/)
       batch = CheckDeliveryBatch.new(pay_period: target.pay_period, user: check.admin, delivered_on: PayrollBusinessClock.today.iso8601,
-        delivery_method: "hand_delivery", attestation: true,
+        delivery_method: "hand_delivery", attestation: true, year_change_confirmed: true,
         checks: [ { payroll_item_id: target.id, check_number: target.check_number, net_pay: target.net_pay.to_s,
                     fingerprint: target.issue_fingerprint } ])
       expect { batch.call }.to raise_error(ArgumentError, /#{Regexp.escape(policy::RETIRED_PDF)}/)
