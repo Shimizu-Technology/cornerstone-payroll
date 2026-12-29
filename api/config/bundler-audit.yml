@@ -1,5 +1,10 @@
 # Audit all gems listed in the Gemfile for known security problems by running bin/bundler-audit.
-# CVEs that are not relevant to the application can be enumerated on the ignore list below.
+# Advisories that don't apply to this app are listed below, each with its reason and issue.
+# An ignored advisory is left out of the scheduled advisory job's report too, so its issue
+# stays open by hand until the gem is updated: remove the entry then.
 
 ignore:
-  - CVE-THAT-DOES-NOT-APPLY
+  # rdoc 7.2.0 (#1550): path traversal in the `ri --server` / `gem server` documentation
+  # server on Windows only. rdoc comes in only through irb; we never run that server, and
+  # we run on macOS and Linux. The fix is rdoc 8.2.0, a major version.
+  - GHSA-r7hm-9qmr-qfh4

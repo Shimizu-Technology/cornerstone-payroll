@@ -148,7 +148,10 @@ RSpec.describe "Loan schedules switch-off golden output" do
   end
 
   def stub_text(item)
-    PDF::Reader.new(StringIO.new(PayStubGenerator.new(item).generate)).pages.map(&:text).join("\n")
+    pages = PDF::Reader.new(StringIO.new(PayStubGenerator.new(item).generate)).pages
+    # Recording runs this file on an older commit without PdfText. Its
+    # pdf-reader 2.15.1 reads the text PdfText reproduces.
+    pages.map { |page| defined?(PdfText) ? PdfText.text(page) : page.text }.join("\n")
   end
 
   def snapshot(period = @period, stubs: true)

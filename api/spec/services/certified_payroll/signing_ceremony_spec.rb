@@ -36,7 +36,7 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
   end
 
   def pdf_text(bytes)
-    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| page.runs(merge: true).map(&:text).join("\n") }
+    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| PdfText.runs(page).map(&:text).join("\n") }
   end
 
   it "signs a ready report: stores the stamped WH-347 whose SHA-256 is recorded, and freezes the report" do
