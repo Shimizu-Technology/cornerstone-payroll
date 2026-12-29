@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
-import { HideAmountsContext } from './contexts';
-import { parseStatementDetail, type StatementDetail } from './contracts';
+import { EmployeeSessionContext, HideAmountsContext, type EmployeeSessionValue } from './contexts';
+import { EmployeeApiError } from './api';
+import { parseContext, parseStatementDetail, type StatementDetail } from './contracts';
 import { StubDetailView } from './pay';
 
 // Help contacts need a signed-in session; payProblem.test.tsx covers that section.
@@ -18,6 +20,32 @@ const unhiddenAmounts = {
 };
 
 afterEach(cleanup);
+
+it.each([
+  { profileRequests: true, readOnly: false, isFormer: false, destination: '/my-info#personal-email' },
+  { profileRequests: false, readOnly: false, isFormer: false, destination: '/help' },
+  { profileRequests: true, readOnly: true, isFormer: false, destination: '/help' },
+  { profileRequests: true, readOnly: false, isFormer: true, destination: '/help' },
+])('routes an unconfirmed stub email to $destination with editable=$profileRequests, read-only=$readOnly, former=$isFormer',
+  async ({ profileRequests, readOnly, isFormer, destination }) => {
+    const info = parseContext({ features: { statement_email: true, profile_requests: profileRequests } });
+    const session = {
+      readOnly, isFormer, state: { status: 'ready', link: { id: '42' }, info },
+      api: { request: vi.fn().mockRejectedValue(new EmployeeApiError('statement_email_unconfirmed', 422)) },
+    } as unknown as EmployeeSessionValue;
+    const stub = parseStatementDetail({ id: '10', check_date: '2026-12-31', pdf_available: true })!;
+    render(<MemoryRouter>
+      <EmployeeSessionContext.Provider value={session}>
+        <HideAmountsContext.Provider value={unhiddenAmounts}>
+          <StubDetailView state={{ status: 'ready', data: stub }} reload={vi.fn()} siblings={[]} />
+        </HideAmountsContext.Provider>
+      </EmployeeSessionContext.Provider>
+    </MemoryRouter>);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Email it to me' }));
+    const link = await screen.findByRole('link', { name: destination === '/help' ? 'See who can help' : 'Go to Personal email' });
+    expect(link.getAttribute('href')).toBe(destination);
+  });
 
 describe('Employee app statement loan notes', () => {
   it('parses deduction and statement loan_notes and defaults to [] when absent', () => {

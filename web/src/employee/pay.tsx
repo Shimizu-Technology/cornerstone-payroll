@@ -1039,7 +1039,7 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
  * up front, so the button never moves when it appears (UI-07).
  */
 function StubEmailButton({ id }: { id: string }): ReactElement | null {
-  const { api, state: session } = useReadySession();
+  const { api, state: session, readOnly, isFormer } = useReadySession();
   const linkId = session.link.id;
   const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed' | 'confirm_email'>('idle');
   const [message, setMessage] = useState('');
@@ -1070,7 +1070,7 @@ function StubEmailButton({ id }: { id: string }): ReactElement | null {
       <p className={state === 'failed' || state === 'confirm_email' ? 'emp-field-error' : 'emp-hint'}
         role={state === 'failed' || state === 'confirm_email' ? 'alert' : 'status'} style={{ minHeight: '1.5em' }}>
         {state === 'confirm_email'
-          ? <>The email you already have on file needs confirming. {session.info.features.profileRequests
+          ? <>The email you already have on file needs confirming. {session.info.features.profileRequests && !readOnly && !isFormer
             ? <Link to="/my-info#personal-email" className="emp-link-inline">Go to Personal email</Link>
             : <Link to="/help" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>See who can help</Link>}.</>
           : message}
@@ -1195,7 +1195,7 @@ export function StubDetailView({
           <StubPdfButton id={stub.id} filename={stubPdfFilename(stub)}
             label={quickbooks ? 'View original stub (PDF)' : 'Download PDF'} />
         )}
-        {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={stub.id} id={stub.id} />}
+        {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={`email:${stub.id}`} id={stub.id} />}
         {/* A QuickBooks note is the recorded-adjustment note: the amounts above include it, the PDF doesn't. */}
         {quickbooks && stub.originalPdf && stub.note && (
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>
