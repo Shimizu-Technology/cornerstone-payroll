@@ -22,7 +22,7 @@ class PayrollStandingChange < ApplicationRecord
     return "#{employee.full_name} is #{employee.status}. Ask #{company.payroll_firm_name} to update this default or choose None this period." unless employee.active?
     basis = employee.payroll_compensation_on(rates_on)
     if kind == "owner_pay"
-      return "#{employee.full_name} no longer uses variable salary. Ask #{company.payroll_firm_name} to update this default." unless basis.variable_salary?
+      return "#{employee.full_name} no longer uses variable salary. Ask #{company.payroll_firm_name} to update this default or choose None this period." unless basis.variable_salary?
     elsif !basis.hourly_pay_basis? || wage_rate_on(rates_on)&.rate.nil?
       return "Saved job and rate are missing or inactive for #{employee.full_name}. Ask #{company.payroll_firm_name} to update this default or choose None this period."
     end

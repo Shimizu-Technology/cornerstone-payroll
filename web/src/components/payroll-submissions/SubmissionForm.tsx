@@ -45,7 +45,10 @@ function rowFields(row: ChangeRow, extraMode?: 'split' | 'workweek' | 'straight_
     amount, basis, name, starting_wage, new_wage, wage_unit, start_date, effective_date,
     deduction_action, description, note,
   };
-  if (kind === 'extra_hours' && !skipped) {
+  if (skipped) {
+    // None this period sends no value, even one typed before it was checked.
+    delete payload.amount;
+  } else if (kind === 'extra_hours') {
     if (extraMode === 'split') {
       const reg = (regular_hours ?? '').trim();
       const ot = (overtime_hours ?? '').trim();
@@ -83,6 +86,14 @@ function rateText(rate: number | string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
 }
 
+// What to do about an every-period row that can't be filled in now: the job is
+// gone or has no rate, or the owner left or is no longer on a variable salary.
+function unavailableText(row: ChangeRow, employees: PickerEmployee[], firm: string): string {
+  if (row.kind === 'extra_hours') return missingJobText(row, employees, firm);
+  const name = employees.find(employee => employee.id === row.employee_id)?.name || row.employee_name || row.label || 'This person';
+  return `${name}’s every-period pay can’t be used now. Check None this period, and write the amount in “Notes for ${firm}” below.`;
+}
+
 // An extra-hours row whose saved job isn't in the employee list now, or has no
 // pay rate: why it can't be sent, and what to do instead. Never "reload": that
 // brings the same job back.
@@ -95,7 +106,10 @@ function missingJobText(row: ChangeRow, employees: PickerEmployee[], firm: strin
   if (!person || person.hourly === false) return `${name} ${person ? 'isn’t paid by the hour now' : 'isn’t on the employee list now'}. Remove this row and ${notes}.`;
   if (!person.wage_rates?.length) return `${name} has no saved job to add hours to. Remove this row and ${notes}; if nothing else changed, answer No above.`;
   const noRate = person.wage_rates.find(rate => rate.id === row.employee_wage_rate_id);
-  if (noRate) return `The ${noRate.label} job has no pay rate saved for ${name}. Choose another job, or remove this row and ${notes}.`;
+  if (noRate) {
+    const other = person.wage_rates.some(rate => rate.rate != null && rate.rate !== '');
+    return `The ${noRate.label} job has no pay rate saved for ${name}. ${other ? 'Choose another job, or remove' : 'Remove'} this row and ${notes}.`;
+  }
   return `${job} is no longer one of ${name}’s jobs. Choose one of their current jobs, or remove this row and ${notes}.`;
 }
 
@@ -278,7 +292,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     return [...defaults.map(row => ({ ...previous.find(item => item.standing_change_id === row.standing_change_id && item.kind === row.kind && item.employee_id === row.employee_id && item.employee_wage_rate_id === row.employee_wage_rate_id), ...row })),
       // Configured answers carry forward only through currently available fields.
       ...previous.filter(row => !row.standing_change_id)]
-      .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
+      .map(row => ({ ...row, skipped: row.allow_none === false || row.skipped_unavailable ? undefined : row.skipped, skipped_unavailable: undefined, key: crypto.randomUUID() }));
   });
   // Each change as it came from the last send, to tell it from one typed now.
   const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, rowContent(row)])));
@@ -479,9 +493,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     if (extraHoursConfig.mode === 'workweek' && extraHoursConfig.workweeks.length > 0) return 'workweek';
     return 'split';
   };
-  // An every-period row whose job can't be used now, by the current list. The server
+  // An every-period row that can't be filled in now, by the current list. The server
   // takes None this period for it, even where the entry is otherwise required.
-  const jobGone = (row: ChangeRow): boolean => row.kind === 'extra_hours' && employeeState === 'ready' && !shownRate({ ...row, skipped: false }, employees);
+  const unavailable = (row: ChangeRow): boolean => {
+    if (employeeState !== 'ready') return false;
+    if (row.kind === 'extra_hours') return !shownRate({ ...row, skipped: false }, employees);
+    const person = employees.find(employee => employee.id === row.employee_id);
+    return row.kind === 'owner_pay' && (!person || person.variable_salary === false);
+  };
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
     <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => update(row.key, { employee_id: e.target.value ? Number(e.target.value) : undefined, employee_wage_rate_id: undefined })}>
       <option value="">Choose employee</option>
@@ -567,7 +586,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     });
     const hasExtraHoursInput = (row: ChangeRow): boolean => Boolean(row.hours || row.regular_hours || row.overtime_hours);
     const activeRows = rows.filter(row => (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
-    if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false && !jobGone(row)) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
+    // Said before "complete each entry": an entry that can't be filled in has its own way out.
+    // An amount typed for an owner still goes, and the server answers for it.
+    const stuck = activeRows.find(row => row.standing_change_id && !row.skipped && !row.amount && unavailable(row));
+    if (stuck) { block({ changes: [unavailableText(stuck, employees, firm)] }); return; }
+    // Without the current list the form can't tell, so the server decides on a None.
+    if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false && employeeState === 'ready' && !unavailable(row)) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
     const changes = activeRows.map((row) => {
       const fields = rowFields(row, row.kind === 'extra_hours' ? extraHoursModeForRow(row) : undefined, singleWorkweek);
       const shown = shownRate(row, employees);
@@ -764,6 +788,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             <p className="break-words font-semibold">{rowLabel}{row.required ? ' (required)' : ' (optional)'}</p>
             {row.help_text && <p className="break-words text-sm text-neutral-600">{row.help_text}</p>}
             {row.kind === 'extra_hours' && !row.skipped && <StandingRate row={row} rate={shownRate(row, employees)} before={sentBefore(row)?.wage_rate} state={employeeState} onRetry={() => void loadEmployees()} missing={missingJobText(row, employees, firm)} />}
+            {row.kind === 'owner_pay' && !row.skipped && unavailable(row) && <p className="break-words text-sm text-warning-800">{unavailableText(row, employees, firm)}</p>}
             {row.kind === 'owner_pay' && (
               <Input label={`Amount ($): ${rowLabel}`} inputMode="decimal" aria-required={row.required} disabled={row.skipped} value={row.amount || ''} onChange={e => update(row.key, { amount: e.target.value })} />
             )}
@@ -801,7 +826,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                 <p className="text-xs text-neutral-600">1099 contractor · straight time only (no overtime).</p>
               </div>
             )}
-            {(row.allow_none !== false || jobGone(row)) && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />None this period: {rowLabel}</label>}
+            {/* A checked box stays, so it can always be unchecked, even once the job is back. */}
+            {(row.allow_none !== false || row.skipped || unavailable(row)) && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />None this period: {rowLabel}</label>}
           </div>;
         })}
       </fieldset>}

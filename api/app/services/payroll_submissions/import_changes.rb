@@ -260,6 +260,8 @@ module PayrollSubmissions
     end
 
     def current_none_field(row)
+      return if row["skipped_unavailable"] # The client couldn't fill it in; that is not a "none".
+
       field = PayrollStandingChange.find_by(id: row["standing_change_id"], company_id: @period.company_id)
       field if field && field.active? && field.allow_none? && field.employee_id == row["employee_id"] && field.kind == row["kind"] && field.employee_wage_rate_id == row["employee_wage_rate_id"] && field.availability_error(rates_on: @period.end_date).nil?
     end
@@ -270,6 +272,8 @@ module PayrollSubmissions
 
     def stale_none_warning(row)
       label = row["label"].presence || "Configured entry ##{row['standing_change_id']}"
+      return "The client couldn't fill in '#{label}' because it wasn't available when they sent this. None was not applied. Check their notes, then enter the value or ask the client." if row["skipped_unavailable"]
+
       "The client answered None for '#{label}', but None is no longer allowed or the entry is unavailable. None was not applied. Enter the value or ask the client."
     end
 
