@@ -2695,6 +2695,9 @@ export function EmployeeForm() {
                     <option value="individual">Individual / Sole Proprietor</option>
                     <option value="business">Business Entity (LLC, Corp, etc.)</option>
                   </Select>
+                  {form.contractor_type !== 'business' && (
+                    <p className="mt-1 text-xs text-gray-500">The business name and EIN boxes appear when you choose Business Entity.</p>
+                  )}
                 </div>
                 <div>
                   <label className="flex items-center gap-3 h-10 mt-6 cursor-pointer">
@@ -2706,6 +2709,11 @@ export function EmployeeForm() {
                     />
                     <span className="text-sm text-gray-700">W-9 on file</span>
                   </label>
+                  {isEditing && loadedEmployee && companyId && activeCompany?.w9_digital_enabled === true && (
+                    <p className="mt-1 text-xs text-gray-500">
+                      To record the date a W-9 came in, upload the signed copy under “Digital Form W-9 &amp; signed paper copies” below.
+                    </p>
+                  )}
                 </div>
               </div>
 
