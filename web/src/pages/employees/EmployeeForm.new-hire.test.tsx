@@ -55,21 +55,21 @@ describe('Adding a new hire', () => {
 
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
     expect(w4EffectiveDate().value).toBe('');
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     expect(w4EffectiveDate().value).toBe('2026-11-02');
     expect(screen.queryByRole('button', { name: /Use hire date/ })).toBeNull();
 
     // A later hire date change never moves an accepted effective date.
     fireEvent.change(hireDate(), { target: { value: '2026-11-03' } });
     expect(w4EffectiveDate().value).toBe('2026-11-02');
-    expect(screen.getByRole('button', { name: 'Use hire date (2026-11-03)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Use hire date (Nov 3, 2026)' })).toBeTruthy();
   });
 
   it('asks for an effective date on or after the signed date before saving', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     expect(screen.queryByText(/when this W-4 was signed/)).toBeNull();
 
     fireEvent.change(w4SignedDate(), { target: { value: '2026-11-09' } });
@@ -92,7 +92,7 @@ describe('Adding a new hire', () => {
     const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
     for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
     fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (2026-11-02)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     fireEvent.submit(document.getElementById('employee-form')!);
 
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
@@ -100,6 +100,54 @@ describe('Adding a new hire', () => {
     const link = await screen.findByRole('link', { name: 'Open documents' });
     expect(link.getAttribute('href')).toBe('/companies/1/employees/31/documents?return_to=%2Fcompanies%2F1%2Femployees');
     expect(link.parentElement?.textContent).toContain('upload and verify: Identity and work authorization, Signed withholding election.');
+  });
+
+  it('saves no withholding election when only the hire date is typed, in required mode', async () => {
+    view('/companies/1/employees/new');
+    await screen.findByText('W-4 Tax Withholding');
+    expect(w4EffectiveDate().required).toBe(true);
+    fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
+    fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
+    fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
+    const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
+    for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
+    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    // The W-4 date stays the person's own to type, or to set with Use hire date.
+    expect(w4EffectiveDate().value).toBe('');
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    await screen.findByText('Enter the date this W-4 became effective');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(w4EffectiveDate().value).toBe('');
+  });
+
+  it('keeps the hire date year to 4 digits and refuses a half-typed date in words beside the box', async () => {
+    view('/companies/1/employees/new');
+    await screen.findByText('W-4 Tax Withholding');
+    expect(hireDate().max).toBe('9999-12-31');
+    expect(hireDate().min).toBe('1900-01-01');
+
+    // The browser reports a half-typed or impossible date as blank with badInput set.
+    let badInput = true;
+    Object.defineProperty(hireDate(), 'validity', { configurable: true, get: () => ({ badInput, valid: !badInput }) });
+    fireEvent.blur(hireDate());
+    const message = 'This isn’t a full, real date. Enter the month, day and a 4-digit year.';
+    expect(screen.getByText(message).id).toBe(hireDate().getAttribute('aria-describedby'));
+    expect(hireDate().getAttribute('aria-invalid')).toBe('true');
+
+    fireEvent.submit(document.getElementById('employee-form')!);
+    await waitFor(() => expect(screen.getAllByText(message).length).toBeGreaterThan(0));
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    // Emptying the box clears the message on leaving it; finishing the date clears it too.
+    badInput = false;
+    fireEvent.blur(hireDate());
+    expect(screen.queryByText(message)).toBeNull();
+    badInput = true;
+    fireEvent.blur(hireDate());
+    badInput = false;
+    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    expect(screen.queryByText(message)).toBeNull();
   });
 
   it('explains why date of birth matters without requiring it', async () => {

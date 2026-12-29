@@ -19,6 +19,8 @@ export type ChangeRow = {
   employee_wage_rate_id?: number;
   wage_rate_label?: string;
   wage_rate?: string;
+  /** Sent only: the saved job's rate the form showed. The server refuses the row if its own rate differs, and never stores this. */
+  shown_rate?: string;
   availability_error?: string;
   last_period_amount?: string;
   employee_id?: number;
@@ -126,12 +128,24 @@ function sharedApi(base: '/client' | '/admin'): SharedPeriodApi {
   };
 }
 
+export interface ClientLoanDeduction {
+  employee_id: number;
+  employee_name: string;
+  /** The loan's own installment; null when none is set on the loan. */
+  amount: string | null;
+  schedule: 'every_payday' | 'second_payday_of_month';
+  /** What's left, as the Installment Loans report shows it. */
+  left: string;
+}
+
 export const clientPayrollSubmissionsApi = {
   ...sharedApi('/client'),
   intakeProfile: (on?: string) => {
     const query = on ? `?on=${encodeURIComponent(on)}` : '';
     return api.get<PayrollIntakeProfile>(`/client/intake_profile${query}`);
   },
+  /** Who has a loan taken out of pay: installment, how often and what's left, never what the loan is for. Refused for a view-only login. */
+  loans: () => api.get<{ data: ClientLoanDeduction[] }>('/client/employee_loans').then(response => response.data),
   submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
   /** The dates printed in an hours report the client chose, read before sending. Nothing is saved. */
   checkHoursReport: (ref: string, file: File) => {
@@ -185,7 +199,7 @@ export const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] =
   { kind: 'extra_hours', label: 'Extra or manual hours', hint: 'Hours not in your payroll files' },
   { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
   { kind: 'paid_leave', label: 'Paid leave', hint: 'Leave hours to add' },
-  { kind: 'new_hire', label: 'New hire', hint: 'Name and starting wage' },
+  { kind: 'new_hire', label: 'New hire', hint: 'Name, starting wage, and any hours they worked this payday' },
   { kind: 'wage_change', label: 'Wage change', hint: 'New wage for an employee' },
   { kind: 'deduction', label: 'Deduction', hint: 'Start, continue or stop a deduction' },
   { kind: 'direct_deposit_addition', label: 'Direct deposit addition', hint: 'Employee newly on direct deposit. Send bank details on the signed form, not here.' },

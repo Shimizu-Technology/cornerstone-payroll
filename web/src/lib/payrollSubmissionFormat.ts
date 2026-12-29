@@ -41,7 +41,7 @@ export function changeSummary(row: ChangeRow): string {
     }
     case 'paid_leave': parts.push(`${row.hours} hours paid leave`); break;
     case 'owner_pay': parts.push(row.employee_id ? `$${row.amount} for this person` : `$${row.amount} ${row.basis === 'each' ? 'for each owner' : 'total'}`); break;
-    case 'new_hire': parts.push(`${row.name}, starting at $${row.starting_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.start_date) parts.push(`starts ${formatDate(row.start_date)}`); break;
+    case 'new_hire': parts.push(`${row.name}, starting at $${row.starting_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.start_date) parts.push(`starts ${formatDate(row.start_date)}`); if (row.hours) parts.push(`${row.hours} hours worked this payday`); break;
     case 'wage_change': parts.push(`new wage $${row.new_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.effective_date) parts.push(`from ${formatDate(row.effective_date)}`); break;
     case 'deduction': parts.push(`${row.deduction_action} ${row.description}`); if (row.amount) parts.push(`$${row.amount}`); break;
     case 'direct_deposit_addition': parts.push('add to direct deposit'); break;

@@ -57,6 +57,17 @@ RSpec.describe "Api::V1::Client::Employees", type: :request do
       expect(data.first.fetch("job_title")).to eq("Payroll Clerk")
     end
 
+    it "lists people with the same name in id order, so pages never miss or repeat one" do
+      twins = Array.new(4) { create(:employee, company: company, first_name: "Same", last_name: "Zname") }
+      twins.first.touch # A row rewritten since keeps its place.
+
+      ids = (1..3).flat_map do |page|
+        get "/api/v1/client/employees", params: { page: page, per_page: 2, sort_by: "name" }
+        response.parsed_body.fetch("data").map { |row| row.fetch("id") }
+      end
+
+      expect(ids - [ employee.id ]).to eq(twins.map(&:id).sort)
+    end
 
     it "shows the effective retirement election without exposing its staff actor" do
       election = employee.employee_retirement_elections.create!(

@@ -11,7 +11,7 @@ module PayrollSubmissions
       "extra_hours" => { employee: :required, fields: {} },
       "owner_pay" => { employee: :required, fields: { "amount" => :money } },
       "paid_leave" => { employee: :required, fields: { "hours" => :hours } },
-      "new_hire" => { employee: :none, fields: { "name" => :name, "starting_wage" => :money, "wage_unit" => :wage_unit, "start_date" => :optional_date } },
+      "new_hire" => { employee: :none, fields: { "name" => :name, "starting_wage" => :money, "wage_unit" => :wage_unit, "start_date" => :optional_date, "hours" => :optional_hours } },
       "wage_change" => { employee: :required, fields: { "new_wage" => :money, "wage_unit" => :wage_unit, "effective_date" => :optional_date } },
       "deduction" => { employee: :required, fields: { "deduction_action" => :deduction_action, "description" => :name, "amount" => :optional_money } },
       "direct_deposit_addition" => { employee: :required, fields: {} }
@@ -151,6 +151,8 @@ module PayrollSubmissions
         else
           result.merge!("employee_wage_rate_id" => rate.id, "wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
           normalize_extra_hours!(row, result, compensation, key)
+          moved = shown_rate_refusal(row, employee, rate)
+          @errors[key] << moved if moved
         end
       end
       spec[:fields].each do |field, type|
@@ -165,6 +167,29 @@ module PayrollSubmissions
       @errors[key] << "#{LABELS[kind]}: keep the note under #{MAX_TEXT} characters" if note.length > MAX_TEXT
       result["note"] = note if note.present?
       result
+    end
+
+    # The form sends the saved job's rate it showed beside an extra-hours row
+    # (shown_rate). The server's own rate is the one stored. A row with a
+    # shown rate that differs, or isn't a number, is refused, so the client
+    # never sends hours at a rate they didn't see. A row without one (an old
+    # page, or another caller) is accepted as before. shown_rate itself is
+    # never stored, so stored rows and their fingerprints don't change.
+    def shown_rate_refusal(row, employee, rate)
+      text = row["shown_rate"].to_s.strip
+      return nil if text.empty?
+
+      shown = BigDecimal(text, exception: false)
+      return nil if shown && shown == rate.rate
+
+      was = shown ? ", not $#{rate_text(shown)}" : ""
+      "#{employee.full_name}'s #{rate.label} rate is now $#{rate_text(rate.rate)}#{was}. Check it and send again."
+    end
+
+    # Whole cents as today ($20.00); a rate saved with more places keeps them ($20.125).
+    def rate_text(value)
+      whole, places = value.to_d.to_s("F").split(".")
+      "#{whole}.#{places.to_s.sub(/0+\z/, '').ljust(2, '0')}"
     end
 
     def normalize_extra_hours!(row, result, compensation, key)
@@ -280,6 +305,7 @@ module PayrollSubmissions
       text = value.to_s.strip
       case type
       when :hours then decimal(text, max: 1000, required: true, money: false)
+      when :optional_hours then text.empty? ? nil : decimal(text, max: 1000, required: true, money: false)
       when :money then decimal(text, max: 10_000_000, required: true, money: true)
       when :optional_money then text.empty? ? nil : decimal(text, max: 10_000_000, required: true, money: true)
       when :basis then BASES.include?(text) ? text : :invalid
@@ -314,7 +340,7 @@ module PayrollSubmissions
 
     def field_message(field, type)
       case type
-      when :hours then "enter hours greater than zero"
+      when :hours, :optional_hours then "enter hours greater than zero"
       when :money, :optional_money then "enter an amount greater than zero"
       when :basis then "choose whether the amount is the total or for each owner"
       when :wage_unit then "choose hourly or salary"

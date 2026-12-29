@@ -182,6 +182,24 @@ RSpec.describe "Employee incomplete intake", type: :request do
     end
   end
 
+  # What the new-hire form sends with incomplete entry on: a hire date, and a
+  # W-4 effective date only if staff entered one. A blank date keeps the
+  # withholding item missing; a filled one records a W-4 as handed in.
+  it "keeps the withholding election missing when a new hire is saved with a hire date and no W-4 date" do
+    enable_window
+    post "/api/v1/admin/employees", params: { employee: minimal.merge(hire_date: "2026-11-02", w4_effective_on: "") }
+    expect(response).to have_http_status(:created), response.body
+    employee = Employee.find(response.parsed_body.dig("data", "id"))
+    expect(employee.employee_w4_elections).to be_empty
+    expect(response.parsed_body.dig("data", "intake_readiness", "missing_fields")).to include("withholding_election")
+
+    post "/api/v1/admin/employees", params: { employee: minimal.merge(first_name: "Bea", hire_date: "2026-11-02", w4_effective_on: "2026-11-02") }
+    expect(response).to have_http_status(:created), response.body
+    dated = Employee.find(response.parsed_body.dig("data", "id"))
+    expect(dated.employee_w4_elections.pluck(:source)).to eq([ "employee_creation" ])
+    expect(response.parsed_body.dig("data", "intake_readiness", "missing_fields")).not_to include("withholding_election")
+  end
+
   it "filters only incomplete exceptions and protects completed fields" do
     create(:employee, company: company)
     enable_window

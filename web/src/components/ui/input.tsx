@@ -10,7 +10,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ className, label, labelTitle, error, helperText, id, type = 'text', onWheel, ...props }, ref) => {
+  ({ className, label, labelTitle, error, helperText, id, type = 'text', max, onWheel, ...props }, ref) => {
     const generatedId = useId();
     const inputId = id || generatedId;
     const handleWheel = (event: WheelEvent<HTMLInputElement>) => {
@@ -32,6 +32,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           id={inputId}
           type={type}
+          // Without a max, Chrome lets a date's year take up to 6 digits (mm/12/262026).
+          max={max ?? (type === 'date' ? '9999-12-31' : undefined)}
           className={controlClassName(className, { invalid: !!error })}
           aria-invalid={error ? 'true' : 'false'}
           aria-describedby={error ? `${inputId}-error` : helperText ? `${inputId}-helper` : undefined}
