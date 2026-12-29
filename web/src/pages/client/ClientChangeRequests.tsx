@@ -199,12 +199,12 @@ export function ClientChangeRequests() {
         <div className="space-y-1">
         {/* Leaving is asked for on the person's own page; say where. */}
         {!viewOnly && <p className="text-sm text-neutral-700">
-          Someone left? Open <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link> and choose the person.{' '}
+          Someone left? Open <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link> and choose the person.{' '}
           {clientManaged ? <>Select <strong>Terminate</strong> on their page.</> : <>Their page has the step to tell {firm} their last day.</>}
         </p>}
         {/* Messages are kept apart; this only says where their progress is. */}
         <p className="text-sm text-neutral-700">
-          Asked {firm} something in a message? Replies are in <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to="/messages">Messages</Link>.
+          Asked {firm} something in a message? Replies are in <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/messages">Messages</Link>.
         </p>
         </div>
         <div className="flex flex-col gap-4 md:flex-row">

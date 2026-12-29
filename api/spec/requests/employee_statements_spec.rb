@@ -460,9 +460,11 @@ RSpec.describe "Employee statements", type: :request do
       item_for(period_on(day.call(12, 31)))
       latest_of_year = stub_on(day.call(12, 24))
       next_year = stub_on(day.call(1, 7, 1))
-      # Not counted: a voided check, a run that isn't committed, and other people's pay.
-      voided = item_for(period_on(day.call(12, 29)))
-      voided.update_columns(voided: true)
+      # Not counted: reversed pay, a run that isn't committed, and other people's pay.
+      reversed = item_for(period_on(day.call(12, 29)))
+      reversal = { payroll_reversed_at: Time.current, payroll_reversal_reason: "Paid in error",
+        payroll_reversed_by_id: create(:user, role: :admin, company: company).id }
+      reversed.update_columns(**reversal)
       item_for(create(:pay_period, company: company, start_date: day.call(12, 14), end_date: day.call(12, 20),
         pay_date: day.call(12, 30), status: "calculated"))
       coworker = create(:employee, company: company)
@@ -495,6 +497,27 @@ RSpec.describe "Employee statements", type: :request do
       expect(later.call(earlier)).to eq(day.call(12, 31).iso8601)
       link.update!(former_access_until: day.call(12, 28).in_time_zone(PayrollBusinessClock::TIME_ZONE).end_of_day)
       expect(later.call(earlier)).to eq(day.call(12, 24).iso8601)
+    end
+
+    it "counts later pay the way the year's totals do: a voided check and a second run that day, not reversed pay" do
+      year = PayrollBusinessClock.today.year + 1
+      stub = stub_on(Date.new(year, 12, 17))
+      later = lambda do |document|
+        get "/api/v1/employee/statements/#{document.id}", headers: headers_for
+        response.parsed_body.fetch("later_payday_on")
+      end
+      expect(later.call(stub)).to be_nil
+
+      bonus = item_for(period_on(Date.new(year, 12, 17)))
+      expect(later.call(stub)).to eq("#{year}-12-17")
+      expect(later.call(post_stub!(bonus))).to be_nil
+
+      last = item_for(period_on(Date.new(year, 12, 31)))
+      last.update_columns(voided: true)
+      expect(later.call(stub)).to eq("#{year}-12-31")
+      last.update_columns(payroll_reversed_at: Time.current, payroll_reversal_reason: "Paid in error",
+        payroll_reversed_by_id: create(:user, role: :admin, company: company).id)
+      expect(later.call(stub)).to eq("#{year}-12-17")
     end
 
     it "serves the frozen PDF with no-store, and refuses a file that changed in storage" do

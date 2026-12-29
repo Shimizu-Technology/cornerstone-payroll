@@ -34,14 +34,14 @@ function showStub(laterPaydayOn: string | null, workerType: 'w2' | '1099' = 'w2'
 it('says the year totals leave out a later payday the W-2GU counts, only when the server says one paid this person', () => {
   showStub('2026-12-31');
   expect(screen.getByRole('region', { name: 'This year so far' }).textContent)
-    .toContain("These totals don't include your Dec 31 payday yet. Your 2026 W-2GU counts every payday in 2026.");
+    .toContain('These totals stop at this pay stub. Your 2026 W-2GU also counts what you were paid after it, through Dec 31.');
   cleanup();
 
   showStub(null);
-  expect(screen.getByRole('region', { name: 'This year so far' }).textContent).not.toMatch(/don.t include/);
+  expect(screen.getByRole('region', { name: 'This year so far' }).textContent).not.toMatch(/stop at this pay stub/);
 });
 
 it('names the 1099-NEC for a contractor, and reads the same for a view-only look', () => {
   showStub('2026-12-31', '1099', true);
-  expect(screen.getByText(/These totals don.t include your Dec 31 payday yet/).textContent).toContain('Your 2026 1099-NEC counts every payday in 2026.');
+  expect(screen.getByText(/These totals stop at this pay stub/).textContent).toContain('Your 2026 1099-NEC also counts what you were paid after it, through Dec 31.');
 });

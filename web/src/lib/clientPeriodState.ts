@@ -89,6 +89,8 @@ export function nothingOwedForPayday(period: {
     || ['paid', 'committed'].includes(period.client_state ?? '') || period.client_payroll_status === 'committed';
   if (!sentOrPaid) return false;
   const filesMissing = period.client_state === 'files_requested' || Boolean(period.file_requests?.some(request => request.status === 'requested'));
+  // Payroll is done, but the page still says "Requested files outstanding".
+  if (period.status === 'in_review' && period.client_payroll_status === 'committed') return false;
   const approvalWaiting = period.client_state === 'pending' || period.client_payroll_status === 'pending';
   return !filesMissing && !approvalWaiting;
 }

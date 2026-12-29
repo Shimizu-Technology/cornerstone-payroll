@@ -19,7 +19,7 @@ export function ClientMessages(): ReactElement {
       <div className="space-y-3 p-4 sm:p-6 lg:p-8">
         {/* Change requests are kept apart; this only says where their progress is. */}
         <p className="text-sm text-neutral-700">
-          Asked for a change to an employee, like a raise or a new hire? See where it stands in <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to="/change-requests">Change requests</Link>.
+          Asked for a change to an employee, like a raise or a new hire? See where it stands in <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/change-requests">Change requests</Link>.
         </p>
         <PortalMessagesPanel
           api={clientPortalThreadsApi}

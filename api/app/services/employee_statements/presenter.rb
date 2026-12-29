@@ -86,18 +86,21 @@ class EmployeeStatements
       )
     end
 
-    # The last payday later in this stub's year that paid this person. Its pay
-    # isn't in this stub's year totals, though the year's W-2GU or 1099-NEC
-    # counts it, so the app says so. Nil when this stub is the year's last.
+    # The last payday in this stub's year that paid this person after this
+    # stub, in the order the stub's year totals add runs up (a second run on
+    # the same day comes after). The year's W-2GU or 1099-NEC counts it, so the
+    # app says these totals don't. A voided check still counts; reversed pay
+    # doesn't. Nil when this stub is the year's last.
     # A former link never hears of a payday past its access window.
     def later_payday_on
       pay_date = item.pay_period.pay_date
       return unless pay_date
 
       last_day = [ pay_date.end_of_year, @statements.access_until ].compact.min
-      PayrollItem.reportable.not_voided.joins(:pay_period).merge(PayPeriod.reportable_committed)
+      PayrollItem.reportable.financially_reportable.joins(:pay_period).merge(PayPeriod.reportable_committed)
         .where(company_id: item.company_id, employee_id: item.employee_id)
-        .where(pay_periods: { pay_date: pay_date.next_day..last_day })
+        .where(pay_periods: { pay_date: pay_date..last_day })
+        .where("pay_periods.pay_date > :pay_date OR pay_periods.id > :period_id", pay_date: pay_date, period_id: item.pay_period_id)
         .maximum("pay_periods.pay_date")&.iso8601
     end
 

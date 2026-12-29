@@ -537,6 +537,13 @@ describe('says plainly when nothing is owed for a payday', () => {
     expect(await shows(period({ thread_id: 55, client_state: 'files_requested', file_requests: [request] as PeriodDetail['file_requests'] }))).toBe(false);
   });
 
+  it('does not say it on a paid payday that still reads "Requested files outstanding"', async () => {
+    const request = { id: 1, thread_id: 55, title: 'Timecards', category: 'payroll_source', status: 'responded' as const, status_label: 'Sent' };
+    mocks.threadGet.mockResolvedValue({ data: { id: 55, status: 'open', latest_message: { author_audience: 'client' } } });
+    expect(await shows(period({ thread_id: 55, status: 'in_review', status_label: 'Requested files outstanding', client_state: 'committed', client_payroll_status: 'committed',
+      file_requests: [request] as PeriodDetail['file_requests'] }))).toBe(false);
+  });
+
   it('does not say it while a payroll waits for their approval', async () => {
     expect(await shows(period({ status: 'draft_ready', client_state: 'pending', client_payroll_status: 'pending', review_pay_period_id: 40 }))).toBe(false);
   });
