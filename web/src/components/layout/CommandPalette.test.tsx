@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
@@ -50,5 +50,26 @@ describe('View as this client (was Sign in as) command discoverability', () => {
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
     await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'view as');
     expect(screen.queryByRole('button', { name: /View as this client/i })).toBeNull();
+  });
+});
+
+describe('typing right after it opens', () => {
+  it('keeps what was typed before the focus timer runs, and starts empty when opened again', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<MemoryRouter><CommandPalette open={false} onOpenChange={vi.fn()} /></MemoryRouter>);
+      rerender(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+      const box = screen.getByRole('textbox', { name: 'Find a page or client' }) as HTMLInputElement;
+      fireEvent.change(box, { target: { value: 'files due' } });
+      await act(async () => { vi.runAllTimers(); });
+      expect(box.value).toBe('files due');
+      expect(document.activeElement).toBe(box);
+
+      rerender(<MemoryRouter><CommandPalette open={false} onOpenChange={vi.fn()} /></MemoryRouter>);
+      rerender(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+      expect((screen.getByRole('textbox', { name: 'Find a page or client' }) as HTMLInputElement).value).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

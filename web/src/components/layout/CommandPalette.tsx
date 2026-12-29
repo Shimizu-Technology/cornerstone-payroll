@@ -345,13 +345,21 @@ export function CommandPalette({
     commandButtonRefs.current[safeSelectedIndex]?.scrollIntoView({ block: 'nearest' });
   }, [open, safeSelectedIndex, filteredCommands]);
 
-  useEffect(() => {
-    if (!open) return;
-    const focusTimer = window.setTimeout(() => {
+  // A fresh search each time it opens or changes mode. Cleared while rendering,
+  // not in a timer: a timer wiped what someone typed right after Ctrl+K.
+  const resetKey = open ? mode : null;
+  const [lastResetKey, setLastResetKey] = useState(resetKey);
+  if (resetKey !== lastResetKey) {
+    setLastResetKey(resetKey);
+    if (open) {
       setQuery('');
       setSelectedIndex(0);
-      inputRef.current?.focus();
-    }, 0);
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [mode, open]);
 

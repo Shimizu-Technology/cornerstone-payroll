@@ -249,7 +249,9 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/support-access');
     if (after) {
       await expect(page.getByRole('heading', { name: `Visits from ${FIRM}` })).toBeVisible();
-      await expect(page.getByText(`This page doesn't add anyone: to give a coworker access, ask ${FIRM} in Messages.`)).toBeVisible();
+      // The sentence says this page adds no one; the link next to it is how a manager asks.
+      await expect(page.getByText(`each visit is listed here. This page doesn't add anyone.`)).toBeVisible();
+      await expect(page.getByRole('main').getByRole('link', { name: 'Give a coworker access' })).toBeVisible();
       // The app's own name stays in the menu; the page itself names the firm.
       await expect(page.getByRole('main').getByText(/Cornerstone/)).toHaveCount(0);
       await fitsViewport(page, width);
@@ -265,7 +267,8 @@ for (const viewport of VIEWPORTS) {
     await mockClient(page, 'viewer');
     await page.goto('/support-access');
     await expect(page.getByRole('heading', { name: `Visits from ${FIRM}` })).toBeVisible();
-    await expect(page.getByText(`This page doesn't add anyone: to give a coworker access, ask your company’s manager to contact ${FIRM}.`)).toBeVisible();
+    await expect(page.getByText(`This page doesn't add anyone. To give a coworker access, ask your company’s manager to contact ${FIRM}.`)).toBeVisible();
+    await expect(page.getByRole('main').getByRole('link', { name: 'Give a coworker access' })).toHaveCount(0);
     await expect(page.getByText(/in Messages/)).toHaveCount(0);
     await fitsViewport(page, width);
     await shot(page, 'visits-view-only', width);
