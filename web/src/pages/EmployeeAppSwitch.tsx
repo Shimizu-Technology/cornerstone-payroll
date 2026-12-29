@@ -1,3 +1,4 @@
+import { CORNERSTONE_PAYROLL_PHONE, SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
@@ -272,6 +273,12 @@ function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
   return (notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check);
 }
 
+function FixContact({ owner }: { owner: Owner }) {
+  return owner === 'Cornerstone'
+    ? <>Call Cornerstone at <a className="underline" href={`tel:+1${CORNERSTONE_PAYROLL_PHONE.replaceAll('-', '')}`}>{CORNERSTONE_PAYROLL_PHONE}</a>.</>
+    : <>Email <a className="break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
+}
+
 function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string> }) {
   const failing = checks.filter((check) => check.status === 'failed').length;
   const blocking = master.blocked_by;
@@ -308,7 +315,7 @@ function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks
               {blocking.map((key) => (
                 <li key={key} className="[overflow-wrap:anywhere]">
                   {names[key] ?? key}
-                  <span className="text-neutral-600"> · {CHECK_COPY[key]?.owner ?? 'Shimizu Technology'} fixes this</span>
+                  <span className="text-neutral-600"> · {CHECK_COPY[key]?.owner ?? 'Shimizu Technology'} fixes this. <FixContact owner={CHECK_COPY[key]?.owner ?? 'Shimizu Technology'} /></span>
                 </li>
               ))}
             </ul>
@@ -363,7 +370,7 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
-        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong>{owner} fixes this</strong>. <FixContact owner={owner} /></p>}
         {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
         {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (

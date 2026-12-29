@@ -258,6 +258,25 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
       expect(InvoiceSendSchedule.where(invoice: invoice).count).to eq(1)
     end
 
+    it "points to support while the invoice sender is unavailable and restores retry when it is ready" do
+      allow(InvoiceSendJob).to receive(:perform_later)
+      save_and_send(key, recipient.id)
+      invoice = Invoice.find(response.parsed_body.dig("invoice", "id"))
+      schedule = InvoiceSendSchedule.where(invoice: invoice).sole
+      schedule.update_columns(status: "failed", attempts: 1, claimed_at: 1.minute.ago, sender_email: "sender@invoice.example",
+        last_error: "ArgumentError: Invoice sender email is not configured")
+
+      allow(StagingMailTransport).to receive(:available?).and_return(false)
+      save_and_send(key, recipient.id)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("error")).to include("Ask Shimizu Technology to set up invoice email")
+      expect(response.parsed_body.fetch("email_state")).to include("next_action" => "none")
+
+      allow(StagingMailTransport).to receive(:available?).and_return(true)
+      save_and_send(key, recipient.id)
+      expect(response.parsed_body.fetch("email_state")).to include("next_action" => "send_again")
+    end
+
     it "retries a failed email under the same schedule once the person has seen it fail, never a second invoice" do
       allow(InvoiceSendJob).to receive(:perform_later)
       save_and_send(key, recipient.id)

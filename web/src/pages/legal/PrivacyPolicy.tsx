@@ -1,3 +1,4 @@
+import { CORNERSTONE_PAYROLL_PHONE, SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { Link } from 'react-router';
 import { LegalLayout, LegalList, LegalSection, PRIVACY_LAST_UPDATED } from './LegalLayout';
 
@@ -230,13 +231,13 @@ export function PrivacyPolicy() {
       <LegalSection id="contact" title="Contact">
         <p>
           Questions about this policy or your information: Shimizu Technology,{' '}
-          <a href="mailto:support@shimizu-technology.com" className="font-semibold text-primary-800 underline underline-offset-4">
-            support@shimizu-technology.com
+          <a href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`} className="font-semibold text-primary-800 underline underline-offset-4">
+            {SHIMIZU_SUPPORT_EMAIL}
           </a>
           , 671-483-0219.
         </p>
         <p>
-          Questions about payroll services: Cornerstone Accounting and Business Management, 671-482-8671,{' '}
+          Questions about payroll services: Cornerstone Accounting and Business Management, {CORNERSTONE_PAYROLL_PHONE},{' '}
           <a href="https://cornerstone-accounting.tax" target="_blank" rel="noreferrer" className="font-semibold text-primary-800 underline underline-offset-4">
             cornerstone-accounting.tax
           </a>

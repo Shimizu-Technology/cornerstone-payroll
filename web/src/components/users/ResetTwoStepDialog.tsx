@@ -174,6 +174,7 @@ function SetupPanel({ setup, loading, busy, error, onCheckAgain }: {
 export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
   const confirmId = useId();
   const signOutId = useId();
+  const resetReasonId = useId();
   const [method, setMethod] = useState<IdentityCheckMethod | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [signOut, setSignOut] = useState(true);
@@ -192,6 +193,11 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
   const name = user.name || user.email;
   const afterAction = Boolean(result) || unknown;
   const ready = Boolean(method) && confirmed && !busy && !loadingSetup && Boolean(setup?.setup_token);
+  const resetReason = busy ? 'Wait for the current sign-in action to finish.'
+    : loadingSetup ? 'Payroll is checking their sign-in setup.'
+      : !setup?.setup_token ? 'Reset is unavailable until Payroll can check their sign-in setup. Choose Check again.'
+        : !method || !confirmed ? 'Choose how you verified their identity and tick the box to confirm.'
+          : null;
 
   // Bumped by each read and each action, so a read that an action or a newer read overtook is dropped.
   const setupRead = useRef(0);
@@ -388,12 +394,13 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
             </span>
           </label>
           {error && <ActionFeedback tone="error" message={error} />}
+          {resetReason && <p id={resetReasonId} role="status" className="text-sm text-neutral-700">{resetReason}</p>}
           <DialogFooter className="gap-2 sm:space-x-0">
             <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" onClick={onClose} disabled={Boolean(busy)}>
               Cancel
             </Button>
             {signOutButton}
-            <Button type="submit" variant="danger" className="min-h-11 sm:min-h-11" disabled={!ready}>
+            <Button type="submit" variant="danger" className="min-h-11 sm:min-h-11" disabled={!ready} aria-describedby={resetReason ? resetReasonId : undefined}>
               {busy === 'reset' ? 'Resetting…' : 'Reset two-step sign-in'}
             </Button>
           </DialogFooter>
