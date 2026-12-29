@@ -39,6 +39,9 @@ describe('Something looks wrong? on a pay stub', () => {
     expect(within(section).getByTestId('contact-phone').textContent).toBe('(671) 555-0123');
     expect(within(section).getByTestId('contact-email').textContent).toBe('office@harborfinch.example');
     expect(within(section).getByRole('link', { name: /^Call Ana Example/ }).getAttribute('href')).toBe('tel:6715550123');
+    const call = within(section).getByRole('link', { name: /^Call Ana Example/ });
+    const copy = within(section).getByRole('button', { name: 'Copy number for Ana Example' });
+    expect(call.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(section).getByRole('link', { name: /^Text Ana Example/ }).getAttribute('href')).toBe('sms:6715550123');
     expect(within(section).getByRole('link', { name: /^Email Ana Example/ }).getAttribute('href')).toBe('mailto:office@harborfinch.example');
   });

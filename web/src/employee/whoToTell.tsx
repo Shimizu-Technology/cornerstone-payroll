@@ -36,15 +36,15 @@ export function ContactRow({ contact, allowCopy = false }: { contact: HelpContac
         {contact.email && <p className="emp-contact-text break-all" data-testid="contact-email">{contact.email}</p>}
       </div>
       <div className="emp-contact-actions">
-        {phone && allowCopy && (
-          <EmpButton variant="secondary" className="emp-btn-small" aria-label={`Copy number for ${contact.name}`} onClick={() => { void copyPhone(); }}>
-            <Copy aria-hidden="true" className="size-5" />Copy number
-          </EmpButton>
-        )}
         {contact.phone && (
           <a className="emp-btn emp-btn-primary emp-btn-small" href={telHref(contact.phone)} aria-label={`Call ${contact.name}, ${phone}`}>
             <Phone aria-hidden="true" className="size-5" />Call
           </a>
+        )}
+        {phone && allowCopy && (
+          <EmpButton variant="secondary" className="emp-btn-small" aria-label={`Copy number for ${contact.name}`} onClick={() => { void copyPhone(); }}>
+            <Copy aria-hidden="true" className="size-5" />Copy number
+          </EmpButton>
         )}
         {contact.phone && contact.textOk && (
           <a className="emp-btn emp-btn-secondary emp-btn-small" href={smsHref(contact.phone)} aria-label={`Text ${contact.name}, ${phone}`}>
