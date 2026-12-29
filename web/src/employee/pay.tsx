@@ -708,7 +708,8 @@ function PayListPhone(): ReactElement {
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);
   return (
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
-      <Card><ContractorTaxNote />{body}<PayStubDeliveryChoice /></Card>
+      {/* The desktop card's title, for screen readers: its sections' h3s don't skip a level. */}
+      <Card><h2 className="sr-only">Your pay</h2><ContractorTaxNote />{body}<PayStubDeliveryChoice /></Card>
     </Page>
   );
 }

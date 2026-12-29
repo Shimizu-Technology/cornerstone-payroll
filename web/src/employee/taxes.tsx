@@ -10,7 +10,7 @@ import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData, type EmployeeData } from './useEmployeeData';
-import { WITHHOLDING_PATH } from './withholding';
+import { W4_FORM_PATH, WITHHOLDING_PATH } from './withholding';
 import { ContractorPaperLine, TaxFormDue, W2PaperLine } from './taxFormTiming';
 import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { useWhoToTell } from './helpContacts';
@@ -172,12 +172,13 @@ function W4Card({ who }: { who: string }): ReactElement {
       <div className="space-y-4">
         {/* Looking is its own way in, so nobody has to tap "Change" just to read it (wave 6 retest). */}
         {withholding && (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-4">
             <EmpButtonLink to={WITHHOLDING_PATH} variant="secondary" onClick={focusHeadingOnNextScreen}>
               See what your W-4 says now
             </EmpButtonLink>
             {canSign && (
-              <EmpButtonLink to={WITHHOLDING_PATH} onClick={focusHeadingOnNextScreen}>
+              // Straight to the form, as Home's W-4 card does; it sends anyone who can't sign yet back to the W-4 page.
+              <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen}>
                 Change your W-4
               </EmpButtonLink>
             )}

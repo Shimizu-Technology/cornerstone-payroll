@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { branding, context, employeeBaseUrl, json, mockEmployeeApi, signIn, tenantQuery, type EmployeeMock } from './employee-fixtures';
 
@@ -34,7 +35,8 @@ async function check(fn: () => Promise<void>): Promise<void> {
   if (!before) await fn();
 }
 
-function consent(kind: 'pay_statements' | 'w2gu', answer: 'not_answered' | 'keep_paper') {
+/** One row of GET /employee/delivery_consents (contracts.ts), before paperless delivery starts. */
+function consent(kind: 'pay_statements' | 'w2gu', answer: 'not_answered' | 'keep_paper'): Record<string, unknown> {
   return {
     kind,
     status: 'not_consented',
@@ -90,6 +92,9 @@ for (const width of [390, 1280]) {
         const line = page.getByTestId('pay-stub-delivery');
         await expect(line).toContainText(TODAY_AND_LATER);
         await noSidewaysScroll(page);
+        // No heading level is skipped, on the phone's one-card list too.
+        const levels = await page.locator('main').evaluate((main) => Array.from(main.querySelectorAll('h1, h2, h3, h4'), (heading) => Number(heading.tagName[1])));
+        levels.forEach((level, index) => { if (index > 0) expect(level - levels[index - 1]).toBeLessThanOrEqual(1); });
         await line.getByRole('link', { name: 'Choose paper or paperless' }).focus();
         await page.keyboard.press('Enter');
         await expect(page).toHaveURL(/\/go-paperless/);
@@ -135,6 +140,33 @@ for (const width of [390, 1280]) {
       });
     });
 
+    test('Tax forms: "See what your W-4 says now" opens the W-4 page, "Change your W-4" opens the form', async ({ page }) => {
+      const formText: unknown = JSON.parse(readFileSync(new URL('../../api/lib/assets/irs_form_w4_2026_text.json', import.meta.url), 'utf8'));
+      await signIn(page);
+      await page.clock.setFixedTime(new Date('2026-12-27T09:00:00+10:00'));
+      await mockEmployeeApi(page, { taxForms: [], context: { ...context, features: { ...context.features, withholding: true, w4_drafts: true } } });
+      await page.route('**/api/v1/employee/w4**', (route) => {
+        const path = new URL(route.request().url()).pathname.split('/employee/').pop();
+        if (path === 'w4/draft') return json(route, {
+          draft: null, ssn_on_file: true, legal_name: 'Tala Mendiola Reyes',
+          suggested_entries: { first_name: 'Tala', middle_initial: 'M', last_name: 'Reyes', address_line1: '100 Example Rd', city: 'Tamuning', state: 'GU', zip: '96913' },
+          editions: [{ year: 2026, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf', text: formText }],
+        });
+        return json(route, { can_sign: true, signing_open: true, has_draft: false, paper_copies: true, signatures: [], election: { filing_status: 'single', effective_on: '2026-10-11', default_withholding: true, nonresident_alien: false } });
+      });
+      await page.goto(`/taxes?${tenantQuery}`);
+      await expect(page.getByRole('heading', { level: 1, name: 'Tax forms' })).toBeVisible();
+      await snap(page, 'tax-forms-w4-signing-on');
+      await check(async () => {
+        await page.getByRole('link', { name: 'See what your W-4 says now' }).click();
+        await expect(page).toHaveURL(/\/taxes\/withholding(\?|$)/);
+        await page.goBack();
+        await page.getByRole('link', { name: 'Change your W-4' }).click();
+        await expect(page).toHaveURL(/\/taxes\/withholding\/form/);
+        await expect(page.getByRole('heading', { level: 1, name: /Personal information/ })).toBeVisible();
+      });
+    });
+
     test('Help says what to do with a new phone or a forgotten password', async ({ page }) => {
       await open(page, '/help', 'keep_paper', { branding: { ...branding, phone_sign_in: true } });
       await expect(page.getByRole('heading', { level: 1, name: 'Help' })).toBeVisible();
@@ -142,9 +174,11 @@ for (const width of [390, 1280]) {
         const newPhone = page.getByText('I got a new phone', { exact: true });
         await newPhone.focus();
         await page.keyboard.press('Enter');
-        await expect(page.getByText('Codes from an app on your old phone, or a new number?')).toBeVisible();
+        const answer = page.locator('[data-question="new-phone"]');
+        await expect(answer).toContainText('then set up two-step sign-in again under My info, Sign-in & security');
+        await expect(answer).toContainText('If you sign in with your phone number and it changed: backup codes don’t work there.');
         await page.getByText('I forgot my password', { exact: true }).click();
-        await expect(page.getByText('There’s no reset by text, to keep your pay safe.', { exact: false })).toBeVisible();
+        await expect(page.getByText('there’s no reset by text, to keep your pay safe.', { exact: false })).toBeVisible();
         await noSidewaysScroll(page);
       });
       // Main's Help has no such question: show its list of questions instead.
@@ -157,8 +191,8 @@ for (const width of [390, 1280]) {
       await page.goto(`/sign-in?${tenantQuery}`);
       await page.getByText("Can't sign in?").click();
       await check(async () => {
-        await expect(page.getByText("There's no password reset by text. Ask your manager at Coral Kitchen for a new sign-up code.", { exact: false })).toBeVisible();
-        await expect(page.getByText('Lost the phone your two-step codes go to? Sign in with one of your backup codes.')).toBeVisible();
+        await expect(page.getByText("If you sign in with your phone number: there's no password reset by text, and backup codes don't work there. Ask your manager at Coral Kitchen for a new sign-up code.")).toBeVisible();
+        await expect(page.getByText('Sign in with your email and lost the phone your two-step codes go to? Use one of your backup codes.')).toBeVisible();
       });
       await snap(page, 'cant-sign-in', true);
     });

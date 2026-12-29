@@ -226,7 +226,8 @@ describe('the W-4 card on Tax forms', () => {
     const look = screen.queryByRole('link', { name: 'See what your W-4 says now' });
     expect(Boolean(look)).toBe('withholding' in features);
     if (look) expect(look.getAttribute('href')).toBe('/taxes/withholding');
-    if (button) expect(screen.getByRole('link', { name: button })).toBeTruthy();
+    // Change goes straight to the form, as Home does.
+    if (button) expect(screen.getByRole('link', { name: button }).getAttribute('href')).toBe('/taxes/withholding/form');
     else expect(screen.queryByRole('link', { name: 'Change your W-4' })).toBeNull();
     expect(Boolean(screen.queryByTestId('paper-w4'))).toBe(paper);
     if (paper) {
