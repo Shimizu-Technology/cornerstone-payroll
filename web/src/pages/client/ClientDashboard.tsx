@@ -20,6 +20,7 @@ import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 import { OpenFileRequestsCard } from './OpenFileRequestsCard';
+import { NoSendByDaysNote } from '@/components/client-portal/NoSendByDaysNote';
 import { YEAR_COST_ANCHOR } from './ClientYearPayrollCost';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
@@ -289,6 +290,8 @@ export function ClientDashboard(): ReactElement {
         </Card>
 
         <PayrollFilesEntry />
+        {/* Firm tools off, so the firm's send-by and approve-by days aren't here. */}
+        {currentSummary?.summary?.enabled === false && <NoSendByDaysNote />}
         </>)}
 
         {!supportToken && !viewOnly && (

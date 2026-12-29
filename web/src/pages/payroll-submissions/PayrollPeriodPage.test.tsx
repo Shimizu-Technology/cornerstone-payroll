@@ -442,7 +442,7 @@ it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart f
     firm_schedule: { files_due_on: '2026-11-16', approval_due_on: '2026-11-18', pay_date: '2026-11-20', files_due_overridden: false, approval_due_overridden: false, warnings: [] },
   }) });
   renderAt('client');
-  const section = (await screen.findByRole('heading', { name: 'Firm schedule dates' })).closest('section') as HTMLElement;
+  const section = (await screen.findByRole('heading', { name: 'Dates for this payday' })).closest('section') as HTMLElement;
   expect(within(section).getByText('Files due')).toBeTruthy();
   expect(within(section).getByText('Mon, Nov 16, 2026')).toBeTruthy();
   expect(within(section).getByText('Approve by')).toBeTruthy();
