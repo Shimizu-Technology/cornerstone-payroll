@@ -424,7 +424,7 @@ it('tells the page whether the upload form is on screen', async () => {
   const section = () => render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" onUploadFormShown={onShown} /></MemoryRouter>);
   const { unmount } = section();
   await screen.findByText('Upload signed paper W-9', { selector: 'h4' });
-  expect(onShown).toHaveBeenLastCalledWith(true);
+  await waitFor(() => expect(onShown).toHaveBeenLastCalledWith(true));
   unmount();
   expect(onShown).toHaveBeenLastCalledWith(false);
 
