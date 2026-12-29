@@ -1,7 +1,7 @@
 import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
 import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftPromptDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
-import { Suspense, useEffect, useRef, type JSXElementConstructor, type ReactElement, type ReactNode } from 'react';
+import { Fragment, Suspense, useEffect, useRef, type JSXElementConstructor, type ReactElement, type ReactNode } from 'react';
 import { AppErrorFallback } from '@/components/AppErrorFallback';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
@@ -666,10 +666,12 @@ function AppFeedback({ children }: { children: ReactNode }) {
   const { user, isLoading: authLoading } = useAuth();
   const { activeCompanyId, activeOrganizationId, loading: companyLoading } = useCompany();
   const { pathname } = useLocation();
-  if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <AppShellLoader />;
+  const loading = !isPublicPath(pathname) && (authLoading || companyLoading);
   const financePage = pathname.startsWith('/tools/invoices') || pathname.startsWith('/tools/expenses') || pathname.startsWith('/tools/finance');
   const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${financePage ? 'finance' : activeCompanyId ?? 'none'}`;
-  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /><WorksheetDraftPromptDialog /></FeedbackProvider>;
+  return <FeedbackProvider key={user?.id ?? 'signed-out'} scopeKey={scope}>
+    {loading ? <AppShellLoader /> : <Fragment key={scope}>{children}<HoursSourceConflictDialog /><WorksheetDraftPromptDialog /></Fragment>}
+  </FeedbackProvider>;
 }
 
 const developmentToken = async () => null;

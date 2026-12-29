@@ -274,7 +274,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await shot(page, 'delete-confirm');
     });
 
-    test('a paid check without a number has no check to preview; a tax reservation is not called prepared', async ({ page }) => {
+    test('a paid check without a number has no check to preview; a tax reservation is not labeled saved for printing', async ({ page }) => {
       const paidNoNumber = { ...draft, id: 36, payable_to: 'Island Freight', paid_at: '2026-12-02T00:00:00Z', check_status: 'paid' };
       const reserved = { ...draft, id: 37, payable_to: 'Treasurer of Guam', check_type: 'tax_deposit', amount: 412.4,
         payment_period_type: 'pay_period', pay_period_id: 5, liability_payment: true };
@@ -291,7 +291,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const reservedRow = page.locator('div.divide-y > div').filter({ hasText: 'Reserves taxes owed' });
       await expect(reservedRow.getByText('Reserves taxes owed')).toBeVisible();
       await expect(reservedRow.getByText('Draft · no check number yet')).toBeVisible();
-      await expect(reservedRow.getByText('prepared', { exact: true })).toHaveCount(0);
+      await expect(reservedRow.getByText('Saved for printing', { exact: true })).toHaveCount(0);
       await page.getByText('Reserves taxes owed').scrollIntoViewIfNeeded();
       await shot(page, 'no-check-to-preview');
     });

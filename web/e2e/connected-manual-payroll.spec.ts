@@ -77,7 +77,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
       CONNECTED_BROWSER_GENERATION_ID: String(generationBody.check_print_generation.id) },
     stdio: 'pipe',
   });
-  await expect(printDialog.getByText('Prepared', { exact: true }).first()).toBeVisible();
+  await expect(printDialog.getByText('Saved for printing', { exact: true }).first()).toBeVisible();
   await printDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Record Issued', exact: true }).first()).toBeVisible();
 

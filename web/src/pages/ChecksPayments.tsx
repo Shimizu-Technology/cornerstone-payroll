@@ -32,6 +32,7 @@ import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/component
 import { DRT } from '@/lib/constants';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
+import { REMITTANCE_SAVE_FINISHED } from '@/components/payroll/RecordPaymentDialog';
 import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
@@ -204,7 +205,7 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 }
 
 export function ChecksPayments() {
-  const { activeCompanyId, activeCompany } = useCompany();
+  const { activeCompanyId, activeCompany, scopeChangePending } = useCompany();
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canWrite = canWriteCompany(activeCompany);
   const auth = useOptionalAuth();
@@ -736,6 +737,20 @@ export function ChecksPayments() {
   // The register shows the same checks (numbers, printed and paid dates),
   // so every saved change reloads it too.
   const refreshRegister = useCallback(() => setCheckRegisterRefreshVersion(value => value + 1), []);
+  useLayoutEffect(() => {
+    // A loaded Taxes owed panel handles its own refresh. During loading or on
+    // another tab the page can still refresh the original client's balances.
+    if (scopeChangePending || (tab === 'taxes-owed' && !liabilityLoading && !liabilityError &&
+        liabilityCenter?.company_id === activeCompanyId)) return;
+    const refreshAfterSave = (event: Event) => {
+      if (!(event instanceof CustomEvent) || event.detail !== activeCompanyId) return;
+      void loadLiabilities();
+      void reloadChecks();
+      refreshRegister();
+    };
+    window.addEventListener(REMITTANCE_SAVE_FINISHED, refreshAfterSave);
+    return () => window.removeEventListener(REMITTANCE_SAVE_FINISHED, refreshAfterSave);
+  }, [activeCompanyId, liabilityCenter, liabilityError, liabilityLoading, loadLiabilities, refreshRegister, reloadChecks, scopeChangePending, tab]);
 
   // Shows the saved payment at once, then reloads the filtered page and its
   // totals: a Mark Paid under the Printed filter leaves the list, and an
@@ -1117,7 +1132,7 @@ export function ChecksPayments() {
                 <p className="text-sm font-semibold">Lost, stolen or damaged check #{reviewed.check_number}</p>
                 <p className="text-sm text-neutral-700">
                   {hasPaymentExposureRecord(reviewed)
-                    ? 'Payroll has a record of this check being prepared, printed or issued. It may already be on paper.'
+                    ? 'Payroll has a record of this check being saved for printing, printed or issued. It may already be on paper.'
                     : 'Payroll has no record of this check being printed or issued. Was it printed outside Payroll?'}
                   {' '}Ask the bank to stop payment if the check was lost or stolen.
                 </p>
@@ -1672,7 +1687,7 @@ export function ChecksPayments() {
           </DialogHeader>
           <div className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm"><span className="font-medium">Standalone record:</span> {linkingCheck.payable_to} · Check #{linkingCheck.check_number} · {formatCurrency(Number(linkingCheck.amount))}</div>
           {linkLoading ? <p className="mt-4 text-sm text-neutral-500">Finding matching payroll checks…</p> : payrollMatches.length === 0 ? (
-            <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No issued payroll check matches this check number and net amount. Confirm payroll check delivery, then refresh this match. Do not link a merely prepared check.</p>
+            <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No issued payroll check matches this check number and net amount. Confirm payroll check delivery, then refresh this match. Only link a check after it has been issued.</p>
           ) : (
             <div className="mt-4 space-y-4">
               <div className="space-y-2" role="radiogroup" aria-label="Matching payroll check">

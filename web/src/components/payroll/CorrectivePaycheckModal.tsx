@@ -69,6 +69,18 @@ function recordedFormInputs(recorded: CorrectivePaycheckSnapshot) {
 
 const HOUR_FIELDS = ['hours_worked', 'overtime_hours', 'holiday_hours', 'pto_hours'] as const;
 
+function correctionInputs(form: Pick<FormState, keyof ReturnType<typeof recordedFormInputs>>): CorrectivePaycheckInputs {
+  return {
+    hours_worked: num(form.hours_worked), overtime_hours: num(form.overtime_hours),
+    holiday_hours: num(form.holiday_hours), pto_hours: num(form.pto_hours),
+    bonus: num(form.bonus), reported_tips: num(form.reported_tips), tips_paid_out: num(form.tips_paid_out),
+  };
+}
+
+function reviewKey(payDate: string, inputs: CorrectivePaycheckInputs) {
+  return JSON.stringify([payDate, inputs]);
+}
+
 function baselineFormInputs(result: CorrectivePaycheckPreview) {
   const recorded = result.recorded ?? result.original;
   const inputs = recordedFormInputs(recorded);
@@ -126,9 +138,8 @@ export function CorrectivePaycheckModal({
     notes: '',
   }));
   const [preview, setPreview] = useState<CorrectivePaycheckPreview | null>(null);
-  const [latestRecorded, setLatestRecorded] = useState<CorrectivePaycheckSnapshot | null>(null);
   const [baseline, setBaseline] = useState<CorrectivePaycheckSnapshot | null>(null);
-  const [baselinePreview, setBaselinePreview] = useState<CorrectivePaycheckPreview | null>(null);
+  const reviewedKey = useRef<string | null>(null);
   const previewGeneration = useRef(0);
   const baselineLoaded = useRef(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -143,8 +154,8 @@ export function CorrectivePaycheckModal({
     const generation = ++previewGeneration.current;
     baselineLoaded.current = false;
     setBaseline(null);
-    setLatestRecorded(null);
-    setBaselinePreview(null);
+    reviewedKey.current = null;
+    const payDate = defaultCorrectivePayDate(originalPayPeriod.pay_date);
     setForm({
       hours_worked: toStr(originalItem.hours_worked),
       overtime_hours: toStr(originalItem.overtime_hours),
@@ -153,7 +164,7 @@ export function CorrectivePaycheckModal({
       bonus: toStr(originalItem.bonus),
       reported_tips: toStr(originalItem.reported_tips),
       tips_paid_out: toStr(originalItem.tips_paid_out),
-      pay_date: defaultCorrectivePayDate(originalPayPeriod.pay_date),
+      pay_date: payDate,
       reason: '',
       notes: '',
     });
@@ -168,7 +179,7 @@ export function CorrectivePaycheckModal({
         const inputs = baselineFormInputs(result);
         baselineLoaded.current = true;
         setBaseline(recorded);
-        setBaselinePreview(result);
+        reviewedKey.current = reviewKey(payDate, correctionInputs(inputs));
         setForm(current => ({ ...current, ...inputs }));
         setPreview(result);
       }).catch(err => {
@@ -179,31 +190,25 @@ export function CorrectivePaycheckModal({
     return () => { previewGeneration.current += 1; baselineLoaded.current = false; };
   }, [open, originalItem.id, originalItem.employee_id, originalPayPeriod.id, setIssueError, setPreviewError]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const inputError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
+  const numberError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
     .some(([, value]) => value !== '' && (!Number.isFinite(Number(value)) || !/^-?\d+(?:\.\d{1,2})?$/.test(value)))
     ? 'Hours and money must use no more than two decimal places. Review the value before requesting a preview or issuing.'
-    // Until the recorded hours load, nothing can be typed and there is nothing to compare with.
-    : baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
+    : null;
+  const hoursError = baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
+  const inputError = numberError ?? hoursError;
 
   const payDateError = form.pay_date && form.pay_date.slice(0, 4) !== originalPayPeriod.pay_date.slice(0, 4)
     ? 'Prior-year corrections require a separately reviewed prior-year process; this paycheck cannot move wages between tax years.'
     : null;
 
-  const correctedInputs: CorrectivePaycheckInputs = useMemo(
-    () => ({
-      hours_worked: num(form.hours_worked),
-      overtime_hours: num(form.overtime_hours),
-      holiday_hours: num(form.holiday_hours),
-      pto_hours: num(form.pto_hours),
-      bonus: num(form.bonus),
-      reported_tips: num(form.reported_tips),
-      tips_paid_out: num(form.tips_paid_out),
-    }),
-    [form.hours_worked, form.overtime_hours, form.holiday_hours, form.pto_hours, form.bonus, form.reported_tips, form.tips_paid_out],
+  const { hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out } = form;
+  const correctedInputs = useMemo(
+    () => correctionInputs({ hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out }),
+    [hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out],
   );
+  const currentReviewKey = reviewKey(form.pay_date, correctedInputs);
 
-  // Did the operator actually change anything? (Cheap local diff so we
-  // don't fire a preview request for an unchanged form.)
+  // Compare the typed totals with the latest amounts the server recorded.
   const inputsChanged = useMemo(() => {
     if (!baseline) return false;
     const o = baseline;
@@ -219,32 +224,36 @@ export function CorrectivePaycheckModal({
   }, [form, baseline]);
 
   // Debounced preview fetch when corrected inputs change.
-  const fetchPreview = useCallback(async (force = false) => {
-    if (inputError || payDateError) return;
-    if ((!baseline || !inputsChanged) && !force) {
-      setPreview(null);
-      setPreviewError(null);
-      return;
-    }
+  const fetchPreview = useCallback(async (refresh = false) => {
+    if (numberError || payDateError || (hoursError && !refresh)) return;
     setPreviewLoading(true);
     setPreviewError(null);
     const generation = ++previewGeneration.current;
     try {
-      const result = baseline ? await payPeriodsApi.correctivePaycheckPreview(originalPayPeriod.id, {
+      const readRecorded = () => fetchRecordedBaseline(originalPayPeriod.id, originalItem);
+      let baselineOnly = !baseline || Boolean(hoursError);
+      const result = baselineOnly ? await readRecorded() : await payPeriodsApi.correctivePaycheckPreview(originalPayPeriod.id, {
         employee_id: originalItem.employee_id,
         corrected_inputs: correctedInputs,
         pay_date: form.pay_date,
-      }) : await fetchRecordedBaseline(originalPayPeriod.id, originalItem);
+      }).catch((error: unknown) => {
+        if (!refresh || !(error instanceof Error) || !/hours is too many for one paycheck/i.test(error.message)) throw error;
+        // The typed hours may have passed against the older recorded amounts.
+        baselineOnly = true;
+        return readRecorded();
+      });
       if (generation === previewGeneration.current) {
-        setLatestRecorded(result.recorded ?? result.original);
-        setPreview(result);
+        const recorded = result.recorded ?? result.original;
         if (!baseline) {
-          const recorded = result.recorded ?? result.original;
           const inputs = baselineFormInputs(result);
           baselineLoaded.current = true;
-          setBaseline(recorded); setBaselinePreview(result);
+          reviewedKey.current = reviewKey(form.pay_date, correctionInputs(inputs));
           setForm(current => ({ ...current, ...inputs }));
+        } else {
+          reviewedKey.current = baselineOnly ? reviewKey(form.pay_date, correctionInputs(recordedFormInputs(recorded))) : currentReviewKey;
         }
+        setBaseline(recorded);
+        setPreview(!baseline || reviewedKey.current === currentReviewKey ? result : null);
       }
     } catch (err) {
       if (generation === previewGeneration.current) {
@@ -254,27 +263,26 @@ export function CorrectivePaycheckModal({
     } finally {
       if (generation === previewGeneration.current) setPreviewLoading(false);
     }
-  }, [baseline, inputsChanged, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, inputError, form.pay_date, payDateError]);
+  }, [baseline, currentReviewKey, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, numberError, hoursError, form.pay_date, payDateError]);
 
   useEffect(() => {
     if (!open || !baseline || !baselineLoaded.current) return;
     if (inputError || payDateError) {
       previewGeneration.current += 1;
+      reviewedKey.current = null;
       setPreview(null);
       setPreviewLoading(false);
       return;
     }
+    // Updating the baseline from this request must not schedule it again.
+    if (reviewedKey.current === currentReviewKey) return;
     previewGeneration.current += 1;
-    if (!inputsChanged) {
-      setPreview(baselinePreview);
-      setPreviewLoading(false);
-      return;
-    }
+    reviewedKey.current = null;
     setPreview(null);
-    setPreviewLoading(inputsChanged);
-    const handle = setTimeout(fetchPreview, 350);
+    setPreviewLoading(true);
+    const handle = setTimeout(() => void fetchPreview(), 350);
     return () => clearTimeout(handle);
-  }, [open, baseline, baselinePreview, inputsChanged, fetchPreview, inputError, payDateError]);
+  }, [open, baseline, currentReviewKey, fetchPreview, inputError, payDateError]);
 
   const canSubmit =
     !!baseline &&
@@ -324,7 +332,6 @@ export function CorrectivePaycheckModal({
   const reportedTipsDelta = deltas?.reported_tips_delta ?? deltas?.reported_tips ?? 0;
   const tipsPaidOutDelta = deltas?.tips_paid_out_delta ?? deltas?.tips_paid_out ?? 0;
   const corrected = preview?.corrected;
-  const rowBaseline = latestRecorded ?? baseline;
   const recorded = preview?.recorded ?? preview?.original;
   const willGenerateCheck = preview?.meta.will_generate_check ?? false;
   // The supplemental pays the way the employee is paid today: the service
@@ -360,14 +367,14 @@ export function CorrectivePaycheckModal({
             </p>
             {baseline && HOUR_FIELDS.some(field => (baseline[field] ?? 0) < 0) && (
               <p className="text-sm text-gray-700" role="status">
-                Voiding earlier corrections left some recorded hours below zero. Those boxes start with the original hours we verified.
+                Voiding earlier corrections left some recorded hours below zero.
                 Check what the total hours should have been before issuing this correction.
               </p>
             )}
 
             {inputError && <p role="alert" className="text-sm text-red-700">{inputError}</p>}
 
-            <FieldRow label="Regular hours" recorded={rowBaseline ? rowBaseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
+            <FieldRow label="Regular hours" recorded={baseline ? baseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
               <NumericInput
                 aria-label="Regular hours" disabled={!baseline || issuing}
                 min={0}
@@ -377,7 +384,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, hours_worked: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Overtime hours" recorded={rowBaseline ? rowBaseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
+            <FieldRow label="Overtime hours" recorded={baseline ? baseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
               <NumericInput
                 aria-label="Overtime hours" disabled={!baseline || issuing}
                 min={0}
@@ -387,7 +394,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, overtime_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Holiday hours" recorded={rowBaseline ? rowBaseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
+            <FieldRow label="Holiday hours" recorded={baseline ? baseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
               <NumericInput
                 aria-label="Holiday hours" disabled={!baseline || issuing}
                 min={0}
@@ -397,7 +404,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, holiday_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="PTO hours" recorded={rowBaseline ? rowBaseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
+            <FieldRow label="PTO hours" recorded={baseline ? baseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
               <NumericInput
                 aria-label="PTO hours" disabled={!baseline || issuing}
                 min={0}
@@ -407,7 +414,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, pto_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Bonus" recorded={rowBaseline ? rowBaseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
+            <FieldRow label="Bonus" recorded={baseline ? baseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
               <NumericInput
                 aria-label="Bonus" disabled={!baseline || issuing}
                 min={0}
@@ -417,7 +424,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, bonus: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Reported tips" recorded={rowBaseline ? rowBaseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
+            <FieldRow label="Reported tips" recorded={baseline ? baseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
               <NumericInput
                 aria-label="Reported tips" disabled={!baseline || issuing}
                 min={0}
@@ -427,7 +434,7 @@ export function CorrectivePaycheckModal({
                 onValueChange={value => setForm(f => ({ ...f, reported_tips: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Tips paid out" recorded={rowBaseline ? rowBaseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
+            <FieldRow label="Tips paid out" recorded={baseline ? baseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
               <NumericInput
                 aria-label="Tips paid out" disabled={!baseline || issuing}
                 min={0}

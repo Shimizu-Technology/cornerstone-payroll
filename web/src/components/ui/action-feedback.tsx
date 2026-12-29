@@ -13,6 +13,7 @@ type FeedbackInput = { tone: FeedbackTone; message: string; children?: ReactNode
 type FeedbackEntry = FeedbackInput & { id: string; revision: number; scope: string; owners: string[]; content?: () => ReactNode; writeMaintenance?: boolean };
 interface FeedbackContextValue {
   notify: (input: FeedbackInput, owner?: string) => void;
+  notifyCurrent: (input: FeedbackInput, owner?: string) => void;
   publish: (input: FeedbackInput, owner: string, content: () => ReactNode) => void;
   release: (owner: string) => void;
   dismissNotice: (input: FeedbackInput, owner: string) => void;
@@ -44,7 +45,7 @@ export function pageHeaderClearance(): number {
 // Headers change with the route and nothing announces it, so while a toast shows its place is checked this often.
 const CLEARANCE_CHECK_MS = 300;
 
-/** Scoped to the signed-in user and company, so notices never cross client boundaries. */
+/** Ordinary feedback is scoped to the signed-in user and company. */
 export function FeedbackProvider({ children, scopeKey = 'default' }: { children: ReactNode; scopeKey?: string }) {
   const [entries, setEntries] = useState<FeedbackEntry[]>([]);
   const sequence = useRef(0);
@@ -73,6 +74,10 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
     });
   }, [scopeKey]);
   const notify = useCallback((input: FeedbackInput, owner?: string) => enqueue(input, owner, undefined, true), [enqueue]);
+  // Explicitly named results can follow the signed-in operator across clients.
+  const currentNotify = useRef(notify);
+  currentNotify.current = notify;
+  const notifyCurrent = useCallback((input: FeedbackInput, owner?: string) => currentNotify.current(input, owner), []);
   useEffect(() => {
     const onMaintenance = (event: Event) => {
       if (event instanceof CustomEvent && typeof event.detail === 'string') {
@@ -110,7 +115,7 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
       return owners.length ? [{ ...entry, owners }] : [];
     }));
   }, [scopeKey]);
-  const value = useMemo(() => ({ notify, publish, release, dismissNotice }), [notify, publish, release, dismissNotice]);
+  const value = useMemo(() => ({ notify, notifyCurrent, publish, release, dismissNotice }), [notify, notifyCurrent, publish, release, dismissNotice]);
   useEffect(() => { setEntries((current) => current.filter((entry) => entry.scope === scopeKey)); }, [scopeKey]);
   const visible = entries.filter((entry) => entry.scope === scopeKey);
   const region = useRef<HTMLDivElement>(null);
@@ -208,13 +213,13 @@ export function ActionFeedback({ tone, message, children, retryKey, withdrawOnCl
   return <div role={tone === 'error' ? 'alert' : 'status'}>{children || message}</div>;
 }
 
-export function useFeedback(): { notify: (input: FeedbackInput) => void; dismiss: (input: FeedbackInput) => void } {
+export function useFeedback({ acrossClients = false } = {}): { notify: (input: FeedbackInput) => void; dismiss: (input: FeedbackInput) => void } {
   const feedback = useContext(FeedbackContext);
   const owner = useId();
-  const publish = feedback?.notify;
+  const publish = acrossClients ? feedback?.notifyCurrent : feedback?.notify;
   const release = feedback?.release;
   useEffect(() => () => release?.(owner), [owner, release]);
-  const notify = useCallback((input: FeedbackInput) => publish?.(input, owner), [owner, publish]);
+  const notify = useCallback((input: FeedbackInput) => publish?.(input, acrossClients ? undefined : owner), [acrossClients, owner, publish]);
   const dismissNotice = feedback?.dismissNotice;
   const dismiss = useCallback((input: FeedbackInput) => dismissNotice?.(input, owner), [dismissNotice, owner]);
   return useMemo(() => ({ notify, dismiss }), [notify, dismiss]);

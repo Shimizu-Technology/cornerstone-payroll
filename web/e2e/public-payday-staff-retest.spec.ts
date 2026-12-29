@@ -132,20 +132,32 @@ for (const width of [390, 1280]) {
       await page.goto('/');
       await page.addScriptTag({ type: 'module', content: "import { mountPrinterSetupHarness } from '/e2e/fixtures/printer-setup-harness.tsx'; mountPrinterSetupHarness();" });
       const setup = page.getByRole('button', { name: 'Set up a printer', exact: true });
+      if (width === 390 && evidenceDir && !before) {
+        await page.getByRole('textbox', { name: 'Check number for Avery Sample' }).filter({ visible: true })
+          .evaluate(el => el.scrollIntoView({ block: 'center' }));
+      }
       await capture(page, setup, 'print-setup');
       if (before) return;
       const help = page.getByText(/Set up your printer once so the check lines up/);
       await expect(help).toBeVisible();
       await expect(help).toContainText('Checks you picked stay picked if their details are still the same.');
-      const close = setup.locator('..').getByRole('button', { name: 'Close', exact: true });
+      const footer = setup.locator('..');
+      const close = footer.getByRole('button', { name: 'Close', exact: true });
       const [helpBox, closeBox, setupBox] = await Promise.all([help.boundingBox(), close.boundingBox(), setup.boundingBox()]);
       if (width === 390) {
         expect(helpBox!.y + helpBox!.height).toBeLessThan(setupBox!.y);
         expect(setupBox!.y + setupBox!.height).toBeLessThan(closeBox!.y);
       } else {
+        const leftInset = await help.evaluate(el => {
+          const footer = el.parentElement!;
+          return el.getBoundingClientRect().left - footer.getBoundingClientRect().left - parseFloat(getComputedStyle(footer).paddingLeft);
+        });
+        expect(Math.abs(leftInset)).toBeLessThan(1);
         expect(helpBox!.x + helpBox!.width).toBeLessThan(closeBox!.x);
         expect(closeBox!.x + closeBox!.width).toBeLessThan(setupBox!.x);
       }
+      await expect(page.getByRole('option', { name: 'Not saved yet', exact: true })).toHaveCount(1);
+      await expect(page.getByRole('option', { name: 'Saved or printed', exact: true })).toHaveCount(1);
       await expect(page.getByRole('button', { name: 'Get checks ready' })).toHaveCount(0);
       await setup.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Set up a printer' });
@@ -153,6 +165,44 @@ for (const width of [390, 1280]) {
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
       await expect(setup).toBeFocused();
+    });
+
+    test('a covered Results trigger closes its menu and takes focus back', async ({ page }) => {
+      await fixtures(page);
+      await page.goto('/companies/1/pay-runs/2/work');
+      const results = page.locator('#payroll-results > summary');
+      await expect(results).toBeVisible();
+      if (!(await results.evaluate(el => (el.parentElement as HTMLDetailsElement).open))) await results.press('Enter');
+      const actions = page.getByLabel('More actions for Piper Example').filter({ visible: true }).first();
+      await actions.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await actions.press('Enter');
+      const correct = actions.locator('..').getByRole('button', { name: 'Correct', exact: true });
+      await correct.focus();
+
+      const reads = await actions.evaluate(async (trigger) => {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const { left, top, width, height } = trigger.getBoundingClientRect();
+        const cover = document.createElement('div');
+        Object.assign(cover.style, { position: 'fixed', zIndex: '9000', left: `${left}px`, top: `${top}px`,
+          width: `${width}px`, height: `${height}px` });
+        document.body.append(cover);
+        const hitTest = document.elementFromPoint.bind(document);
+        let count = 0;
+        document.elementFromPoint = (x, y) => {
+          if (x === left + width / 2 && y === top + height / 2) count += 1;
+          return hitTest(x, y);
+        };
+        window.dispatchEvent(new Event('resize'));
+        window.visualViewport?.dispatchEvent(new Event('resize'));
+        window.visualViewport?.dispatchEvent(new Event('scroll'));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        document.elementFromPoint = hitTest;
+        cover.remove();
+        return count;
+      });
+      expect(reads).toBe(1);
+      await expect(correct).toBeHidden();
+      await expect(actions).toBeFocused();
     });
 
     test('the Bonus selection explains the next step without moving focus', async ({ page }) => {

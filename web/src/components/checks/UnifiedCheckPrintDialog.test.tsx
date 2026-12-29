@@ -509,7 +509,7 @@ describe('UnifiedCheckPrintDialog', () => {
 
         const banner = expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 3 can print)');
         expect(within(banner).getByText('Review the hours and mark each worker as already paid or still owed. It takes your second sign-in step.')).toBeTruthy();
-        expect(within(banner).getByText('Other checks on this pay run wait as well, because a print package covers the whole pay run.')).toBeTruthy();
+        expect(within(banner).getByText('Other checks on this pay run wait as well, because the print file covers the whole pay run.')).toBeTruthy();
         expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
         expect(within(banner).queryByText(/Ask an Organization Admin/)).toBeNull();
         // The vendor check waits with the pay run and says why.
@@ -802,6 +802,7 @@ describe('UnifiedCheckPrintDialog', () => {
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [legacy] });
     renderDialog();
     await screen.findByText('Page 1 of 2');
+    expect(screen.getByText('These older checks were never saved for printing here. Get them ready before you mark them issued or paid.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Enlarge' }));
     const expanded = await screen.findByRole('dialog', { name: 'Review saved checks #42' });
@@ -838,14 +839,14 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Get more checks ready' }));
 
     expect((screen.getByRole('combobox', { name: 'Check status' }) as HTMLSelectElement).value).toBe('all');
-    // Nothing is picked for you: every check was prepared before.
+    // Nothing is picked for you: every check was saved before.
     expect(screen.getByText('All these checks are already saved.')).toBeTruthy();
     expect(screen.getByText('Ada Trainer')).toBeTruthy();
     const generateButton = screen.getByRole('button', { name: 'Get checks ready' }) as HTMLButtonElement;
     expect(generateButton.disabled).toBe(true);
 
     await user.click(screen.getByRole('checkbox', { name: 'Select check 4101' }));
-    expect(screen.getByText(/selected check was prepared before/)).toBeTruthy();
+    expect(screen.getByText(/selected check was saved before/)).toBeTruthy();
     expect(generateButton.disabled).toBe(false);
     await user.click(generateButton);
 
@@ -1295,7 +1296,7 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(screen.getByText('All these checks are already saved.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Select all 3 checks' }));
 
-    expect(screen.getByText('3 selected checks were prepared before. Review your selection before saving the checks again.')).toBeTruthy();
+    expect(screen.getByText('3 selected checks were saved before. Review your selection before saving the checks again.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Select all checks (3)' }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Get checks ready' }));
     expect(apiMocks.createPrintGeneration).toHaveBeenCalledWith(9, expect.objectContaining({ payrollItemIds: [7, 10], nonEmployeeCheckIds: [11] }));

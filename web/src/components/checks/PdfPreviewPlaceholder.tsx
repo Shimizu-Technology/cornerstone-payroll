@@ -10,7 +10,7 @@ export function PdfPreviewPlaceholder({ loading }: { loading: boolean }) {
       )}
       <p className="mt-3 text-sm font-semibold text-slate-800">{loading ? 'Loading and verifying the saved PDF…' : 'Preview is not loaded'}</p>
       <p className="mt-1 max-w-xs text-xs leading-5 text-slate-500">
-        {loading ? 'The package will become printable only after its file integrity is verified.' : 'Reload the exact saved package before printing or confirming it.'}
+        {loading ? 'You can print once we verify the saved file.' : 'Reload the exact saved file before printing or confirming it.'}
       </p>
     </div>
   );

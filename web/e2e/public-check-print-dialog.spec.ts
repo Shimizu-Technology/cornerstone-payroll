@@ -144,10 +144,10 @@ test('previously printed checks remain visible but require explicit selection fo
   await expect(dialog.getByText('Test Employee')).toBeVisible();
   await expect(dialog.getByText('All these checks are already saved.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeDisabled();
-  await expect(dialog.getByRole('button', { name: /^Select not prepared/ })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^Select checks not saved yet/ })).toHaveCount(0);
   // One click picks everything for another package, and the prepared-before warning stays.
   await dialog.getByRole('button', { name: 'Select this check' }).click();
-  await expect(dialog.getByText('1 selected check was prepared before. Review your selection before saving the checks again.')).toBeVisible();
+  await expect(dialog.getByText('1 selected check was saved before. Review your selection before saving the checks again.')).toBeVisible();
   await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).toBeChecked();
   await expect(dialog.getByRole('button', { name: 'Get checks ready' })).toBeEnabled();
   await dialog.getByRole('combobox', { name: 'Printer profile' }).selectOption('9');

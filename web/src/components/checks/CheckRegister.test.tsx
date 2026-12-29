@@ -271,7 +271,7 @@ describe('CheckRegister', () => {
     expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
   });
 
-  it('files a printed check that isn\u2019t issued yet under "Prepared or printed, not issued"', async () => {
+  it('files a printed check that isn\u2019t issued yet under "Saved or printed, not issued"', async () => {
     const user = userEvent.setup();
     // As the server reports it: printed, not issued, status prepared.
     const printed = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 41, pay_period_id: null, check_number: '3145',
@@ -284,10 +284,10 @@ describe('CheckRegister', () => {
 
     const filter = screen.getByRole('combobox', { name: 'Payment status' });
     expect(screen.queryByRole('option', { name: /Draft or printed/ })).toBeNull();
-    await user.selectOptions(filter, screen.getByRole('option', { name: 'Prepared or printed, not issued' }));
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Saved or printed, not issued' }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'prepared' })));
     expect(await screen.findByText('Harbor Supply Demo')).toBeTruthy();
-    await user.selectOptions(filter, screen.getByRole('option', { name: 'Draft, not prepared or printed' }));
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Draft, not saved for printing' }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unprepared' })));
     await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
   });

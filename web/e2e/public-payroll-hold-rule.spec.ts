@@ -150,7 +150,7 @@ for (const width of [390, 1280]) {
       const banner = dialog.getByRole('alert', { name: 'Printing is paused for this payroll' });
       await expect(banner).toContainText('Someone needs to check whether those hours were already paid.');
       await expect(banner).toContainText('Review the hours and mark each worker as already paid or still owed. It takes your second sign-in step.');
-      await expect(banner).toContainText('Other checks on this pay run wait as well, because a print package covers the whole pay run.');
+      await expect(banner).toContainText('Other checks on this pay run wait as well, because the print file covers the whole pay run.');
       await expect(banner).not.toContainText("Payroll's note");
       const review = banner.getByRole('link', { name: 'Review time for this payroll' });
       await expect(review).toBeVisible();

@@ -6,16 +6,16 @@ function rect(top: number, left: number, width: number, height: number): DOMRect
   return { top, left, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect;
 }
 
-function menuAt(triggerTop: number) {
+function menuAt(triggerTop: number, triggerLeft = 900) {
   const details = document.createElement('details');
   details.innerHTML = '<summary>More actions</summary><div data-result-menu-panel><button>Correct</button></div>';
   document.body.append(details);
   const summary = details.querySelector('summary')!;
   const panel = details.querySelector<HTMLElement>('[data-result-menu-panel]')!;
-  vi.spyOn(summary, 'getBoundingClientRect').mockReturnValue(rect(triggerTop, 900, 44, 44));
+  const measure = vi.spyOn(summary, 'getBoundingClientRect').mockReturnValue(rect(triggerTop, triggerLeft, 44, 44));
   vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 192, 160));
   details.open = true;
-  return { details, panel };
+  return { details, panel, summary, measure };
 }
 
 describe('placeResultMenu', () => {
@@ -43,19 +43,44 @@ describe('placeResultMenu', () => {
   it('stays inside a phone screen on the right edge', () => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844);
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390);
-    const { details, panel } = menuAt(100);
+    const { details, panel } = menuAt(100, 344);
     placeResultMenu(details);
     expect(Number.parseFloat(panel.style.left) + 192).toBeLessThanOrEqual(382);
   });
 
-  it('closes when the trigger scrolls out of the results table', () => {
-    const { details } = menuAt(100);
-    const scroller = document.createElement('div');
-    document.body.append(scroller);
-    scroller.append(details);
-    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(rect(200, 0, 1280, 400));
-    placeResultMenu(details, scroller);
+  it.each([rect(100, 900, 0, 0), rect(-60, 900, 44, 44)])('closes when the trigger is hidden or off screen', (anchor) => {
+    const { details, measure } = menuAt(100);
+    measure.mockReturnValue(anchor);
+    placeResultMenu(details);
     expect(details.open).toBe(false);
+  });
+
+  it('closes when the trigger is covered and restores focus without scrolling', () => {
+    const { details, panel, summary } = menuAt(100);
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => document.body });
+    try {
+      panel.querySelector('button')!.focus();
+      const focus = vi.spyOn(summary, 'focus');
+      placeResultMenu(details);
+      expect(details.open).toBe(false);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(document.activeElement).toBe(summary);
+    } finally {
+      if (original) Object.defineProperty(document, 'elementFromPoint', original);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
+  it('keeps the chosen side and scroll position as room on that side changes', () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+    const { details, panel, measure } = menuAt(100);
+    placeResultMenu(details);
+    panel.scrollTop = 24;
+    measure.mockReturnValue(rect(690, 900, 44, 44));
+    placeResultMenu(details);
+    expect(panel.style.top).toBe('738px');
+    expect(panel.scrollTop).toBe(24);
   });
 
   it('clears its placement when closed', () => {

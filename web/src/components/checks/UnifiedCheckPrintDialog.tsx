@@ -87,8 +87,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 const STATUS_WORDS: Record<CheckPrintQueueItem['status'], string> = {
   pending: 'waiting for a number',
-  unprinted: 'not prepared',
-  prepared: 'prepared',
+  unprinted: 'not saved yet',
+  prepared: 'saved for printing',
   printed: 'printed',
   delivered: 'issued',
   paid: 'paid',
@@ -104,14 +104,14 @@ function statusBadge(item: CheckPrintQueueItem): ReactElement {
   if (item.status === 'paid') return <Badge variant="success">Paid</Badge>;
   if (item.status === 'voided') return <Badge variant="danger">Voided</Badge>;
   if (item.status === 'printed') return <Badge variant="success">Printed ×{item.print_count}</Badge>;
-  if (item.status === 'prepared') return <Badge variant="success">Prepared</Badge>;
+  if (item.status === 'prepared') return <Badge variant="success">Saved for printing</Badge>;
   if (item.status === 'pending') return <Badge variant="warning">Needs number</Badge>;
-  return <Badge variant="warning">Not prepared</Badge>;
+  return <Badge variant="warning">Not saved yet</Badge>;
 }
 
 function packageBadge(printRun: CheckPrintRun): ReactElement {
   if (printRun.confirmation_state === 'confirmed') return <Badge variant="success">Previously confirmed</Badge>;
-  if (printRun.confirmation_state === 'prepared') return <Badge variant="success">Prepared</Badge>;
+  if (printRun.confirmation_state === 'prepared') return <Badge variant="success">Saved for printing</Badge>;
   if (printRun.confirmation_state === 'legacy') return <Badge variant="warning">Older saved checks</Badge>;
   if (printRun.confirmation_state === 'outdated') return <Badge variant="danger">Outdated</Badge>;
   return <Badge variant="success">Generated</Badge>;
@@ -1353,14 +1353,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       {(['all', 'employee', 'non_employee'] as SourceFilter[]).map((value) => (
                         <Button key={value} size="sm" variant={sourceFilter === value ? 'default' : 'outline'} onClick={() => setSourceFilter(value)}>{value === 'all' ? 'All checks' : value === 'employee' ? 'Employees' : 'Non-employees'}</Button>
                       ))}
-                      <select aria-label="Check status" className="min-h-9 rounded-full border border-neutral-300 bg-white px-3 text-sm" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}><option value="unprepared">Not prepared</option><option value="prepared">Prepared or later</option><option value="all">All statuses</option></select>
+                      <select aria-label="Check status" className="min-h-9 rounded-full border border-neutral-300 bg-white px-3 text-sm" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}><option value="unprepared">Not saved yet</option><option value="prepared">Saved or printed</option><option value="all">All statuses</option></select>
                     </div>
                   </div>
                   <div role="group" aria-label="Choose checks" className="mb-4 flex flex-wrap gap-2">
                     {/* Disabled buttons take no pointer events, so the hover reason sits on a wrapper. */}
                     {/* While every check is already packaged, the note below offers the one Select all. */}
                     {!everythingPreparedNotice && <span className="inline-flex" title={selectAllHeld ? holdTitleWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>}
-                    {unpreparedSelectableItems.length > 0 && unpreparedSelectableItems.length < allSelectableItems.length && <Button variant="outline" disabled={worksheetLocked} onClick={() => addToSelection(unpreparedSelectableItems)}>Select not prepared ({unpreparedSelectableItems.length})</Button>}
+                    {unpreparedSelectableItems.length > 0 && unpreparedSelectableItems.length < allSelectableItems.length && <Button variant="outline" disabled={worksheetLocked} onClick={() => addToSelection(unpreparedSelectableItems)}>Select checks not saved yet ({unpreparedSelectableItems.length})</Button>}
                     <Button variant="ghost" disabled={worksheetLocked || selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</Button>
                   </div>
                   <div ref={checksStatusRef} tabIndex={-1} className="focus:outline-none">
@@ -1413,8 +1413,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   {!run && previouslyPreparedCount > 0 && !everythingPreparedNotice && (
                     <div className={`mb-4 rounded-xl border px-4 py-3 text-sm leading-5 ${selectedPreviouslyPreparedCount > 0 ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}>
                       {selectedPreviouslyPreparedCount > 0
-                        ? `${selectedPreviouslyPreparedCount} selected check${selectedPreviouslyPreparedCount === 1 ? ' was' : 's were'} prepared before. Review your selection before saving the checks again.`
-                        : `${previouslyPreparedCount} check${previouslyPreparedCount === 1 ? ' was' : 's were'} prepared before. You can save them again after you select them. Use Select all checks to include them, or tick them one by one.`}
+                        ? `${selectedPreviouslyPreparedCount} selected check${selectedPreviouslyPreparedCount === 1 ? ' was' : 's were'} saved before. Review your selection before saving the checks again.`
+                        : `${previouslyPreparedCount} check${previouslyPreparedCount === 1 ? ' was' : 's were'} saved before. You can save them again after you select them. Use Select all checks to include them, or tick them one by one.`}
                     </div>
                   )}
                   {hasUnsavedNumbers && (
@@ -1546,13 +1546,13 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           <ol className="mt-2 list-decimal space-y-1 pl-5 leading-6 text-neutral-700">
                             <li>Choose <strong>Open saved PDF to print</strong> and print it on your check paper.</li>
                             <li>Look over the printed checks.</li>
-                            <li>After you hand each check over, close this window and choose <strong>Record Issued</strong> for it on the Checks list.</li>
+                            <li>After you hand each check over, close this window and choose <strong>Record Issued</strong> for it on Paychecks.</li>
                           </ol>
                           <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Payments &amp; check register.</p>
                         </div>
                       )}
                       {run.confirmation_state === 'outdated' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950"><div className="flex items-start gap-2"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>These saved checks are outdated.</strong> {run.confirmation_issue} Get a fresh copy ready with the latest details.</span></div></div>}
-                      {run.confirmation_state === 'legacy' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">These older checks need to be prepared again before you mark them issued or paid.</div>}
+                      {run.confirmation_state === 'legacy' && <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">These older checks were never saved for printing here. Get them ready before you mark them issued or paid.</div>}
                       <details className="border-t border-neutral-100 px-4 py-3 text-xs text-neutral-600"><summary className="cursor-pointer font-semibold text-neutral-700">Audit details</summary><div className="mt-2 space-y-1 break-all font-mono"><p>File: {run.filename}</p><p>SHA-256: {run.sha256}</p><p>Bytes: {run.byte_size.toLocaleString()}</p></div></details>
                     </section>
                   )}
@@ -1571,10 +1571,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           )}
 
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
-            {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">You can close this window while we get the checks ready.</p>}
-            {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
-            {!run && !generationActive && !generateHeld && (printerName || printerWorking) && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : <>Printer: <strong>{printerName}</strong></>}</p>}
-            {offerPrinterSetup && <p id="check-print-setup-help" className="mr-auto self-center text-sm text-neutral-700 max-sm:order-last">
+            {generationActive && <p className="self-center sm:grow text-xs text-neutral-500">You can close this window while we get the checks ready.</p>}
+            {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="self-center sm:grow text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
+            {!run && !generationActive && !generateHeld && (printerName || printerWorking) && <p className="self-center sm:grow text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : <>Printer: <strong>{printerName}</strong></>}</p>}
+            {offerPrinterSetup && <p id="check-print-setup-help" className="self-center sm:grow text-sm text-neutral-700 max-sm:order-last">
               Set up your printer once so the check lines up. <span>Checks you picked stay picked if their details are still the same.</span>
             </p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>

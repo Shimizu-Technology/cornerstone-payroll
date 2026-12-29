@@ -127,7 +127,7 @@ describe('ChecksPanel recording many checks as issued', () => {
 
     // By text, not role: working out the accessible name of every button in 102 rows takes most of the test.
     const button = await screen.findByText('Record all as issued (100)', { selector: 'button' });
-    expect(screen.getByText("101 checks are prepared. Record a check as issued only after it's printed and handed out.")).toBeTruthy();
+    expect(screen.getByText("101 checks are saved for printing. Record a check as issued only after it's printed and handed out.")).toBeTruthy();
     expect(screen.getByText('Up to 100 are recorded at a time; record the rest after.')).toBeTruthy();
     expect(screen.getByText('Not included: #9999 Held Example (Time tracking hours need review).')).toBeTruthy();
 
@@ -139,9 +139,9 @@ describe('ChecksPanel recording many checks as issued', () => {
 
   // Firm tools retest: "14 printed checks are ready" sat under "14 prepared · 0 printed".
   it.each([
-    [['prepared', 'prepared'], "2 checks are prepared. Record a check as issued only after it's printed and handed out."],
-    [['prepared'], "1 check is prepared. Record a check as issued only after it's printed and handed out."],
-    [['printed', 'prepared', 'prepared'], "3 checks: 1 printed, 2 prepared. Record a check as issued only after it's printed and handed out."],
+    [['prepared', 'prepared'], "2 checks are saved for printing. Record a check as issued only after it's printed and handed out."],
+    [['prepared'], "1 check is saved for printing. Record a check as issued only after it's printed and handed out."],
+    [['printed', 'prepared', 'prepared'], "3 checks: 1 printed, 2 saved for printing. Record a check as issued only after it's printed and handed out."],
     [['printed', 'printed'], '2 printed checks are ready to record as issued.'],
     [['printed'], '1 printed check is ready to record as issued.'],
   ] as const)('calls only printed checks printed (%j)', async (statuses, text) => {
@@ -619,7 +619,7 @@ describe('ChecksPanel paper status scope', () => {
     await screen.findByText(depositStatement.employee_name);
     expect(screen.queryByRole('group', { name: 'Paper check status' })).toBeNull();
     expect(screen.queryByText(countLabel(0, 'issued'))).toBeNull();
-    expect(screen.queryByText(countLabel(0, 'not prepared'))).toBeNull();
+    expect(screen.queryByText(countLabel(0, 'not saved yet'))).toBeNull();
     expect(screen.getByText(countLabel(0, 'paper checks'))).toBeTruthy();
     expect(screen.getByText(countLabel(1, 'direct-deposit stubs'))).toBeTruthy();
     if (confirmed) {
@@ -649,7 +649,7 @@ describe('ChecksPanel paper status scope', () => {
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} />);
     await screen.findByText(countLabel(5, 'paper checks'));
     const group = screen.getByRole('group', { name: 'Paper check status' });
-    for (const label of ['not prepared', 'prepared', 'printed', 'issued', 'voided']) {
+    for (const label of ['not saved yet', 'saved for printing', 'printed', 'issued', 'voided']) {
       expect(within(group).getByText(countLabel(1, label))).toBeTruthy();
     }
   });

@@ -66,7 +66,7 @@ function checkStatusBadge(item: CheckItem): ReactElement {
       </Badge>
     );
   if (item.check_status === 'prepared') return <Badge variant="info">Saved for printing</Badge>;
-  if (item.check_number) return <Badge variant="warning">Not prepared</Badge>;
+  if (item.check_number) return <Badge variant="warning">Not saved yet</Badge>;
   return <Badge variant="default">No Check</Badge>;
 }
 
@@ -424,7 +424,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const preparedToIssue = issuableChecks.length - printedToIssue;
   const issueReadyText = preparedToIssue === 0
     ? `${printedToIssue} printed check${printedToIssue === 1 ? ' is' : 's are'} ready to record as issued.`
-    : `${printedToIssue === 0 ? `${preparedToIssue} check${preparedToIssue === 1 ? ' is' : 's are'} prepared.` : `${issuableChecks.length} checks: ${printedToIssue} printed, ${preparedToIssue} prepared.`} Record a check as issued only after it's printed and handed out.`;
+    : `${printedToIssue === 0 ? `${preparedToIssue} check${preparedToIssue === 1 ? ' is' : 's are'} saved for printing.` : `${issuableChecks.length} checks: ${printedToIssue} printed, ${preparedToIssue} saved for printing.`} Record a check as issued only after it's printed and handed out.`;
 
   const checkNumberChanges = useMemo(() => checks.filter((item) =>
     !item.voided && (checkNumberDrafts[item.id] ?? item.check_number ?? '').trim() !== (item.check_number || '').trim()
@@ -626,8 +626,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {meta.total > 0 && (
                 <div role="group" aria-label="Paper check status" className="flex flex-wrap gap-x-4 gap-y-1">
                   <span className="font-medium text-gray-900">Paper check status</span>
-                  <span><span className="font-medium text-yellow-700">{meta.unprinted}</span> not prepared</span>
-                  <span><span className="font-medium text-blue-700">{meta.prepared}</span> prepared</span>
+                  <span><span className="font-medium text-yellow-700">{meta.unprinted}</span> not saved yet</span>
+                  <span><span className="font-medium text-blue-700">{meta.prepared}</span> saved for printing</span>
                   <span><span className="font-medium text-green-700">{meta.printed}</span> printed</span>
                   <span><span className="font-medium text-success-700">{meta.delivered}</span> issued</span>
                   {meta.voided > 0 && (

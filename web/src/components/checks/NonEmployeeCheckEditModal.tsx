@@ -251,7 +251,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
       ? 'This check is printed, so its number can’t change. Void it and create a new check instead.'
       : null;
   const numberHint = !numberLockedReason && check.prepared_at && check.check_number
-    ? 'This check is prepared: you can renumber it to match the check stock (its old package stops counting), but not clear it.'
+    ? 'This check is saved for printing. You can change its number to match the check paper, and the old file will be out of date. You must keep a number.'
     : null;
 
   const handleSave = async (options: PaymentSaveOptions = {}, acknowledged = false) => {
