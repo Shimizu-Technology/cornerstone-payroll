@@ -18,7 +18,7 @@ let root: Root | null = null;
 
 export type LostCheckScene = 'paychecks' | 'paychecks-empty' | 'register' | 'register-empty' | 'replace' | 'liability-ledger' | 'other-payments' | 'activity';
 
-declare global { interface Window { __lostCheckCalls?: Array<{ method: string; url: string; body: unknown }> } }
+declare global { interface Window { __lostCheckCalls?: Array<{ method: string; url: string; body: unknown }>; __releaseChecksReload?: () => void } }
 
 const check = {
   pay_period_id: 8, employee_id: 1, department_name: 'Kitchen', check_print_count: 0, check_printed_at: null,
@@ -66,16 +66,24 @@ function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-function installFetch(empty: boolean): void {
+// slowReload: after a new check number, the list reload waits for
+// window.__releaseChecksReload() and then answers with check #8150 on Avery's row.
+function installFetch(empty: boolean, slowReload = false): void {
   const calls: NonNullable<Window['__lostCheckCalls']> = [];
   window.__lostCheckCalls = calls;
+  let reissued = false;
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  window.__releaseChecksReload = () => release();
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method || 'GET').toUpperCase();
     if (method !== 'GET') calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url.includes('/payroll_items/41/reprint')) reissued = true;
     if (url.includes('/payroll_items/41/reprint')) return json({ original_check_number: '8101', replacement_check_number: '8150', reprint: { ...checks[0], check_number: '8150', reprint_of_check_number: '8101', check_status: 'unprinted' } }, 201);
     if (url.includes('/pay_periods/8/checks')) {
-      const list = empty ? [] : checks;
+      const list = empty ? [] : slowReload && reissued ? checks.map((item) => item.id === 41 ? { ...item, check_number: '8150', check_status: 'unprinted' } : item) : checks;
+      if (slowReload && reissued) await released;
       return json({ checks: list, direct_deposit_items: [], earnings_statement_items: [],
         meta: { total: list.length, unprinted: 1, prepared: 1, printed: 0, delivered: 1, voided: 1, direct_deposit_count: 0, check_stock_type: 'bottom_check' } });
     }
@@ -136,8 +144,8 @@ function Scene({ scene, linked }: { scene: LostCheckScene; linked: boolean }): R
   );
 }
 
-export function mountLostCheckHarness(scene: LostCheckScene, { linked = false }: { linked?: boolean } = {}): void {
-  installFetch(scene.endsWith('-empty'));
+export function mountLostCheckHarness(scene: LostCheckScene, { linked = false, slowReload = false }: { linked?: boolean; slowReload?: boolean } = {}): void {
+  installFetch(scene.endsWith('-empty'), slowReload);
   // Only the scene shows: the page behind it is the public site.
   const app = document.getElementById('root');
   if (app) app.style.display = 'none';
