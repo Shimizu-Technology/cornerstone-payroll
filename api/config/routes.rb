@@ -640,6 +640,7 @@ Rails.application.routes.draw do
         end
         get "w4_paper_entry/timing", to: "employee_w4_paper_entries#timing"
         resources :w4_exempt_renewals, only: :index
+        resources :employee_loans, only: :index
         resources :policies, only: [ :index, :show ], controller: :company_policies
         resources :credential_types, only: [ :index ], controller: :company_credential_types
         resources :verification_items, only: [ :index ], controller: :verification_items do

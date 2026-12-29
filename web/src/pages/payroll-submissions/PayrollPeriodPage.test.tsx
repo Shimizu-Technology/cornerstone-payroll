@@ -18,7 +18,7 @@ vi.mock('@/services/payrollSubmissions', async original => {
   const documents = { download: vi.fn(), preview: vi.fn() };
   return {
     ...actual,
-    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, threads, documents },
+    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, loans: async () => [], threads, documents },
     adminPayrollSubmissionsApi: { get: mocks.get, acknowledge: mocks.acknowledge, createDraft: mocks.createDraft, seen: mocks.seen, employees: mocks.employees, message: mocks.message, threads, documents },
   };
 });

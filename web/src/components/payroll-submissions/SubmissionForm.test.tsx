@@ -11,7 +11,7 @@ import { changeSummary } from '@/lib/payrollSubmissionFormat';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
 
-const mocks = vi.hoisted(() => ({ submit: vi.fn(), employees: vi.fn(), downloadTemplate: vi.fn(), checkHoursReport: vi.fn() }));
+const mocks = vi.hoisted(() => ({ submit: vi.fn(), employees: vi.fn(), downloadTemplate: vi.fn(), checkHoursReport: vi.fn(), loans: vi.fn() }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: 'Tasa Bookkeeping' }) }));
 vi.mock('@/services/payrollSubmissions', async original => ({
   ...await original<typeof import('@/services/payrollSubmissions')>(),
@@ -24,7 +24,7 @@ const findFieldError = (): Promise<HTMLElement> => waitFor(() => { const node = 
 const period = { ref: '9', submissions: [] } as unknown as PeriodDetail;
 const pdf = () => new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' });
 const workbook = () => new File(['workbook'], 'tips.XLSX');
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
 const uploadPdf = () => fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
@@ -1076,4 +1076,36 @@ it('on a blocked send, focuses the file input for a chosen file, or the notes fo
   send();
   expect(await screen.findByText('Keep notes under 5,000 characters')).toBeTruthy();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)')));
+});
+
+it('lists who has a loan taken out of pay beside Add a change: amount, schedule and what’s left only', async () => {
+  mocks.loans.mockResolvedValue([
+    { employee_id: 4, employee_name: 'Rosa Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' },
+    { employee_id: 5, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: null },
+    { employee_id: 6, employee_name: 'Ana Test', amount: null, schedule: 'every_payday', left: '90.00' },
+  ]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  const summary = await screen.findByText('Loans taken out of pay (3)');
+  expect(summary.tagName).toBe('SUMMARY');
+  const items = within(screen.getByRole('list', { name: 'Loans taken out of pay' })).getAllByRole('listitem').map(item => item.textContent);
+  expect(items).toEqual([
+    'Rosa Sample$50.00 each payday · $350.00 left',
+    'Noel Example$25.00 on the second payday of each month',
+    'Ana TestA share of pay each payday · $90.00 left',
+  ]);
+  expect(screen.getByText(/To stop or change a loan, add a Deduction change/)).toBeTruthy();
+});
+
+it('shows nothing about loans when nobody has one, and says so plainly when they can’t be loaded', async () => {
+  const view = render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  await waitFor(() => expect(mocks.loans).toHaveBeenCalled());
+  expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
+  view.unmount();
+
+  mocks.loans.mockRejectedValue(new Error('offline'));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(await screen.findByText('Couldn’t load who has a loan taken out of pay. Reload the page to try again.')).toBeTruthy();
 });

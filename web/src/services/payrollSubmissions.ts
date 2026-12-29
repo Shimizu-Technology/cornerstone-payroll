@@ -138,12 +138,24 @@ function sharedApi(base: '/client' | '/admin'): SharedPeriodApi {
   };
 }
 
+export interface ClientLoanDeduction {
+  employee_id: number;
+  employee_name: string;
+  /** Taken each time; null when it's a share of each paycheck. */
+  amount: string | null;
+  schedule: 'every_payday' | 'second_payday_of_month';
+  /** null when no balance is kept for the loan. */
+  left: string | null;
+}
+
 export const clientPayrollSubmissionsApi = {
   ...sharedApi('/client'),
   intakeProfile: (on?: string) => {
     const query = on ? `?on=${encodeURIComponent(on)}` : '';
     return api.get<PayrollIntakeProfile>(`/client/intake_profile${query}`);
   },
+  /** Who has a loan being taken out of their pay: amounts and what's left only, never what the loan is for. */
+  loans: () => api.get<{ data: ClientLoanDeduction[] }>('/client/employee_loans').then(response => response.data),
   submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
   /** The dates printed in an hours report the client chose, read before sending. Nothing is saved. */
   checkHoursReport: (ref: string, file: File) => {
