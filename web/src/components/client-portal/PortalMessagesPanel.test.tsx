@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import type { ClientPortalThread } from '@/services/api';
 import { PortalMessagesPanel } from './PortalMessagesPanel';
-import { clearAllDrafts, EMPTY_DRAFT, writeDraft } from './messageDrafts';
+import { clearAllDrafts, EMPTY_DRAFT, offerDraft, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
@@ -48,6 +48,19 @@ it('shows a client viewer conversations without starting or replying', async () 
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+});
+
+it('opens a new message with the question another page sent here, once', async () => {
+  const state = offerDraft('5:2:new', { subject: 'Send-by days', body: 'Which day should we send our payroll files?' });
+  const arrive = (): ReactElement => <MemoryRouter initialEntries={[{ pathname: '/messages', search: '?compose=1', state }]}>
+    <PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>;
+  render(arrive());
+  expect(await screen.findByDisplayValue('Which day should we send our payroll files?')).toBeTruthy();
+  expect(screen.getByDisplayValue('Send-by days')).toBeTruthy();
+  cleanup(); clearAllDrafts();
+  render(arrive());
+  await waitFor(() => expect(document.getElementById('portal-new-conversation')).toBeTruthy());
+  expect(screen.queryByDisplayValue('Which day should we send our payroll files?')).toBeNull();
 });
 
 it('clears revoked conversations, blocks sending, and lets the operator refresh access', async () => {

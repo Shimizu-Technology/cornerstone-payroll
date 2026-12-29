@@ -56,6 +56,11 @@ export interface EmployeeBrand {
   mainPhone: string | null;
   /** True when no client branding was found; copy then avoids naming an employer. */
   isFallback: boolean;
+  /**
+   * True at the shared address (no client branding), and it stays true once the
+   * person's employer is known there: the app can't tell how they sign in.
+   */
+  sharedAddress?: boolean;
   /** True only when this employer is a demo company (D-3). */
   demo: boolean;
   /** Sign-up and sign-in offer a phone number (the API still decides). */
@@ -210,6 +215,7 @@ export function brandFrom(branding: TenantBranding | null): EmployeeBrand {
     monogram: monogramOf(name),
     mainPhone: branding ? dialable(branding.main_phone) : null,
     isFallback: !branding,
+    sharedAddress: !branding,
     demo: branding?.demo === true,
     phoneSignIn: branding?.phone_sign_in === true,
     action,

@@ -203,8 +203,13 @@ function releaseDialog(documentValue: Document, portal: HTMLElement, explicitRes
   if (state.restoreTarget?.isConnected) state.restoreTarget.focus();
 }
 
-/** Presses that count as work in a window: a button, option or switch can change a value without typing. */
-const TOUCHING_PRESS = 'button, [role="button"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+/** Choosing one of these can change a value without typing, so pressing it always counts as work. */
+const CHOICE = '[role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+/** A plain button may change a value too ("Insert {Month}"), but only where there is something to fill in. */
+const BUTTON = 'button, [role="button"]';
+const FILLABLE = 'input:not([type="hidden"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="switch"], [role="checkbox"], [role="radio"]';
+/** A list where Enter or Space picks the highlighted choice, with no typing and no press. */
+const CHOICE_LIST = '[role="combobox"], [role="listbox"]';
 
 interface DialogProps {
   open: boolean;
@@ -237,17 +242,24 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
   onOpenChangeRef.current = onOpenChange;
   const dismissOnEscapeRef = React.useRef(dismissOnEscape);
   dismissOnEscapeRef.current = dismissOnEscape;
-  // Once someone types, changes a field, or presses a button, option or switch
-  // in this window (or a window opened from it), a tap outside no longer closes
-  // it, so their work isn't lost. Cancel, the X and Escape still close it. Each
-  // opening starts untouched.
+  // Once someone types, changes a field, picks a choice, or presses a button in
+  // a window with something to fill in (or in a window opened from it), a tap
+  // outside no longer closes it, so their work isn't lost. Cancel, the X and
+  // Escape still close it. Each opening starts untouched. The phone menu and
+  // previews hold no work, so a tap outside always closes them.
   const touchedRef = React.useRef(false);
   React.useLayoutEffect(() => { if (open) touchedRef.current = false; }, [open]);
   const markTouched = React.useCallback(() => { touchedRef.current = true; }, []);
   const markTouchedOnPress = React.useCallback((event: React.MouseEvent<HTMLElement>): void => {
-    if (event.target instanceof Element && event.target.closest(TOUCHING_PRESS)) touchedRef.current = true;
+    if (!(event.target instanceof Element)) return;
+    const holdsWork = (area: Element | null | undefined): boolean => Boolean(area?.querySelector(FILLABLE));
+    if (event.target.closest(CHOICE)) touchedRef.current = true;
+    else if (event.target.closest(BUTTON) && (holdsWork(portalRef.current) || holdsWork(event.target.closest('[data-dialog-portal]')))) touchedRef.current = true;
   }, []);
-  const closeFromOutside = (): void => { if (!touchedRef.current) onOpenChange(false); };
+  const markTouchedOnKey = React.useCallback((event: React.KeyboardEvent<HTMLElement>): void => {
+    if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest(CHOICE_LIST)) touchedRef.current = true;
+  }, []);
+  const closeFromOutside = (): void => { if (placement === 'left' || !touchedRef.current) onOpenChange(false); };
   // A press outside lets the field blur as usual (a money field is tidied, a
   // list closes), then keeps focus on the window itself rather than the page.
   const keepFocusInWindow = (event: React.MouseEvent<HTMLElement>): void => {
@@ -258,7 +270,7 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
     if (element.offsetWidth > element.clientWidth && offsetX >= element.clientWidth) return;
     if (element.offsetHeight > element.clientHeight && offsetY >= element.clientHeight) return;
     event.preventDefault();
-    portalRef.current?.querySelector<HTMLElement>('[role="dialog"]')?.focus();
+    portalRef.current?.querySelector<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
   };
   const registerTitleId = React.useCallback((explicitId: string | null): (() => void) => {
     const resolvedId = explicitId || generatedTitleId;
@@ -402,7 +414,7 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
   return createPortal(
     <DialogContext.Provider value={{ generatedTitleId, titleId, registerTitleId }}>
     <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]"
-      onChangeCapture={markTouched} onInputCapture={markTouched} onClickCapture={markTouchedOnPress}>
+      onChangeCapture={markTouched} onInputCapture={markTouched} onClickCapture={markTouchedOnPress} onKeyDownCapture={markTouchedOnKey}>
       <div
         data-dialog-backdrop
         className="dialog-backdrop absolute inset-0 bg-black/55"

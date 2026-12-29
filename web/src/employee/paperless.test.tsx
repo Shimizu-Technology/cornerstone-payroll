@@ -199,6 +199,27 @@ describe('"Go paperless?" step', () => {
     });
   });
 
+  it('once paperless delivery has started, says a yes stops paper, before and after', async () => {
+    openAt('/go-paperless');
+    vi.stubGlobal('fetch', respond({
+      ...session(),
+      'GET /employee/delivery_consents': () => Response.json(consents({ ready: true })),
+      'POST /employee/delivery_consents': () => Response.json(consents({ pay: 'paperless', ready: true, paperContinues: false }), { status: 201 }),
+    }));
+    render(<EmployeeApp />);
+
+    const yes = await screen.findByRole('button', { name: 'Yes, go paperless' });
+    expect(screen.getByText('If you say yes, paper pay stubs stop.')).toBeTruthy();
+    expect(screen.queryByText('Paper pay stubs keep coming for now.')).toBeNull();
+    expect(screen.queryByText(/for when paperless delivery starts/)).toBeNull();
+    await userEvent.click(yes);
+    const form = screen.getByRole('form', { name: 'Go paperless' });
+    await userEvent.click(within(form).getByRole('checkbox'));
+    await userEvent.click(within(form).getByRole('button', { name: 'Go paperless' }));
+    expect(await homeHeading()).toBeTruthy();
+    expect(screen.getByText("You're set to go paperless. Your pay stubs now come only in this app.")).toBeTruthy();
+  });
+
   it('Back returns from the consent form to the three choices', async () => {
     openAt('/go-paperless');
     vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents()) }));

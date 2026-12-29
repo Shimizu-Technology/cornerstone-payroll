@@ -6,7 +6,7 @@ import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi } from '@/servi
 import { PayrollPeriodsList } from './PayrollPeriodsList';
 
 const company = vi.hoisted(() => ({ name: undefined as string | undefined }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.name }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.name, activeCompany: { id: 2, name: 'Harbor Finch Kitchen' } }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/services/payrollSubmissions', () => ({
   clientPayrollSubmissionsApi: { list: vi.fn() },

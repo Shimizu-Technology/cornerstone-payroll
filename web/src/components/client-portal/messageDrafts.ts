@@ -46,6 +46,25 @@ export function startDraft(key: string, text: { subject?: string; body: string }
   });
 }
 
+// A message started on a page that may still ask about unsaved changes. It waits
+// here, and only the Messages page that navigation reaches writes it as a draft:
+// someone who chooses to stay leaves nothing behind.
+let offered: { id: string; key: string; text: { subject?: string; body: string } } | null = null;
+
+/** Navigation state that carries a new message to Messages (claimOfferedDraft). */
+export function offerDraft(key: string, text: { subject?: string; body: string }): { offeredDraft: string } {
+  offered = { id: `${Date.now()}:${Math.random()}`, key, text };
+  return { offeredDraft: offered.id };
+}
+
+/** Writes the message this visit to Messages was opened with, once. A reload finds nothing to write again. */
+export function claimOfferedDraft(state: unknown): void {
+  if (!offered || (state as { offeredDraft?: unknown } | null)?.offeredDraft !== offered.id) return;
+  const { key, text } = offered;
+  offered = null;
+  startDraft(key, text);
+}
+
 export function readDraft(key: string): MessageDraft {
   const cached = memory.get(key);
   if (cached) return cached;
@@ -92,6 +111,7 @@ export function hasDraft(key: string): boolean {
 
 // Forgets every draft in this tab, for example after signing out.
 export function clearAllDrafts(): void {
+  offered = null;
   memory.clear();
   try {
     Object.keys(window.sessionStorage).filter(key => key.startsWith(STORAGE_PREFIX)).forEach(key => window.sessionStorage.removeItem(key));

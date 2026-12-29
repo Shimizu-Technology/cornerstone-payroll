@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction, type ClientOpenFileRequest } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone' }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeCompany: { id: 2, name: 'Harbor Finch Kitchen' }, activeOrganizationName: 'Cornerstone' }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => <p>Legacy pay period files card</p> }));
 vi.mock('@/services/api', () => ({

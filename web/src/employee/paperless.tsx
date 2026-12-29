@@ -139,7 +139,9 @@ function PaperlessQuestion(): ReactElement {
       }));
       answered.current = true;
       update(next);
-      finish("You're set to go paperless. Paper pay stubs still come for now.");
+      finish(itemFor(next, 'pay_statements')?.paperContinues === false
+        ? "You're set to go paperless. Your pay stubs now come only in this app."
+        : "You're set to go paperless. Paper pay stubs still come for now.");
     } catch (failure) {
       failed(failure, "Couldn't save your answer. Try again in a minute.");
     } finally {
@@ -172,8 +174,14 @@ function PaperlessQuestion(): ReactElement {
         <div className="space-y-4">
           <p className="emp-lead">Get your pay stubs in this app instead of on paper.</p>
           <ul className="emp-paperless-points">
-            <li>Paper pay stubs keep coming for now.</li>
-            <li>We save your answer for when paperless delivery starts.</li>
+            {item.electronicOnlyReady ? (
+              <li>If you say yes, paper pay stubs stop.</li>
+            ) : (
+              <>
+                <li>Paper pay stubs keep coming for now.</li>
+                <li>We save your answer for when paperless delivery starts.</li>
+              </>
+            )}
             <li>You can change it any time in My info.</li>
           </ul>
 

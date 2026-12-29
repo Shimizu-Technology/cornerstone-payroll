@@ -441,7 +441,7 @@ it('counts a press on a button, option or switch as work, not only typing', asyn
   function Memo(): React.ReactElement {
     const [memo, setMemo] = React.useState('GRT');
     return <Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Edit template</DialogTitle>
-      <output aria-label="Memo">{memo}</output>
+      <input aria-label="Name" /><output aria-label="Memo">{memo}</output>
       <button type="button" onClick={() => setMemo((current) => `${current} {Month}`)}>Insert {'{Month}'}</button>
     </DialogContent></Dialog>;
   }
@@ -450,6 +450,35 @@ it('counts a press on a button, option or switch as work, not only typing', asyn
   await user.click(backdrop());
   expect(changed).not.toHaveBeenCalled();
   expect(screen.getByRole('status', { name: 'Memo' }).textContent).toBe('GRT {Month}');
+});
+
+it.each([
+  ['a preview with only buttons', 'center' as const, null],
+  ['the phone menu, even with its client search open', 'left' as const, <input key="q" aria-label="Find a client" />],
+])('still closes %s on an outside tap after a button press', async (_kind, placement, field) => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed} placement={placement}><DialogContent><DialogTitle>Look around</DialogTitle>
+    <button type="button">Next page</button>{field}
+  </DialogContent></Dialog>);
+  if (field) await user.type(screen.getByRole('textbox', { name: 'Find a client' }), 'Coral');
+  await user.click(screen.getByRole('button', { name: 'Next page' }));
+  await user.click(backdrop());
+  expect(changed).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it('counts a list choice made with only the keyboard as work', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Write a check</DialogTitle>
+    <input role="combobox" aria-label="Payable to" aria-expanded="true" aria-controls="payees" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+    <ul id="payees" role="listbox" aria-label="Payees"><li role="option" aria-selected="true">Power company</li></ul>
+  </DialogContent></Dialog>);
+  screen.getByRole('combobox', { name: 'Payable to' }).focus();
+  await user.keyboard('{ArrowDown}');
+  await user.keyboard('{Enter}');
+  await user.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it('lets a money field tidy itself on an outside press, then keeps focus on the window', async () => {

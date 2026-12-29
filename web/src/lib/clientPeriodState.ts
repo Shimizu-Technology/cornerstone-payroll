@@ -64,8 +64,8 @@ export function clientPeriodState(period: ClientPeriodFacts, firm = UNNAMED_FIRM
   return { key, badge: known.badge, sentence, payDateLabel: label };
 }
 
-/** A payday that is already paid, finalized or no longer active: nothing is left to send or approve. */
+/** A payday that is already approved, finalized, paid or no longer active: nothing is left to send or approve. */
 export function paydayIsFinished(period: { status?: string; client_state?: string | null; client_payroll_status?: string | null }): boolean {
-  const finished = ['paid', 'committed', 'voided'];
+  const finished = ['approved', 'paid', 'committed', 'voided'];
   return period.status === 'paid' || finished.includes(period.client_state ?? '') || finished.includes(period.client_payroll_status ?? '');
 }

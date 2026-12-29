@@ -190,7 +190,8 @@ function ConsentCard({
       setChallenge(null);
       setProofCode('');
       setPdfNotice(null);
-      onUpdated(next, `Consent recorded for electronic ${copy.shortLabel}. Paper copies still continue for now.`);
+      const paperStopped = next.consents.find(row => row.kind === item.kind)?.paperContinues === false;
+      onUpdated(next, `Consent recorded for electronic ${copy.shortLabel}. ${paperStopped ? 'Yours now come only in this app.' : 'Paper copies still continue for now.'}`);
     } catch (failure) {
       if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {
         setNeedsTwoStep(true);

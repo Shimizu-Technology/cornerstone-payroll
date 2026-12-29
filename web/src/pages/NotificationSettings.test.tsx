@@ -55,7 +55,7 @@ describe('NotificationSettings', () => {
     expect(await screen.findByText('Reminder before files are due')).toBeTruthy();
     expect(screen.getByText(/Only Tasa Bookkeeping can set up a reminder email before your payroll files are due\. This page can’t show whether one is on for you/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' }));
-    expect(mocks.navigate).toHaveBeenCalledWith('/messages?compose=1');
+    expect(mocks.navigate).toHaveBeenCalledWith('/messages?compose=1', { state: { offeredDraft: expect.any(String) } });
     cleanup();
     mocks.isClient = false;
     render(<NotificationSettings />);

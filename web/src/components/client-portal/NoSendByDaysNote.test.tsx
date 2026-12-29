@@ -5,14 +5,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { paydayIsFinished } from '@/lib/clientPeriodState';
 import { NoSendByDaysNote } from './NoSendByDaysNote';
 
-const state = vi.hoisted(() => ({ viewer: false, sends: true as boolean | undefined, approves: true as boolean | undefined }));
+const state = vi.hoisted(() => ({ viewer: false, sends: true as boolean | undefined, approves: true as boolean | undefined, loaded: true }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isClient: true, isClientViewer: state.viewer, user: { id: 5 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeOrganizationName: 'Tasa Bookkeeping', activeCompanyId: 7,
-  activeCompany: { id: 7, name: 'Harbor Finch Kitchen', portal_payroll_files_enabled: state.sends, client_payroll_approval_required: state.approves },
+  activeCompany: !state.loaded ? null : { id: 7, name: 'Harbor Finch Kitchen', portal_payroll_files_enabled: state.sends, client_payroll_approval_required: state.approves },
 }) }));
 vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({ ready: true, contact: { firm_name: 'Tasa Bookkeeping', support_phone: '(671) 555-0100', support_email: null } }) }));
-afterEach(() => { cleanup(); state.viewer = false; state.sends = true; state.approves = true; });
+afterEach(() => { cleanup(); state.viewer = false; state.sends = true; state.approves = true; state.loaded = true; });
 
 const note = (): string => render(<MemoryRouter><NoSendByDaysNote /></MemoryRouter>).container.textContent ?? '';
 
@@ -38,8 +38,15 @@ it('shows a view-only login nothing', () => {
   expect(note()).toBe('');
 });
 
-it('counts a paid, finalized or no-longer-active payday as finished', () => {
+it('waits for the company before it says anything', () => {
+  state.loaded = false;
+  expect(note()).toBe('');
+});
+
+it('counts an approved, paid, finalized or no-longer-active payday as finished', () => {
   expect(paydayIsFinished({ status: 'paid' })).toBe(true);
+  expect(paydayIsFinished({ status: 'submitted', client_state: 'approved' })).toBe(true);
+  expect(paydayIsFinished({ status: 'submitted', client_state: 'pending' })).toBe(false);
   expect(paydayIsFinished({ status: 'in_review', client_payroll_status: 'committed' })).toBe(true);
   expect(paydayIsFinished({ status: 'in_review', client_state: 'voided' })).toBe(true);
   expect(paydayIsFinished({ status: 'waiting_for_files', client_state: 'waiting_for_files' })).toBe(false);

@@ -8,7 +8,7 @@ import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import { useFirmName } from '@/hooks/useFirmName';
 import { coworkerAccessBlock, PORTALS_MODULE } from '@/lib/coworker-access';
 import { useSupportSession } from '@/lib/support-session';
-import { messageDraftScope, startDraft } from './messageDrafts';
+import { messageDraftScope, offerDraft } from './messageDrafts';
 import { WhoToCall } from './WhoToCall';
 
 /**
@@ -38,10 +38,8 @@ export function AskFirm({ question, subject, body, className = '' }: {
   return (
     <div className={className}>
       <Button type="button" variant="outline" className="min-h-11"
-        onClick={() => {
-          startDraft(`${messageDraftScope(auth?.user?.id, activeCompanyId)}:new`, { subject, body });
-          navigate('/messages?compose=1');
-        }}>
+        // The question only becomes a draft once Messages opens: a page with unsaved changes may ask, and the person may stay.
+        onClick={() => navigate('/messages?compose=1', { state: offerDraft(`${messageDraftScope(auth?.user?.id, activeCompanyId)}:new`, { subject, body }) })}>
         <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
         Ask {firm}
       </Button>

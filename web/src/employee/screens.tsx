@@ -52,7 +52,7 @@ export function WelcomeScreen(): ReactElement {
         <p className="text-center text-[0.88rem] text-neutral-600">{firstTimeLine(brand.isFallback ? null : brand.name)}</p>
         <SetUpLink />
         {/* No phone-sign-in request here; the sign-in screen makes that one. */}
-        <Suspense fallback={null}><CantSignIn phoneOffered={brand.phoneSignIn === true} /></Suspense>
+        <Suspense fallback={null}><CantSignIn phoneOffered={brand.phoneSignIn === true || brand.sharedAddress === true} /></Suspense>
       </div>
     </main>
   );

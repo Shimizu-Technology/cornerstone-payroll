@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { claimOfferedDraft, clearAllDrafts, hasDraft, readDraft } from '@/components/client-portal/messageDrafts';
 import { NotificationSettings } from './NotificationSettings';
 
 // "Ask" on Notifications goes to Messages: with choices not saved yet, it asks first.
@@ -16,7 +17,7 @@ beforeEach(() => {
     categories: [{ key: 'payroll_finalized', label: 'Payroll finalized', description: 'A payroll you can see is final.', delivery_mode: 'immediate', default_mode: 'immediate' }],
   } });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); clearAllDrafts(); vi.restoreAllMocks(); });
 
 function renderAt(): ReturnType<typeof createMemoryRouter> {
   const router = createMemoryRouter([
@@ -35,6 +36,8 @@ it('asks before "Ask" leaves unsaved choices, and stays when told to', async () 
   expect(confirm).toHaveBeenCalledWith('You haven’t saved your notification choices. Leave without saving them?');
   expect(router.state.location.pathname).toBe('/notifications');
   expect((screen.getByLabelText('Payroll finalized') as HTMLSelectElement).value).toBe('off');
+  // Staying leaves no half-written message behind in Messages.
+  expect(hasDraft('5:7:new')).toBe(false);
 });
 
 it('goes straight to Messages when nothing is unsaved', async () => {
@@ -44,4 +47,11 @@ it('goes straight to Messages when nothing is unsaved', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' }));
   expect(confirm).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe('/messages'));
+  // Messages writes it once, on arrival; the same visit reloaded adds nothing.
+  expect(hasDraft('5:7:new')).toBe(false);
+  claimOfferedDraft(router.state.location.state);
+  expect(readDraft('5:7:new').subject).toBe('Reminder before payroll files are due');
+  clearAllDrafts();
+  claimOfferedDraft(router.state.location.state);
+  expect(hasDraft('5:7:new')).toBe(false);
 });

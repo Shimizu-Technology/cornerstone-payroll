@@ -20,7 +20,8 @@ export function NoSendByDaysNote({ className = '' }: { className?: string }): Re
   const headingId = useId();
   const sends = activeCompany?.portal_payroll_files_enabled !== false;
   const approves = activeCompany?.client_payroll_approval_required !== false;
-  if (viewOnly || (!sends && !approves)) return null;
+  // Until the company is loaded, nothing says which halves it does.
+  if (!activeCompany || viewOnly || (!sends && !approves)) return null;
   const both = sends && approves;
   const title = both ? 'Send-by and approve-by days' : sends ? 'Send-by days' : 'Approve-by days';
   const days = both ? 'send-by or approve-by days' : sends ? 'send-by days' : 'approve-by days';

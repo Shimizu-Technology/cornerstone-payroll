@@ -17,10 +17,9 @@ import { ContactsCard } from './whoToTell';
 /**
  * Under sign-in and on Welcome: generic, no named contacts before sign-in,
  * and the company's main phone only if the client shows it.
- */
-/**
  * `phoneOffered`: the screen's own answer to whether it offers "Sign in with
  * my phone number" (usePhoneOffered), so this asks the server nothing more.
+ * Welcome, which doesn't ask, also says yes at the shared address.
  */
 export function CantSignIn({ phoneOffered }: { phoneOffered: boolean }): ReactElement {
   const brand = useBrand();
@@ -53,7 +52,7 @@ export function HelpTab(): ReactElement {
   const questions = helpQuestions({
     features: session.info.features, contractor, company, who, readOnly: readOnly === true, taxFormsDue: session.info.taxFormsDue,
     // On the shared address the app can't tell how this person signs in.
-    phoneSignIn: brand.phoneSignIn === true || brand.isFallback,
+    phoneSignIn: brand.phoneSignIn === true || brand.sharedAddress === true,
   });
   return (
     <Page title="Help">
