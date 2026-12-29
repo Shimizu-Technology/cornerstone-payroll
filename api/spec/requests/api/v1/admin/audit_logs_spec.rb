@@ -234,6 +234,16 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck example” for company module switch record")
   end
 
+  it "names organization switches and falls back to the recorded subject for unknown keys" do
+    log = build(:audit_log, user: admin, organization:, action: "organization_module_switch#turned_off",
+      record_type: "OrganizationModuleSwitch", record_id: 1, subject_name: "Firm payroll settings",
+      metadata: { "switch_key" => OrganizationModuleSwitch::FIRM_OPS_KEY })
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned off Firm Operations")
+
+    log.metadata = { "switch_key" => "future.switch" }
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned off Firm payroll settings")
+  end
+
   it "filters a user's successful sign-ins by exact security event" do
     signed_in = create(
       :audit_log,

@@ -326,8 +326,13 @@ class AuditLogPresenter
     return SETTINGS_ACTIONS[log.action] if SETTINGS_ACTIONS.key?(log.action)
 
     direction = MODULE_ACTIONS[log.action] or return
-    key = log.metadata&.fetch("key", nil)
-    label = ModuleSwitch::LABELS[key] || "a feature"
+    metadata = log.metadata || {}
+    label = if log.action.start_with?("organization_module_switch#")
+      OrganizationModuleSwitchService::LABELS[metadata["switch_key"]]
+    else
+      ModuleSwitch::LABELS[metadata["key"]]
+    end
+    label ||= subject
     "#{direction} #{label}"
   end
 
