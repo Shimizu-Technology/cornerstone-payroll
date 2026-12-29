@@ -5,14 +5,15 @@
 // messages in the app, so nothing is sent from here: each link opens the
 // phone's own call, text or mail.
 import type { ReactElement } from 'react';
-import { useId } from 'react';
+import { useContext, useId } from 'react';
 import { formatDate } from '@/lib/display-date';
-import { useBrand, useIsContractor } from './contexts';
+import { EmployeeSessionContext, useBrand, useIsContractor } from './contexts';
 import { ContactsOrFallback } from './whoToTell';
 
 export function SomethingLooksWrong({ payDate }: { payDate: string | null }): ReactElement {
   const brand = useBrand();
   const contractor = useIsContractor();
+  const allowCopy = useContext(EmployeeSessionContext)?.readOnly === false;
   const headingId = useId();
   const company = brand.isFallback ? (contractor ? 'the company' : 'your employer') : brand.name;
   const payday = payDate ? `the payday (${formatDate(payDate)})` : 'the payday';
@@ -23,7 +24,7 @@ export function SomethingLooksWrong({ payDate }: { payDate: string | null }): Re
       <p className="text-neutral-700">
         Tell {company}. Have these ready: {payday}, and what looks wrong, like {example}.
       </p>
-      <ContactsOrFallback lead="Call, text or email:" hint="These buttons open your phone’s own calling, texting or email app." />
+      <ContactsOrFallback allowCopy={allowCopy} lead="Call, text or email:" hint="Call, Text and Email open your device’s apps." />
     </section>
   );
 }

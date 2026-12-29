@@ -60,7 +60,12 @@ for (const width of [390, 1280]) {
         await expect(section.getByText('rina@example.com')).toBeVisible();
         await expect(section.getByRole('link', { name: /^Call Rina Calvo/ })).toHaveAttribute('href', 'tel:6715550110');
         await expect(section.getByRole('link', { name: /^Email Rina Calvo/ })).toHaveAttribute('href', 'mailto:rina@example.com');
-        await expect(section.getByRole('button')).toHaveCount(0);
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        const copy = section.getByRole('button', { name: 'Copy number for Rina Calvo' });
+        await copy.focus();
+        await copy.press('Enter');
+        await expect(section.getByText('Number copied.')).toBeVisible();
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('(671) 555-0110');
         await noSidewaysScroll(page);
       });
       await snap(page, 'stub-something-wrong', true);

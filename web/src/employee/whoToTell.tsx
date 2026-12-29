@@ -4,18 +4,28 @@
 // (round 1). With no contacts set up, the same fallback Help has always used:
 // "Ask your manager at {company}" and the company's main line. Never Cornerstone.
 // Nothing here sends anything: every action is the phone's own call, text or mail.
-import type { ReactElement } from 'react';
-import { CircleHelp, Mail, MessageSquare, Phone } from 'lucide-react';
+import { useState, type ReactElement } from 'react';
+import { CircleHelp, Copy, Mail, MessageSquare, Phone } from 'lucide-react';
 import { formatPhone } from '@/lib/display-phone';
 import { askManager, possessive } from './brand';
 import type { HelpContact } from './contracts';
 import { useBrand, useIsContractor } from './contexts';
 import { mailtoHref, smsHref, telHref } from './format';
-import { LoadProblem, Placeholder, SkeletonRows } from './ui';
+import { EmpButton, LoadProblem, Placeholder, SkeletonRows } from './ui';
 import { useHelpContacts } from './helpContacts';
 
-export function ContactRow({ contact }: { contact: HelpContact }): ReactElement {
+export function ContactRow({ contact, allowCopy = false }: { contact: HelpContact; allowCopy?: boolean }): ReactElement {
+  const [copyStatus, setCopyStatus] = useState('');
   const phone = contact.phone ? formatPhone(contact.phone) : null;
+  async function copyPhone(): Promise<void> {
+    if (!phone) return;
+    try {
+      await navigator.clipboard.writeText(phone);
+      setCopyStatus('Number copied.');
+    } catch {
+      setCopyStatus('Select the number above to copy it.');
+    }
+  }
   return (
     <li className="emp-contact">
       <div className="min-w-0">
@@ -26,6 +36,11 @@ export function ContactRow({ contact }: { contact: HelpContact }): ReactElement 
         {contact.email && <p className="emp-contact-text break-all" data-testid="contact-email">{contact.email}</p>}
       </div>
       <div className="emp-contact-actions">
+        {phone && allowCopy && (
+          <EmpButton variant="secondary" className="emp-btn-small" aria-label={`Copy number for ${contact.name}`} onClick={() => { void copyPhone(); }}>
+            <Copy aria-hidden="true" className="size-5" />Copy number
+          </EmpButton>
+        )}
         {contact.phone && (
           <a className="emp-btn emp-btn-primary emp-btn-small" href={telHref(contact.phone)} aria-label={`Call ${contact.name}, ${phone}`}>
             <Phone aria-hidden="true" className="size-5" />Call
@@ -42,6 +57,7 @@ export function ContactRow({ contact }: { contact: HelpContact }): ReactElement 
           </a>
         )}
       </div>
+      <span className={copyStatus ? 'emp-hint basis-full' : 'sr-only'} role="status">{copyStatus}</span>
     </li>
   );
 }
@@ -67,13 +83,13 @@ export function CallCompany({ variant = 'primary' }: { variant?: 'primary' | 'se
  * With `fallbackTitle`, the fallback is Help's own card; without it, one line.
  * `hint` shows only when there is a button to press.
  */
-export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string }): ReactElement {
+export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean }): ReactElement {
   return <ContactsCard {...props} contacts={useHelpContacts()} />;
 }
 
 /** The same card for a page that already loaded the contacts, so they're asked for once. */
-export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint }: {
-  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string;
+export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint, allowCopy }: {
+  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean;
 }): ReactElement {
   const brand = useBrand();
   const contractor = useIsContractor();
@@ -82,7 +98,7 @@ export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle,
     return (
       <div className="space-y-4">
         <p className="text-neutral-700">{lead}</p>
-        <ul className="space-y-2">{state.data.map((contact, index) => <ContactRow key={`${index}-${contact.name}`} contact={contact} />)}</ul>
+        <ul className="space-y-2">{state.data.map((contact, index) => <ContactRow key={`${index}-${contact.name}`} contact={contact} allowCopy={allowCopy} />)}</ul>
         {hint && <p className="emp-hint">{hint}</p>}
       </div>
     );

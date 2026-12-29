@@ -1156,6 +1156,9 @@ html:has(.emp-shell) {
 }
 
 /* ---------- Home ---------- */
+.emp-page-head:has(> .emp-home-payday) {
+  flex-wrap: nowrap;
+}
 .emp-payday {
   display: flex;
   align-items: center;

@@ -330,7 +330,7 @@ function FormerNotice(): ReactElement | null {
   );
 }
 
-function NextPayday(): ReactElement | null {
+function NextPayday({ compact = false }: { compact?: boolean }): ReactElement | null {
   const { state, isFormer } = useReadySession();
   const date = state.info.nextPayday;
   // A date the API is sure of, or the confirmed schedule's expected one (§8a); never for former employees, and never an amount.
@@ -338,6 +338,12 @@ function NextPayday(): ReactElement | null {
   // Counted in Guam days, whatever zone the phone is set to.
   const until = daysUntilLabel(date, today());
   if (!until) return null;
+  if (compact) return (
+    <div className="emp-home-payday shrink-0 text-right text-neutral-900">
+      <p className="text-[11px] leading-[13px] font-semibold text-neutral-600">Next payday</p>
+      <p className="text-sm leading-[17px] font-bold">{shortDate(date)}{state.info.nextPaydayExpected && ' · Expected'}</p>
+    </div>
+  );
   return (
     <div className="emp-payday">
       <CalendarDays aria-hidden="true" className="size-6 shrink-0 text-[var(--action)]" />
@@ -362,7 +368,7 @@ export function HomeTab(): ReactElement {
   const name = session.info.firstName;
   const stubsOn = session.info.features.stubs;
   return (
-    <Page title={name ? `Hi, ${name}` : 'Welcome'}>
+    <Page title={name ? `Hi, ${name}` : 'Welcome'} actions={session.info.features.phoneClock && <NextPayday compact />}>
       {/* Go paperless sends the worker to the top of Home: its confirmation shows here, in view. */}
       <DeliveryNotice />
       <FormerNotice />
@@ -374,7 +380,7 @@ export function HomeTab(): ReactElement {
         </Suspense>
       )}
       <JobLine />
-      <NextPayday />
+      {!session.info.features.phoneClock && <NextPayday />}
       {session.info.features.phoneClock && (
         <Suspense fallback={null}>
           <ScheduleHomeCard key={`schedule:${session.link.id}`} />
@@ -1035,7 +1041,7 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
 function StubEmailButton({ id }: { id: string }): ReactElement | null {
   const { api, state: session } = useReadySession();
   const linkId = session.link.id;
-  const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed'>('idle');
+  const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed' | 'confirm_email'>('idle');
   const [message, setMessage] = useState('');
   if (!session.info.features.statementEmail) return null;
   const send = async (): Promise<void> => {
@@ -1046,8 +1052,12 @@ function StubEmailButton({ id }: { id: string }): ReactElement | null {
       setState('sent');
       setMessage(`Sent to your email. The link works ${sent.maxUses} times until ${guamDate(sent.expiresAt)}.`);
     } catch (error) {
-      setState('failed');
-      setMessage(statementEmailProblem(error));
+      if (error instanceof EmployeeApiError && error.kind === 'statement_email_unconfirmed') {
+        setState('confirm_email');
+      } else {
+        setState('failed');
+        setMessage(statementEmailProblem(error));
+      }
     }
   };
   return (
@@ -1057,8 +1067,14 @@ function StubEmailButton({ id }: { id: string }): ReactElement | null {
         <Mail aria-hidden="true" className="size-6" />
         {state === 'working' ? 'Sending…' : 'Email it to me'}
       </EmpButton>
-      <p className={state === 'failed' ? 'emp-field-error' : 'emp-hint'} role={state === 'failed' ? 'alert' : 'status'}
-        style={{ minHeight: '1.5em' }}>{message}</p>
+      <p className={state === 'failed' || state === 'confirm_email' ? 'emp-field-error' : 'emp-hint'}
+        role={state === 'failed' || state === 'confirm_email' ? 'alert' : 'status'} style={{ minHeight: '1.5em' }}>
+        {state === 'confirm_email'
+          ? <>The email you already have on file needs confirming. {session.info.features.profileRequests
+            ? <Link to="/my-info#personal-email" className="emp-link-inline">Go to Personal email</Link>
+            : <Link to="/help" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>See who can help</Link>}.</>
+          : message}
+      </p>
     </div>
   );
 }
