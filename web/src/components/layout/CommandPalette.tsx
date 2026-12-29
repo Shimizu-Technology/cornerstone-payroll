@@ -22,7 +22,7 @@ import { useSupportSession } from '@/lib/support-session';
 import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { addClientPath, newEmployeePath } from '@/lib/routes';
+import { addClientPath, employeesPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
@@ -417,7 +417,12 @@ export function CommandPalette({
   const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : isClient ? 'Try another word, like payroll, W-2, or deadline.' : 'Try another word, like payroll, printer, W-2, or a client name.';
+    : isClient ? 'Try another word, like payroll, W-2, or deadline.' : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
+  // Find never searches people. Staff looking for one go to the client's Employees list, searched for what they typed.
+  const typed = query.trim();
+  const employeeSearchPath = !isCompanyMode && !isClient && activeCompanyId && typed
+    ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
+    : null;
   const normalizedQuery = normalize(query);
 
   return createPortal(
@@ -489,6 +494,15 @@ export function CommandPalette({
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
                 <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>
+                {employeeSearchPath && (
+                  <button
+                    type="button"
+                    onClick={() => { onOpenChange(false); navigate(employeeSearchPath); }}
+                    className="mt-4 inline-flex min-h-11 max-w-full items-center justify-center rounded-full border border-neutral-300 bg-white px-4 py-2 text-sm font-semibold text-neutral-800 transition hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+                  >
+                    <span className="truncate">Search Employees for “{typed}”</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-1">
