@@ -133,6 +133,13 @@ module PayrollSubmissions
       expected.overtime_hours = evidence["applied_overtime_hours"]
       return false unless expected.hours_worked && expected.overtime_hours
 
+      # The app writes one of two rates beside job hours: the profile rate when
+      # it imports, or the primary (or first) job's rate when it recalculates
+      # (PayrollWageRateInput.reprice_saved!). Any other rate was set by hand.
+      job = evidence["applied_allocations"].find { |line| line["is_primary"] } || evidence["applied_allocations"].first
+      app_rates = [ employee.payroll_rate_on(pay_period.end_date), job["rate"] ].map { |rate| rate.to_d.round(2) }
+      expected.pay_rate = item.pay_rate if app_rates.include?(item.pay_rate.to_d)
+
       expected.custom_columns_data = expected.custom_columns_data.merge(
         "client_change_evidence" => evidence,
         "wage_rate_hours" => evidence["applied_allocations"],

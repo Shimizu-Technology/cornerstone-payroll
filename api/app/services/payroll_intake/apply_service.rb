@@ -450,7 +450,7 @@ module PayrollIntake
       period = selection.period
       # Keep Imported tied to the actual selected revision; choosing
       # an old source does not label the newer files as imported.
-      review_notes = client_changes.review_decisions.select { |row| %w[decline no_pay source_left_out stale_none].include?(row[:decision]) }
+      review_notes = client_changes.review_decisions.select { |row| %w[decline no_pay stale_none].include?(row[:decision]) }
         .map do |row|
           next row[:reason] if row[:decision] == "stale_none"
 

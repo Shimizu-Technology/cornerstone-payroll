@@ -127,13 +127,6 @@ module PayrollSubmissions
           next
         end
         employee_key = change[:employee_id].to_s
-        if change[:in_files] && !included_file_employee_ids.include?(employee_key)
-          source_outcomes = dispositions.select { |outcome| outcome.row.employee_id.to_s == employee_key && !outcome.included? }
-          if source_outcomes.any?
-            @review_decisions << change.merge(decision: "source_left_out", reason: source_outcomes.map(&:reason).uniq.join("; "))
-            next
-          end
-        end
         raise ArgumentError, change[:error] if change[:error]
 
         if rows.none? { |row| row[:employee_id].to_s == employee_key } && !source_employee_ids.include?(employee_key)
@@ -176,7 +169,10 @@ module PayrollSubmissions
             running_extra_hours[employee_key] = running_state
           end
 
-          row.merge!(change.slice(:selected_wage_rate_id, :wage_rate_needs_review)) if row[:payroll_setup_only]
+          # The first change names the job of a worker with no file row; later ones only add their own hours.
+          if row[:payroll_setup_only] && (row[:selected_wage_rate_id].blank? || row[:wage_rate_needs_review])
+            row.merge!(change.slice(:selected_wage_rate_id, :wage_rate_needs_review))
+          end
           extra_outcome = apply_extra_hours!(row, change, input, running_state: running_state)
           value = extra_outcome.fetch(:reviewed_value)
           evidence_details = extra_outcome.fetch(:evidence)

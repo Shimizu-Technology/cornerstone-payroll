@@ -470,9 +470,13 @@ it('rechecks the people losing earlier hours when their file or client row decis
     expect(confirmation().checked).toBe(true);
     fireEvent.change(outcome(), { target: { value: disposition } });
     expect(screen.getByText(removal)).toBeTruthy();
+    expect(screen.getByText(/so their new extra hours can’t be paid here/)).toBeTruthy();
     expect(confirmation().checked).toBe(false);
     fireEvent.click(confirmation());
+    // Leaving the row out isn't an answer about the client's hours.
+    expect(applyButton()).toHaveProperty('disabled', true);
     fireEvent.change(outcome(), { target: { value: 'included' } });
+    expect(screen.queryByText(/so their new extra hours can’t be paid here/)).toBeNull();
     expect(screen.queryByText(removal)).toBeNull();
     expect(confirmation().checked).toBe(false);
   }

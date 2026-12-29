@@ -606,7 +606,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             if (row.kind === 'owner_pay') {
               return { ...base, amount: clientChangeDrafts[row.change_index] ?? row.amount ?? '' };
             }
-            if (clientDeclines[row.change_index] || fileRowLeftOut(row)) {
+            if (clientDeclines[row.change_index]) {
               return { ...base, hours: row.hours ?? '' };
             }
             const state = extraHoursReviewState(row);
@@ -825,7 +825,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   })();
   const extraHoursReviewState = (row: (typeof clientChanges)[number]): ExtraHoursReviewEntry => extraHoursReviewMap.get(row.change_index)!;
   const changeRequiresAdjustmentReason = (row: (typeof clientChanges)[number]) => {
-    if (isNoPay(row) || clientDeclines[row.change_index] || fileRowLeftOut(row)) return false;
+    if (isNoPay(row) || clientDeclines[row.change_index]) return false;
     if (row.kind === 'owner_pay') {
       const value = clientChangeDrafts[row.change_index] ?? row.amount ?? '';
       return (Number(value) !== Number(row.amount) && !row.requires_pay_decision) || Boolean(clientPayChoices[row.change_index] && clientPayChoices[row.change_index] !== 'client');
@@ -835,7 +835,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const clientChangesInvalid = clientChanges.some(row => {
     if (isNoPay(row)) return !noPayReason(row).trim() || noPayReason(row).length > 1000;
     if (clientDeclines[row.change_index]) return !clientDeclineReasons[row.change_index]?.trim() || clientDeclineReasons[row.change_index].length > 1000;
-    if (fileRowLeftOut(row)) return false;
+    // The server refuses hours whose file row is left out: staff include the row or turn the hours down.
+    if (fileRowLeftOut(row)) return true;
     if (changeRequiresAdjustmentReason(row) && (!clientAdjustmentReasons[row.change_index]?.trim() || clientAdjustmentReasons[row.change_index].length > 1000)) return true;
     if (row.error) return true;
     if (row.kind === 'owner_pay') {
@@ -1402,7 +1403,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                 return <div key={change.change_index} className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
                   {change.requires_pay_decision && <p className="text-sm font-medium text-warning-900">Earlier client pay is no longer selected. Enter new pay for this period, or choose No pay this period and record why. Exclude from payroll below has the same effect: no paycheck for this run.</p>}
                   <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" disabled={loading} checked={isNoPay(change) || !!clientDeclines[change.change_index]} onChange={event => { setClientDeclines(current => ({ ...current, [change.change_index]: event.target.checked })); setConfirmedClientChangeList(null); setReviewedOverwrite(false); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id ? { ...row, disposition: event.target.checked ? 'excluded' : 'included', disposition_reason: event.target.checked ? noPayReason(change) : '' } : row)); }} />{change.requires_pay_decision ? 'No pay this period for' : 'Don’t apply this change for'} {change.employee_name || 'missing employee'}</label>
-                  {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">Include this person’s file row to apply their new extra hours to this payroll.</p>}
+                  {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">This person’s file row isn’t in this payroll, so their new extra hours can’t be paid here. Include the row, or choose “Don’t apply this change” and say why.</p>}
                   {change.previous_value && <p className="text-sm text-neutral-600">Previous entry: {change.previous_value} → This revision: {change.amount || change.hours || 'None'}</p>}
                   {changeRequiresAdjustmentReason(change) && <Input label={`Reason for changing ${change.employee_name}'s entry`} disabled={loading} value={clientAdjustmentReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientAdjustmentReasons(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />}
                   {(isNoPay(change) || clientDeclines[change.change_index]) && <Input label={`Reason for ${change.requires_pay_decision ? 'no pay for' : 'declining'} ${change.employee_name || 'this change'}`} disabled={loading} value={isNoPay(change) ? noPayReason(change) : clientDeclineReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientDeclineReasons(current => ({ ...current, [change.change_index]: event.target.value })); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id && row.disposition === 'excluded' ? { ...row, disposition_reason: event.target.value } : row)); setConfirmedClientChangeList(null); }} />}
