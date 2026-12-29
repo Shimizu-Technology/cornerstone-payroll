@@ -1,5 +1,6 @@
-import { forwardRef, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
+import { forwardRef, type FocusEvent, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
+import { keepFocusedCellInView } from './table-focus';
 
 interface TableProps extends HTMLAttributes<HTMLTableElement> {
   containerClassName?: string;
@@ -16,7 +17,12 @@ interface StickyCellProps {
 
 const Table = forwardRef<HTMLTableElement, TableProps>(
   ({ className, containerClassName, stickyHeader = false, ...props }, ref) => (
-    <div className={cn('relative isolate max-w-full overflow-auto overscroll-x-contain', containerClassName)}>
+    // A box someone tabs into must never sit under the fixed name column or
+    // the fixed titles (hours table, Dec 29 blind test).
+    <div
+      className={cn('relative isolate max-w-full overflow-auto overscroll-x-contain', containerClassName)}
+      onFocus={(event: FocusEvent<HTMLDivElement>) => keepFocusedCellInView(event)}
+    >
       <table
         ref={ref}
         className={cn(
@@ -25,6 +31,8 @@ const Table = forwardRef<HTMLTableElement, TableProps>(
           // rows scrolling under them show through (Employees list, tester G2).
           stickyHeader && [
             '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+            // The fixed first title stays above the titles that slide under it.
+            '[&_thead_th[data-sticky-left]]:z-30',
             // Only cells that don't set their own background (e.g. a highlighted column).
             "[&_thead_th:not([class*='bg-'])]:bg-neutral-50",
             "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
@@ -86,6 +94,7 @@ const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLTableCel
   ({ className, stickyLeft = false, ...props }, ref) => (
     <th
       ref={ref}
+      data-sticky-left={stickyLeft ? '' : undefined}
       className={cn(
         'px-6 py-3 text-left text-xs font-medium text-neutral-600',
         stickyLeft && 'sticky left-0 z-50 border-r border-neutral-200 bg-neutral-50 shadow-[12px_0_18px_-14px_rgba(15,23,42,0.55)]',
@@ -101,6 +110,7 @@ const TableCell = forwardRef<HTMLTableCellElement, TdHTMLAttributes<HTMLTableCel
   ({ className, stickyLeft = false, ...props }, ref) => (
     <td
       ref={ref}
+      data-sticky-left={stickyLeft ? '' : undefined}
       className={cn(
         'px-6 py-4 whitespace-nowrap',
         stickyLeft && 'sticky left-0 z-10 border-r border-neutral-200 bg-inherit shadow-[12px_0_18px_-14px_rgba(15,23,42,0.45)]',

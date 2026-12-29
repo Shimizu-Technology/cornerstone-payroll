@@ -50,11 +50,44 @@ class ClientInboxQuery
       )
     end
     sql = to_sql(now, scoped_companies: scoped_companies, verification_ids: verification_ids, hr_task_ids: hr_task_ids, actionable_reviews_only: true)
-    row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count}#{hr_task_counts} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id#{hr_task_join} WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
+    # unread_not_waiting: unread rows the default "Waiting on staff" list leaves
+    # out, so the page can say where they are (Dec 29 blind test).
+    row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE unread AND NOT waiting) AS unread_not_waiting, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count}#{hr_task_counts} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id#{hr_task_join} WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
     totals = row.transform_values(&:to_i)
     @w4_forms_waiting_by_company = w4_forms_waiting(scoped_companies)
     totals["w4_forms_waiting"] = @w4_forms_waiting_by_company.sum { |entry| entry[:count] } if @w4_forms_waiting_by_company
     totals
+  end
+
+  WAITING_ON_CLIENT_LIMIT = 10
+
+  # Work the firm already sent and the client hasn't answered: payroll sent for
+  # the client's approval, and files the firm asked for. Shown when nothing
+  # waits on staff, so an empty list still says what is pending. Read only.
+  def waiting_on_client(scoped_companies = inbox_companies)
+    ids = scoped_companies.select(:id)
+    names = scoped_companies.pluck(:id, :name, :demo).to_h { |id, name, demo| [ id, { name: name, demo: demo } ] }
+    reviews = PayrollReviewPackage.summary.current.includes(:pay_period)
+      .joins(:pay_period, :company)
+      .where(company_id: ids, status: "pending", pay_periods: { status: "approved" }, companies: { client_payroll_approval_required: true })
+      .where.not(published_at: nil)
+      .where("payroll_review_packages.changes_requested_at IS NULL OR payroll_review_packages.change_request_withdrawn_at IS NOT NULL")
+      .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+      .order(published_at: :desc).limit(WAITING_ON_CLIENT_LIMIT).to_a
+    files = PortalFileRequest.where(company_id: ids, status: "requested").order(created_at: :desc).limit(WAITING_ON_CLIENT_LIMIT).to_a
+    items = reviews.map do |package|
+      period = package.pay_period
+      { kind: "payroll_review", company_id: package.company_id, title: "Payroll #{period.start_date.strftime('%b %-d')} – #{period.end_date.strftime('%b %-d, %Y')}",
+        detail: "Sent for the client's approval", since: package.published_at, pay_period_id: package.pay_period_id }
+    end
+    items += files.map do |request|
+      { kind: "file_request", company_id: request.company_id, title: "File request: #{request.title}", detail: "Asked the client for a file",
+        since: request.created_at, thread_id: request.client_portal_thread_id }
+    end
+    items.sort_by { |item| item[:since] }.reverse.first(WAITING_ON_CLIENT_LIMIT).map do |item|
+      company = names.fetch(item[:company_id], {})
+      item.merge(company_name: company[:name], demo: company[:demo] == true, since: item[:since].iso8601)
+    end
   end
 
   # Set by #summary: the clients behind its w4_forms_waiting total, or nil
@@ -100,6 +133,7 @@ class ClientInboxQuery
     end
     requests = PortalFileRequest.where(id: rows.select { |row| row["kind"] == "file_request" }.map { |row| row["id"] }).index_by(&:id)
     review_packages = PayrollReviewPackage.summary.where(id: rows.select { |row| row["kind"] == "payroll_review" }.map { |row| row["id"] }).index_by(&:id)
+    @sent_again_at = sent_again_times(review_packages.values)
     hr_task_ids = rows.select { |row| row["kind"] == "hr_task" }.map { |row| row["id"] }
     hr_tasks = hr_task_ids.any? ? EmployeeHrTask.includes(:employee).where(id: hr_task_ids).index_by(&:id) : {}
     received = PayrollSubmissionPeriod.where(id: rows.select { |row| row["kind"] == "payroll_submission" && row["waiting"] }.map { |row| row["id"] },
@@ -347,14 +381,24 @@ class ClientInboxQuery
       elsif package.change_request_withdrawn? then "change_request_withdrawn"
       else "changes_requested"
       end
+      handled_at = nil
       state_label = if state == "change_request_withdrawn"
         "Request taken back"
       elsif row["waiting"]
         state == "approved" ? "Approved — ready to commit" : "Changes requested"
+      elsif state == "approved"
+        "Approved · Handled"
+      elsif (handled_at = @sent_again_at&.dig(package.id))
+        # Say why a change request is handled: a newer payroll went to the client.
+        "Changes requested · Handled: the payroll was sent to the client again"
+      elsif package.superseded_at && package.supersession_reason == PayrollReview::RevisionService::STAFF_UNAPPROVED_REASON
+        handled_at = package.superseded_at
+        "Changes requested · Handled: your firm took the payroll back to make changes"
       else
-        state == "approved" ? "Approved · Handled" : "Changes requested · Handled"
+        "Changes requested · Handled"
       end
       payload.merge!(pay_period_id: package.pay_period_id, state: state, state_label: state_label)
+      payload[:handled_at] = handled_at.iso8601 if handled_at
     elsif row["kind"] == "payroll_submission" && @received_period_ids&.include?(row["id"].to_i)
       payload.merge!(state: "received", state_label: @ambiguous_period_ids.include?(row["id"].to_i) ?
         "Received · these dates match more than one payroll. Open the right one and use the files there." : "Received · not in a payroll yet")
@@ -378,6 +422,20 @@ class ClientInboxQuery
       )
     end
     payload
+  end
+
+  # When a newer revision of the same payroll was sent to the client after a
+  # change request: the first later published revision, by package id.
+  def sent_again_times(packages)
+    asked = packages.select { |package| package.changes_requested_at && package.superseded_at }
+    return {} if asked.empty?
+
+    later = PayrollReviewPackage.where(pay_period_id: asked.map(&:pay_period_id)).where.not(published_at: nil)
+      .pluck(:pay_period_id, :revision, :published_at).group_by(&:first)
+    asked.each_with_object({}) do |package, times|
+      first = later.fetch(package.pay_period_id, []).select { |_, revision, _| revision > package.revision }.min_by { |_, revision, _| revision }
+      times[package.id] = first[2] if first
+    end
   end
 
   def decode_cursor

@@ -1464,7 +1464,7 @@ export function usePayRunController({
   };
 
   useEffect(() => {
-    if (loading || !payPeriod?.id || !['#time-tracking-sync', '#expected-payroll-entries', '#payroll-ineligible-workers', '#payroll-blockers', '#payroll-loan-inputs', '#payroll-commit', '#payroll-feedback', '#payroll-results'].includes(location.hash)) return;
+    if (loading || !payPeriod?.id || !['#time-tracking-sync', '#expected-payroll-entries', '#payroll-ineligible-workers', '#payroll-blockers', '#payroll-loan-inputs', '#payroll-commit', '#payroll-client-review', '#payroll-feedback', '#payroll-results'].includes(location.hash)) return;
     const target = document.getElementById(location.hash.slice(1));
     for (let parent = target; parent; parent = parent.parentElement) if (parent instanceof HTMLDetailsElement) parent.open = true;
     target?.scrollIntoView?.({ block: 'start' });

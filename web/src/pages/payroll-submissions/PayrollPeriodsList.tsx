@@ -9,6 +9,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { clientPeriodState } from '@/lib/clientPeriodState';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
+import { CLIENT_CAN_DO_ID, clientFileSending } from '@/lib/clientFileSending';
+import { companyOperatingProfilePath } from '@/lib/routes';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
@@ -42,6 +44,11 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
         description={audience === 'client' ? (canSend && !viewOnly ? 'Send timesheets and payroll changes for each pay period.' : viewOnly ? 'See the files and payroll previews for each pay period.' : 'Review files and payroll previews for each pay period.') : 'What each client sent for a pay period, and where review stands.'} />
       <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
         <p className="text-sm text-neutral-600">{derived ? 'Periods follow the pay schedule.' : `Periods are the pay periods ${firm} has set up.`} {audience === 'client' ? (canSend ? 'A period opens for files on its last day.' : 'Open a period to review its files or jump to its conversation in Messages.') : 'Change the schedule in Pay Schedule settings.'}</p>
+        {audience === 'staff' && activeCompany && !canSend && <div role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
+          <p className="font-semibold">This client can’t send payroll files here yet</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">{clientFileSending(activeCompany).missing.map(step => <li key={step}>{step}</li>)}</ul>
+          <Link className="mt-2 inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4" to={`${companyOperatingProfilePath(activeCompany.id)}#${CLIENT_CAN_DO_ID}`}>Turn on “Send payroll files here”</Link>
+        </div>}
         {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" className="mt-2" onClick={() => void load()}>Try again</Button></div>}
         {!rows && !error && <p role="status">Loading pay periods…</p>}
         {rows && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-700">{audience === 'client' ? `No pay periods are open yet. ${sentenceStart(firm)} will set up the next one.` : 'No pay periods yet. Set the pay schedule or create the pay period first.'}</p>}

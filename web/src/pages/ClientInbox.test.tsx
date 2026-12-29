@@ -812,3 +812,41 @@ it('switches to the client before opening a pay period that is not ready', async
   expect(mocks.switchCompany).toHaveBeenCalledWith(2);
   expect(screen.getByTestId('destination').textContent).toBe('/companies/2/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15');
 });
+
+describe('Dec 29 blind test: counts and the list agree', () => {
+  it('says where an unread item is when "Waiting on staff" leaves it out, and opens Unread', async () => {
+    mocks.list.mockImplementation(({ status }) => Promise.resolve({
+      data: status === 'unread' ? [{ ...row('message', 9), waiting: false, title: 'Payroll questions' }] : [], meta: { next_cursor: null },
+    }));
+    mocks.counts.mockResolvedValue({ data: { unread_count: 1, unread_not_waiting: 1, unread_messages: 1, unread_documents: 0, waiting_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    expect(await screen.findByText('1 unread item is already handled, so “Waiting on staff” doesn’t list it.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show unread' }));
+    expect(await screen.findByText('Payroll questions')).toBeTruthy();
+    expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?status=unread');
+  });
+
+  it('says a handled change request was handled when the payroll was sent again, and when', async () => {
+    mocks.list.mockResolvedValue({ data: [{ ...row('payroll_review', 4), unread: false, waiting: false, pay_period_id: 8,
+      state: 'changes_requested', state_label: 'Changes requested · Handled: the payroll was sent to the client again', handled_at: '2026-12-28T05:00:00Z' }], meta: { next_cursor: null } });
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_not_waiting: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0 } });
+    render(<MemoryRouter initialEntries={['/app/client-inbox?status=handled']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText(/Changes requested · Handled: the payroll was sent to the client again · Dec 28, 2026/)).toBeTruthy();
+  });
+
+  it('an empty "Waiting on staff" view shows what is waiting on a client', async () => {
+    mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_not_waiting: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0 },
+      waiting_on_client: [
+        { kind: 'payroll_review', company_id: 2, company_name: 'Second client', title: 'Payroll Dec 14 – Dec 27, 2026', detail: "Sent for the client's approval", since: '2026-12-28T05:00:00Z', pay_period_id: 8 },
+        { kind: 'file_request', company_id: 2, company_name: 'Second client', title: 'File request: Timesheets', detail: 'Asked the client for a file', since: '2026-12-27T05:00:00Z', thread_id: 30 },
+      ] });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Waiting on a client' })).toBeTruthy();
+    expect(screen.getByText('File request: Timesheets')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Payroll Dec 14 – Dec 27, 2026/ }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    expect(screen.getByTestId('destination').textContent).toMatch(/^\/companies\/2\/pay-runs\/8\/work\?return_to=/);
+  });
+});

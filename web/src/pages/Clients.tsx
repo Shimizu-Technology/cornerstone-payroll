@@ -217,6 +217,14 @@ export function Clients() {
   const selectedFormats = form.payroll_intake_source_types ?? [];
   const primaryFormat = form.payroll_intake_primary_portal_source ?? null;
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
+  // How this client runs and Pay period files link straight to Payroll file formats.
+  const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
+  const scrolledToFileFormats = useRef(false);
+  useEffect(() => {
+    if (scrolledToFileFormats.current || formatOptions.length === 0 || window.location.hash !== '#payroll-file-formats') return;
+    scrolledToFileFormats.current = true;
+    payrollFileFormatsRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [formatOptions.length]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -1366,7 +1374,7 @@ export function Clients() {
             ) : (<>
 
             {editingId && formatOptions.length > 0 && (
-              <fieldset disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
+              <fieldset id="payroll-file-formats" ref={payrollFileFormatsRef} disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
                 <legend className="px-1 text-sm font-semibold text-neutral-900">Payroll file formats</legend>
                 <p className="text-sm text-neutral-700">Select the formats staff can import on the pay run. Leave all unchecked to turn off file imports.</p>
                 <div className="flex flex-wrap gap-x-5">

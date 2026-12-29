@@ -376,7 +376,7 @@ describe('Client operating profile editor', () => {
 
     const warning = /Revel hours \+ change workbook is disabled for this client/;
     expect(await screen.findByText(warning)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Edit Client' }).getAttribute('href')).toBe('/settings/clients?edit=34');
+    expect(screen.getByRole('link', { name: 'Edit Client' }).getAttribute('href')).toBe('/settings/clients?edit=34#payroll-file-formats');
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
     expect(screen.queryByText(warning)).toBeNull();
