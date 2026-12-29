@@ -229,8 +229,8 @@ describe('Firm close-out checklist defaults', () => {
     cleanup();
     vi.mocked(closeoutChecklistsApi.getOrganization).mockClear();
     open({ role: 'admin' });
-    expect(screen.getByText(/only organization admins and platform administrators can see and change them/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open Example Client’s close-out checklist' }).getAttribute('href')).toBe('/companies/7/closeout-checklist');
+    expect(screen.getByText(/only organization admins and platform administrators can see and change it/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Example Client’s payday checklist' }).getAttribute('href')).toBe('/companies/7/closeout-checklist');
     expect(closeoutChecklistsApi.getOrganization).not.toHaveBeenCalled();
   });
 });

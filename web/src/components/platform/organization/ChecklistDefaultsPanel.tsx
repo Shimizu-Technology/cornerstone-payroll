@@ -67,14 +67,14 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
     if (problem.status === 403 && data.code === 'contained_company_restricted') {
       return 'A demo or practice company is selected, so organization changes are turned off. Switch to a live client, then try again.';
     }
-    if (problem.status === 403) return action === 'load' ? 'Close-out checklist defaults aren’t available to your login.' : `${problem.message || 'Your login can’t change these defaults.'} Nothing was saved.`;
+    if (problem.status === 403) return action === 'load' ? 'The payday checklist isn’t available to your login.' : `${problem.message || 'Your login can’t change these defaults.'} Nothing was saved.`;
     if (problem.status === 429) return 'Too many tries in a short time. Wait a minute, then try again.';
     if (problem.status === 503) {
       return `${problem.message || 'Payroll is briefly paused for maintenance.'}${action === 'save' ? ' Nothing was saved.' : ''} Try again in a few minutes.`;
     }
     if (action === 'save' && problem.status === 422) return `${problem.message} Nothing was saved.`;
   }
-  return action === 'load' ? 'Close-out checklist defaults could not be loaded. Check your connection and try again.'
+  return action === 'load' ? 'The payday checklist could not be loaded. Check your connection and try again.'
     : 'Payroll couldn’t confirm whether the defaults saved. Reload them to see where they stand before trying again.';
 }
 
@@ -109,7 +109,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
 
   const companyLink = liveCompany && (
     <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyCloseoutChecklistPath(liveCompany.id)}>
-      Open {liveCompany.name}’s close-out checklist
+      Open {liveCompany.name}’s payday checklist
     </Link>
   );
 
@@ -119,8 +119,8 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         <Info aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
         <div className="min-w-0 space-y-1">
           <p>{access.role === 'admin'
-            ? 'Close-out checklist defaults apply to every client, so only organization admins and platform administrators can see and change them. Each client’s own checklist, including its changes to firm items, is on its close-out checklist page.'
-            : 'Only organization admins and platform administrators can see and change close-out checklist defaults.'}</p>
+            ? 'The payday checklist applies to every client, so only organization admins and platform administrators can see and change it. Each client’s own checklist, including its changes to firm items, is on its payday checklist page.'
+            : 'Only organization admins and platform administrators can see and change the payday checklist.'}</p>
           {companyLink && <p>{companyLink}.</p>}
         </div>
       </Alert>
@@ -143,7 +143,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         </p>
       </div>
       {!generation.firm_ops_permitted ? (
-        <Alert tone="info">Firm Operations isn’t in the organization’s package, so pay runs don’t get a close-out checklist yet. You can still prepare these defaults; a platform administrator can add Firm Operations under Organization package.</Alert>
+        <Alert tone="info">Firm Operations isn’t in the organization’s package, so pay runs don’t get a payday checklist yet. You can still prepare these defaults; a platform administrator can add Firm Operations under Organization package.</Alert>
       ) : !generation.firm_ops_switch_on ? (
         <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <span>Payday checklists are off. Turn on Firm Operations to add this checklist to the next pay run you commit.</span>
@@ -154,7 +154,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
       {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
       <ChecklistDefaultsEditor key={`${data.updated_at ?? 'new'}:${access.canManageFirmDefaults}:${saves}`} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
         organizationId={organizationId} lockedReason={access.lock?.kind === 'contained' ? 'To change these defaults, switch to a live client first.' : null}
-        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Pay runs committed from now on use them; pay runs that already have a checklist keep theirs.'); }} />
+        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.'); }} />
     </div>
   );
 }

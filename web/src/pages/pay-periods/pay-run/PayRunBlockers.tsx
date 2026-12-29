@@ -35,7 +35,7 @@ function ClientApprovalRecordingNote({ companyId, guidance }: { companyId?: numb
       if (!current || data.company_id !== companyId) return;
       const names = data.eligible_users
         .filter(user => ['org_admin', 'admin', 'super_admin'].includes(user.role))
-        .map(user => user.name.trim())
+        .map(user => user.name?.trim() ?? '')
         .filter(Boolean);
       setAdmins({ companyId, names: [...new Set(names)] });
     }).catch(() => {});

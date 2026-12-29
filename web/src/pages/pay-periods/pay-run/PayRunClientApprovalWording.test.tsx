@@ -128,6 +128,7 @@ it('names the firm admins this login can see in the client account team', async 
     { name: 'Rin Example', role: 'org_admin' },
     { name: 'Ari Sample', role: 'admin' },
     { name: 'Sage Example', role: 'manager' },
+    { role: 'org_admin' },
   ] } });
   banner({ can_override_client_approval: false, can_record_client_approval: false });
   expect(await screen.findByText(/Ask Rin Example or Ari Sample\./)).toBeTruthy();
