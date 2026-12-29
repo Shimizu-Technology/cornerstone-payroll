@@ -1221,7 +1221,7 @@ class PayrollReminderService
     def email_wrapper(firm: nil)
       content = yield
       brand_name = firm.to_s.squish.presence || "Payroll reminders"
-      monogram = brand_name.split.first(2).filter_map { |word| word[/[[:alnum:]]/] }.join.upcase
+      monogram = brand_name.split.filter_map { |word| word[/[[:alnum:]]/] }.first(2).join.upcase
 
       <<~HTML
         <!doctype html>

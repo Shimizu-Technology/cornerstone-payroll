@@ -20,6 +20,7 @@ import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useFirmName } from '@/hooks/useFirmName';
 import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
@@ -43,6 +44,7 @@ export function ClientEmployeeOverview() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
+  const firmName = useFirmName();
   const viewOnly = useClientViewOnly();
   const { user } = useAuth();
   const timeClockApi = useMemo(() => (
@@ -109,7 +111,6 @@ export function ClientEmployeeOverview() {
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
     : employeePaymentDelivery(employee);
   const status = employeeStatusBadge(employee);
-  const firmName = activeCompany?.organization_name || 'your payroll team';
   const FirmName = firmName.charAt(0).toUpperCase() + firmName.slice(1);
   // Approval-first managers ask the firm from this page (piece 2b); without
   // that, point them to Messages.
