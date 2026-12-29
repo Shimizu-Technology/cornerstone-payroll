@@ -11,7 +11,7 @@ import { formatGuamDate } from '@/lib/utils';
 import { lifecycleErrorCode } from '@/services/clientEmployeeLifecycle';
 import { clientEmployeeChangeRequestsApi } from '@/services/api';
 import type { Employee, PeopleRequestsContext as SharedPeopleRequestsContext, PeopleWaitingRequest } from '@/types';
-import { leavingReasons } from '@/lib/people-requests';
+import { lastDaySentMessage, leavingReasons } from '@/lib/people-requests';
 
 export type PeopleRequestsContext = SharedPeopleRequestsContext;
 export type WaitingRequest = PeopleWaitingRequest;
@@ -46,6 +46,9 @@ function waitingRequestFrom(error: unknown): WaitingRequest | null {
 }
 
 function waitingMessage(waiting: WaitingRequest, employee: Employee, firm: string): string {
+  if (waiting.kind === 'termination' && waiting.requested_effective_on) {
+    return lastDaySentMessage(waiting.requested_effective_on, firm);
+  }
   const Firm = sentenceStart(firm);
   if (waiting.from_employee_app) {
     return `${employee.first_name} asked for an address change in the employee app on ${formatGuamDate(waiting.created_at)}. ${Firm} is checking it. You can ask for something else once it's done.`;

@@ -129,3 +129,18 @@ it('labels the chosen payday totals and distinguishes a partly paid balance from
   expect(screen.queryByText(/-\$20\.00/)).toBeNull();
   expect(payday.compareDocumentPosition(screen.getByText('All unpaid paydays')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it('groups unpaid balances and credits by payday month and shows the earliest entered date', () => {
+  const grouped = { ...center, totals: { ...center.totals, outstanding_amount: 1.04 }, obligations: [
+    obligation({ pay_period_id: 1, pay_date: '2027-01-08', outstanding_amount: 1.01, due_date: '2027-02-10' }),
+    obligation({ pay_period_id: 2, pay_date: '2027-01-09', outstanding_amount: 0.08, due_date: '2027-02-03' }),
+    obligation({ pay_period_id: 3, pay_date: '2026-12-31', outstanding_amount: -0.05, status: 'credit', due_date: '2027-01-13' }),
+    ...center.obligations.filter(row => row.status === 'paid'),
+  ] };
+  render(<MemoryRouter><PayrollLiabilityCenter center={grouped} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
+  const months = within(screen.getByRole('region', { name: 'Balance by payday month' }));
+  expect(months.getByText('January 2027').nextElementSibling?.textContent).toBe('Still owed $1.09');
+  expect(months.getByText('December 2026').nextElementSibling?.textContent).toBe('Overpaid by $0.05');
+  expect(months.queryByText('November 2026')).toBeNull();
+  expect(screen.getByText('Next due date Feb 3, 2027')).toBeTruthy();
+});

@@ -86,7 +86,7 @@ describe('Firm close-out checklist defaults', () => {
         { item_key: expect.stringMatching(/^remit_garnishments_[a-z0-9]{6}$/), label: 'Remit garnishments', category: 'garnishment_remittance', default_enabled: true, auto_check_signal: 'none', proof_required: false },
       ],
     });
-    expect(await screen.findByText(/Close-out checklist defaults saved/)).toBeTruthy();
+    expect(await screen.findByText(/Payday checklist saved/)).toBeTruthy();
   }, 15_000);
 
   it('never gives a firm item a key in the company namespace', async () => {
@@ -106,7 +106,7 @@ describe('Firm close-out checklist defaults', () => {
   it('explains when new pay runs do not get the checklist yet, with a way to the switch', async () => {
     vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status({ generation: { firm_ops_permitted: true, firm_ops_switch_on: false, active: false } }));
     open();
-    expect(await screen.findByText('New pay runs get this checklist once the Firm Operations switch is on.')).toBeTruthy();
+    expect(await screen.findByText('Payday checklists are off. Turn on Firm Operations to add this checklist to the next pay run you commit.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open organization switches' }).getAttribute('href')).toContain('tab=switches');
   });
 
@@ -156,7 +156,7 @@ describe('Firm close-out checklist defaults', () => {
     const [core] = await screen.findAllByRole('table');
     await user.click(within(core).getByRole('checkbox', { name: 'Include Prepare tax checks' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
-    expect(await screen.findByText(/Close-out checklist defaults saved/)).toBeTruthy();
+    expect(await screen.findByText(/Payday checklist saved/)).toBeTruthy();
     await user.click(within(screen.getAllByRole('table')[0]).getByRole('checkbox', { name: 'Include Prepare tax checks' }));
     expect(window.sessionStorage.getItem('firm-checklist-draft:2:1')).not.toBeNull();
   });
@@ -229,8 +229,8 @@ describe('Firm close-out checklist defaults', () => {
     cleanup();
     vi.mocked(closeoutChecklistsApi.getOrganization).mockClear();
     open({ role: 'admin' });
-    expect(screen.getByText(/only organization admins and platform administrators can see and change them/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open Example Client’s close-out checklist' }).getAttribute('href')).toBe('/companies/7/closeout-checklist');
+    expect(screen.getByText(/only organization admins and platform administrators can see and change it/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Example Client’s payday checklist' }).getAttribute('href')).toBe('/companies/7/closeout-checklist');
     expect(closeoutChecklistsApi.getOrganization).not.toHaveBeenCalled();
   });
 });

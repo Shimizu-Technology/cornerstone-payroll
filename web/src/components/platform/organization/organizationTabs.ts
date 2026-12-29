@@ -23,7 +23,7 @@ export const ORGANIZATION_TABS: OrganizationTab[] = [
   { id: 'package', label: 'Organization package', Panel: OrganizationPackagePanel },
   { id: 'switches', label: 'Organization switches', Panel: OrganizationSwitchesPanel },
   { id: FIRM_DEFAULTS_TAB, label: 'Firm defaults', Panel: FirmDefaultsPanel },
-  { id: FIRM_CHECKLISTS_TAB, label: 'Close-out checklists', Panel: ChecklistDefaultsPanel },
+  { id: FIRM_CHECKLISTS_TAB, label: 'Payday checklist (all clients)', Panel: ChecklistDefaultsPanel },
   { id: FIRM_CLIENT_CONTACT_TAB, label: 'Who clients call', Panel: SupportContactPanel },
 ];
 

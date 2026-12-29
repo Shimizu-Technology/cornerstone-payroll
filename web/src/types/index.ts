@@ -33,7 +33,7 @@ export interface Department {
 // User & Auth
 // ----------------
 
-export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only' | 'time_supervisor' | 'website_editor';
+export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'portal_employee' | 'accountant' | 'client' | 'tax_only' | 'time_supervisor' | 'website_editor';
 /** A client portal login's access: Client manager (full) or Client viewer (read-only). */
 export type ClientAccessLevel = 'manager' | 'viewer';
 export type TaxStaffRole = 'admin' | 'employee';
@@ -2169,6 +2169,8 @@ export interface PayrollReviewPackage {
   notification_queued?: boolean | null;
   notification_status?: 'queued' | 'sent' | 'not_sent' | null;
 }
+
+export type PayrollReviewApproval = Pick<PayrollReviewPackage, 'status' | 'published_at' | 'approval_method' | 'change_request_open'>;
 
 export type PayrollLiabilityReconciliationStatus =
   | 'not_applicable'

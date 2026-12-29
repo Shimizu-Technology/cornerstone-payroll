@@ -1,3 +1,6 @@
+import { formatDate } from '@/lib/display-date';
+import { sentenceStart } from '@/lib/firmName';
+
 // Plain words for EmployeeStatusEvent::TERMINATION_REASONS (words.md), used
 // where a client says someone left (piece 2b) and where staff review it.
 export const leavingReasons = [
@@ -9,3 +12,7 @@ export const leavingReasons = [
   { value: 'retirement', label: 'Retired' },
   { value: 'other', label: 'Something else' },
 ];
+
+export function lastDaySentMessage(date: string, firmName: string): string {
+  return `Last day ${formatDate(date)} sent. ${sentenceStart(firmName)} will take them off payroll after that day.`;
+}

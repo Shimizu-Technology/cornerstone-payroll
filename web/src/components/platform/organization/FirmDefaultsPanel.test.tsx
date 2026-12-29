@@ -70,7 +70,7 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(screen.getByText(/4 clients inherit firm defaults today/)).toBeTruthy();
     expect(screen.getByText(/Version 3, in effect since Dec 1, 2026 · Guam \(ChST\)/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'See how Example Client inherits them' }).getAttribute('href')).toBe('/companies/7/operating-profile');
-    expect(screen.getByRole('link', { name: 'Close-out checklist defaults' }).getAttribute('href')).toContain('tab=checklists');
+    expect(screen.getByRole('link', { name: 'Payday checklist' }).getAttribute('href')).toContain('tab=checklists');
   });
 
   it('shows the firm defaults but no form to change them during Sign in as, and says why once', async () => {

@@ -48,6 +48,7 @@ const setSearchParams = vi.fn();
 
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
+  useLocation: () => ({ hash: window.location.hash, search: window.location.search, key: window.history.state?.key ?? 'test' }),
   useSearchParams: () => [emptySearchParams, setSearchParams],
   Link: ({ to, children, ...rest }: { to: string; children: ReactNode }) => <a href={to} {...rest}>{children}</a>,
 }));
@@ -1004,12 +1005,229 @@ describe('Client payroll file formats', () => {
     apiMocks.update.mockResolvedValue({ company: target });
   });
 
-  async function openEditor() {
+  async function openEditor(): Promise<{ user: ReturnType<typeof userEvent.setup>; formats: ReturnType<typeof within> }> {
     const user = userEvent.setup();
     render(<Clients />);
     await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
     return { user, formats: within(await screen.findByRole('group', { name: 'Payroll file formats' })) };
   }
+
+  describe('opening an editor', () => {
+    const second = { ...target, id: 44, name: 'Other Example Client' };
+
+    function editButton(name: string): HTMLElement {
+      return within(screen.getByRole('row', { name: new RegExp(name) })).getByRole('button', { name: 'Edit' });
+    }
+
+    beforeEach(() => {
+      apiMocks.list.mockResolvedValue({ companies: [target, second] });
+    });
+
+    it.each([false, true])('keeps the latest client when the older edit settles last (failed: %s)', async failed => {
+      let finishFirst!: () => void;
+      let finishSecond!: () => void;
+      apiMocks.get.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finishFirst = () => {
+          if (failed) reject(new Error('Old edit failed'));
+          else resolve({ company: details });
+        };
+      })).mockImplementationOnce(() => new Promise(resolve => {
+        finishSecond = () => resolve({ company: { ...details, ...second } });
+      }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      fireEvent.click(editButton(second.name));
+
+      await act(async () => finishSecond());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', second.name);
+      await act(async () => finishFirst());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', second.name);
+      expect(screen.queryByText('Old edit failed')).toBeNull();
+    });
+
+    it.each([false, true])('saving drops another edit still loading and starts no new one (refused: %s)', async refused => {
+      let finishOther!: () => void;
+      let finishSave!: () => void;
+      apiMocks.get.mockResolvedValueOnce({ company: details })
+        .mockReturnValueOnce(new Promise(resolve => { finishOther = () => resolve({ company: { ...details, ...second } }); }));
+      apiMocks.update.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finishSave = () => refused ? reject(new Error('Name is taken')) : resolve({ company: target });
+      }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      await screen.findByRole('heading', { name: 'Edit Client' });
+      fireEvent.click(editButton(second.name));
+      fireEvent.click(screen.getByRole('button', { name: 'Update Client' }));
+      expect(editButton(second.name)).toHaveProperty('disabled', true);
+
+      await act(async () => finishOther());
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      await act(async () => finishSave());
+      if (refused) {
+        expect(screen.getByText('Name is taken')).toBeTruthy();
+        expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      } else {
+        await waitFor(() => expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull());
+      }
+      expect(apiMocks.get).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores the cancelled edit and leaves a newer request loading', async () => {
+      let finishCancelled!: (result: { company: typeof details }) => void;
+      let finishNew!: (result: { company: typeof details }) => void;
+      apiMocks.get.mockResolvedValueOnce({ company: details })
+        .mockReturnValueOnce(new Promise(resolve => { finishCancelled = resolve; }))
+        .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve; }));
+      render(<Clients />);
+      await screen.findByRole('row', { name: new RegExp(target.name) });
+      fireEvent.click(editButton(target.name));
+      await screen.findByRole('heading', { name: 'Edit Client' });
+      fireEvent.click(editButton(second.name));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(editButton(target.name));
+
+      await act(async () => finishCancelled({ company: { ...details, ...second } }));
+      expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+      const row = screen.getByRole('row', { name: new RegExp(target.name) });
+      expect(within(row).getByRole('button', { name: 'Loading...' })).toHaveProperty('disabled', true);
+      await act(async () => finishNew({ company: details }));
+      expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+    });
+
+    it.each([false, true])('does not open on refresh after the linked client was unavailable (read-only: %s)', async readOnly => {
+      const url = window.location.href;
+      window.history.replaceState({}, '', `?edit=${target.id}`);
+      vi.useFakeTimers();
+      try {
+        const pending = { ...rehearsal, migration_rehearsal_status: 'pending' };
+        apiMocks.list.mockResolvedValueOnce({ companies: readOnly ? [{ ...target, test_workspace_read_only: true }, pending] : [pending] })
+          .mockResolvedValue({ companies: [target] });
+        render(<Clients />);
+        await act(async () => {});
+        await act(async () => vi.advanceTimersByTimeAsync(3000));
+
+        expect(editButton(target.name)).toBeTruthy();
+        expect(apiMocks.list).toHaveBeenCalledTimes(2);
+        expect(apiMocks.get).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        window.history.replaceState({}, '', url);
+      }
+    });
+
+    it.each([['the client list', ''], ['a client that can’t be edited', '?edit=45']])('drops a loading edit when the page moves to %s', async (_name, next) => {
+      const url = window.location.href;
+      let finish!: () => void;
+      apiMocks.list.mockResolvedValue({ companies: [target, { ...second, id: 45, test_workspace_read_only: true }] });
+      apiMocks.get.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ company: details }); }));
+      window.history.replaceState({ key: 'edit-link' }, '', `?edit=${target.id}`);
+      try {
+        const { rerender } = render(<Clients />);
+        const row = await screen.findByRole('row', { name: new RegExp(target.name) });
+        expect(await within(row).findByRole('button', { name: 'Loading...' })).toBeTruthy();
+        window.history.replaceState({ key: 'moved-on' }, '', next || window.location.pathname);
+        rerender(<Clients />);
+        expect(editButton(target.name)).toHaveProperty('disabled', false);
+        await act(async () => finish());
+        expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+        expect(apiMocks.get).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, '', url);
+      }
+    });
+
+    it('opens an edit clicked the moment the list shows', async () => {
+      const observer = new MutationObserver(() => {
+        if (!screen.queryByRole('row', { name: new RegExp(target.name) })) return;
+        observer.disconnect();
+        editButton(target.name).click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      try {
+        render(<Clients />);
+        expect(await screen.findByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+      } finally {
+        observer.disconnect();
+      }
+    });
+
+    it('keeps the typed form when Back returns to an edit link', async () => {
+      const url = window.location.href;
+      window.history.replaceState({ key: 'edit-link' }, '', `?edit=${second.id}#payroll-file-formats`);
+      window.history.pushState({ key: 'client-list' }, '', url);
+      try {
+        const { rerender } = render(<Clients />);
+        await screen.findByRole('row', { name: new RegExp(target.name) });
+        fireEvent.click(editButton(target.name));
+        const name = await screen.findByRole('textbox', { name: /client name/i });
+        fireEvent.change(name, { target: { value: 'Typed client name' } });
+
+        await act(async () => new Promise<void>(resolve => {
+          window.addEventListener('popstate', () => resolve(), { once: true });
+          window.history.back();
+        }));
+        rerender(<Clients />);
+        expect(window.location.search).toBe(`?edit=${second.id}`);
+        expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', 'Typed client name');
+        expect(apiMocks.get).toHaveBeenCalledExactlyOnceWith(target.id);
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+        expect(apiMocks.get).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, '', url);
+      }
+    });
+  });
+
+  it('focuses a client-upload checkbox from the file formats link when no format is selected', async () => {
+    const url = window.location.href;
+    window.history.replaceState({}, '', `?edit=${target.id}#payroll-file-formats`);
+    apiMocks.get.mockResolvedValue({ company: {
+      ...details, payroll_intake_source_types: [], payroll_intake_primary_portal_source: null,
+    } });
+    try {
+      render(<Clients />);
+      const option = await screen.findByRole('checkbox', { name: 'Revel hours + change workbook' });
+      expect(document.activeElement).toBe(option);
+      expect(option).toHaveProperty('checked', false);
+    } finally {
+      window.history.replaceState({}, '', url);
+    }
+  });
+
+  it.each(['Cancel', 'Update Client'])('only jumps once after %s and when manually opening another client', async (action) => {
+    const url = window.location.href;
+    const second = { ...target, id: 44, name: 'Other Example Client' };
+    apiMocks.list.mockResolvedValue({ companies: [target, second] });
+    apiMocks.get.mockImplementation(async id => ({ company: { ...details, ...(id === second.id ? second : target) } }));
+    window.history.replaceState({}, '', `?edit=${target.id}#payroll-file-formats`);
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      const user = userEvent.setup();
+      render(<Clients />);
+      await screen.findByRole('group', { name: 'Payroll file formats' });
+      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Primary portal format' }));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole('button', { name: action }));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Payroll file formats' })).toBeNull());
+
+      for (const client of [second, target]) {
+        const row = screen.getByRole('row', { name: new RegExp(client.name) });
+        await user.click(within(row).getByRole('button', { name: 'Edit' }));
+        await screen.findByRole('group', { name: 'Payroll file formats' });
+        expect(document.activeElement).not.toBe(screen.getByRole('combobox', { name: 'Primary portal format' }));
+        expect(scroll).toHaveBeenCalledTimes(1);
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      }
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+      window.history.replaceState({}, '', url);
+    }
+  });
 
   it('automatically selects the only remaining portal format when staff replaces Revel', async () => {
     const { user, formats } = await openEditor();

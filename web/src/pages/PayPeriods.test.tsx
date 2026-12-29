@@ -22,6 +22,7 @@ const apiMocks = vi.hoisted(() => ({
   runPayroll: vi.fn(),
   payPeriodGet: vi.fn(),
   approve: vi.fn(),
+  clientReview: vi.fn(),
   commit: vi.fn(),
 }));
 
@@ -50,6 +51,7 @@ vi.mock('@/services/api', () => ({
     runPayroll: apiMocks.runPayroll,
     get: apiMocks.payPeriodGet,
     approve: apiMocks.approve,
+    clientReview: apiMocks.clientReview,
     commit: apiMocks.commit,
   },
 }));
@@ -1198,5 +1200,71 @@ describe('PayPeriods usability 4a-ii', () => {
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(
       expect.objectContaining({ run_purpose: 'bonus', start_date: '2026-12-24', end_date: '2026-12-24' }), false,
     ));
+  });
+});
+
+describe('payroll client review badges', () => {
+  const approved: PayrollHistoryRecord = { ...editablePeriod, status: 'approved', parallel_run: false, test_workspace_role: null };
+  const clientReview = {
+    client_payroll_approval_required: true,
+    payroll_review: { status: 'approved', published_at: '2026-09-08T00:00:00Z' } as const,
+  };
+  const waiting = { ...clientReview, payroll_review: { ...clientReview.payroll_review, status: 'pending' } } as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 11 };
+  });
+  afterEach(() => {
+    apiMocks.payrollHistoryList.mockReset();
+    vi.useRealTimers();
+  });
+
+  const cases: Array<[Partial<PayrollHistoryRecord>, string, boolean]> = [
+    [{}, 'Approved', false],
+    [{ client_payroll_approval_required: false, payroll_review: null }, 'Approved', false],
+    [{ client_payroll_approval_required: true, payroll_review: null }, 'Payroll hasn’t been sent to the client', true],
+    [waiting, 'Waiting for the client to approve', true],
+    [{ ...waiting, payroll_review: { ...waiting.payroll_review, change_request_open: true } }, 'Client asked for changes', true],
+    [clientReview, 'Client approved', true],
+    [{ ...clientReview, payroll_review: { ...clientReview.payroll_review, approval_method: 'cornerstone_override' } }, 'Your firm approved for the client', true],
+    [{ ...clientReview, correction_status: 'voided' }, 'Voided', false],
+    [{ ...clientReview, status: 'calculated' }, 'Calculated', false],
+  ];
+
+  it.each(cases)('uses row fields %j to show %s in both layouts', async (fields, label, showFirmStatus) => {
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([{ ...approved, ...fields }]));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+
+    const badges = await screen.findAllByText(label, { selector: 'span', exact: true });
+    expect(badges).toHaveLength(2);
+    if (showFirmStatus) {
+      for (const badge of badges) {
+        expect(badge.nextElementSibling?.textContent).toBe('Approved by your firm');
+      }
+    } else {
+      expect(screen.queryByText('Approved by your firm')).toBeNull();
+    }
+    expect(apiMocks.clientReview).not.toHaveBeenCalled();
+  });
+
+  it('replaces the badge on refresh as the list reports approval and then a void', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.payrollHistoryList
+      .mockResolvedValueOnce(historyResponse([{ ...approved, ...waiting }]))
+      .mockResolvedValueOnce(historyResponse([{ ...approved, ...clientReview }]))
+      .mockResolvedValueOnce(historyResponse([{ ...approved, correction_status: 'voided' }]));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Waiting for the client to approve')).toBeTruthy();
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(within(table).getByText('Client approved')).toBeTruthy();
+    expect(within(table).getByRole('button', { name: /More actions for/ })).toHaveProperty('disabled', false);
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(within(table).getByText('Voided')).toBeTruthy();
+    expect(within(table).queryByText('Client approved')).toBeNull();
+    expect(apiMocks.clientReview).not.toHaveBeenCalled();
   });
 });

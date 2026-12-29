@@ -48,6 +48,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { canWriteCompany } from '@/lib/company-write-access';
+import { FIRM_APPROVED_TEXT, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 import { parsePayRunYear } from '@/lib/pay-run-filters';
 import { correctionRunPath, currentAppPath, importedPayRunPath, payRunPath, type PayRunWorkspaceTab } from '@/lib/routes';
@@ -72,6 +73,17 @@ const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
 };
 
 type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus };
+
+function clientApprovalLabel(period: PayRunListRecord): string | undefined {
+  if (period.record_type === 'native' && period.correction_status !== 'voided') {
+    return staffClientApprovalStatus(period);
+  }
+}
+
+function payPeriodListStatus(period: PayRunListRecord): string {
+  if (period.correction_status === 'voided') return 'Voided';
+  return period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
+}
 
 interface PayPeriodMobileCardProps {
   period: PayRunListRecord;
@@ -106,7 +118,7 @@ function PayPeriodMobileCard({
   onCommit,
   onEnterHours,
 }: PayPeriodMobileCardProps): ReactElement {
-  const statusLabel = period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
+  const clientApproval = clientApprovalLabel(period);
 
   return (
     <div role="group" aria-label={`Pay period ${formatDateRange(period.start_date, period.end_date)}`}>
@@ -118,16 +130,19 @@ function PayPeriodMobileCard({
             Pay date {formatDate(period.pay_date, { includeWeekday: true })}
           </p>
         </div>
-        <Badge
-          variant={
-            period.correction_status === 'voided' ? 'danger' :
-              period.status === 'committed' || period.status === 'locked' ? 'success' :
-                period.status === 'approved' ? 'info' :
-                  period.status === 'calculated' ? 'warning' : 'default'
-          }
-        >
-          {period.correction_status === 'voided' ? 'Voided' : statusLabel}
-        </Badge>
+        <div className="flex min-w-0 flex-col items-end gap-2 text-right">
+          <Badge className="whitespace-normal"
+            variant={
+              period.correction_status === 'voided' ? 'danger' :
+                period.status === 'committed' || period.status === 'locked' ? 'success' :
+                  period.status === 'approved' ? 'info' :
+                    period.status === 'calculated' ? 'warning' : 'default'
+            }
+          >
+            {clientApproval ?? payPeriodListStatus(period)}
+          </Badge>
+          {clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
+        </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <Badge variant={period.run_purpose === 'regular' ? 'default' : 'warning'}>
@@ -266,6 +281,10 @@ export function PayPeriods() {
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
+  useLayoutEffect(() => () => {
+    loadRequestIdRef.current += 1;
+  }, [activeCompanyId, payPeriodViewKey]);
+
   // A filter, sort or page change keeps this client's rows on screen, marked as
   // updating, until the new page arrives. A client switch still clears them.
   useLayoutEffect((): void => {
@@ -397,6 +416,7 @@ export function PayPeriods() {
       setRecordedHistoryCount(response.meta.prior_provider_history_recorded?.period_count ?? null);
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
+
     } catch (err) {
       if (options?.signal?.aborted || !isCurrentRequest()) return;
       if (background) {
@@ -1260,7 +1280,7 @@ export function PayPeriods() {
               </TableHeader>
               <TableBody>
                 {visiblePayPeriods.map((period, index) => {
-                  const statusLabel = period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
+                  const clientApproval = clientApprovalLabel(period);
                   const rowTone = index % 2 === 0 ? 'bg-white' : 'bg-neutral-100';
                   const periodReadOnly = readOnlyWorkspace || period.test_workspace_role === 'baseline';
                   const commitBlocked = trainingReplayWorkspace || Boolean(period.parallel_run);
@@ -1314,8 +1334,9 @@ export function PayPeriods() {
                               'default'
                             }
                           >
-                            {period.correction_status === 'voided' ? 'Voided' : statusLabel}
+                            {clientApproval ?? payPeriodListStatus(period)}
                           </Badge>
+                          {clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
                           {period.correction_status === 'correction' && (
                             <Badge variant="warning">Correction</Badge>
                           )}

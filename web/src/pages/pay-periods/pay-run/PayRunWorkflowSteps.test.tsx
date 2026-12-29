@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render } from '@testing-library/react';
+import { render, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PayPeriod } from '@/types';
 import type { PayRunSections } from './usePayRunController';
@@ -14,9 +14,9 @@ vi.mock('./PayRunProcessingActions', () => ({ PayRunStepAction: () => null }));
 vi.mock('./PayRunSourceCheckpoint', () => ({ PayRunSourceCheckpoint: () => null }));
 vi.mock('./PayRunBlockers', () => ({ FicaHistoryReviewNotice: () => null, PayRunBlockers: () => null, PayRunClientFiles: () => null }));
 vi.mock('./PayRunFeedback', () => ({ PayRunFeedback: () => null }));
-vi.mock('./PayRunLoanInputs', () => ({ PayRunLoanInputs: () => null }));
+vi.mock('./PayRunLoanInputs', () => ({ PayRunLoanInputs: () => <p>Linked loan repayments</p> }));
 vi.mock('./PayRunRoster', () => ({ PayRunRoster: () => null }));
-vi.mock('./PayRunHoursWorksheet', () => ({ PayRunHoursWorksheet: () => null }));
+vi.mock('./PayRunHoursWorksheet', () => ({ PayRunHoursWorksheet: () => <p>Employee hours</p> }));
 vi.mock('./PayRunSavedRecords', () => ({ PayRunSavedRecords: () => null }));
 vi.mock('./PayRunEmployeeResults', () => ({ PayRunEmployeeResults: () => null }));
 vi.mock('./PayRunComparison', () => ({ PayRunComparison: () => null }));
@@ -37,7 +37,10 @@ describe('PayRunSteps', () => {
         handleRestoreEmployee: vi.fn(), onCalculateExpectedEntry: vi.fn(), setAdditionalEmployeeIds: vi.fn(), setHoursMap: vi.fn() },
     } as unknown as PayRunSections;
 
-    render(<PayRunSteps sections={sections} />);
+    const { container } = render(<PayRunSteps sections={sections} />);
+    const hoursStep = within(container.querySelector<HTMLElement>('#payroll-hours')!);
+    expect(hoursStep.getByText('Employee hours').compareDocumentPosition(hoursStep.getByText('Linked loan repayments')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     panel.onSaved?.();
 
     expect(loadPayPeriod).toHaveBeenCalledWith(132, true, true);

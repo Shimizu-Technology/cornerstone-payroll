@@ -2,12 +2,12 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
-import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
+import { getRemittanceEstimates, type RemittanceEstimateRow, type RemittanceEstimates } from '@/services/remittance-estimates';
 import { getDueDateEstimate } from '@/services/remittance-queue';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
@@ -146,17 +146,19 @@ describe('PayrollLiabilityCenter', () => {
     expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps working when an older API omits remittance_estimates_enabled and silences legacy 404', async () => {
+  it.each([403, 404])('keeps typed date information when an older API omits the flag and estimates return %s', async status => {
     const legacyCenter: PayrollLiabilityCenterData = { ...center, remittance_estimates_enabled: undefined };
     vi.mocked(getRemittanceEstimates).mockResolvedValueOnce(fixture.remittance_estimates as RemittanceEstimates);
     const { rerender } = render(<PayrollLiabilityCenter center={legacyCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect(await screen.findByText('Due-date estimates')).toBeTruthy();
 
-    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new ApiError('Not found', 404));
+    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new ApiError('Unavailable', status));
     rerender(<PayrollLiabilityCenter center={{ ...legacyCenter }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     await waitFor(() => expect(getRemittanceEstimates).toHaveBeenCalledTimes(2));
     expect(screen.queryByText('Due-date estimates')).toBeNull();
     expect(screen.queryByText('Due-date estimates could not be loaded.')).toBeNull();
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
   });
 
   it('shows an initial error and retries without affecting the Center', async () => {
@@ -167,6 +169,8 @@ describe('PayrollLiabilityCenter', () => {
     render(<PayrollLiabilityCenter center={enabledCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
     expect(screen.getByText('United States Treasury')).toBeTruthy();
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
     expect(await screen.findByText('Estimated latest date Dec 25, 2026')).toBeTruthy();
   });
@@ -250,6 +254,172 @@ describe('PayrollLiabilityCenter', () => {
     fireEvent.change(editor, { target: { value: '2026-09-20' } });
     expect(getDueDateEstimate).toHaveBeenCalledExactlyOnceWith(7, 18, 'United States Treasury', expect.any(AbortSignal));
     expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
+
+  const estimateRow = (index: number, overrides: Partial<RemittanceEstimateRow> = {}): RemittanceEstimateRow => {
+    const obligation = center.obligations[index];
+    return { ...fixture.remittance_estimates.rows[0], pay_period_id: obligation.pay_period_id,
+      authority: obligation.authority, estimated_latest_on: null, tax_deposit_date: undefined, ...overrides };
+  };
+
+  function renderDueDates(rows: RemittanceEstimateRow[], changes: Partial<PayrollLiabilityCenterData> = {}, nextPage: number | null = null): void {
+    vi.mocked(getRemittanceEstimates).mockResolvedValue({ ...fixture.remittance_estimates, rows, pagination: { page: 1, next_page: nextPage } });
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true, ...changes }}
+      selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+  }
+
+  it.each(['2026-09-13', '2026-09-23'])('leads with another payday’s earlier estimate when a staff-entered date is %s', async date => {
+    renderDueDates([
+      estimateRow(0),
+      estimateRow(1, { estimated_latest_on: '2026-09-18' }),
+      estimateRow(2),
+    ], { obligations: [
+      { ...center.obligations[0], due_date: date }, center.obligations[1], center.obligations[2],
+    ] });
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+    if (date < center.as_of) expect(screen.getByText('Earliest overdue date Sep 13, 2026')).toBeTruthy();
+    else expect(screen.queryByText('Next due date Sep 23, 2026')).toBeNull();
+  });
+
+  it.each(['2026-09-10', '2026-09-18'])('uses the staff-entered date instead of the same payday’s %s estimate', async estimated => {
+    renderDueDates([
+      estimateRow(0, { estimated_latest_on: estimated }), estimateRow(1), estimateRow(2),
+    ], { obligations: center.obligations.map((row, i) => i === 0 ? { ...row, due_date: '2026-09-23' } : row) });
+    await screen.findByText('Due-date estimates');
+    expect(screen.getByText('Next due date Sep 23, 2026')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|has passed/)).toBeNull();
+  });
+
+  it('does not say estimates are missing while they are still loading', () => {
+    vi.mocked(getRemittanceEstimates).mockReturnValue(new Promise(() => {}));
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true }}
+      selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(screen.getAllByText('No staff-entered due date').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
+  });
+
+  it('describes a past estimate without calling it the next date or saying payment is overdue', async () => {
+    renderDueDates([estimateRow(0, { estimated_latest_on: '2026-09-10' }), estimateRow(1), estimateRow(2)]);
+    expect(await screen.findByText('The estimated due date of Sep 10, 2026 has passed.')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|Earliest overdue date/)).toBeNull();
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+  });
+
+  it('names the earliest date when more than one estimate has passed', async () => {
+    renderDueDates([estimateRow(0, { estimated_latest_on: '2026-09-10' }), estimateRow(1, { estimated_latest_on: '2026-09-08' })]);
+    expect(await screen.findByText('Earliest estimated due date Sep 8, 2026 has passed.')).toBeTruthy();
+  });
+
+  it('shows a staff-entered DRT date and leaves the draft date in the estimates panel', async () => {
+    renderDueDates([estimateRow(0), estimateRow(1), estimateRow(2, {
+      tax_deposit_date: { status: 'deposit_due', due_on: '2026-09-19', draft: true, activation_id: 1, rule: 'monthly' },
+    })], { obligations: center.obligations.map((row, i) => i === 2 ? { ...row, due_date: '2026-09-21' } : row) });
+    await screen.findByText('Due-date estimates');
+    expect(screen.getByText('Next due date Sep 21, 2026')).toBeTruthy();
+    expect(screen.queryByText(/Draft due date Sep 19/)).toBeNull();
+  });
+
+  it('points to the estimates pages when the agency has unpaid rows beyond the loaded page', async () => {
+    renderDueDates([estimateRow(0), estimateRow(1)], {}, 2);
+    const panel = await screen.findByText('Due-date estimates');
+    const drt = screen.getByRole('heading', { name: /Guam Department of Revenue and Taxation · unpaid/ }).closest('section')!;
+    expect(within(drt).getByText(/Some paydays’ estimates aren’t shown here/)).toBeTruthy();
+    expect(within(drt).getByText('No staff-entered due date')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+
+    vi.mocked(getRemittanceEstimates).mockResolvedValueOnce({ ...fixture.remittance_estimates,
+      rows: [estimateRow(2, { estimated_latest_on: '2026-09-18' })], pagination: { page: 2, next_page: null } });
+    fireEvent.click(panel);
+    fireEvent.click(within(panel.closest('details')!).getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenLastCalledWith(7, expect.any(AbortSignal), 2);
+    expect(within(drt).queryByText('Next estimated due date Sep 18, 2026')).toBeNull();
+  });
+
+  const onSecondPage = async (): Promise<{ rerender: ReturnType<typeof render>['rerender']; props: Omit<Parameters<typeof PayrollLiabilityCenter>[0], 'center'> }> => {
+    const props = { selectedCompanyId: 7, loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
+    vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValueOnce({ ...fixture.remittance_estimates,
+      rows: [estimateRow(0, { estimated_latest_on: '2026-09-18' })], pagination: { page: 1, next_page: 2 } });
+    const { rerender } = render(<PayrollLiabilityCenter {...props} center={{ ...center, remittance_estimates_enabled: true }} />);
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+    fireEvent.click(screen.getByText('Due-date estimates'));
+    return { rerender, props };
+  };
+
+  it('stops using the first page when a later page fails, and reads both again on retry', async () => {
+    await onSecondPage();
+    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Due-date estimates could not be loaded.')).toBeTruthy();
+    expect(screen.queryByText(/Next estimated due date|estimates aren’t shown/)).toBeNull();
+
+    vi.mocked(getRemittanceEstimates).mockImplementation(async (_company, _signal, page) => ({ ...fixture.remittance_estimates,
+      rows: [estimateRow(page === 1 ? 0 : 2, { estimated_latest_on: page === 1 ? '2026-09-18' : '2026-09-25' })],
+      pagination: { page: page ?? 1, next_page: page === 1 ? 2 : null } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+  });
+
+  it('refreshes the first page when balances change while a later page is open', async () => {
+    const { rerender, props } = await onSecondPage();
+    vi.mocked(getRemittanceEstimates).mockImplementation(async (_company, _signal, page) => ({ ...fixture.remittance_estimates,
+      rows: page === 1 ? [estimateRow(0, { estimated_latest_on: '2026-09-22' })] : [], pagination: { page: page ?? 1, next_page: page === 1 ? 2 : null } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(2);
+
+    rerender(<PayrollLiabilityCenter {...props} center={{ ...center, remittance_estimates_enabled: true }} />);
+    expect(await screen.findByText('Next estimated due date Sep 22, 2026')).toBeTruthy();
+    expect(screen.getByText('Page 2')).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(4);
+  });
+
+  it('leaves out the pagination hint when the only page omits a payday', async () => {
+    renderDueDates([estimateRow(0), estimateRow(1)]);
+    await screen.findByText('Due-date estimates');
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
+  });
+
+  it.each(['switching clients', 'turning estimates off'])('discards page one after %s and waits for a fresh response', async (change) => {
+    const pageOne = { ...fixture.remittance_estimates, rows: [estimateRow(0, { estimated_latest_on: '2026-09-18' })],
+      pagination: { page: 1, next_page: 2 } };
+    const enabledCenter = { ...center, remittance_estimates_enabled: true };
+    vi.mocked(getRemittanceEstimates).mockResolvedValueOnce(pageOne).mockReturnValue(new Promise(() => {}));
+    const props = { loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
+    const { rerender } = render(<PayrollLiabilityCenter {...props} center={enabledCenter} selectedCompanyId={7} />);
+    expect(await screen.findByText('Next estimated due date Sep 18, 2026')).toBeTruthy();
+    expect(screen.getAllByText(/estimates aren’t shown/)).toHaveLength(2);
+
+    const intermediate = change === 'switching clients'
+      ? { ...enabledCenter, company_id: 19 }
+      : { ...enabledCenter, remittance_estimates_enabled: false };
+    rerender(<PayrollLiabilityCenter {...props} center={intermediate} selectedCompanyId={intermediate.company_id} />);
+    rerender(<PayrollLiabilityCenter {...props} center={enabledCenter} selectedCompanyId={7} />);
+
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(change === 'switching clients' ? 3 : 2);
+    expect(screen.queryByText('Next estimated due date Sep 18, 2026')).toBeNull();
+    expect(screen.queryByText(/estimates aren’t shown/)).toBeNull();
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+  });
+
+  it('shows only staff-entered date information when estimates are switched off', () => {
+    renderDueDates([estimateRow(0, { estimated_latest_on: '2026-09-18' })], { remittance_estimates_enabled: false });
+    expect(screen.getAllByText('No staff-entered due date')).toHaveLength(2);
+    expect(screen.queryByText(/Next estimated due date|has passed|estimates aren’t shown/)).toBeNull();
+    expect(getRemittanceEstimates).not.toHaveBeenCalled();
+  });
+
+  it('omits a payday month whose amounts and credits net to zero', () => {
+    renderDueDates([], { remittance_estimates_enabled: false, obligations: [
+      center.obligations[0],
+      { ...center.obligations[1], outstanding_amount: 200 },
+      { ...center.obligations[2], outstanding_amount: -200, status: 'credit' },
+    ] });
+    const months = screen.getByRole('region', { name: 'Balance by payday month' });
+    expect(within(months).getByText('August 2026')).toBeTruthy();
+    expect(within(months).queryByText('September 2026')).toBeNull();
   });
 
   it('shows the optional reason for a later date and submits it with the reviewed date', async () => {

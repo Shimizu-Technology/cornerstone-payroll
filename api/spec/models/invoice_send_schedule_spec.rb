@@ -50,7 +50,7 @@ RSpec.describe InvoiceSendSchedule do
     expect(described_class.with_active_send_lock(lock_id) { :second }).to be(false)
 
     # The worker's connection dies mid-send: the lock goes with it.
-    ApplicationRecord.connection.select_value("SELECT pg_terminate_backend(#{Integer(holder.first)})")
+    expect(ApplicationRecord.connection.select_value("SELECT pg_terminate_backend(#{Integer(holder.first)}, 5000)")).to be(true)
     expect(described_class.transaction { described_class.recovery_lock_available?(lock_id) }).to be(true)
   ensure
     release << true if sender&.alive?

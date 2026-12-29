@@ -195,7 +195,7 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           {profileLink}
-          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={`?tab=${FIRM_CHECKLISTS_TAB}`}>Close-out checklist defaults</Link>
+          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={`?tab=${FIRM_CHECKLISTS_TAB}`}>Payday checklist</Link>
         </p>
       </div>
 

@@ -57,6 +57,7 @@ it('shows the proposed Manual entry hours next to the saved hours for the named 
   const dialog = within(screen.getByRole('dialog', { name: 'Choose hours for Theo Sample' }));
   expect(dialog.getByText('Saved · Revel hours').nextElementSibling?.textContent).toBe('80 regular, 6 overtime');
   expect(dialog.getByText('New · Manual entry').nextElementSibling?.textContent).toBe('81 regular, 6 overtime');
-  await userEvent.click(dialog.getByRole('button', { name: 'Use Manual entry' }));
+  expect(dialog.getByRole('button', { name: 'Keep saved hours, discard typed hours' })).toBeTruthy();
+  await userEvent.click(dialog.getByRole('button', { name: 'Use the hours you just typed' }));
   await expect(pending).resolves.toBe('replace');
 });

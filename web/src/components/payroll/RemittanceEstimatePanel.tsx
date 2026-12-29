@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CalendarClock, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange, shortDate } from '@/lib/display-date';
@@ -19,11 +19,13 @@ const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
   recipient_terms_unreviewed: 'Deadline needs review because earlier plan, carrier or order terms have not been checked.',
 };
 
+export type RemittanceEstimateFirstPage = Pick<RemittanceEstimates, 'rows' | 'pagination'> & { companyId: number };
+
 export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirstPage }: {
   companyId: number;
   revision: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
-  onFirstPage: (result: { companyId: number; rows: RemittanceEstimateRow[] }) => void;
+  onFirstPage: (result: RemittanceEstimateFirstPage | null) => void;
 }) {
   const [data, setData] = useState<RemittanceEstimates | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +39,11 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirs
   const enabled = flag !== false;
   const flagKnown = flag === true;
 
+  // Which balances the first page was last read for; empty after any failure.
+  const firstPageRevision = useRef<PayrollLiabilityCenter | null>(null);
+
+  useLayoutEffect(() => () => onFirstPage(null), [onFirstPage]);
+
   useEffect(() => {
     if (!enabled) {
       setData(null);
@@ -44,14 +51,23 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirs
       return;
     }
     const controller = new AbortController();
+    const showFirstPage = (result: RemittanceEstimates | null): void => {
+      if (controller.signal.aborted) return;
+      firstPageRevision.current = result && revision;
+      onFirstPage(result && { companyId, rows: result.rows, pagination: result.pagination });
+    };
     void getRemittanceEstimates(companyId, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
       setData(result);
       setError(null);
-      if (page === 1) onFirstPage({ companyId, rows: result.rows });
+      if (page === 1) showFirstPage(result);
+      // The agency headings read the first page, so a later page keeps it current too.
+      else if (firstPageRevision.current !== revision) {
+        void getRemittanceEstimates(companyId, controller.signal, 1).then(showFirstPage, () => showFirstPage(null));
+      }
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
-      if (page === 1) onFirstPage({ companyId, rows: [] });
+      showFirstPage(null);
       // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 403/404 silent until the API sends it.
       if (!flagKnown && failure instanceof ApiError && [403, 404].includes(failure.status)) {
         setData(null);
@@ -254,7 +270,7 @@ function TaxDepositDetails({ proposal }: { proposal: TaxDepositDate }) {
   const cutoff = proposal.status === 'deposit_due' ? proposal.eftps_cutoff_chst : undefined;
   const target = proposal.status === 'deposit_due' ? proposal.firm_target_on : undefined;
   return <>
-    {proposal.draft && <p className="font-semibold text-warning-900">Draft rule — DRT confirmation pending</p>}
+    {proposal.draft && <p className="font-semibold text-warning-900">Guam DRT hasn’t confirmed the draft rule yet.</p>}
     {proposal.status === 'deposit_due' ? (
       <p className="font-semibold text-neutral-950">
         {proposal.draft ? 'Draft Form 500 deposit date' : 'Statutory deposit date'} {formatDate(proposal.due_on)}

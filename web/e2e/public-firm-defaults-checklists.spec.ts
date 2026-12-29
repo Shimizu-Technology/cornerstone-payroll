@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { retestBaseline, retestShot, retestViewport, retestWidths } from './helpers/retest-small-3-evidence';
 import type { CustomItemTemplate, RunChecklistItem } from '../src/services/closeout-checklists';
 
 // Journey J4 (firm defaults, provenance, Reset to inherited, key-merged
@@ -43,6 +44,7 @@ const stateOn = (profile: Profile, on: string): ProfileState => (profile.schedul
 interface Override { item_key: string; enabled: boolean; label: string | null; category: string | null; auto_check_signal: string | null; proof_required: boolean | null; position: number }
 interface World {
   role: 'org_admin' | 'super_admin';
+  checklistOff?: boolean;
   activeCompanyId: number;
   firm: FirmVersion[];
   templates: CustomItemTemplate[];
@@ -175,7 +177,7 @@ const PLATFORM_STEPS = {
 };
 function organizationChecklist(world: World) {
   return {
-    organization_id: organizationId, organization_name: 'Example Firm', generation: { firm_ops_permitted: true, firm_ops_switch_on: true, active: true },
+    organization_id: organizationId, organization_name: 'Example Firm', generation: { firm_ops_permitted: true, firm_ops_switch_on: !world.checklistOff, active: !world.checklistOff },
     core_step_defaults: world.coreStepDefaults,
     resolved_core_steps: Object.entries(PLATFORM_STEPS).map(([step_key, settings]) => ({ step_key, ...settings, ...(world.coreStepDefaults[step_key] as object) })),
     platform_core_step_defaults: PLATFORM_STEPS, custom_item_templates: world.templates, updated_at: `2026-12-0${Math.min(world.writes.length, 7) || 1}T00:00:00Z`,
@@ -252,6 +254,17 @@ async function mockApi(page: Page, world: World) {
           organization_id: organizationId, organization_name: 'Example Firm', client_capabilities: ['manage_client_configuration', 'manage_client_administration'] })),
         current_company_id: world.activeCompanyId, can_switch_company: true, can_manage_clients: true,
       };
+    } else if (path === '/admin/portal_notification_recipients') {
+      body = { data: {
+        company_id: active.id, eligible_users: [], ineligible_listed_users: [], extra_emails: [],
+        recipient_count: 0, max_extra_emails: 4, unnotified_event_count: 0, email_delivery_enabled: false,
+      } };
+    } else if (path === '/admin/companies/7') {
+      body = { company: { ...companies[0], active: true, pay_frequency: 'biweekly', payroll_intake_source_types: [],
+        payroll_file_format_options: [
+          { key: 'spike_email', label: 'Staff email file', portal_submittable: false },
+          { key: 'cornerstone_workbook', label: 'Cornerstone payroll workbook', portal_submittable: true },
+        ] } };
     } else if ((match = path.match(/^\/companies\/(\d+)\/switch$/))) {
       world.activeCompanyId = Number(match[1]);
       body = { company: companies.find((company) => company.id === world.activeCompanyId) };
@@ -520,12 +533,12 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // Reload, then another tab and Back, keep the tab.
     await page.reload();
     await expect(page.getByRole('tab', { name: 'Firm defaults' })).toHaveAttribute('aria-selected', 'true');
-    await page.getByRole('tab', { name: 'Close-out checklists' }).click();
+    await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
     await expect(page).toHaveURL(/tab=checklists/);
     await page.goBack();
     await expect(page.getByRole('tab', { name: 'Firm defaults' })).toHaveAttribute('aria-selected', 'true');
     await page.goForward();
-    await expect(page.getByRole('tab', { name: 'Close-out checklists' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: 'Payday checklist (all clients)' })).toHaveAttribute('aria-selected', 'true');
     await expectNoPrices(page);
   });
 
@@ -604,7 +617,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await add.getByLabel('Proof required').check();
     await add.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist defaults' }).click();
-    await expect(page.getByText(/Close-out checklist defaults saved/)).toBeVisible();
+    await expect(page.getByText(/Payday checklist saved/)).toBeVisible();
     // A new firm item gets a fresh key, so it never picks up an archived item's client changes.
     expect(world.templates.map((template) => template.item_key)).toEqual([expect.stringMatching(/^confirm_eftps_deposit_[a-z0-9]{6}$/)]);
 
@@ -669,7 +682,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('table')).toBeVisible();
     await expect(page.getByRole('form', { name: 'Change firm defaults' })).toHaveCount(0);
-    await page.getByRole('tab', { name: 'Close-out checklists' }).click();
+    await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
     await expect(page.getByText('To change these defaults, switch to a live client first.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save checklist defaults' })).toHaveCount(0);
     expect(world.writes).toEqual([]);
@@ -699,7 +712,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await page.getByRole('region', { name: 'Sensitive documents visible to client users' }).getByLabel('Set a firm default').check();
       expect(await top()).toBeCloseTo(at, 0);
 
-      await page.getByRole('tab', { name: 'Close-out checklists' }).click();
+      await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
       await expect(page.getByRole('table')).toHaveCount(2);
       const [core, items] = await page.getByRole('table').all();
       await expectStickyTable(core);
@@ -754,3 +767,59 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     });
   }
 });
+
+
+for (const width of retestWidths) {
+  test(`retest 3: the file sending link focuses the upload control at ${width}px`, async ({ page }) => {
+    await mockApi(page, baseWorld());
+    await retestViewport(page, width);
+    await page.goto('/companies/7/operating-profile');
+    const link = page.getByRole('link', { name: 'Turn on in Payroll file formats' });
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/edit=7#payroll-file-formats/);
+    const option = page.getByRole('checkbox', { name: 'Cornerstone payroll workbook' });
+    await expect(option).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    if (!retestBaseline) {
+      await expect(option).toBeFocused();
+      await expect(option).toBeInViewport({ ratio: 1 });
+      const legend = page.getByRole('group', { name: 'Payroll file formats' }).locator('legend');
+      await expect.poll(() => legend.evaluate(element => {
+        const sticky = document.querySelector(innerWidth < 1024 ? '[data-app-top-bar]' : '[data-page-header]');
+        return element.getBoundingClientRect().top - (sticky?.getBoundingClientRect().bottom ?? 0);
+      })).toBeGreaterThan(0);
+      await expect(legend).toBeInViewport({ ratio: 1 });
+    }
+    const evidence = process.env.RETEST_SMALL_3_EVIDENCE;
+    if (evidence) await page.screenshot({ path: `${evidence}/${retestBaseline ? 'before' : 'after'}-${width}-file-format-focus.png` });
+    if (!retestBaseline) {
+      await page.keyboard.press('Space');
+      await expect(option).toBeChecked();
+      await expect(option).toBeFocused();
+    }
+  });
+
+  test(`retest 3: search and settings use Payday checklist at ${width}px`, async ({ page }) => {
+    await mockApi(page, baseWorld({ checklistOff: true }));
+    await retestViewport(page, width);
+    await page.goto('/settings/organization-package');
+    await expect(page.getByRole('tab', { name: 'Organization package' })).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const search = page.getByRole('textbox', { name: 'Find a page or client' });
+    await expect(search).toBeFocused();
+    await search.pressSequentially('payday checklist');
+    const name = 'Payday checklist (all clients)';
+    const result = page.getByRole('button', { name: /Payday checklist \(all clients\)/ });
+    await result.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/tab=checklists/);
+    const tab = page.getByRole('tab', { name: retestBaseline ? 'Close-out checklists' : name });
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    if (!retestBaseline) {
+      await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+      await expect(page.getByText(/show up on pay runs you commit after you save/)).toBeVisible();
+    }
+    await retestShot(page, page.getByText(retestBaseline ? /once the Firm Operations switch is on/ : /Turn on Firm Operations to add this checklist/), 'payday-checklist', width);
+  });
+}

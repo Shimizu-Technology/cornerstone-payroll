@@ -162,11 +162,11 @@ for (const viewport of VIEWPORTS) {
       await page.route('**/api/v1/admin/pay_periods/7', route => json(route, { pay_period: runWith({ status: 'approved', payroll_review: review,
         can_override_client_approval: false, can_record_client_approval: false }) }));
       await page.goto('/companies/1/pay-runs/7/work');
-      await check(page.getByRole('link', { name: 'Approved by your firm · Waiting for the client to approve' })).toBeVisible();
-      await check(page.getByText('If the client said yes by phone or email, a firm admin can record it on this page.').first()).toBeVisible();
+      await check(page.getByLabel('Payroll status and attention')).toContainText(/Waiting for the client to approve.*Approved by your firm/);
+      await check(page.getByText('Did the client say yes by phone or email? You can’t record it yourself. Ask your firm admin.')).toBeVisible();
       await check(page.getByRole('link', { name: 'See the client approval status' }).first()).toBeVisible();
       await shot(page, 'waiting-for-client-staff', width);
-      await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
+      await page.locator('#payroll-client-review').scrollIntoViewIfNeeded();
       await shot(page, 'waiting-for-client-staff-card', width);
     });
 
@@ -175,7 +175,7 @@ for (const viewport of VIEWPORTS) {
       await page.route('**/api/v1/admin/pay_periods/7', route => json(route, { pay_period: runWith({ status: 'approved', payroll_review: review,
         can_override_client_approval: true, can_record_client_approval: true }) }));
       await page.goto('/companies/1/pay-runs/7/work');
-      await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
+      await page.locator('#payroll-client-review').scrollIntoViewIfNeeded();
       const card = page.locator('#payroll-client-review');
       const phoneApproval = card.getByText(/Use this when the client said yes by phone or in person/);
       await check(phoneApproval).toBeVisible();

@@ -5,7 +5,7 @@ import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Fragment, useState, useEffect, useCallback, useId, useRef, type ReactElement } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -152,6 +152,9 @@ function workspaceGivesAccess(company: CompanyListItem): boolean {
 
 export function Clients() {
   const navigate = useNavigate();
+  const { hash, search, key: locationKey } = useLocation();
+  const rawEdit = new URLSearchParams(search).get('edit');
+  const editCompanyId = rawEdit && /^\d+$/.test(rawEdit) ? Number(rawEdit) : null;
   // Sign in as or View As: no test workspace is made, retried, archived or restored,
   // since each gives or takes away staff and practice logins' access (the server refuses them).
   const supportSession = useSupportSession();
@@ -209,7 +212,8 @@ export function Clients() {
   const [editingCompanyType, setEditingCompanyType] = useState<'client' | 'demo' | null>(null);
   const [editingCanAdminister, setEditingCanAdminister] = useState(false);
   const [editingIsTestWorkspace, setEditingIsTestWorkspace] = useState(false);
-  const autoOpenedEditRef = useRef(false);
+  const handledEditNavigationRef = useRef<string | null>(null);
+  const editRequestRef = useRef(0);
   const canEditField = (field: keyof CompanyFormData) => editableFields ? editableFields.includes(field) : canManageClients || ['phone', 'email', 'address_line1', 'address_line2', 'city', 'state', 'zip'].includes(field);
   const canEditCore = canEditField('bank_name') || canEditField('check_stock_type') || canEditField('simple_payroll_register_enabled');
   const [form, setForm] = useState<CompanyFormData>({ ...emptyForm });
@@ -219,12 +223,17 @@ export function Clients() {
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
   // How this client runs and Pay period files link straight to Payroll file formats.
   const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
-  const scrolledToFileFormats = useRef(false);
+  const fileFormatsJumpRef = useRef<string | null>(null);
   useEffect(() => {
-    if (scrolledToFileFormats.current || formatOptions.length === 0 || window.location.hash !== '#payroll-file-formats') return;
-    scrolledToFileFormats.current = true;
-    payrollFileFormatsRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [formatOptions.length]);
+    if (!showForm || fileFormatsJumpRef.current !== locationKey) return;
+    const fieldset = payrollFileFormatsRef.current;
+    if (!fieldset) return;
+    fileFormatsJumpRef.current = null;
+    const control = fieldset.querySelector<HTMLElement>('select:not(:disabled)')
+      ?? fieldset.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
+    fieldset.scrollIntoView?.({ block: 'start' });
+    control?.focus({ preventScroll: true });
+  }, [editingId, formatOptions.length, locationKey, showForm]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -240,6 +249,11 @@ export function Clients() {
   const [paydayPreview, setPaydayPreview] = useState<PaydayPreviewState>({ status: 'idle' });
   const [createdClient, setCreatedClient] = useState<{ id: number; name: string; paydays: PreviewPayday[] | null } | null>(null);
   const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
+  const cancelPendingEdit = useCallback((): void => {
+    editRequestRef.current += 1;
+    fileFormatsJumpRef.current = null;
+    setLoadingEditId(null);
+  }, []);
   const [workspaceBuilderOpen, setWorkspaceBuilderOpen] = useState(false);
   const [workspaceBuilderSourceId, setWorkspaceBuilderSourceId] = useState<number | null>(null);
   const [workspacePreview, setWorkspacePreview] = useState<TestWorkspacePreview | null>(null);
@@ -503,6 +517,7 @@ export function Clients() {
   };
 
   const handleAddNew = useCallback(() => {
+    cancelPendingEdit();
     setWorkspaceBuilderOpen(false);
     handleCloseRehearsal();
     handleClosePromotion();
@@ -526,7 +541,7 @@ export function Clients() {
     }).catch(() => {
       if (capacityRequestRef.current === requestId) setCapacityStatus('unavailable');
     });
-  }, [handleCloseRehearsal, handleClosePromotion, setFormError]);
+  }, [cancelPendingEdit, handleCloseRehearsal, handleClosePromotion, setFormError]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
@@ -540,6 +555,7 @@ export function Clients() {
   }, [searchParams, setSearchParams, canManageClients, handleAddNew]);
 
   const handleOpenWorkspaceBuilder = () => {
+    cancelPendingEdit();
     setShowForm(false);
     handleCloseRehearsal();
     handleClosePromotion();
@@ -634,13 +650,16 @@ export function Clients() {
 
   const workspaceBuilderSource = productionCompanies.find(company => company.id === workspaceBuilderSourceId);
 
-  const handleEdit = async (id: number) => {
+  const handleEdit = async (id: number, jumpKey: string | null = null): Promise<void> => {
+    const requestId = ++editRequestRef.current;
+    fileFormatsJumpRef.current = null;
     handleCloseWorkspaceBuilder();
     handleCloseRehearsal();
     handleClosePromotion();
     setLoadingEditId(id);
     try {
       const data = await companiesApi.get(id);
+      if (requestId !== editRequestRef.current) return;
       const c = data.company;
       setEditingCompanyDetails(c);
       setEditableFields(c.editable_fields ?? null);
@@ -674,26 +693,30 @@ export function Clients() {
       setSavedClientApprovalRequired(c.client_payroll_approval_required === true);
       setEditingId(id);
       setFormError(null);
+      fileFormatsJumpRef.current = jumpKey;
       setShowForm(true);
     } catch (err) {
+      if (requestId !== editRequestRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load client details');
     } finally {
-      setLoadingEditId(null);
+      if (requestId === editRequestRef.current) setLoadingEditId(null);
     }
   };
   const handleEditRef = useRef(handleEdit);
   handleEditRef.current = handleEdit;
 
   useEffect(() => {
-    if (autoOpenedEditRef.current || loading || companies.length === 0) return;
-    const rawEdit = new URLSearchParams(window.location.search).get('edit');
-    const editCompanyId = rawEdit && /^\d+$/.test(rawEdit) ? Number(rawEdit) : null;
+    if (handledEditNavigationRef.current === locationKey || loading) return;
+    const movedHere = handledEditNavigationRef.current !== null;
+    handledEditNavigationRef.current = locationKey;
+    if (showForm) return;
+    // Going anywhere else drops an edit that is still loading, so it can't open late. The first
+    // look, right after the list shows, drops nothing: only a very quick Edit click can be loading.
+    if (movedHere) cancelPendingEdit();
     if (!editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
-    if (!match) return;
-    autoOpenedEditRef.current = true;
-    void handleEditRef.current(match.id);
-  }, [companies, loading]);
+    if (match) void handleEditRef.current(match.id, hash === '#payroll-file-formats' ? locationKey : null);
+  }, [cancelPendingEdit, companies, loading, editCompanyId, hash, locationKey, showForm]);
 
   const handleOpenRename = (client: CompanyListItem) => {
     if (!canRenameClient(client) || client.migration_rehearsal_status === 'pending' || renameBusyRef.current) return;
@@ -758,6 +781,7 @@ export function Clients() {
   };
 
   const handleCancel = () => {
+    cancelPendingEdit();
     capacityRequestRef.current += 1;
     setCapacity(null);
     setCapacityStatus('idle');
@@ -793,6 +817,7 @@ export function Clients() {
 
     if (savingRef.current) return;
     savingRef.current = true;
+    cancelPendingEdit();
     setSaving(true);
     setFormError(null);
 
@@ -1385,13 +1410,14 @@ export function Clients() {
             ) : (<>
 
             {editingId && formatOptions.length > 0 && (
-              <fieldset id="payroll-file-formats" ref={payrollFileFormatsRef} disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
+              <fieldset id="payroll-file-formats" ref={payrollFileFormatsRef} disabled={saving} className="mb-6 scroll-mt-24 lg:scroll-mt-44 space-y-2 rounded-lg border border-neutral-200 p-4">
                 <legend className="px-1 text-sm font-semibold text-neutral-900">Payroll file formats</legend>
                 <p className="text-sm text-neutral-700">Select the formats staff can import on the pay run. Leave all unchecked to turn off file imports.</p>
                 <div className="flex flex-wrap gap-x-5">
                   {formatOptions.map(option => (
                     <label key={option.key} className="flex min-h-11 items-center gap-2 text-sm">
-                      <input type="checkbox" checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
+                      <input type="checkbox" data-portal-format={option.portal_submittable || undefined}
+                        checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
                       {option.label}{!option.portal_submittable && <span className="text-neutral-600">(staff only)</span>}
                     </label>
                   ))}
@@ -1752,7 +1778,7 @@ export function Clients() {
                               size="sm"
                               variant="outline"
                               onClick={() => handleEdit(c.id)}
-                              disabled={loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
+                              disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
                             >
                               <Pencil className="mr-1 h-4 w-4" />
                               {loadingEditId === c.id ? 'Loading...' : 'Edit'}
@@ -1898,7 +1924,7 @@ export function Clients() {
                                 variant="outline"
                                 onClick={() => handleEdit(c.id)}
                                 className="text-xs"
-                                disabled={loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
+                                disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
                               >
                                 {loadingEditId === c.id ? (
                                   <>
