@@ -17,7 +17,7 @@ export function SupportAccessLogs() {
   const supportSession = useSupportSession();
   const firm = useFirmName();
   // The coworker request goes to the firm as a message, so it's linked only
-  // where that message would be accepted (coworkerAccessBlock).
+  // where coworkerAccessBlock allows it.
   const { permitsCompanyModule } = useEntitlements();
   const blocked = coworkerAccessBlock(activeCompany, {
     isClientViewer, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),

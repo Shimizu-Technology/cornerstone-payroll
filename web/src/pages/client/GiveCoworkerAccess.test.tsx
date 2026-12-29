@@ -57,7 +57,7 @@ it.each([
   [{ id: 2, practice_portal: true }, /This is your practice copy, so a message from here doesn't reach Example Bookkeeping/],
   [{ id: 2, test_workspace_read_only: true }, /This payroll site can't send messages right now\. To add a coworker, contact Example Bookkeeping\./],
   [{ id: 2, active: false }, /can't send messages right now/],
-])('offers no form where the message would be refused (%j), and says who to contact', (where, said) => {
+])('offers no form where it is blocked (%j), and says who to contact', (where, said) => {
   company.current = where;
   view();
   expect(screen.getByText(said)).toBeTruthy();

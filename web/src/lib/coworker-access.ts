@@ -7,9 +7,12 @@ export type CoworkerAccessCompany = Partial<Pick<CompanyListItem, 'client_view_o
 export const PORTALS_MODULE = 'company.portals_and_hr';
 
 /**
- * Why "Give a coworker access" can't send its message here, or null when it
- * can. The request goes to the firm as a portal message, so it is offered
- * only where that message would be accepted.
+ * Why "Give a coworker access" isn't offered here, or null when it is. The
+ * request goes to the firm as a portal message. Most blocks match places the
+ * server refuses that message (view-only, practice copy, no writes, plan
+ * without portal messages). 'support_session' is only a convenience: staff
+ * signed in as a client may send ordinary messages, so the server doesn't
+ * refuse it; the form is hidden because staff shouldn't draft one for the client.
  */
 export type CoworkerAccessBlock = 'view_only' | 'support_session' | 'practice' | 'no_writes' | 'no_messages';
 
@@ -26,7 +29,7 @@ export function coworkerAccessBlock(company: CoworkerAccessCompany | null | unde
   if (supportSession) return 'support_session';
   // A practice copy's messages stay in the copy; they never reach the firm's inbox.
   if (company?.practice_portal) return 'practice';
-  // No company loaded yet: nothing says it would be refused, and the server still checks.
+  // No company loaded yet: nothing says it can't be sent, and the server still checks.
   if (company && (company.active === false || company.test_workspace_read_only || company.test_workspace_expired
     || company.test_workspace_archived_at || company.test_workspace_sealed_at || company.test_workspace_purpose === 'backup_snapshot')) return 'no_writes';
   if (!portalMessagesAllowed) return 'no_messages';

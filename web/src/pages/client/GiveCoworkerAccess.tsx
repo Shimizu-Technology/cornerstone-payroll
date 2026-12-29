@@ -45,7 +45,7 @@ export function GiveCoworkerAccess(): ReactElement {
   const navigate = useNavigate();
   const supportSession = useSupportSession();
   const { permitsCompanyModule } = useEntitlements();
-  // Offered only where the message to the firm would be accepted.
+  // Offered only where coworkerAccessBlock allows it (see its note on support sessions).
   const blocked = coworkerAccessBlock(activeCompany, {
     isClientViewer: auth?.isClientViewer === true, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
   });

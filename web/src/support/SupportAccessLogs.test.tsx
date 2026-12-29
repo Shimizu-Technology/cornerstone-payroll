@@ -55,7 +55,7 @@ it('lists each visit', async () => {
   expect(screen.queryByText(/hasn't opened your portal/)).toBeNull();
 });
 
-it('links Give a coworker access only where its message would be accepted', async () => {
+it('links Give a coworker access only where coworkerAccessBlock allows it', async () => {
   api.get.mockResolvedValue({ events: [] });
   company.current = { id: 3, name: 'Example Bakery', practice_portal: true };
   render(<SupportAccessLogs />);

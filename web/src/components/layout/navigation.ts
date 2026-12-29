@@ -184,7 +184,7 @@ export interface NavigationCompany {
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
   practice_portal?: boolean;
-  /** Read for "Give a coworker access" (coworkerAccessBlock): where its message would be refused. */
+  /** Read for "Give a coworker access" (coworkerAccessBlock): hidden during support, as a convenience. */
   client_view_only?: boolean;
   test_workspace_read_only?: boolean;
   test_workspace_expired?: boolean;

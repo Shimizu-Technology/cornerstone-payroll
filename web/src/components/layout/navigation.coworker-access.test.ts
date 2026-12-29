@@ -33,7 +33,7 @@ describe('Give a coworker access in the menus', () => {
     ['a practice copy', { id: 7, active: true, practice_portal: true }, 'manager'],
     ['a read-only workspace', { id: 7, active: true, test_workspace_read_only: true }, 'manager'],
     ['a closed client', { id: 7, active: false }, 'manager'],
-  ] as const)('hides both entries for %s, where the message would be refused', (_label, company, level) => {
+  ] as const)('hides both entries for %s, where it is blocked', (_label, company, level) => {
     expect(coworkerEntries(company, level)).toEqual([]);
   });
 
