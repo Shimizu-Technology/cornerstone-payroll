@@ -90,7 +90,7 @@ for (const viewport of VIEWPORTS) {
       if (!after) return;
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole('textbox', { name: 'New hourly rate' })).toHaveValue('14.00');
-      await expect(dialog.getByRole('textbox', { name: 'New hourly rate' })).toBeFocused();
+      await expect(dialog).toBeFocused();
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(page.getByTestId('typed-work-state')).toHaveText('Window closed');
     });

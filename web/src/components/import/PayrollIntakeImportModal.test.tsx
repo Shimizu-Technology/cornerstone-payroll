@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   downloadTemplate: vi.fn(),
   preview: vi.fn(),
   apply: vi.fn(),
+  createEmployee: vi.fn(),
 }));
 
 vi.mock('@/services/api', async (importOriginal) => {
@@ -24,6 +25,7 @@ vi.mock('@/services/api', async (importOriginal) => {
       preview: apiMocks.preview,
       apply: apiMocks.apply,
     },
+    employeesApi: { ...actual.employeesApi, create: apiMocks.createEmployee },
   };
 });
 
@@ -535,4 +537,33 @@ describe('hours typed over a row', () => {
     expect(screen.queryByRole('dialog', { name: 'Check these hours' })).toBeNull();
     expect(apiMocks.apply).toHaveBeenCalledOnce();
   });
+});
+
+it('keeps the rows mapped from "Create employee" when someone taps outside the intake window', async () => {
+  const savedPackage = {
+    id: 55, company_id: 7, pay_period_id: 12, package_id: 'pkg-12345678', package_revision: 1, package_schema_version: 'v1',
+    source_type: 'cornerstone_workbook', status: 'previewed', current: true, documents: [], warnings: [],
+    rows: [{
+      id: 902, source_employee_name: 'Kai Example', employee_id: null, disposition: 'included', disposition_reason: null, target_pay_period_id: null,
+      week1_hours: 20, week2_hours: 20, regular_hours: 40, overtime_hours: 0, pto_hours: 0, holiday_hours: 0,
+      week1_tips: 0, week2_tips: 0, reported_tips: 0, tips_paid_out: 0, loan_deduction: 0, payroll_components: [], errors: [], warnings: [],
+    }],
+  };
+  apiMocks.list.mockResolvedValue({ imports: [savedPackage], disposition_targets: [] });
+  apiMocks.createEmployee.mockResolvedValue({ data: { id: 202, company_id: 7, first_name: 'Kai', last_name: 'Example', employment_type: 'hourly', pay_rate: 15, pay_frequency: 'biweekly', status: 'active' } });
+  const onOpenChange = vi.fn();
+  render(<PayrollIntakeImportModal open onOpenChange={onOpenChange} payPeriodId={12} descriptor={universalDescriptor} employees={employees} onImportComplete={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue revision 1' }));
+  fireEvent.click((await screen.findAllByRole('button', { name: 'New employee' }))[0]);
+  const create = await screen.findByRole('dialog', { name: 'Create employee' });
+  fireEvent.change(within(create).getByLabelText('Rate'), { target: { value: '15' } });
+  fireEvent.click(within(create).getByRole('button', { name: 'Create and map employee' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create employee' })).toBeNull());
+  await waitFor(() => expect(document.querySelectorAll('[data-dialog-portal]')).toHaveLength(1));
+
+  fireEvent.click(document.querySelector('[data-dialog-backdrop]') as HTMLElement);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  // The row still points at the employee just created.
+  expect(Array.from(document.querySelectorAll('select')).some((select) => select.value === '202')).toBe(true);
 });

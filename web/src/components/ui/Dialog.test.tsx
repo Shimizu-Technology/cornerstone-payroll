@@ -5,8 +5,14 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { NumericInput } from './numeric-input';
+import { PayeePicker } from '@/components/checks/PayeePicker';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './dialog';
 import { beginStepUpOverlay } from './dialog-overlay';
+
+vi.mock('@/services/check-payees', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/check-payees')>()),
+  checkPayeesApi: { list: vi.fn().mockResolvedValue({ check_payees: [{ id: 2, name: 'Island Power Co', default_check_type: null, active: true, deactivated_at: null, lock_version: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }], can_manage: true }), create: vi.fn() },
+}));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -400,8 +406,8 @@ it('keeps typed work on an outside tap, while Cancel and Escape still close', as
   </DialogContent></Dialog>);
   await user.type(screen.getByRole('textbox', { name: 'New rate' }), '14');
   await user.click(backdrop());
-  // Focus stays in the field being typed in.
-  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'New rate' }));
+  // Focus stays in the window, on the window itself.
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
   // The centered layout's own outside area too.
   await user.click(backdrop().nextElementSibling as HTMLElement);
   expect(changed).not.toHaveBeenCalled();
@@ -427,6 +433,52 @@ it.each([
   else await user.type(control, 'Back Jan 4');
   await user.click(backdrop());
   expect(changed).not.toHaveBeenCalled();
+});
+
+it('counts a press on a button, option or switch as work, not only typing', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  function Memo(): React.ReactElement {
+    const [memo, setMemo] = React.useState('GRT');
+    return <Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Edit template</DialogTitle>
+      <output aria-label="Memo">{memo}</output>
+      <button type="button" onClick={() => setMemo((current) => `${current} {Month}`)}>Insert {'{Month}'}</button>
+    </DialogContent></Dialog>;
+  }
+  render(<Memo />);
+  await user.click(screen.getByRole('button', { name: 'Insert {Month}' }));
+  await user.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
+  expect(screen.getByRole('status', { name: 'Memo' }).textContent).toBe('GRT {Month}');
+});
+
+it('lets a money field tidy itself on an outside press, then keeps focus on the window', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  function Amount(): React.ReactElement {
+    const [amount, setAmount] = React.useState<number | null>(null);
+    return <Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Bonus</DialogTitle>
+      <NumericInput aria-label="Amount" value={amount} onValueChange={setAmount} fixedDecimalsOnBlur={2} />
+    </DialogContent></Dialog>;
+  }
+  render(<Amount />);
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), '14.5');
+  await user.click(backdrop());
+  expect((screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement).value).toBe('14.50');
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('closes a payee list on an outside press and does not open it again', async () => {
+  const user = userEvent.setup();
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent><DialogTitle>Write a check</DialogTitle>
+    <PayeePicker value={null} onChange={vi.fn()} allowAddNew={false} />
+  </DialogContent></Dialog>);
+  await user.type(screen.getByRole('combobox', { name: 'Payable to' }), 'Power');
+  expect(screen.getByRole('combobox', { name: 'Payable to' }).getAttribute('aria-expanded')).toBe('true');
+  await user.click(backdrop());
+  expect(screen.getByRole('combobox', { name: 'Payable to' }).getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
 });
 
 it('keeps the outer window open after typing in a window opened from it', async () => {
