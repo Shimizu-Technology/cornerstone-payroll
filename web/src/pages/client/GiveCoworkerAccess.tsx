@@ -22,7 +22,7 @@ const CAN_DO = {
 type CanDo = keyof typeof CAN_DO;
 
 /** The message the firm gets: who, their email, and what they should be able to do. */
-export function coworkerAccessMessage(name: string, email: string, canDo: CanDo): { subject: string; body: string } {
+function coworkerAccessMessage(name: string, email: string, canDo: CanDo): { subject: string; body: string } {
   return {
     subject: `Give ${name} access`,
     body: `Please give my coworker access to our payroll site.\n\nName: ${name}\nEmail: ${email}\nWhat they should be able to do: ${CAN_DO[canDo]}`,

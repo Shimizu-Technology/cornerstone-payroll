@@ -2,13 +2,6 @@ import { Button } from '@/components/ui/button';
 import type { RowInvites } from './useRowInvites';
 
 /** Invite on one person's row, reading and starting through the page's useRowInvites. */
-
-/** The row's invite has been tapped and its email isn't out yet: the row reads "Sending the invite". */
-export function sendingInvite(invites: RowInvites, personId: number): boolean {
-  const kind = invites.step(personId).kind;
-  return kind === 'starting' || kind === 'queued';
-}
-
 export function RowInvite({ personId, personName, invites, disabled = false }: {
   personId: number;
   personName: string;

@@ -114,3 +114,9 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
   const busy = useMemo(() => [...steps.values()].some((value) => value.kind === 'starting' || value.kind === 'queued'), [steps]);
   return useMemo(() => ({ step, used, invite, busy }), [busy, invite, step, used]);
 }
+
+/** The row's invite has been tapped and its email isn't out yet: the row reads "Sending the invite". */
+export function sendingInvite(invites: RowInvites, personId: number): boolean {
+  const kind = invites.step(personId).kind;
+  return kind === 'starting' || kind === 'queued';
+}

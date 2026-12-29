@@ -12,8 +12,8 @@ import {
   employeeAppRolloutApi, formatEmployeeAppDate, newRequestKey,
   type InviteBatch, type PersonState, type RolloutPerson,
 } from '@/services/employee-app-rollout-api';
-import { RowInvite, sendingInvite } from './RowInvite';
-import { useRowInvites, type RowInvites } from './useRowInvites';
+import { RowInvite } from './RowInvite';
+import { sendingInvite, useRowInvites, type RowInvites } from './useRowInvites';
 
 type Filter = 'all' | 'needs_attention' | PersonState;
 
