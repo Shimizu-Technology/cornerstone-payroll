@@ -33,7 +33,7 @@ export function PayRunFeedback({
         <NewHireDocumentLinks gaps={documentBlockedEmployees} companyId={companyId} returnTo={currentPath} />
       </Alert>}
 {savedImportReloadRequired && <Alert>
-        <p>Saved source hours need a current payroll reload before processing. The last saved payroll remains visible for context.</p>
+        <p>What you saved isn't on this page yet. Reload the payroll before you continue. Until then you see the payroll from before.</p>
         <Button className="mt-3 min-h-11" variant="outline" disabled={processing || timeTrackingImportOpen} onClick={() => void reloadSavedSourceImport()}>Reload saved payroll</Button>
       </Alert>}
 {calendarRefreshError && <Alert>{calendarRefreshError}</Alert>}

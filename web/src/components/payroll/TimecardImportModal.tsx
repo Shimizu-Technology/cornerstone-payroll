@@ -1,3 +1,5 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { usePaycheckHoursPrompt } from './usePaycheckHoursPrompt';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useRef, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
@@ -26,6 +28,7 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
     skippedReadiness: { name: string; reason: string }[];
     errors: number;
   } | null>(null);
+  const hoursPrompt = usePaycheckHoursPrompt();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reset = useCallback(() => {
@@ -66,6 +69,8 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
   };
 
   const handleApply = async () => {
+    if (hoursPrompt.inFlight.current) return;
+    hoursPrompt.inFlight.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -75,8 +80,8 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
         if (eid) {
           importMappings.push({
             employee_id: eid,
-            regular_hours: parseFloat(row.regular_hours) || 0,
-            overtime_hours: parseFloat(row.overtime_hours) || 0,
+            regular_hours: row.regular_hours.trim() || 0,
+            overtime_hours: row.overtime_hours.trim() || 0,
           });
         }
       });
@@ -87,7 +92,7 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
         return;
       }
 
-      const res = await payPeriodsApi.applyTimecardImport(payPeriodId, importMappings);
+      const res = await payPeriodsApi.applyTimecardImport(payPeriodId, importMappings, hoursPrompt.confirmHighHours);
       const skippedEntries = res.skipped || [];
       setResult({
         applied: res.applied.length,
@@ -103,8 +108,9 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
       setStep('done');
       onImportComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply import');
+      if (apiErrorCode(err) !== 'high_hours_canceled') setError(err instanceof Error ? err.message : 'Failed to apply import');
     } finally {
+      hoursPrompt.inFlight.current = false;
       setLoading(false);
     }
   };
@@ -121,6 +127,7 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
 
   return (
     <div data-scroll-lock className="fixed inset-0 z-50 flex items-center justify-center">
+      {hoursPrompt.dialog}
       <div className="fixed inset-0 bg-black/50" onClick={handleClose} />
       <div role="dialog" aria-modal="true" aria-labelledby="timecard-import-title" className="relative z-50 bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[90dvh] overflow-hidden mx-4 flex flex-col">
         {/* Header */}

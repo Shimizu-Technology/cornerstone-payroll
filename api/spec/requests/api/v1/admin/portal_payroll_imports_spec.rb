@@ -1063,6 +1063,23 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         ] }
     end
 
+    it "asks before applying high hours entered in the client's file review, and rolls the whole import back" do
+      source = standing_source
+      data = preview(source)
+      input = reviewed_standing_params(data).merge(portal_source_id: data.dig("portal_source", "selection_id"))
+      input[:reviewed_changes][1].merge!(regular_hours: "170", hours: "170", reason: "Reviewed count with client")
+      expect { post "#{url}/apply_import", params: input, as: :json }.not_to change(PayrollItem, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+        "error" => include(manual_worker.full_name, "170 hours"))
+      expect(source.submission_imports.sole.applied_at).to be_nil
+
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+      post "#{url}/apply_import", params: input.merge(high_hours_confirmations: { manual_worker.id.to_s => confirmation }), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.find_by!(employee: manual_worker).hours_worked).to eq(170)
+    end
+
     it "prefills the portal review without writes and atomically applies per-person pay and saved-job hours" do
       source = standing_source
       data = preview(source)

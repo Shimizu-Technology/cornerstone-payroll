@@ -91,7 +91,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await user.type(screen.getByLabelText(/Reason/), 'Review final absolute one hour');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ expected_review_digest: 'd'.repeat(63) + '1',
-      corrected_inputs: expect.objectContaining({ hours_worked: 1 }) }));
+      corrected_inputs: expect.objectContaining({ hours_worked: 1 }) }), expect.any(Function));
     expect(onIssued).toHaveBeenCalledOnce();
   });
 
@@ -141,7 +141,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     expect(screen.getByText(/No payment will be issued/).textContent).toContain('-$180.00');
     await user.type(screen.getByLabelText(/Reason/), 'Verified target is 65 hours');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
-    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ employee_id: 19, expected_review_digest: preview(65).meta.review_digest, corrected_inputs: expect.objectContaining({ hours_worked: 65 }) }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ employee_id: 19, expected_review_digest: preview(65).meta.review_digest, corrected_inputs: expect.objectContaining({ hours_worked: 65 }) }), expect.any(Function));
     expect(onIssued).toHaveBeenCalledOnce();
   });
 
@@ -170,7 +170,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00');
     expect(screen.getByText('Gross pay').parentElement!.textContent).not.toContain('$975.00');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
-    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ hours_worked: 70 }) }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ hours_worked: 70 }) }), expect.any(Function));
   });
 
   it('fails closed when recorded history cannot be verified', async () => {
@@ -200,7 +200,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh correction preview' }));
     await waitFor(() => expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00'));
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
-    expect(api.issue).toHaveBeenLastCalledWith(12, expect.objectContaining({ expected_review_digest: 'c'.repeat(64) }));
+    expect(api.issue).toHaveBeenLastCalledWith(12, expect.objectContaining({ expected_review_digest: 'c'.repeat(64) }), expect.any(Function));
     expect(api.issue).toHaveBeenCalledTimes(2);
   });
 
@@ -245,7 +245,7 @@ it.each([['Regular hours', '7.333', '7.33', 'hours_worked'], ['Bonus', '1.005', 
     await waitFor(() => expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.queryByText(/Hours and money must use no more than two decimal places/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
-    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ [field]: Number(valid) }) }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ [field]: Number(valid) }) }), expect.any(Function));
     expect(api.preview.mock.calls.some(([, request]) => request.corrected_inputs[field] === Number(invalid))).toBe(false);
   });
 
@@ -301,4 +301,31 @@ it('can retry loading a paycheck that already has more hours than the limit', as
   const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
   await waitFor(() => expect(hours.disabled).toBe(false));
   expect(screen.queryByText(/hours is too many/)).toBeNull();
+});
+
+it('keeps the corrective preview and reason when the high hours question is canceled', async () => {
+  const { user, onIssued } = setup();
+  api.issue.mockImplementation(async (_id, _data, confirmHighHours) => {
+    if (!await confirmHighHours({ employeeId: 19, name: 'Casey', message: '170 hours in 14 days is more than 12 hours a day.' })) {
+      throw Object.assign(new Error('Canceled'), { data: { code: 'high_hours_canceled' } });
+    }
+    return { supplemental_pay_period: { id: 50 }, corrective_payroll_item: { id: 71 } };
+  });
+  const hours = await screen.findByLabelText('Regular hours');
+  await waitFor(() => expect((hours as HTMLInputElement).value).toBe('80'));
+  await user.clear(hours);
+  await user.type(hours, '170');
+  const reason = screen.getByLabelText(/Reason/);
+  await user.type(reason, 'Correct the recorded hours');
+  const issue = screen.getByRole('button', { name: 'Issue corrective paycheck' });
+  await waitFor(() => expect((issue as HTMLButtonElement).disabled).toBe(false));
+  await user.click(issue);
+  expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Go back and fix' }));
+  expect((hours as HTMLInputElement).value).toBe('170');
+  expect((reason as HTMLTextAreaElement).value).toBe('Correct the recorded hours');
+  expect(onIssued).not.toHaveBeenCalled();
+  await user.click(issue);
+  await user.click(await screen.findByRole('button', { name: 'These hours are right' }));
+  expect(onIssued).toHaveBeenCalledOnce();
 });

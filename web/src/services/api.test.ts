@@ -84,6 +84,62 @@ describe('ApiClient company identity', (): void => {
     }
   });
 
+  const highHoursQuestion = { employee_id: 4, name: 'Demo Worker', message: '170 hours in 14 days is more than 12 hours a day.',
+    hours: { regular: '80.0', overtime: '6.0', holiday: '84.0' } };
+
+  it('keeps the transaction inputs and source decision on the exact high-hours retry', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ code: 'hours_source_conflict',
+        hours_source_conflict: { employee_id: 4, token: 'source-token' } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ code: 'high_hours_confirmation_required', high_hours_question: highHoursQuestion }, { status: 422 }))
+      .mockResolvedValueOnce(Response.json({ payroll_item: { id: 12 } }));
+    const unregister = registerHoursSourcePrompt(async () => 'keep');
+    const confirmHighHours = vi.fn().mockResolvedValue(true);
+    try {
+      await payrollItemsApi.update(10, 12, { holiday_hours: 84, auto_calculate: true }, { confirmHighHours });
+      expect(confirmHighHours).toHaveBeenCalledWith({ employeeId: 4, name: 'Demo Worker', message: highHoursQuestion.message });
+      const [first, , last] = fetchMock.mock.calls;
+      expect(JSON.parse(String(last[1]?.body))).toEqual({
+        ...JSON.parse(String(first[1]?.body)),
+        hours_source_choices: { '4': { token: 'source-token', choice: 'keep' } },
+        high_hours_confirmations: { '4': highHoursQuestion.hours },
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('asks about two imported employees in order and carries both hours confirmations forward', async () => {
+    const secondQuestion = { ...highHoursQuestion, employee_id: 8, name: 'Second Worker',
+      hours: { regular: '171.0', overtime: '0.0', holiday: '0.0' } };
+    const ask = (question: typeof highHoursQuestion) => Response.json({
+      code: 'high_hours_confirmation_required', high_hours_question: question,
+    }, { status: 422 });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(ask(highHoursQuestion)).mockResolvedValueOnce(ask(secondQuestion))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const confirmHighHours = vi.fn().mockResolvedValue(true);
+    const input = { employee_ids: [4, 8] };
+    await expect(apiClient.post('/admin/pay_periods/10/apply_import', input, { confirmHighHours })).resolves.toEqual({ ok: true });
+    expect(confirmHighHours.mock.calls.map(([question]) => question.employeeId)).toEqual([4, 8]);
+    const [, firstRetry, secondRetry] = fetchMock.mock.calls;
+    expect(JSON.parse(String(firstRetry[1]?.body))).toEqual({ ...input, high_hours_confirmations: { '4': highHoursQuestion.hours } });
+    expect(JSON.parse(String(secondRetry[1]?.body))).toEqual({ ...input,
+      high_hours_confirmations: { '4': highHoursQuestion.hours, '8': secondQuestion.hours },
+    });
+  });
+
+  it('keeps an older tab readable without retrying, and reports Go back as cancellation', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      code: 'high_hours_confirmation_required', high_hours_question: highHoursQuestion,
+      error: 'Demo Worker: 170 hours in 14 days. Reload this page, then check the hours. Nothing was saved.',
+    }, { status: 422 }));
+    await expect(payrollItemsApi.create(10, { employee_id: 4, hours_worked: 170 })).rejects.toThrow(/Demo Worker.*170 hours.*Nothing was saved/);
+    await expect(payrollItemsApi.create(10, { employee_id: 4, hours_worked: 170 }, { confirmHighHours: async () => false }))
+      .rejects.toMatchObject({ data: { code: 'high_hours_canceled' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not retry a canceled source choice or a choice made after switching companies', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(Response.json({
       code: 'hours_source_conflict', hours_source_conflict: { employee_id: 4, token: 'signed-one' },

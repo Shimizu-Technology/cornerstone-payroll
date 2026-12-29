@@ -30,7 +30,36 @@ module PayrollHoursLimit
   CONFIRMED_FIELDS = %w[regular overtime holiday].freeze
   CONFIRMED_JOB_FIELDS = %w[regular_hours overtime_hours holiday_hours].freeze
 
+  class ConfirmationRequired < StandardError
+    attr_reader :question
+
+    def initialize(employee, message, hours)
+      @question = { employee_id: employee.id, name: employee.full_name, message: message, hours: hours }
+      super("#{employee.full_name}: #{message} Reload this page, then check the hours. Nothing was saved.")
+    end
+  end
+
   module_function
+
+  # Single-paycheck writes use the same confirmation shape as Recalculate.
+  def require_confirmation!(hours, already, period:, employee:, confirmation:, wage_rates: nil)
+    prompt = question(hours, already, period.start_date, period.end_date)
+    return unless prompt
+
+    paid = { regular: number(hours["hours_worked"]).to_s("F"), overtime: number(hours["overtime_hours"]).to_s("F"),
+             holiday: number(hours["holiday_hours"]).to_s("F") }
+    if wage_rates.present?
+      paid[:wage_rates] = wage_rates.map do |entry|
+        row = plain(entry)
+        row.slice("employee_wage_rate_id", "label").merge(
+          CONFIRMED_JOB_FIELDS.index_with { |field| number(row[field]).to_s("F") }
+        )
+      end
+    end
+    return if confirmed?(confirmation, paid)
+
+    raise ConfirmationRequired.new(employee, prompt, paid)
+  end
 
   # The message to show, or nil. hours and already are hashes of FIELDS (string
   # or symbol keys); already may be nil for a new paycheck.
@@ -76,6 +105,13 @@ module PayrollHoursLimit
       Array(data["wage_rates"]).flat_map { |entry| plain(entry).values_at(*JOB_FIELDS) }
     index = values.index { |value| !number?(value) }
     index && text_message(values[index])
+  end
+
+  def unlabeled_rate_hours?(entries)
+    Array(entries).any? do |entry|
+      row = plain(entry)
+      row["label"].blank? && JOB_FIELDS.any? { |field| number(row[field]).nonzero? }
+    end
   end
 
   def text_message(value)

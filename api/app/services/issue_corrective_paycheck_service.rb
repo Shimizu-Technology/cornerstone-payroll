@@ -143,7 +143,7 @@ class IssueCorrectivePaycheckService
   end
 
   def self.issue!(original_pay_period:, employee:, corrected_inputs:,
-                  pay_date:, reason:, actor: nil, notes: nil, expected_review_digest: nil)
+                  pay_date:, reason:, actor: nil, notes: nil, expected_review_digest: nil, high_hours_confirmation: nil)
     new(
       original_pay_period: original_pay_period,
       employee:            employee,
@@ -152,7 +152,7 @@ class IssueCorrectivePaycheckService
       reason:              reason,
       actor:               actor,
       notes:               notes,
-      expected_review_digest: expected_review_digest
+      expected_review_digest: expected_review_digest, high_hours_confirmation: high_hours_confirmation
     ).issue!
   end
 
@@ -160,7 +160,7 @@ class IssueCorrectivePaycheckService
 
   def initialize(original_pay_period:, employee:, corrected_inputs:,
                  pay_date: nil, reason: nil, actor: nil, notes: nil, expected_review_digest: nil, source_accounting_target: nil,
-                 defer_receipt_notification: false)
+                 defer_receipt_notification: false, high_hours_confirmation: nil)
     @original_pay_period = original_pay_period
     @employee            = employee
     @corrected_inputs    = (corrected_inputs || {}).symbolize_keys
@@ -170,6 +170,7 @@ class IssueCorrectivePaycheckService
     @actor               = actor
     @notes               = notes
     @expected_review_digest = expected_review_digest
+    @high_hours_confirmation = high_hours_confirmation
     @source_accounting_target = source_accounting_target
     @defer_receipt_notification = defer_receipt_notification
     @created_receipt     = nil
@@ -182,6 +183,7 @@ class IssueCorrectivePaycheckService
     result = nil
     PayrollItem.transaction(requires_new: true) do
       validate_for_preview!
+      hours_for_limit unless @source_accounting_target
       assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
       result = {
@@ -261,6 +263,11 @@ class IssueCorrectivePaycheckService
 
       assert_correctable!(locked_original)
       validate_for_issue!
+      unless @source_accounting_target
+        entered, already = hours_for_limit
+        PayrollHoursLimit.require_confirmation!(entered, already, period: locked_original,
+          employee: @employee, confirmation: @high_hours_confirmation)
+      end
       assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
       validate_review_digest!
@@ -358,6 +365,20 @@ class IssueCorrectivePaycheckService
       raise MissingHistoricalContextError,
             "This payroll item predates immutable calculation snapshots and cannot be safely recomputed automatically"
     end
+  end
+
+  def hours_for_limit
+    fields = PayrollHoursLimit::FIELDS.map(&:to_sym)
+    saved = effective_inputs.slice(*fields).stringify_keys
+    typed = @corrected_inputs.slice(*fields)
+    if (field = typed.keys.find { |key| !PayrollHoursLimit.number?(typed[key]) })
+      raise UnsupportedEmployeeError, PayrollHoursLimit.text_message(typed[field])
+    end
+    entered = saved.merge(typed.stringify_keys)
+    message = PayrollHoursLimit.message(entered, saved, @original_pay_period.start_date, @original_pay_period.end_date)
+    raise UnsupportedEmployeeError, message if message
+
+    [ entered, saved ]
   end
 
   def validate_same_tax_year!

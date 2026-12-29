@@ -99,6 +99,52 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
       expect(original_item.gross_pay).to be_within(0.01).of(1200.00)
     end
 
+    it "refuses unconfirmed high hours before changing a printed check, YTD, or the next check number" do
+      original_item.update!(check_printed_at: Time.current, check_print_count: 1)
+      path = "/api/v1/admin/payroll_items/#{original_item.id}/replace_check"
+      payload = { expected_check_number: original_item.check_number,
+                  corrected_inputs: { hours_worked: 80, overtime_hours: 6, holiday_hours: 84 },
+                  reason: "Returned uncashed; corrected hours" }
+      state = lambda do
+        [ original_item.reload.attributes, original_item.check_events.reload.pluck(:id, :event_type),
+         employee.ytd_totals_for(2024).reload.attributes,
+         CompanyYtdTotal.find_by!(company: company, year: 2024).attributes, company.reload.next_check_number ]
+      end
+
+      expect { post path, params: payload, as: :json }.not_to change(&state)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required",
+        "error" => include(employee.full_name, "170 hours"))
+      confirmation = response.parsed_body.dig("high_hours_question", "hours")
+
+      expect {
+        post path, params: payload.deep_merge(corrected_inputs: { holiday_hours: 85 },
+          high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+      }.not_to change(&state)
+      expect(response.parsed_body).to include("code" => "high_hours_confirmation_required", "error" => include("171 hours"))
+
+      post path, params: payload.merge(high_hours_confirmations: { employee.id.to_s => confirmation }), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(original_item.reload.holiday_hours).to eq(84)
+    end
+
+    it "refuses an unlabeled rate row before changing a printed check, YTD, or its check number" do
+      original_item.update!(check_printed_at: Time.current, check_print_count: 1)
+      path = "/api/v1/admin/payroll_items/#{original_item.id}/replace_check"
+      payload = { expected_check_number: original_item.check_number,
+                  corrected_inputs: { hours_worked: 400, wage_rate_hours: [ { label: " ", rate: 15, regular_hours: 10 } ] },
+                  reason: "Returned uncashed; corrected hours" }
+      state = lambda do
+        [ original_item.reload.attributes, original_item.check_events.reload.pluck(:id, :event_type),
+          employee.ytd_totals_for(2024).reload.attributes,
+          CompanyYtdTotal.find_by!(company: company, year: 2024).attributes, company.reload.next_check_number ]
+      end
+
+      expect { post path, params: payload, as: :json }.not_to change(&state)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("label")
+    end
+
     it "voids old check + assigns new one when the original was printed" do
       original_item.update!(check_printed_at: Time.current, check_print_count: 1)
       original_check_number = original_item.check_number
@@ -185,6 +231,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
            params: {
              expected_check_number: multirate_item.check_number,
              corrected_inputs: {
+               hours_worked: 400, overtime_hours: 500, holiday_hours: 600, pto_hours: 3000,
                wage_rate_hours: [
                  { label: "Flight Hours", rate: 30.0, regular_hours: 14.3, is_primary: true },
                  { label: "Admin Duties", rate: 10.0, regular_hours: 0 },
@@ -198,6 +245,7 @@ RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type:
       expect(response).to have_http_status(:ok)
       multirate_item.reload
       expect(multirate_item.gross_pay).to be_within(0.01).of(525.00)
+      expect(multirate_item).to have_attributes(hours_worked: 17.5, overtime_hours: 0, holiday_hours: 0, pto_hours: 0)
       flight_bucket = multirate_item.wage_rate_hours.find { |b| b["label"] == "Flight Hours" }
       expect(flight_bucket["regular_hours"]).to eq(14.3)
     end

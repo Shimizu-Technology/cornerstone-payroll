@@ -689,7 +689,8 @@ module Api
             reason:          params[:reason].to_s.strip,
             actor:           current_user,
             ip_address:      request.remote_ip,
-            expected_check_number: CheckActionReview.expected_number(params)
+            expected_check_number: CheckActionReview.expected_number(params),
+            high_hours_confirmation: high_hours_confirmation(@payroll_item.employee_id)
           )
 
           render json: { payroll_item: check_item_json(updated_item) }, status: :ok

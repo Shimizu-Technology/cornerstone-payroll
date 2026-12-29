@@ -48,6 +48,30 @@ RSpec.describe "Certified payroll money review round 2 (CP-1.3a)" do
       expect(replaced.custom_columns_data.fetch("wage_rate_hours")).to eq(saved)
     end
 
+    it "refuses changed totals sent beside unchanged buckets instead of dropping them (#1612)" do
+      bucket = { "label" => "Field", "rate" => 15, "regular_hours" => 0, "overtime_hours" => 0, "holiday_hours" => 8, "pto_hours" => 0 }
+      item = committed_with_check!(wage_rate_hours: [ bucket ])
+      check_number = item.check_number
+      [ [ { hours_worked: item.hours_worked + 10 }, CertifiedPayroll::CorrectionInputs::MESSAGE ],
+        [ { holiday_hours: 16 }, CertifiedPayroll::CorrectionInputs::LEAVE_IN_BUCKETS ] ].each do |totals, message|
+        expect { replace!(item, { wage_rate_hours: [ bucket ], **totals }) }
+          .to raise_error(ReplaceCheckService::InvalidInputError, message)
+      end
+      expect(item.reload.check_number).to eq(check_number)
+    end
+
+    it "still replaces a check whose saved bucket has no label when it's echoed unchanged (#1612)" do
+      bucket = { "label" => "Field", "rate" => 15, "regular_hours" => 0, "overtime_hours" => 0, "holiday_hours" => 8, "pto_hours" => 0 }
+      item = committed_with_check!(wage_rate_hours: [ bucket ])
+      unlabeled = item.custom_columns_data.fetch("wage_rate_hours").map { |row| row.merge("label" => "") }
+      item.update_columns(custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => unlabeled))
+      gross = item.gross_pay.to_d
+
+      replaced = replace!(item, { wage_rate_hours: unlabeled, bonus: 10 })
+      expect(replaced.gross_pay.to_d).to eq(gross + 10)
+      expect(replaced.holiday_hours.to_d).to eq(8)
+    end
+
     it "refuses adding an all-zero bucket to a paycheck with scalar holiday hours" do
       item = committed_with_check!(holiday_hours: 8)
       gross = item.gross_pay.to_d

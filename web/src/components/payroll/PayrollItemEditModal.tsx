@@ -1,3 +1,5 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { usePaycheckHoursPrompt } from './usePaycheckHoursPrompt';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useLayoutEffect, useId } from 'react';
 import {
@@ -54,6 +56,8 @@ const adjustmentTreatmentOptions: Array<{ value: PayrollAdjustmentTreatment; lab
   { value: 'pre_tax_deduction', label: 'Deducts before taxes', helper: 'Use only for approved pre-tax deductions confirmed by an accountant or payroll administrator.' },
 ];
 
+export type EditablePaycheck = Omit<PayrollItem, 'id'> & { id?: number };
+
 interface PayrollItemEditModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -63,7 +67,7 @@ interface PayrollItemEditModalProps {
   /** The payroll's first and last day, for its hours limit. */
   startDate?: string;
   endDate?: string;
-  item: PayrollItem | null;
+  item: EditablePaycheck | null;
   onSaved: (updated: PayrollItem) => void;
   onRemoved?: (id: number) => void;
   contractorPayType?: 'hourly' | 'flat_fee';
@@ -140,7 +144,8 @@ export function PayrollItemEditModal({
   });
   const [initialCustomDeductions, setInitialCustomDeductions] = useState<SavedDeductionField[]>([]);
   const [fitOverrideReason, setFitOverrideReason] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<'save' | 'calculate' | null>(null);
+  const hoursPrompt = usePaycheckHoursPrompt();
   const [initialPayrollAdjustments, setInitialPayrollAdjustments] = useState<NormalizedPayrollAdjustment[]>([]);
   const [payrollFieldEntriesDirty, setPayrollFieldEntriesDirty] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -326,9 +331,10 @@ export function PayrollItemEditModal({
     });
   };
 
-  const handleSaveAndRecalculate = async () => {
-    if (saving || removing) return;
-    setSaving(true);
+  const handleSave = async (calculate: boolean) => {
+    if (hoursPrompt.inFlight.current || removing) return;
+    hoursPrompt.inFlight.current = true;
+    setSaving(calculate ? 'calculate' : 'save');
     setError(null);
     try {
       if (hoursError) throw new Error(hoursError);
@@ -402,24 +408,27 @@ export function PayrollItemEditModal({
       if (fitOverrideChanged && fitOverrideReason.trim().length < 10) {
         throw new Error('Enter at least 10 characters explaining the Guam income tax override change.');
       }
-      if (fitOverrideChanged) {
-        await payrollItemsApi.update(payPeriodId, item.id, payload as Partial<PayrollItem>, { fitOverrideReason: fitOverrideReason.trim() });
-      } else {
-        await payrollItemsApi.update(payPeriodId, item.id, payload as Partial<PayrollItem>);
-      }
-      const recalcResult = await payrollItemsApi.recalculate(payPeriodId, item.id);
-      onSaved(recalcResult.payroll_item);
-      notify({ tone: 'success', message: `Paycheck for ${item.employee_name || 'this employee'} saved and recalculated.` });
+      const data = { ...payload, ...(calculate ? { auto_calculate: true } : {}) } as Partial<PayrollItem> & { auto_calculate?: boolean };
+      const options = {
+        ...(fitOverrideChanged ? { fitOverrideReason: fitOverrideReason.trim() } : {}),
+        confirmHighHours: hoursPrompt.confirmHighHours,
+      };
+      const result = item.id === undefined
+        ? await payrollItemsApi.create(payPeriodId, { ...data, employee_id: item.employee_id }, options)
+        : await payrollItemsApi.update(payPeriodId, item.id, data, options);
+      onSaved(result.payroll_item);
+      notify({ tone: 'success', message: `Paycheck for ${item.employee_name || 'this employee'} ${calculate ? 'saved and recalculated' : 'saved'}.` });
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save');
+      if (apiErrorCode(err) !== 'high_hours_canceled') setError(err instanceof Error ? err.message : 'Failed to save');
     } finally {
-      setSaving(false);
+      hoursPrompt.inFlight.current = false;
+      setSaving(null);
     }
   };
 
   const handleRemoveFromPayroll = async () => {
-    if (saving || removing) return;
+    if (hoursPrompt.inFlight.current || removing || item.id === undefined) return;
     if (!confirmRemove) {
       setConfirmRemove(true);
       return;
@@ -444,11 +453,11 @@ export function PayrollItemEditModal({
     onOpenChange(nextOpen);
   };
 
-  return (
+  return (<>
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!saving && !removing}>
       <DialogContent className="dialog-wide w-full max-w-5xl max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Edit Payroll Item</DialogTitle>
+          <DialogTitle>{item.id === undefined ? 'Add paycheck' : 'Edit Payroll Item'}</DialogTitle>
           <DialogDescription>
             {item.employee_name} ({isContractor ? '1099 contractor' : item.employment_type}) — {hasMultiRate ? `${fields.wage_rate_hours.length} earning entries` : `Rate: ${formatCurrency(Number(item.pay_rate))}`}
           </DialogDescription>
@@ -809,14 +818,14 @@ export function PayrollItemEditModal({
                       notifyEmptyOnChange
                       min={0}
                       fixedDecimalsOnBlur={2}
-                      disabled={saving || removing}
+                      disabled={Boolean(saving) || removing}
                     />
                     <Button
                       type="button"
                       variant="outline"
                       className="min-h-11"
                       aria-label={`Remove ${deduction.label}`}
-                      disabled={saving || removing}
+                      disabled={Boolean(saving) || removing}
                       onClick={() => removeSavedDeduction(index)}
                     >Remove</Button>
                   </div>
@@ -1005,13 +1014,13 @@ export function PayrollItemEditModal({
           </div>
         </div>
 
-        <BusyStatus className="mt-4" busy={saving || removing}>{removing ? 'Removing employee from payroll…' : 'Saving and recalculating payroll…'}</BusyStatus>
+        <BusyStatus className="mt-4" busy={Boolean(saving) || removing}>{removing ? 'Removing employee from payroll…' : saving === 'calculate' ? 'Saving and recalculating payroll…' : 'Saving paycheck…'}</BusyStatus>
         <DialogFooter className="!flex-row flex-wrap !items-center gap-3 !justify-between sm:!space-x-0">
           <div>
-            {confirmRemove ? (
+            {item.id !== undefined && (confirmRemove ? (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm text-red-600">Remove this employee from payroll?</span>
-                <Button className="h-11" variant="destructive" loading={removing} loadingLabel="Removing…" onClick={handleRemoveFromPayroll} disabled={saving || removing}>
+                <Button className="h-11" variant="destructive" loading={removing} loadingLabel="Removing…" onClick={handleRemoveFromPayroll} disabled={Boolean(saving) || removing}>
                   Yes, Remove
                 </Button>
                 <Button className="h-11" variant="outline" onClick={() => setConfirmRemove(false)} disabled={removing}>
@@ -1024,22 +1033,26 @@ export function PayrollItemEditModal({
                 size="sm"
                 className="text-red-600 hover:text-red-700 hover:bg-red-50"
                 onClick={handleRemoveFromPayroll}
-                disabled={saving || removing}
+                disabled={Boolean(saving) || removing}
               >
                 Remove from Payroll
               </Button>
-            )}
+            ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button className="h-11" variant="outline" onClick={() => onOpenChange(false)} disabled={saving || removing}>
+            <Button className="h-11" variant="outline" onClick={() => onOpenChange(false)} disabled={Boolean(saving) || removing}>
               Cancel
             </Button>
-            <Button className="h-11" loading={saving} loadingLabel="Saving and recalculating…" onClick={handleSaveAndRecalculate} disabled={saving || removing}>
+            <Button className="h-11" loading={saving === 'calculate'} loadingLabel="Saving and recalculating…" onClick={() => void handleSave(true)} disabled={Boolean(saving) || removing}>
               Save & Recalculate
+            </Button>
+            <Button className="h-11" variant="outline" loading={saving === 'save'} loadingLabel="Saving…" onClick={() => void handleSave(false)} disabled={Boolean(saving) || removing}>
+              Save
             </Button>
           </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+    {hoursPrompt.dialog}
+  </>);
 }

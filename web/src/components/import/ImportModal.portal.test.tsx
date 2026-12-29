@@ -57,7 +57,7 @@ it('requires a deliberate pending revision selection and sends it with apply', a
   expect(screen.getByRole('link', { name: 'Client’s tips & loans workbook link' }).getAttribute('href')).toBe('https://example.test/tips');
   fireEvent.click(choice);
   fireEvent.click(screen.getByRole('button', { name: /Apply/ }));
-  await waitFor(() => expect(mocks.apply).toHaveBeenCalledWith(9, expect.objectContaining({ use_submission_id: 20 })));
+  await waitFor(() => expect(mocks.apply).toHaveBeenCalledWith(9, expect.objectContaining({ use_submission_id: 20 }), expect.any(Function)));
 });
 
 it.each(['resolve', 'reject'] as const)('locks Apply and Back until workbook attachment settles (%s)', async outcome => {
