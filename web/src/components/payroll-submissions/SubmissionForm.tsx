@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Download, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { formatFileSize } from '@/components/client-portal/portalFiles';
@@ -124,6 +124,28 @@ function ChosenFile({ file, problems, onRemove, disabled }: { file: File; proble
   </li>;
 }
 
+/**
+ * One file slot's picker. While a file from the last send is kept, the
+ * browser's own "No file chosen" would say the opposite, so the button
+ * and the kept file's name are ours; the native input stays for keyboard,
+ * screen readers and tests.
+ */
+function SlotFileInput({ label, describedBy, accept, keptName, onFile }: {
+  label: string; describedBy?: string; accept: string; keptName: string | null; onFile: (file: File | null) => void;
+}): ReactElement {
+  const id = useId();
+  if (!keptName) {
+    return <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />;
+  }
+  return <div className="flex flex-wrap items-center gap-3">
+    <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)} className="peer sr-only" />
+    <label htmlFor={id} aria-hidden="true" className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300">
+      Choose a different file
+    </label>
+    <span className="min-w-0 break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">Kept: {keptName}</span>
+  </div>;
+}
+
 function FieldError({ messages }: { messages?: string[] }): ReactElement | null {
   if (!messages?.length) return null;
   if (messages.length === 1) return <p role="alert" data-field-error className="mt-1 text-sm text-danger-700">{messages[0]}</p>;
@@ -197,7 +219,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
   });
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
-    current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : '')
+    // A first send starts on Attach, so the file button is there at once.
+    current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : current ? '' : 'attach')
   );
   const [link, setLink] = useState(current?.changes_link_url || '');
   const [notes, setNotes] = useState(current?.notes || '');
@@ -434,10 +457,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       }
     }
     if (linkableSlot) {
-      if (!workbookChoice) { block({ workbook_choice: ['Choose a workbook, a link, or no tips or loans this period'] }); return; }
+      if (!workbookChoice) { block({ workbook_choice: ['Choose: attach the Excel file, send a link, or no tips or loans this period'] }); return; }
       if (workbookChoice === 'attach' && !workbook && !keptWorkbook) {
         const message = linkableRole === 'changes_workbook'
-          ? 'Attach the tips & loans workbook'
+          ? 'Attach the tips & loans Excel file'
           : `Attach the ${linkableSlot.portal_label || linkableSlot.label}`;
         block({ [linkableRole]: [message] });
         return;
@@ -454,7 +477,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       return;
     }
     if (!noChanges && !rows.some(row => !row.skipped)) { block({ changes: ['Add what changed, or answer No to “Anything else changed?”'] }); return; }
-    if (linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && !excelSupporting) { block({ attachment: ['Use the Excel file as the tips & loans workbook or confirm it is supporting material.'] }); return; }
+    if (linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && !excelSupporting) { block({ attachment: ['Use the Excel file as the tips & loans Excel file or confirm it is supporting material.'] }); return; }
     const sentWorkbook = linkableSlot && workbookChoice === 'attach' ? workbook : null;
     const sentLink = linkableSlot && workbookChoice === 'link' ? link.trim() : '';
     const keepIds = keep.filter(id => {
@@ -592,18 +615,18 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
               {templateButtons}
               {(['attach', 'link', 'none'] as const).map(choice => <label key={choice} className="flex min-h-11 items-center gap-2 text-sm font-medium">
                 <input type="radio" name="workbook-choice" checked={workbookChoice === choice} onChange={() => setWorkbookChoice(choice)} />
-                {{ attach: 'Attach the workbook', link: 'Send a link instead', none: slot.waivable || 'No tips or loans this period' }[choice]}
+                {{ attach: 'Attach the Excel file', link: 'Send a link instead', none: slot.waivable || 'No tips or loans this period' }[choice]}
               </label>)}
               <FieldError messages={details.workbook_choice} />
               {workbookChoice === 'attach' && <div className="space-y-2">
                 {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
                 {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
-                <input key={inputKeys[slot.portal_role] || 0} aria-label={label} aria-describedby={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+                <SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={acceptStringForSlot(slot)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => setSlotFile(slot.portal_role, file)} />
                 {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
                 {!chosen && <FieldError messages={details[slot.portal_role]} />}
               </div>}
               {workbookChoice === 'link' && <div>
-                <Input label="Workbook link (https://)" type="url" value={link} onChange={e => setLink(e.target.value)} />
+                <Input label="Link to the Excel file (https://)" type="url" value={link} onChange={e => setLink(e.target.value)} />
                 <FieldError messages={details.changes_link_url} />
               </div>}
             </fieldset>
@@ -621,7 +644,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
             {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
-            <input key={inputKeys[slot.portal_role] || 0} aria-label={label} aria-describedby={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+            <SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => setSlotFile(slot.portal_role, file)} />
             {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
             {chosen && slot.portal_role === HOURS_REPORT_ROLE && hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
             {!chosen && <FieldError messages={details[slot.portal_role]} />}
@@ -687,11 +710,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         {replacedAttachments.map(d => <ReplacedNote key={d.document!.id} id={`replaced-file-${d.document!.id}`} name={d.file_name} chosen={attachments.length > 0} />)}
         <input aria-label="Other files" aria-describedby={replacedAttachments.map(d => `replaced-file-${d.document!.id}`).join(' ') || undefined} type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
         {linkableSlot && !hasNewWorkbook && attachments.filter(file => /\.xlsx?$/i.test(file.name)).map((file, index) => <div key={`${file.name}-${index}`} className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
-          <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans workbook?</p>
-          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file, false); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one you sent ${sentAt})` : 'Yes, move to workbook slot'}</span></Button>
+          <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans Excel file?</p>
+          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file, false); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans Excel file (replaces the one you sent ${sentAt})` : 'Yes, use it as the tips & loans Excel file'}</span></Button>
 
         </div>)}
-        {linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && <label className="flex min-h-11 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={excelSupporting} onChange={e => setExcelSupporting(e.target.checked)} /><span className="min-w-0">These Excel files are supporting material, not the tips &amp; loans workbook</span></label>}
+        {linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && <label className="flex min-h-11 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={excelSupporting} onChange={e => setExcelSupporting(e.target.checked)} /><span className="min-w-0">These Excel files are supporting material, not the tips &amp; loans Excel file</span></label>}
         {attachments.length > 0 && <ul className="space-y-2" aria-label="Other files to send">{attachments.map((file, index) => <ChosenFile key={`${file.name}-${index}`} file={file} disabled={busy} problems={attachmentProblems(file)} onRemove={() => removeAttachment(file)} />)}</ul>}
         <FieldError messages={[...setProblems, ...(details.attachment || []).filter(message => !attachments.some(file => message.startsWith(`${file.name}:`))).map(plainFileMessage), ...(details.files || []), ...(details.keep_document_ids || [])]} />
       </fieldset>

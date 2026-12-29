@@ -281,7 +281,7 @@ module PayrollSubmissions
         unless %w[attach link none].include?(choice)
           errors["workbook_choice"] = [ "Choose a workbook, a link, or no tips or loans this period" ]
         end
-        errors[workbook_role] = [ workbook_role == "changes_workbook" ? "Attach the tips & loans workbook" : "Attach the #{linkable_slot.portal_label || linkable_slot.label}" ] if choice == "attach" && !workbook
+        errors[workbook_role] = [ workbook_role == "changes_workbook" ? "Attach the tips & loans Excel file" : "Attach the #{linkable_slot.portal_label || linkable_slot.label}" ] if choice == "attach" && !workbook
         errors["changes_link_url"] = [ "Enter a full https:// link" ] if choice == "link" && !link
         if (workbook && choice != "attach") || (link && choice != "link")
           errors["workbook_choice"] = [ "Choose exactly one: attach the workbook, send a link, or no tips or loans" ]

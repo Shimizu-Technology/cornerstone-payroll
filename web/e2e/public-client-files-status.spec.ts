@@ -188,7 +188,7 @@ for (const viewport of VIEWPORTS) {
       const both = page.getByRole('form', { name: 'Replace files' });
       await expect(both).toBeVisible();
       await expect(both.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).toContainText('hours-report-dec.pdf');
-      const workbook = both.getByLabel('Tips & loans workbook (Excel)', { exact: true });
+      const workbook = both.getByLabel('Tips & loans Excel file', { exact: true });
       await expect(workbook).toBeFocused();
       await expect(both).toContainText('This replaces tips-and-loans-2.xlsx once you send it. Choose the new file.');
       await workbook.setInputFiles({ name: 'tips-and-loans-dec.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('PK synthetic') });

@@ -46,7 +46,7 @@ export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
       required_by_default: true,
       waivable: 'No tips or loans this period',
       portal_role: 'changes_workbook',
-      portal_label: 'Tips & loans workbook (Excel)',
+      portal_label: 'Tips & loans Excel file',
       portal_hint: 'Tips to report and loan deductions for this payroll.',
       template_formats: ['xlsx'],
       supports_link: true,
