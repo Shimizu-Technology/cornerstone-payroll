@@ -16,7 +16,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
 beforeEach(() => { Element.prototype.scrollIntoView = vi.fn(); });
 afterEach(cleanup);
 
-function renderPalette() {
+function renderPalette(): ReturnType<typeof render> {
   return render(
     <MemoryRouter>
       <Routes>

@@ -306,7 +306,7 @@ function PayStubDeliveryLine({ card, state }: { card: boolean; state: DeliveryCo
   const answer = item.status === 'consented' ? 'You chose paperless.'
     : item.status === 'withdrawn' || item.answer === 'keep_paper' ? 'You chose paper.' : null;
   const body = (
-    <div className="space-y-3" data-testid="pay-stub-delivery">
+    <div className="space-y-4" data-testid="pay-stub-delivery">
       {!card && <h3 className="emp-label-quiet">How you get pay stubs</h3>}
       <p className="text-neutral-700">{answer ? `${answer} ` : ''}{paperlessLine(item)}</p>
       <EmpButtonLink
