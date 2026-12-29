@@ -140,7 +140,7 @@ RSpec.describe "Staff remittance estimates", type: :request do
       end
     end
 
-    %w[viewer].each do |level|
+    %w[manager viewer].each do |level|
       context "with a client with #{level} access" do
         let(:caller) { create(:user, :with_client_assignment, company:, role: "client", client_access_level: level, clerk_id: "user_date_#{level}") }
 

@@ -261,13 +261,19 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
   end
 
-  it "rejects view-only clients and employees" do
-    client = create(:user, company:, organization: company.organization, role: "client", client_access_level: "viewer")
-    worker = create(:user, company:, organization: company.organization, role: "employee")
-    [ client, worker ].each do |user|
-      get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => user.email),
+  %w[manager viewer].each do |level|
+    it "rejects client users with #{level} access" do
+      client = create(:user, :with_client_assignment, company:, role: "client", client_access_level: level)
+      get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),
         params: { from: "2026-08-01", to: "2026-08-31" }
       expect(response).to have_http_status(:forbidden)
     end
+  end
+
+  it "rejects employees" do
+    worker = create(:user, company:, organization: company.organization, role: "employee")
+    get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => worker.email),
+      params: { from: "2026-08-01", to: "2026-08-31" }
+    expect(response).to have_http_status(:forbidden)
   end
 end

@@ -319,14 +319,6 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
     expect(status_for(run)).to eq("waiting")
   end
 
-  context "when the current staff member is an accountant" do
-    let(:current_actor) { create(:user, company: company, organization: company.organization, role: "accountant") }
-
-    it "allows read-only payroll history access" do
-      get "/api/v1/admin/payroll_history"
-      expect(response).to have_http_status(:ok)
-    end
-  end
   it "finds same-date unlinked files for two drafts and excludes a period linked to another run" do
     company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
     dates = { start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-18" }
@@ -349,13 +341,23 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
       .to eq(first.id => "waiting", second.id => "not_sent")
   end
 
+  context "when the current staff member is an accountant" do
+    let(:current_actor) { create(:user, company: company, organization: company.organization, role: "accountant") }
 
-  context "when the current user is a client" do
-    let(:current_actor) { create(:user, company: company, organization: company.organization, role: "client", client_access_level: "viewer") }
-
-    it "denies access to the staff payroll-history endpoints" do
+    it "allows read-only payroll history access" do
       get "/api/v1/admin/payroll_history"
-      expect(response).to have_http_status(:forbidden)
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
+  %w[manager viewer].each do |level|
+    context "when the current user is a client with #{level} access" do
+      let(:current_actor) { create(:user, :with_client_assignment, company:, role: "client", client_access_level: level) }
+
+      it "denies access to the staff payroll-history endpoint" do
+        get "/api/v1/admin/payroll_history"
+        expect(response).to have_http_status(:forbidden)
+      end
     end
   end
 
