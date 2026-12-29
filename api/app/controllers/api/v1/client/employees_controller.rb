@@ -1082,8 +1082,8 @@ module Api
         # Usual-pay lines whose amount isn't a number ("500abc", "1,000") were
         # dropped without a word: refuse them, naming the person and the text.
         def default_amount_text_refusal(employee = nil)
-          typed = params[:employee]
-          person = employee&.full_name || [ typed.try(:[], :first_name), typed.try(:[], :last_name) ].compact.join(" ")
+          typed = PayrollAmountText.plain(params[:employee])
+          person = employee&.full_name || typed.values_at("first_name", "last_name").compact.join(" ")
           message = PayrollAmountText.first_message(typed, PayrollAmountText::DEFAULT_LISTS, person: person)
           render json: { error: message, errors: [ message ] }, status: :unprocessable_entity if message
           message

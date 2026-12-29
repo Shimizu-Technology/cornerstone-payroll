@@ -82,7 +82,8 @@ class PayrollLiabilityPostingService
   # link_old_fit_check: a payroll from before tax tracking links its existing
   # federal income tax check to the new posting, or isn't posted
   # (PayrollLiabilityOldFitCheckLink). The backfill asks for it; a corrected
-  # pay date always does it for the replacement posting.
+  # pay date does it when it can, and never fails because of it
+  # (restate_for_pay_date!).
   def initialize(pay_period:, actor: nil, posting_type: "commit", idempotency_key: nil,
                  liability_date: nil, reason: nil, metadata: {}, link_old_fit_check: false)
     @link_old_fit_check = link_old_fit_check
@@ -173,42 +174,22 @@ class PayrollLiabilityPostingService
       locked = PayPeriod.lock("FOR UPDATE").find(pay_period.id)
       ensure_committed!(locked)
 
-      base_key = "pay-period:#{locked.id}:pay-date:#{old_pay_date}:to:#{new_pay_date}"
       sources = open_source_postings(locked)
-      if sources.empty?
-        sources = [ create_posting!(
-          locked,
-          posting_type: "historical_backfill",
-          key: "#{base_key}:historical-capture",
-          liability_date: old_pay_date,
-          reason: "Captured legacy committed payroll before pay-date correction",
-          metadata: { "legacy_capture" => true }
-        ) ]
+      begin
+        PayPeriod.transaction(requires_new: true) do
+          replacement = restate!(locked, sources, old_pay_date: old_pay_date, new_pay_date: new_pay_date)
+          PayrollLiabilityOldFitCheckLink.call!(posting: replacement)
+          replacement
+        end
+      rescue PayrollLiabilityOldFitCheckLink::Refused
+        # A date typo must stay fixable whatever that old check looks like. A
+        # payroll whose taxes were never on Taxes owed stays off it, so a tax
+        # its check already paid isn't shown as owed; one that was already
+        # there moves to the new date as it stood.
+        next nil if sources.empty?
+
+        restate!(locked, open_source_postings(locked), old_pay_date: old_pay_date, new_pay_date: new_pay_date)
       end
-
-      sources.each do |source|
-        create_reversal!(
-          locked,
-          source: source,
-          key: "#{base_key}:reversal:source:#{source.id}",
-          reason: reason.presence || "Pay-date correction",
-          metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
-        )
-      end
-
-      existing = PayrollLiabilityPosting.find_by(idempotency_key: "#{base_key}:replacement")
-      next existing if existing
-
-      replacement = create_posting!(
-        locked,
-        posting_type: "replacement",
-        key: "#{base_key}:replacement",
-        liability_date: new_pay_date,
-        reason: reason.presence || "Pay-date correction replacement",
-        metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
-      )
-      PayrollLiabilityOldFitCheckLink.call!(posting: replacement)
-      replacement
     end
   end
 
@@ -216,6 +197,42 @@ class PayrollLiabilityPostingService
 
   attr_reader :pay_period, :actor, :posting_type, :idempotency_key,
               :liability_date, :reason, :metadata
+
+  def restate!(locked, sources, old_pay_date:, new_pay_date:)
+    base_key = "pay-period:#{locked.id}:pay-date:#{old_pay_date}:to:#{new_pay_date}"
+    if sources.empty?
+      sources = [ create_posting!(
+        locked,
+        posting_type: "historical_backfill",
+        key: "#{base_key}:historical-capture",
+        liability_date: old_pay_date,
+        reason: "Captured legacy committed payroll before pay-date correction",
+        metadata: { "legacy_capture" => true }
+      ) ]
+    end
+
+    sources.each do |source|
+      create_reversal!(
+        locked,
+        source: source,
+        key: "#{base_key}:reversal:source:#{source.id}",
+        reason: reason.presence || "Pay-date correction",
+        metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
+      )
+    end
+
+    existing = PayrollLiabilityPosting.find_by(idempotency_key: "#{base_key}:replacement")
+    return existing if existing
+
+    create_posting!(
+      locked,
+      posting_type: "replacement",
+      key: "#{base_key}:replacement",
+      liability_date: new_pay_date,
+      reason: reason.presence || "Pay-date correction replacement",
+      metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
+    )
+  end
 
   # Company, then period, as every payroll change takes them. Postings
   # reference the company, and the commit, void and pay-date callers already

@@ -43,7 +43,8 @@ module PayrollAmountText
   end
 
   def text_message(value, person:, label: nil)
-    whose = [ person.to_s.strip.presence && "#{person.to_s.strip}'s", label.to_s.strip.presence ].compact.join(" ")
+    name, line = person.to_s.strip.presence, label.to_s.strip.presence
+    whose = name && line ? "#{name}'s #{line}" : name || line
     words = "\u201C#{value.to_s.strip.truncate(40)}\u201D isn't an amount of money. Type only the number, like 1000.00."
     whose.present? ? "#{whose}: #{words}" : words
   end

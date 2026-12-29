@@ -1,15 +1,19 @@
 # frozen_string_literal: true
 
 # Payrolls from before tax tracking (ending before
-# CheckCatchUps::FitLinks::START_PPE, so June 27, 2026 or earlier) made their
+# CheckCatchUps::FitLinks::START_PPE, June 30, 2026) made their
 # federal income tax check with no link to Taxes owed. When such a payroll's
 # taxes are posted later (PayrollLiabilityBackfillService, or a corrected pay
 # date), that tax would show as owed again although the check paid it. Inside
 # the posting's transaction, this links the payroll's one unlinked, unvoided
 # federal income tax check when its payee, amount and payroll match the posted
 # tax exactly; otherwise it refuses the posting and names the check to look
-# at. It never makes, voids or changes a check: it only adds the link.
+# at. A corrected pay date is never blocked by it: the caller leaves the taxes
+# as they were instead (restate_for_pay_date!). It never makes, voids or
+# changes a check: it only adds the link.
 class PayrollLiabilityOldFitCheckLink
+  class Refused < PayrollLiabilityPostingService::InvalidStateError; end
+
   PAYEE = "Treasurer of Guam"
   CATEGORY = RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
 
@@ -62,8 +66,9 @@ class PayrollLiabilityOldFitCheckLink
   def unlinked_checks
     scope = NonEmployeeCheck.active.where(company_id: period.company_id, pay_period_id: period.id)
     scope.where(auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
-      .or(scope.where(check_type: "tax_deposit").where("LOWER(TRIM(payable_to)) = ?", PAYEE.downcase))
-      .where.not(id: PayrollLiabilityCheckAllocation.select(:non_employee_check_id))
+      .or(scope.where(check_type: "tax_deposit")
+        .where("REGEXP_REPLACE(LOWER(BTRIM(payable_to)), '[[:space:]]+', ' ', 'g') = ?", PAYEE.downcase))
+      .where.not(id: PayrollLiabilityCheckAllocation.where(company_id: period.company_id).select(:non_employee_check_id))
       .order(:id).to_a
   end
 
@@ -81,8 +86,8 @@ class PayrollLiabilityOldFitCheckLink
   end
 
   def refuse!(problem)
-    raise PayrollLiabilityPostingService::InvalidStateError,
+    raise Refused,
       "Taxes for the payroll ending #{period.end_date.strftime('%m/%d/%Y')} weren't posted: #{problem}. " \
-      "Look at the check on the Payments & check register, then post again."
+      "Look at the check on the Payments & check register. If it paid this tax, leave this payroll off Taxes owed; if it's wrong, fix it and post again."
   end
 end

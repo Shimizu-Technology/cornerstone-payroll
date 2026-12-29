@@ -68,6 +68,18 @@ RSpec.describe "Custom amounts typed as text", type: :request do
     end
     let(:path) { "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}" }
 
+    it "refuses text in a company payroll field, which was dropped without a word" do
+      field = PayrollFieldDefinition.create!(company: company, name: "Phone Allowance", kind: "addition",
+        category: "other", tax_treatment: "taxable_addition", amount_type: "fixed")
+      patch path, params: { payroll_item: { payroll_field_entries: [
+        { payroll_field_definition_id: field.id, label: "Phone Allowance", amount: "1,000", source: "manual" }
+      ] } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["errors"]).to eq([ words("1,000", "Theo Sample's Phone Allowance") ])
+      expect(item.reload.payroll_item_field_entries).to be_empty
+    end
+
     it "refuses a custom earning of 500abc and keeps the saved one" do
       patch path, params: { payroll_item: { custom_earnings: [ { label: "Bonus", amount: "500abc" } ] } }, as: :json
 

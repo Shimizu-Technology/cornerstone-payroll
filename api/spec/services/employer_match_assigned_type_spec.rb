@@ -48,6 +48,31 @@ RSpec.describe "401(k) match type also saved as its own assignment" do
     expect { PayrollLiabilityPostingService.verify_employer_contributions!(correction) }.not_to raise_error
   end
 
+  it "keeps a real assignment of the match type when the person has no match of their own" do
+    employee.update!(employer_retirement_match_rate: 0)
+    employee.employee_retirement_elections.sole.update_columns(employer_match_mode: "none", employer_match_rate: 0)
+    employee.employee_deductions.find_by!(deduction_type: match_type).update!(amount: 25)
+    item = original!(post_liabilities: false)
+
+    expect(item.employer_retirement_match.to_d).to eq(0)
+    expect(PayrollEmployerContributions.total(item)).to eq(BigDecimal("25.00"))
+  end
+
+  it "keeps the earlier count for a paycheck calculated before the match type was recorded" do
+    item = original!(post_liabilities: false)
+    item.update_columns(calculation_context_snapshot: item.calculation_context_snapshot.except("built_in_employer_match_mirrors"))
+
+    row = item.reload.payroll_item_deductions.sole
+    expect(PayrollRetirementTotals.recorded_employer_match_row?(item, row)).to be(false)
+    expect(PayrollEmployerContributions.total(item)).to eq(BigDecimal("72.00"))
+  end
+
+  it "counts it once in the year's total too, when another line on the paycheck can't be settled" do
+    item = original!(post_liabilities: false)
+
+    expect(AnnualPayrollSummary.new(company: company).send(:counted_once, item)).to eq(BigDecimal("36.00"))
+  end
+
   it "keeps a saved assignment of another employer type as its own contribution" do
     other = DeductionType.create!(company: company, name: "Employer health", category: "employer_contribution", sub_category: "benefit")
     employee.employee_deductions.create!(deduction_type: other, amount: 20, active: true)

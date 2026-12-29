@@ -647,7 +647,7 @@ module Api
         # "500abc" would pay 500.00 as a custom earning, and a deduction or
         # add or subtract line would be dropped without a word: refuse it.
         def refuse_amount_text!(employee)
-          message = PayrollAmountText.first_message(params[:payroll_item], PayrollAmountText::PAYCHECK_LISTS, person: employee&.full_name)
+          message = PayrollAmountText.first_message(params[:payroll_item], [ *PayrollAmountText::PAYCHECK_LISTS, "payroll_field_entries" ], person: employee&.full_name)
           raise ArgumentError, message if message
         end
 
