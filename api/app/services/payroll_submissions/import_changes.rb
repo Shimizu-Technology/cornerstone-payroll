@@ -41,7 +41,8 @@ module PayrollSubmissions
         { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name,
           standing_change_id: row["standing_change_id"], revision: @submission.revision, rate_source: row["rate_source"],
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
-          wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), error: availability_error(row, employee),
+          wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"),
+          error: availability_error(row, employee) || saved_paycheck_error(row, employee, existing, source, rate),
           overwrite_required: overwrite_required?(existing),
           saved_regular_hours: previous["kind"] == "extra_hours" ? previous["baseline_regular_hours"] : existing&.hours_worked&.to_s("F"),
           saved_overtime_hours: (previous["kind"] == "extra_hours" && previous.key?("baseline_overtime_hours")) ? previous["baseline_overtime_hours"] : existing&.overtime_hours&.to_s("F"),
@@ -632,6 +633,15 @@ module PayrollSubmissions
         end
       end
       nil
+    end
+
+    # Regular-rate hours for someone in neither file go on top of their saved
+    # paycheck, so preview says so when that paycheck isn't at the regular rate.
+    def saved_paycheck_error(row, employee, existing, source, rate)
+      return unless row["kind"] == "extra_hours" && RegularPayRate.regular?(row) && employee
+      return if source && !source[:payroll_setup_only]
+
+      RegularPayRate.saved_paycheck_refusal(existing, employee, rate)
     end
 
     def regular_rate_error(employee, row)

@@ -39,6 +39,29 @@ module PayrollSubmissions
       Rate.new(employee.default_payroll_rate_on(date).to_d)
     end
 
+    # Hours from the client that go on top of a SAVED paycheck (the person is
+    # in neither file) are paid at that paycheck's one rate. nil when that is
+    # the regular pay rate; otherwise why not and what to do. Read before the
+    # import rewrites anything, so staff's own rate and job lines are seen.
+    def saved_paycheck_refusal(item, employee, rate)
+      return nil unless item&.persisted? && rate
+
+      name = employee.full_name
+      job_hours = Array(item.wage_rate_hours).sum do |entry|
+        entry.to_h.stringify_keys.values_at("regular_hours", "overtime_hours").sum(&:to_d)
+      end
+      if job_hours.nonzero?
+        return "#{name}'s saved paycheck has hours on job lines, so these hours can't be added at the regular pay rate. " \
+          "Enter them on the worksheet by hand, or decline with a reason."
+      end
+      hours = item.hours_worked.to_d + item.overtime_hours.to_d
+      return nil if hours.zero? || item.pay_rate.to_d == rate.rate
+
+      "#{name}'s saved paycheck pays #{format('%.2f', hours)} hours at $#{format('%.2f', item.pay_rate.to_d)}, " \
+        "not the regular pay rate of $#{format('%.2f', rate.rate)}. Change the rate on the worksheet, or enter these hours " \
+        "there by hand, then preview again. Nothing was changed."
+    end
+
     # nil when the regular pay rate can be used; otherwise a plain sentence
     # saying why not and what to do.
     def refusal(employee, date)
