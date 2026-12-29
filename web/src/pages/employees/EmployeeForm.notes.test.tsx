@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,7 +39,7 @@ vi.mock('@/hooks/useEmployeeIntakeSettings', () => ({
   useEmployeeIntakeSettings: () => ({ settings: { enabled: false }, loading: false }),
 }));
 
-vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
+vi.mock('@/components/layout/Header', () => ({ Header: ({ actions }: { actions: ReactNode }) => <header>{actions}</header> }));
 vi.mock('@/components/employees/EmployeePayItemsPanel', () => ({ EmployeePayItemsPanel: () => null }));
 vi.mock('@/components/employees/EmployeeDocumentsPanel', () => ({ EmployeeDocumentsPanel: () => null }));
 vi.mock('@/components/employees/EmployeeClassificationTransitionDialog', () => ({
@@ -109,6 +110,10 @@ describe('EmployeeForm staff notes visibility', () => {
     expect(await screen.findByText('Staff only')).toBeTruthy();
     expect(await screen.findByText('No staff notes yet')).toBeTruthy();
     expect(mocks.listNotes).toHaveBeenCalledWith(1, 7);
+    const link = await screen.findByRole('link', { name: 'Staff notes (0)' });
+    link.click();
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Notes' }));
+    expect(mocks.listNotes).toHaveBeenCalledTimes(1);
   });
 
   it('does not render the staff notes panel or call notes API for client users', async () => {
@@ -125,6 +130,7 @@ describe('EmployeeForm staff notes visibility', () => {
 
     await screen.findByDisplayValue('Avery');
     expect(screen.queryByText('Staff only')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Staff notes/ })).toBeNull();
     expect(mocks.listNotes).not.toHaveBeenCalled();
   });
 

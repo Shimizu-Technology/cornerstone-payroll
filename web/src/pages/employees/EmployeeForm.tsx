@@ -17,7 +17,7 @@ import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocuments
 import { EmployeeClassificationTransitionDialog } from '@/components/employees/EmployeeClassificationTransitionDialog';
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
-import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
+import { EmployeeNotesLink, EmployeeNotesPanel, type EmployeeNotesCount } from '@/components/employees/EmployeeNotesPanel';
 import { RowConflictBanner } from '@/components/employees/ContactEditor';
 import { W4ScanFields } from '@/components/employees/W4ScanFields';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
@@ -257,6 +257,7 @@ export function EmployeeForm() {
   const [searchParams] = useSearchParams();
   const isEditing = Boolean(id);
   const { user, isClient, isClientViewer, isSuperAdmin, hasCapability } = useAuth();
+  const [notesCount, setNotesCount] = useState<EmployeeNotesCount | null>(null);
   const canRevealHiddenNotes = Boolean(
     hasCapability?.('reveal_hidden_employee_notes') || isSuperAdmin || user?.role === 'org_admin',
   );
@@ -1873,6 +1874,9 @@ export function EmployeeForm() {
     );
   }
 
+  const notesEmployee = isEditing && id && !isClient && loadedEmployee?.id === parseInt(id, 10) && loadedEmployee.company_id === companyId ? loadedEmployee : null;
+  const staffNotesTotal = notesCount?.companyId === companyId && notesCount?.employeeId === notesEmployee?.id ? notesCount?.total : null;
+
   return (
     // Clears the fixed save bar (and the home indicator) below the form and, when editing, its documents and notes cards.
     <div className="pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32">
@@ -1881,6 +1885,7 @@ export function EmployeeForm() {
         description={isEditing ? `Update ${form.employment_type === 'contractor' ? 'contractor' : 'employee'} information` : 'Add a new employee or 1099 contractor'}
         actions={
           <div className="flex flex-wrap gap-2">
+            {notesEmployee && <EmployeeNotesLink count={staffNotesTotal} />}
             {isEditing && id && documentsNeeded > 0 && (
               <Button variant="outline" onClick={() => setEmployeeDocumentsOpen(true)}>
                 <FileText className="w-4 h-4 mr-2" />
@@ -3306,12 +3311,13 @@ export function EmployeeForm() {
         </div>
       )}
 
-      {isEditing && id && !isClient && loadedEmployee && loadedEmployee.id === parseInt(id, 10) && loadedEmployee.company_id === companyId && (
+      {notesEmployee && (
         <div className="px-6 pb-8 lg:px-8">
           <EmployeeNotesPanel
-            key={`${companyId}:${loadedEmployee.id}`}
+            key={`${companyId}:${notesEmployee.id}`}
             companyId={companyId}
-            employeeId={loadedEmployee.id}
+            employeeId={notesEmployee.id}
+            onCountChange={setNotesCount}
             readOnly={!canWriteCompany(activeCompany)}
             canRevealHidden={canRevealHiddenNotes}
             className="max-w-4xl"

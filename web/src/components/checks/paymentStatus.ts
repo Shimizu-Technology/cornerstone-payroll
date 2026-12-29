@@ -10,8 +10,8 @@ export type PaymentStatusWord = PaymentListStatus | 'issued';
 type Tone = 'default' | 'success' | 'warning' | 'danger' | 'info';
 
 export const PAYMENT_STATUS: Record<PaymentStatusWord, { label: string; tone: Tone; meaning: string }> = {
-  draft: { label: 'Draft', tone: 'default', meaning: 'Saved, not yet prepared, printed or paid. A paper check with no number can’t be printed until it gets one.' },
-  prepared: { label: 'Prepared', tone: 'info', meaning: 'In a current check package, ready to print.' },
+  draft: { label: 'Draft', tone: 'default', meaning: 'A draft that has not been saved for printing, printed or paid. A paper check with no number can’t be printed until it gets one.' },
+  prepared: { label: 'Saved for printing', tone: 'info', meaning: 'In a current file, ready to print.' },
   printed: { label: 'Printed', tone: 'warning', meaning: 'Printed, not yet marked paid.' },
   paid: { label: 'Paid', tone: 'success', meaning: 'Marked paid. Used for every payment that isn’t a paycheck.' },
   issued: { label: 'Issued', tone: 'success', meaning: 'A paycheck handed over or delivered (Check register).' },

@@ -18,6 +18,15 @@ function calculatedHeader(overrides: Partial<ComponentProps<typeof PayRunProcess
   } as ComponentProps<typeof PayRunProcessingActions>;
 }
 
+it.each(['draft', 'calculated'] as const)('hides More payroll actions for a %s with no menu entries', (status) => {
+  const props = calculatedHeader({
+    isDraft: status === 'draft', isCalculated: status === 'calculated', canEditPayPeriod: status === 'draft', payrollItems: [],
+  });
+  props.payPeriod.status = status;
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  expect(screen.queryByLabelText('More payroll actions')).toBeNull();
+});
+
 it('offers a single Revel import and labels the secondary file imports', async () => {
   const props = calculatedHeader({ isCalculated: false, isDraft: true, payrollItems: [] });
   props.payPeriod.hours_sources = {
@@ -175,6 +184,22 @@ it.each(['approved', 'calculated'] as const)('shows the %s header blocker with a
   expect(screen.getByText('Resolve expected entries: Regular Worker', { exact: false })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Resolve expected entries' }).getAttribute('href')).toContain('#expected-payroll-entries');
   expect(screen.getByRole('button', { name: status === 'approved' ? 'Commit' : 'Approve' })).toHaveProperty('disabled', true);
+});
+
+it.each(['ready', 'parallel', 'voided', 'held'] as const)('shows Commit help only in the header when committing is available (%s)', (state) => {
+  const props = calculatedHeader({
+    isCalculated: false, isApproved: true, isVoided: state === 'voided', sourceHold: state === 'held' ? 'Review time' : undefined,
+  });
+  props.payPeriod = { ...props.payPeriod, status: 'approved', parallel_run: state === 'parallel' };
+  render(<MemoryRouter><PayRunProcessingActions {...props} /><PayRunStepAction {...props} step="commit" /></MemoryRouter>);
+
+  const help = screen.queryAllByText('Commit locks this payroll in.');
+  expect(help).toHaveLength(state === 'ready' ? 1 : 0);
+  if (state === 'ready') {
+    const header = within(screen.getByRole('region', { name: 'Payroll processing actions' }));
+    expect(header.getByText('Commit locks this payroll in.')).toBe(help[0]);
+    expect(header.getByRole('button', { name: 'Commit' }).getAttribute('aria-describedby')).toBe(help[0].id);
+  }
 });
 
 it('links the unapproved commit reason directly to results and opens collapsed approval controls', async () => {

@@ -16,12 +16,30 @@ import {
 } from '@/services/employee-notes-api';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 
+export type EmployeeNotesCount = { companyId: number; employeeId: number; total: number | null };
+
+export function EmployeeNotesLink({ count }: { count?: number | null }) {
+  return (
+    <a href="#employee-notes" onClick={(event) => {
+      const notes = document.getElementById('employee-notes');
+      if (!notes) return;
+      event.preventDefault();
+      notes.focus({ preventScroll: true });
+      notes.scrollIntoView?.({ block: 'start' });
+    }} className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:bg-neutral-50">
+      <StickyNote className="h-4 w-4" aria-hidden="true" />
+      Staff notes{count == null ? '' : ` (${count.toLocaleString()})`}
+    </a>
+  );
+}
+
 export interface EmployeeNotesPanelProps {
   companyId: number;
   employeeId: number;
   readOnly?: boolean;
   canRevealHidden?: boolean;
   className?: string;
+  onCountChange?: (count: EmployeeNotesCount) => void;
 }
 
 export function EmployeeNotesPanel({
@@ -30,6 +48,7 @@ export function EmployeeNotesPanel({
   readOnly = false,
   canRevealHidden = false,
   className,
+  onCountChange,
 }: EmployeeNotesPanelProps): ReactElement {
   const noteInputId = useId();
   const helperTextId = useId();
@@ -253,11 +272,16 @@ export function EmployeeNotesPanel({
     }
   };
 
+  const total = loading || loadError ? null : listMeta?.total_count ?? notes.length;
+  useEffect(() => {
+    onCountChange?.({ companyId, employeeId, total });
+  }, [companyId, employeeId, onCountChange, total]);
+
   const remaining = EMPLOYEE_NOTE_MAX_LENGTH - draftBody.length;
   const nearLimit = remaining <= 150;
 
   return (
-    <Card id="employee-notes" className={cn('scroll-mt-28', className)}>
+    <Card id="employee-notes" tabIndex={-1} role="region" aria-labelledby="employee-notes-title" className={cn('scroll-mt-28', className)}>
       <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <span
@@ -268,7 +292,7 @@ export function EmployeeNotesPanel({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <CardTitle>Notes</CardTitle>
+              <CardTitle id="employee-notes-title">Notes</CardTitle>
               <Badge variant="default">Staff only</Badge>
             </div>
             <CardDescription className="mt-1">

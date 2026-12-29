@@ -2,14 +2,14 @@ import { CheckCircle2, CircleAlert, LoaderCircle } from 'lucide-react';
 import type { CheckPrintGeneration } from '@/types';
 
 const PHASE_COPY: Record<CheckPrintGeneration['phase'], string> = {
-  queued: 'Waiting for a generation worker…',
-  validating: 'Validating the selected checks and printer profile…',
-  rendering: 'Rendering each check from the saved selection…',
-  assembling: 'Assembling the checks into one package…',
-  uploading: 'Saving the immutable PDF package…',
+  queued: 'Waiting to get checks ready…',
+  validating: 'Checking your selection and printer…',
+  rendering: 'Getting each selected check ready…',
+  assembling: 'Putting the checks into one PDF…',
+  uploading: 'Saving the PDF…',
   verifying: 'Verifying the saved file before it becomes printable…',
-  ready: 'Package generated and verified.',
-  failed: 'Package generation stopped.',
+  ready: 'The saved checks are ready to print.',
+  failed: 'The checks could not be saved.',
 };
 
 interface OperationStatusPanelProps {
@@ -43,14 +43,14 @@ export function OperationStatusPanel({ generation, showLongRunningHint, onRetry,
         )}
         <div className="min-w-0 flex-1">
           <p className={`text-sm font-semibold ${failed ? 'text-red-950' : ready ? 'text-emerald-950' : 'text-blue-950'}`}>
-            {failed ? 'Package not generated' : ready ? 'Package ready' : 'Generating and saving package'}
+            {failed ? 'Checks could not be saved' : ready ? 'Checks ready' : 'Getting checks ready'}
           </p>
           <p className={`mt-1 text-xs leading-5 ${failed ? 'text-red-800' : ready ? 'text-emerald-800' : 'text-blue-800'}`}>
             {generation.error_message || PHASE_COPY[generation.phase]}
           </p>
           {!failed && !ready && (
             <>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-blue-100" role="progressbar" aria-label="Package generation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={generation.phase === 'rendering' ? progress : undefined}>
+              <div className="mt-3 h-2 overflow-hidden rounded-full bg-blue-100" role="progressbar" aria-label="Check preparation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={generation.phase === 'rendering' ? progress : undefined}>
                 <div
                   className={`${generation.phase === 'rendering' ? '' : 'animate-pulse motion-reduce:animate-none'} h-full rounded-full bg-blue-700 transition-[width] duration-300`}
                   style={{ width: generation.phase === 'rendering' ? `${Math.max(4, progress)}%` : '45%' }}
@@ -62,7 +62,7 @@ export function OperationStatusPanel({ generation, showLongRunningHint, onRetry,
               </div>
               {showLongRunningHint && (
                 <p className="mt-3 border-t border-blue-200 pt-3 text-xs leading-5 text-blue-900">
-                  Larger packages can take a little longer. You can close this window; generation will continue and reconnect when you return.
+                  More checks can take longer. You can close this window and come back to see if they’re ready.
                 </p>
               )}
             </>

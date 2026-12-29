@@ -129,10 +129,10 @@ describe('selected client check controls', () => {
     expect(screen.queryByRole('button', { name: 'Save Client Check Settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update Next Number' })).toBeNull();
   });
-  it('tells staff to start another package before selecting all checks for a reprint', async () => {
+  it('names the two buttons for saving another copy', async () => {
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
     const step = (await screen.findByText(/If you need another copy/)).closest('li')!;
-    expect(step.textContent).toBe('If you need another copy, open Print checks, choose Create another package, then Select all checks, and save the new package.');
+    expect(step.textContent).toBe('If you need another copy, open Print checks, choose Get more checks ready, select the checks you need, then choose Get checks ready to save the new PDF.');
   });
 
   it('names the pay run tab the way the pay run does at every size: Paychecks', async () => {

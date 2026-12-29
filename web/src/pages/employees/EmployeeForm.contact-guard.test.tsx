@@ -44,7 +44,7 @@ vi.mock('@/components/employees/EmployeeDocumentsPanel', () => ({ EmployeeDocume
 vi.mock('@/components/employees/EmployeeClassificationTransitionDialog', () => ({ EmployeeClassificationTransitionDialog: () => null }));
 vi.mock('@/components/employees/EmployeeStatusTransitionDialog', () => ({ EmployeeStatusTransitionDialog: () => null }));
 vi.mock('@/components/employees/EmployeeWorkProfilePanel', () => ({ EmployeeWorkProfilePanel: () => null }));
-vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null }));
+vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null, EmployeeNotesLink: () => null }));
 
 vi.mock('@/components/ui/action-feedback', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/action-feedback')>()),

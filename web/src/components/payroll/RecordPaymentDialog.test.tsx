@@ -1,24 +1,28 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { confirmPayrollScopeChange } from '@/lib/payroll-scope-change';
 import type { PayrollLiabilityCenter } from '@/types';
 import type { RecordingContext } from '@/services/remittance-recording';
 import { ApiError } from '@/services/api';
 import { RecordPaymentDialog, RemittanceRecordingPanel } from './RecordPaymentDialog';
 
-const { record, get, withdraw, center: fetchCenter } = vi.hoisted(() => ({
+const { record, get, withdraw, attest, center: fetchCenter } = vi.hoisted(() => ({
   record: vi.fn(),
   get: vi.fn(),
   withdraw: vi.fn(),
+  attest: vi.fn(),
   center: vi.fn(),
 }));
 vi.mock('@/services/remittance-recording', () => ({
-  remittanceRecording: { record, get, withdraw, center: fetchCenter },
+  remittanceRecording: { record, get, withdraw, attest, center: fetchCenter },
 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 9, scopeChangePending: false }) }));
+const companyScope = vi.hoisted(() => ({ activeCompanyId: 9 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyScope }));
 
 const authority = 'Guam Department of Revenue and Taxation';
 const category = 'guam_income_tax_withheld';
@@ -54,8 +58,33 @@ afterEach(() => {
   record.mockReset();
   get.mockReset();
   withdraw.mockReset();
+  attest.mockReset();
   fetchCenter.mockReset();
   vi.restoreAllMocks();
+  companyScope.activeCompanyId = 9;
+});
+
+it('keeps a due-date draft when a client switch is cancelled and hides recording during the switch', async () => {
+  get.mockResolvedValue(recording);
+  const panel = () => <RemittanceRecordingPanel center={center} onUpdated={vi.fn()}>
+    {recordAction => <><input type="date" aria-label="Due date" />{recordAction?.(center.obligations[0])}</>}
+  </RemittanceRecordingPanel>;
+  const { rerender } = render(panel());
+  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  const dueDate = screen.getByLabelText('Due date') as HTMLInputElement;
+  fireEvent.change(dueDate, { target: { value: '2026-10-30' } });
+
+  companyScope.activeCompanyId = 10;
+  rerender(panel());
+  expect(screen.queryByRole('button', { name: 'Already paid? Record it' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.getByLabelText('Due date')).toBe(dueDate);
+
+  companyScope.activeCompanyId = 9;
+  rerender(panel());
+  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  expect(screen.getByLabelText('Due date')).toBe(dueDate);
+  expect(dueDate.value).toBe('2026-10-30');
 });
 
 it('previews receipt totals and open amounts, and only offers reservations on included lines', async () => {
@@ -146,6 +175,173 @@ const proof = {
   verification_source: null, note: null, instrument_check_id: null, can_withdraw: true,
   payment_ids: [], intended_allocation: [], unapplied_amount: '100', review_message: null,
 };
+
+function deferredSave() {
+  let resolve!: (value?: unknown) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+it('aborts evidence pagination before the switched screen can paint', async () => {
+  const page = deferredSave();
+  get.mockResolvedValueOnce({ ...recording, next_page: 2 }).mockReturnValueOnce(page.promise);
+  const onLayout = vi.fn();
+  function ObserveSwitch() {
+    useLayoutEffect(() => {
+      if (companyScope.activeCompanyId !== 9) onLayout(get.mock.lastCall?.[1].aborted);
+    });
+    return null;
+  }
+  const view = () => <><RemittanceRecordingPanel center={center} onUpdated={vi.fn()} /><ObserveSwitch /></>;
+  const { rerender } = render(view());
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more evidence and payrolls' }));
+  expect(get.mock.lastCall?.[2]).toBe(2);
+  companyScope.activeCompanyId = 10;
+  rerender(view());
+  expect(onLayout).toHaveBeenCalledExactlyOnceWith(true);
+  await act(async () => page.resolve(recording));
+});
+
+async function submitPayment() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Record payment' }));
+  fireEvent.change(dialog.getByLabelText('Total payment'), { target: { value: '100' } });
+  fireEvent.change(dialog.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  fireEvent.change(dialog.getByLabelText('Confirmation number'), { target: { value: 'TEST-ACH' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save payment evidence' }));
+  expect(record).toHaveBeenCalledOnce();
+}
+
+it.each([
+  ['success', undefined, 'status', 'Payment recorded.'],
+  ['refusal', new ApiError('Invalid receipt', 422), 'alert', 'Payment evidence was not recorded.'],
+  ['uncertain result', new Error('Network disconnected'), 'alert', "We couldn't confirm it was saved."],
+  ['duplicate', new ApiError('Duplicate receipt', 409, undefined, {
+    code: 'duplicate_remittance_receipt', settlement_id: 71, recorded_on: '2026-10-15',
+  }), 'alert', 'A matching receipt already exists. The new payment evidence was not recorded.'],
+] as const)('keeps the %s on Taxes owed after switching to another client and back', async (_outcome, error, role, expected) => {
+  const save = deferredSave();
+  record.mockReturnValue(save.promise);
+  get.mockResolvedValue(recording);
+  fetchCenter.mockResolvedValue({ payroll_liability_center: center });
+  const onUpdated = vi.fn();
+  const view = () => <RemittanceRecordingPanel center={center} onUpdated={onUpdated} />;
+  const { rerender } = render(view());
+  await submitPayment();
+  companyScope.activeCompanyId = 10;
+  rerender(view());
+  expect(screen.queryByRole('dialog', { name: 'Record payment' })).toBeNull();
+
+  companyScope.activeCompanyId = 9;
+  rerender(view());
+  await act(async () => error ? save.reject(error) : save.resolve({ settlement: { unapplied_amount: '0' } }));
+  const panel = await screen.findByRole('region', { name: 'Payment and wage evidence' });
+  expect((await within(panel).findByRole(role)).textContent).toContain(expected);
+  expect(fetchCenter).toHaveBeenCalledExactlyOnceWith(9, expect.any(AbortSignal));
+  expect(onUpdated).toHaveBeenCalledExactlyOnceWith(center);
+});
+
+it('drops the save result after landing on a different client', async () => {
+  const save = deferredSave();
+  const onUpdated = vi.fn();
+  record.mockReturnValue(save.promise);
+  get.mockResolvedValue(recording);
+  fetchCenter.mockResolvedValue({ payroll_liability_center: center });
+  const view = (id: number) => <FeedbackProvider scopeKey={String(id)}>
+    <RemittanceRecordingPanel center={{ ...center, company_id: id }} onUpdated={onUpdated} />
+  </FeedbackProvider>;
+  const { rerender } = render(view(9));
+  await submitPayment();
+  companyScope.activeCompanyId = 10;
+  rerender(view(10));
+  await screen.findByRole('button', { name: 'Record payment' });
+
+  await act(async () => save.resolve({ settlement: { unapplied_amount: '0' } }));
+  expect(screen.queryByText(/Payment recorded/)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(fetchCenter).not.toHaveBeenCalled();
+  expect(onUpdated).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['refusal', new ApiError('Invalid receipt', 422), 'Invalid receipt', 'Save payment evidence'],
+  ['duplicate', new ApiError('Duplicate receipt', 409, undefined, {
+    code: 'duplicate_remittance_receipt', settlement_id: 71, recorded_on: '2026-10-15', can_apply_reviewed_duplicate: true,
+  }), 'This looks like a receipt already recorded on Oct 15, 2026.', 'Apply reviewed payment'],
+] as const)('keeps the window and typed receipt open for a %s after choosing to stay', async (_outcome, error, expected, nextAction) => {
+  const save = deferredSave();
+  record.mockReturnValue(save.promise);
+  get.mockResolvedValue(recording);
+  const router = createMemoryRouter([{ path: '/', element: <RemittanceRecordingPanel center={center} onUpdated={vi.fn()} /> }]);
+  render(<RouterProvider router={router} />);
+  await submitPayment();
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
+  expect(confirmPayrollScopeChange()).toBe(false);
+  await act(async () => save.reject(error));
+  const dialog = within(screen.getByRole('dialog', { name: 'Record payment' }));
+  expect((dialog.getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('TEST-ACH');
+  expect(dialog.getByRole('alert').textContent).toContain(expected);
+  expect(dialog.getByRole('button', { name: nextAction })).toBeTruthy();
+  expect(fetchCenter).not.toHaveBeenCalled();
+});
+
+it('reports a saved payment on the panel after choosing to stay', async () => {
+  const save = deferredSave();
+  record.mockReturnValue(save.promise);
+  get.mockResolvedValue(recording);
+  fetchCenter.mockResolvedValue({ payroll_liability_center: center });
+  const onUpdated = vi.fn();
+  const router = createMemoryRouter([{ path: '/', element: <RemittanceRecordingPanel center={center} onUpdated={onUpdated} /> }]);
+  render(<RouterProvider router={router} />);
+  await submitPayment();
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
+  expect(confirmPayrollScopeChange()).toBe(false);
+  await act(async () => save.resolve({ settlement: { unapplied_amount: '0' } }));
+  expect(screen.queryByRole('dialog', { name: 'Record payment' })).toBeNull();
+  const panel = await screen.findByRole('region', { name: 'Payment and wage evidence' });
+  expect((await within(panel).findByRole('status')).textContent).toContain('Payment recorded.');
+  expect(fetchCenter).toHaveBeenCalledExactlyOnceWith(9, expect.any(AbortSignal));
+  expect(onUpdated).toHaveBeenCalledExactlyOnceWith(center);
+});
+
+it.each(['payment', 'withdrawal', 'wage delivery'])('guards a busy %s on scope changes, Back, and leaving the page', async kind => {
+  const save = deferredSave();
+  (kind === 'payment' ? record : kind === 'withdrawal' ? withdraw : attest).mockReturnValue(save.promise);
+  get.mockResolvedValue({ ...recording, settlements: [proof] });
+  const router = createMemoryRouter([
+    { path: '/checks-payments', element: <RemittanceRecordingPanel center={center} onUpdated={vi.fn()} /> },
+    { path: '/other', element: <p>Other page</p> },
+  ], { initialEntries: ['/checks-payments?tab=payments', '/checks-payments?tab=taxes-owed'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+  if (kind === 'payment') {
+    await submitPayment();
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: kind === 'withdrawal' ? 'Withdraw proof' : 'Attest wage delivery' }));
+    expect(canUnload()).toBe(true);
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
+  }
+
+  expect(canUnload()).toBe(false);
+  expect(confirmPayrollScopeChange()).toBe(false);
+  await act(() => router.navigate(-1));
+  expect(router.state.location.search).toBe('?tab=taxes-owed');
+  await act(() => router.navigate('/other'));
+  expect(router.state.location.pathname).toBe('/checks-payments');
+  expect(confirm.mock.calls).toEqual(Array.from({ length: 3 }, () => [
+    'This is still being saved. If you leave now, check Payment and wage evidence in Taxes owed to see whether it was saved.',
+  ]));
+
+  confirm.mockReturnValue(true);
+  await act(() => router.navigate('/other'));
+  await screen.findByText('Other page');
+  await act(async () => save.resolve({ settlement: { unapplied_amount: '0' } }));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(fetchCenter).not.toHaveBeenCalled();
+});
 
 it('skips fetching remittance recording when the switch is off', () => {
   const { container } = render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: false }} onUpdated={vi.fn()} />);
@@ -257,8 +453,24 @@ it('merges overlapping pages using the latest row for each proof, payroll, and r
   fireEvent.click(screen.getByRole('button', { name: 'Record payment' }));
   fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
   fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
-  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*package prepared/ });
+  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*saved for printing/ });
   expect(prepared.disabled).toBe(true);
   expect(screen.queryByRole('checkbox', { name: /Payment #61/ })).toBeNull();
   expect(screen.getAllByRole('spinbutton', { name: /Amount for guam income tax withheld/ })).toHaveLength(1);
+});
+
+it('sends one wage delivery attestation when the form is submitted twice at once', async () => {
+  const save = deferredSave();
+  attest.mockReturnValue(save.promise);
+  get.mockResolvedValue(recording);
+  fetchCenter.mockResolvedValue({ payroll_liability_center: center });
+  render(<RemittanceRecordingPanel center={center} onUpdated={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Attest wage delivery' }));
+  const form = screen.getByRole('dialog').querySelector('form')!;
+  act(() => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(attest).toHaveBeenCalledOnce();
+  await act(async () => save.resolve({}));
 });

@@ -3,13 +3,14 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
 // Record payment reads the center it is given; capture it.
 const recordingCenters = vi.hoisted(() => [] as PayrollLiabilityCenterData[]);
 vi.mock('./RecordPaymentDialog', () => ({
-  RemittanceRecordingPanel: ({ center }: { center: PayrollLiabilityCenterData }) => { recordingCenters.push(center); return <p>Record payment panel</p>; },
+  RemittanceRecordingPanel: ({ center, children }: { center: PayrollLiabilityCenterData; children: () => ReactNode }) => { recordingCenters.push(center); return <>{children()}<p>Record payment panel</p></>; },
 }));
 vi.mock('./RemittanceEstimatePanel', () => ({ RemittanceEstimatePanel: () => null }));
 

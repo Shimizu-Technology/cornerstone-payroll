@@ -153,8 +153,8 @@ for (const width of [390, 1280]) {
       await page.goto('/');
       await page.addScriptTag({ type: 'module', content: `import { mountChecksPanelHarness } from '/e2e/fixtures/checks-panel-issue-line-harness.tsx'; mountChecksPanelHarness();` });
       const line = before ? '14 printed checks are ready to record as issued.' : name === 'prepared'
-        ? "14 checks are prepared. Record a check as issued only after it's printed and handed out."
-        : "14 checks: 3 printed, 11 prepared. Record a check as issued only after it's printed and handed out.";
+        ? "14 checks are saved for printing. Record a check as issued only after it's printed and handed out."
+        : "14 checks: 3 printed, 11 saved for printing. Record a check as issued only after it's printed and handed out.";
       const shown = page.getByText(line);
       await expect(shown).toBeVisible();
       if (!before) await expect(page.getByText(/printed checks are ready/)).toHaveCount(0);

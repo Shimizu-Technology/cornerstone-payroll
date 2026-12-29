@@ -53,16 +53,30 @@ export function PayRunResultsView(props: Props) {
   useEffect(() => {
     const openMenus = () => root.current?.querySelectorAll<HTMLDetailsElement>('details[data-result-menu][open]') ?? [];
     const closeOutside = (event: Event) => openMenus().forEach(menu => { if (!menu.contains(event.target as Node)) menu.open = false; });
-    // The menu is placed against the screen, so it can't follow its row when the list scrolls.
-    const closeOnScroll = (event: Event) => { if (!(event.target instanceof Node && [...openMenus()].some(menu => menu.contains(event.target as Node)))) openMenus().forEach(menu => { menu.open = false; }); };
-    const replace = () => openMenus().forEach(placeResultMenu);
+    // Focusing a trigger or an action with the keyboard can scroll its row after
+    // the menu opens. Keep the fixed panel aligned while its trigger is in view.
+    const viewport = window.visualViewport;
+    let frame: number | undefined;
+    const reposition = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('[data-result-menu-panel]')) return;
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        openMenus().forEach(placeResultMenu);
+      });
+    };
     document.addEventListener('pointerdown', closeOutside);
-    document.addEventListener('scroll', closeOnScroll, true);
-    window.addEventListener('resize', replace);
+    document.addEventListener('scroll', reposition, true);
+    window.addEventListener('resize', reposition);
+    viewport?.addEventListener('scroll', reposition);
+    viewport?.addEventListener('resize', reposition);
     return () => {
       document.removeEventListener('pointerdown', closeOutside);
-      document.removeEventListener('scroll', closeOnScroll, true);
-      window.removeEventListener('resize', replace);
+      document.removeEventListener('scroll', reposition, true);
+      window.removeEventListener('resize', reposition);
+      viewport?.removeEventListener('scroll', reposition);
+      viewport?.removeEventListener('resize', reposition);
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, []);
   const money = (value: unknown) => formatCurrency(Number(value) || 0);

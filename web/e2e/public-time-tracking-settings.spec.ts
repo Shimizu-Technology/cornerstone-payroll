@@ -48,7 +48,7 @@ for (const scenario of [
   { name: 'client without a source', sources: [], status: 'committed', link: false, import: false },
   { name: 'client with active AIRE', sources: ['aire_services'], status: 'committed', link: true, import: false },
   { name: 'client with another integration', sources: ['cornerstone_tax'], status: 'committed', link: false, import: false },
-  { name: 'draft without a source', sources: [], status: 'draft', link: false, import: false },
+  { name: 'draft without a source', sources: [], status: 'draft', link: false, import: false, menu: false },
   { name: 'draft with time tracking', sources: ['custom'], status: 'draft', link: false, import: true },
   { name: 'voided payroll with active AIRE', sources: ['aire_services'], status: 'committed', voided: true, link: false, import: false },
 ]) {
@@ -60,12 +60,14 @@ for (const scenario of [
     await page.getByText('Run notes and processing history', { exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Processing Timeline', exact: true })).toBeVisible();
     await expect(page.getByText('Failed to load pay period', { exact: false })).toHaveCount(0);
-    await openPayrollActions(page);
+    if (scenario.menu !== false) await openPayrollActions(page);
     // Wait for the actual processing component, not just its loading container.
-    await expect(page.getByRole('region', { name: 'Payroll processing actions', exact: true }).getByRole('button', { name: scenario.status === 'draft' ? 'Calculate Payroll' : 'Correct Pay Date', exact: true })).toHaveCount(scenario.voided ? 0 : 1);
+    const processing = page.getByRole('region', { name: 'Payroll processing actions', exact: true });
+    await expect(processing.getByRole('button', { name: scenario.status === 'draft' ? 'Calculate Payroll' : 'Correct Pay Date', exact: true })).toHaveCount(scenario.voided ? 0 : 1);
+    if (scenario.menu === false) await expect(processing.getByLabel('More payroll actions', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Link time tracking record', exact: true })).toHaveCount(scenario.link ? 1 : 0);
     await expect(page.getByRole('button', { name: 'Import time tracking', exact: true })).toHaveCount(scenario.import ? 1 : 0);
-    await openPayrollActions(page);
+    if (scenario.menu !== false) await openPayrollActions(page);
     await expect(page.getByRole('button', { name: 'View linked time record', exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
   });

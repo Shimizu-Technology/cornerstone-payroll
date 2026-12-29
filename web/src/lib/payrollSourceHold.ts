@@ -45,7 +45,7 @@ export const UNCONFIRMED_NEXT_STEP_ADMIN = 'Review the hours and mark each worke
 export const UNCONFIRMED_NEXT_STEP_OTHERS = `Ask an Organization Admin to open this pay run and choose ${REVIEW_TIME_ACTION}. `
   + "Don't write replacement checks by hand: the hours could be paid twice.";
 
-export const SOURCE_HOLD_OTHER_CHECKS = 'Other checks on this pay run wait as well, because a print package covers the whole pay run.';
+export const SOURCE_HOLD_OTHER_CHECKS = 'Other checks on this pay run wait as well, because the print file covers the whole pay run.';
 export const SOURCE_HOLD_ROW_NOTE = "Waiting on this payroll's time review. See the note at the top.";
 
 export const CONFIRM_TITLE = 'Were these hours already paid?';

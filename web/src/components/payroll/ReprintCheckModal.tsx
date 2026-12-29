@@ -107,7 +107,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
                   {onPrintChecks && !readOnly && <Button variant="outline" className="mt-2" disabled={loading} onClick={() => { onClose(); onPrintChecks(); }}>Print checks</Button>}
                 </div>
               )}
-              {lostState.kind === 'replace' && !lostState.handedOver && <p className="mt-2">Payroll has a record of this check being prepared or printed. It may already be on paper.</p>}
+              {lostState.kind === 'replace' && !lostState.handedOver && <p className="mt-2">Payroll has a record of this check being saved for printing or printed. It may already be on paper.</p>}
             </div>
           )}
 

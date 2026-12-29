@@ -967,7 +967,7 @@ export function CheckSettingsPage() {
             <p className="mt-1 max-w-3xl text-sm text-slate-200">
               {activeProfile
                 ? 'You selected this shared organization profile. It follows you across clients that use the same check stock; it does not change anyone else’s selection.'
-                : 'Profiles are shared with the organization, but the profile you use is personal. Choose one below before generating an official print package.'}
+                : 'Profiles are shared with the organization, but the profile you use is personal. Choose one below before getting your checks ready to print.'}
             </p>
           </div>
           <CardContent className="grid gap-3 p-4 text-sm md:grid-cols-3">
@@ -1565,10 +1565,10 @@ export function CheckSettingsPage() {
               <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. If there&apos;s no printer for your paper yet, <strong>Print checks</strong> can set one up with standard alignment.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <PayRunChecksTab />.</li>
-              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
+              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
               <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
-              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
+              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Get more checks ready</strong>, select the checks you need, then choose <strong>Get checks ready</strong> to save the new PDF.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
             </ol>

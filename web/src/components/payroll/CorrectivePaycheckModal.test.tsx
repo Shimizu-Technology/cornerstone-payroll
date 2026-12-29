@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CorrectivePaycheckModal } from './CorrectivePaycheckModal';
@@ -39,6 +39,28 @@ beforeEach(() => {
 });
 
 describe('CorrectivePaycheckModal recorded baseline', () => {
+  it.each([
+    ['2024-01-16T12:00:00Z', '2024-01-19'],
+    ['2024-02-09T16:00:00Z', '2024-02-10'],
+    ['2025-01-01T12:00:00Z', '2024-01-19'],
+  ])('starts with an accepted pay date on %s', async (now, expected) => {
+    vi.setSystemTime(new Date(now));
+    setup();
+    await waitFor(() => expect((screen.getByLabelText('Regular hours') as HTMLInputElement).value).toBe('80'));
+    expect((screen.getByLabelText(/Corrective check pay date/) as HTMLInputElement).value).toBe(expected);
+  });
+
+  it('shows the difference from recorded hours as the total is typed, with focus kept', async () => {
+    const { user } = setup();
+    const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('80'));
+    await user.clear(input);
+    expect(screen.getByText('Difference -80.00')).toBeTruthy();
+    await user.type(input, '85');
+    expect(screen.getByText('Difference +5.00')).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+  });
+
   it('discloses retained legacy employer omissions in the correction review', async () => {
     api.preview.mockResolvedValue({ ...preview(85), meta: { ...preview(85).meta,
       legacy_unposted_employer_component: [{ payroll_item_id: 31, component_key: 'payroll_field:7:9', label: 'Historical employer source', amount: '45.0', reason: 'Employer field category was not posted by the legacy rules', source_posting_ids: [4] }] } });
@@ -83,7 +105,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('10'));
     await waitFor(() => expect(input.disabled).toBe(false));
-    await screen.findByText(/Review the desired absolute hours/);
+    await screen.findByText(/Check what the total hours should have been/);
     expect(api.preview).toHaveBeenCalledWith(12, { employee_id: 19, corrected_inputs: { hours_worked: 10, overtime_hours: 0, holiday_hours: 0, pto_hours: 0 } });
     await user.clear(input); await user.type(input, '1');
     await waitFor(() => expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$15.00'));
@@ -123,21 +145,21 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await user.type(screen.getByLabelText(/Reason/), 'Review the current twenty hours');
     expect(api.preview).toHaveBeenCalledOnce();
     expect(api.preview).toHaveBeenCalledWith(12, { employee_id: 19, corrected_inputs: {} });
-    expect(screen.queryByText(/Review the desired absolute hours/)).toBeNull();
+    expect(screen.queryByText(/Check what the total hours should have been/)).toBeNull();
     expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.issue).not.toHaveBeenCalled();
   });
 
-  it('initializes absolute inputs from active corrections and shows recorded-to-target arrows with the frozen original separate', async () => {
+  it('initializes absolute inputs from active corrections and shows recorded-to-target arrows with the original paycheck shown separately', async () => {
     const { user, onIssued } = setup();
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('80'));
     await user.clear(input); await user.type(input, '65');
-    await screen.findByText(/Frozen original: gross \$900.00/);
+    await screen.findByText(/Original paycheck: gross \$900.00/);
     const gross = screen.getByText('Gross pay').parentElement!;
     expect(gross.textContent).toContain('$1,200.00');
     expect(gross.textContent).toContain('$975.00');
-    expect(gross.textContent).toContain('-$225.00');
+    expect(gross.textContent).toContain('Difference -$225.00');
     expect(screen.getByText(/No payment will be issued/).textContent).toContain('-$180.00');
     await user.type(screen.getByLabelText(/Reason/), 'Verified target is 65 hours');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
@@ -165,7 +187,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
     expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
     await user.clear(input); await user.type(input, '70');
-    await screen.findByText(/Frozen original:/);
+    await screen.findByText(/Original paycheck:/);
     await act(async () => resolveOld(preview(65)));
     expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00');
     expect(screen.getByText('Gross pay').parentElement!.textContent).not.toContain('$975.00');
@@ -189,7 +211,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('80'));
     await user.clear(input); await user.type(input, '65');
-    await screen.findByText(/Frozen original:/);
+    await screen.findByText(/Original paycheck:/);
     await user.type(screen.getByLabelText(/Reason/), 'Verified absolute target');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     await screen.findByText(/correction preview changed/);
@@ -199,9 +221,95 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     api.preview.mockResolvedValue(refreshed);
     await user.click(screen.getByRole('button', { name: 'Refresh correction preview' }));
     await waitFor(() => expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00'));
+    expect(screen.getByText('Recorded 70.00')).toBeTruthy();
+    expect(screen.getByText('Difference -5.00')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     expect(api.issue).toHaveBeenLastCalledWith(12, expect.objectContaining({ expected_review_digest: 'c'.repeat(64) }), expect.any(Function));
     expect(api.issue).toHaveBeenCalledTimes(2);
+  });
+
+  it('can review the original target after a refresh and gets a new zero-change preview for the current baseline', async () => {
+    vi.useFakeTimers();
+    let recorded = 80;
+    api.preview.mockImplementation(async (_period, request) => {
+      const hours = request.corrected_inputs.hours_worked ?? recorded;
+      const result = preview(hours);
+      return { ...result, recorded: snapshot(recorded, recorded * 15),
+        deltas: { gross_pay: (hours - recorded) * 15, net_pay: (hours - recorded) * 12 },
+        meta: { ...result.meta, is_zero_change: hours === recorded, will_generate_check: hours > recorded } };
+    });
+    api.issue.mockRejectedValueOnce(new Error('The correction preview changed.'));
+    await act(async () => { setup(); });
+    const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    const issue = screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement;
+    const refresh = screen.getByRole('button', { name: 'Refresh correction preview' });
+    const previewEditedHours = async (value: string) => {
+      fireEvent.change(hours, { target: { value } });
+      await act(() => vi.advanceTimersByTimeAsync(350));
+    };
+    await previewEditedHours('65');
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Verify current totals' } });
+    await act(async () => fireEvent.click(issue));
+    expect(screen.getByText('The correction preview changed.')).toBeTruthy();
+
+    recorded = 70;
+    await act(async () => fireEvent.click(refresh));
+    expect(hours.value).toBe('65');
+    await previewEditedHours('80');
+    expect(screen.getByText('Difference +10.00')).toBeTruthy();
+    expect(api.preview).toHaveBeenCalledTimes(4);
+    expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: expect.objectContaining({ hours_worked: 80 }) }));
+    expect(issue.disabled).toBe(false);
+
+    await previewEditedHours('70');
+    expect(screen.getByText(/nothing to issue/)).toBeTruthy();
+    expect(issue.disabled).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(api.preview).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([[80, 350, false], [350, 80, true]])('checks too many hours against %s recorded hours refreshed to %s', async (initial, refreshed, refused) => {
+    vi.useFakeTimers();
+    let recorded = initial;
+    api.preview.mockImplementation(async (_period, request) => {
+      const hours = request.corrected_inputs.hours_worked ?? recorded;
+      if (hours > 336 && hours > recorded) throw new Error('350 hours is too many for one paycheck.');
+      const result = preview(hours);
+      return { ...result, recorded: snapshot(recorded, recorded * 15),
+        meta: { ...result.meta, is_zero_change: hours === recorded } };
+    });
+    await act(async () => { setup(); });
+    const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    if (initial !== 350) fireEvent.change(hours, { target: { value: '350' } });
+    recorded = refreshed;
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh correction preview' })));
+    expect(hours.value).toBe('350');
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(Boolean(screen.queryByText(/350 hours is too many for one paycheck/))).toBe(refused);
+    expect(api.preview).toHaveBeenCalledTimes(refused ? 3 : 2);
+    expect(screen.getByText(`Recorded ${refreshed}.00`)).toBeTruthy();
+    if (!refused) expect(screen.getByText(/nothing to issue/)).toBeTruthy();
+  });
+
+  it.each([[350, 80, true], [350, 350, false]])('after a too-many-hours refusal, updates %s recorded hours to %s without repeating itself', async (initial, latest, changed) => {
+    vi.useFakeTimers();
+    let recorded = initial;
+    let refuse = false;
+    api.preview.mockImplementation(async (_period, request) => {
+      const hours = request.corrected_inputs.hours_worked;
+      if (refuse && hours === 350) throw new Error('350 hours is too many for one paycheck.');
+      return { ...preview(hours ?? recorded), recorded: snapshot(recorded, recorded * 15) };
+    });
+    await act(async () => { setup(); });
+    recorded = latest;
+    refuse = true;
+    fireEvent.change(screen.getByLabelText('Bonus'), { target: { value: '50' } });
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    const calls = api.preview.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(api.preview).toHaveBeenCalledTimes(calls);
+    expect(screen.getByText(/350 hours is too many for one paycheck/)).toBeTruthy();
+    expect(screen.getByText(`Recorded ${changed ? 80 : 350}.00`)).toBeTruthy();
   });
 
   it('does not issue from a preview without a verified digest', async () => {

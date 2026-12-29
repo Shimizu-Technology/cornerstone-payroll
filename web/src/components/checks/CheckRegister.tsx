@@ -23,8 +23,8 @@ import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
 // server files a printed check that isn't issued yet under prepared
 // (CheckReconciliationStatus), so the labels say so.
 const STATUS_FILTERS: Array<{ value: CheckPaymentStatus; label: string }> = [
-  { value: 'unprepared', label: 'Draft, not prepared or printed' },
-  { value: 'prepared', label: 'Prepared or printed, not issued' },
+  { value: 'unprepared', label: 'Draft, not saved for printing' },
+  { value: 'prepared', label: 'Saved or printed, not issued' },
   { value: 'issued', label: 'Paid or issued, not cleared' },
   { value: 'cleared', label: 'Cleared' },
   { value: 'replacement_required', label: 'Replacement needed' },

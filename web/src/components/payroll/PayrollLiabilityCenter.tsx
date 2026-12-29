@@ -135,6 +135,8 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   const paydayObligations = paydayId === undefined ? [] : center.obligations.filter(row => row.pay_period_id === paydayId);
   return (
     <Card className="@container overflow-hidden">
+      <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated}>
+        {(recordAction) => <>
       {paydayId !== undefined && (
         <section aria-labelledby="this-payday-taxes" className="space-y-3 border-b border-neutral-200 p-4 sm:p-6">
           <h2 id="this-payday-taxes" className="text-base font-semibold text-neutral-950">
@@ -215,6 +217,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                             saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
+                          {obligation.outstanding_amount > 0 && recordAction?.(obligation)}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}
                         </div>
                         <LinkedPayments obligation={obligation} />
@@ -235,7 +238,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
             <h2 className="text-base font-semibold text-neutral-950">Paid history</h2>
             <p className="mt-1 text-sm text-neutral-600">Fully paid payrolls by payday. The dates narrow only this list; unpaid amounts above and Record payment always include every payroll.</p>
           </div>
-          <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] @min-[48rem]:mx-0 @min-[48rem]:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-neutral-700"><span>Paid from</span>
               <input type="date" aria-label="Paid history from" value={paidFrom} onChange={(event) => setPaidFrom(event.target.value)} className="h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base shadow-sm sm:h-10 sm:text-sm" />
             </label>
@@ -262,7 +265,8 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
         )}
       </section>
 
-      <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated} />
+        </>}
+      </RemittanceRecordingPanel>
       <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are set and checked by {firm} staff. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );

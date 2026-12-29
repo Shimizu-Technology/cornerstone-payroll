@@ -78,7 +78,7 @@ import { EmployeeHoursPayroll } from '@/components/employees/EmployeeHoursPayrol
 import { needsBankPaymentConfirmation, paymentEvidenceLabel, payrollPaymentLabel } from '@/lib/payroll-payment-label';
 import { EmployeeIntakePanel } from '@/components/employees/EmployeeIntakePanel';
 import { EmployeeDeliveryConsentPanel } from '@/components/employees/EmployeeDeliveryConsentPanel';
-import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
+import { EmployeeNotesLink, EmployeeNotesPanel, type EmployeeNotesCount } from '@/components/employees/EmployeeNotesPanel';
 import { EmployeePaymentMethodPanel } from '@/components/employees/EmployeePaymentMethodPanel';
 import { EmployeeRetirementElectionPanel } from '@/components/employees/EmployeeRetirementElectionPanel';
 import { EmployeeRetirementYearPanel } from '@/components/employees/EmployeeRetirementYearPanel';
@@ -126,6 +126,7 @@ export function EmployeeWorkspace(): ReactElement {
   const companyId = parsePositiveRouteId(companyIdParam) ?? 0;
   const employeeId = parsePositiveRouteId(idParam) ?? 0;
   const { user, isSuperAdmin, hasCapability } = useAuth();
+  const [notesCount, setNotesCount] = useState<EmployeeNotesCount | null>(null);
   const canRevealHiddenNotes = Boolean(
     hasCapability?.('reveal_hidden_employee_notes') || isSuperAdmin || user?.role === 'org_admin',
   );
@@ -342,6 +343,8 @@ export function EmployeeWorkspace(): ReactElement {
   const history = payHistory?.history ?? [];
   const latestPay = history[0];
   const summary = payHistory?.summary ?? {};
+  const showStaffNotes = activeTab === 'overview' && employee.company_id === companyId && employee.id === employeeId;
+  const staffNotesTotal = notesCount?.companyId === companyId && notesCount.employeeId === employeeId ? notesCount.total : null;
   const employeeDescription = [
     employmentTypeLabels[employee.employment_type] || employee.employment_type,
     employee.department?.name || 'No department',
@@ -358,6 +361,7 @@ export function EmployeeWorkspace(): ReactElement {
             <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:text-primary-800" to={returnTo}>
               <ArrowLeft className="h-4 w-4" />Back
             </Link>
+            {showStaffNotes && <EmployeeNotesLink count={staffNotesTotal} />}
             {!readOnly && employee.employment_type !== 'contractor' && activeCompany?.w4_digital_enabled === true && (
               <PaperW4Entry companyId={companyId} employeeId={employeeId} canEnter returnTo={currentPath} />
             )}
@@ -449,13 +453,14 @@ export function EmployeeWorkspace(): ReactElement {
               summary={summary}
               returnTo={currentPath}
             />
-            {employee.company_id === companyId && employee.id === employeeId && (
+            {showStaffNotes && (
               <EmployeeNotesPanel
                 key={`${companyId}:${employee.id}`}
                 companyId={companyId}
                 employeeId={employee.id}
                 readOnly={readOnly}
                 canRevealHidden={canRevealHiddenNotes}
+                onCountChange={setNotesCount}
               />
             )}
             {employee.company_id === companyId && employee.id === employeeId && employee.employment_type !== 'contractor' && (

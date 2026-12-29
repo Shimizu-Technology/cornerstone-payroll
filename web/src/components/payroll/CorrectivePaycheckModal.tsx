@@ -17,6 +17,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { payPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { tooManyHoursMessage } from '@/lib/periodHours';
 import type {
   CorrectivePaycheckInputs,
@@ -68,6 +69,18 @@ function recordedFormInputs(recorded: CorrectivePaycheckSnapshot) {
 
 const HOUR_FIELDS = ['hours_worked', 'overtime_hours', 'holiday_hours', 'pto_hours'] as const;
 
+function correctionInputs(form: Pick<FormState, keyof ReturnType<typeof recordedFormInputs>>): CorrectivePaycheckInputs {
+  return {
+    hours_worked: num(form.hours_worked), overtime_hours: num(form.overtime_hours),
+    holiday_hours: num(form.holiday_hours), pto_hours: num(form.pto_hours),
+    bonus: num(form.bonus), reported_tips: num(form.reported_tips), tips_paid_out: num(form.tips_paid_out),
+  };
+}
+
+function reviewKey(payDate: string, inputs: CorrectivePaycheckInputs) {
+  return JSON.stringify([payDate, inputs]);
+}
+
 function baselineFormInputs(result: CorrectivePaycheckPreview) {
   const recorded = result.recorded ?? result.original;
   const inputs = recordedFormInputs(recorded);
@@ -100,12 +113,9 @@ async function fetchRecordedBaseline(periodId: number, originalItem: PayrollItem
   }
 }
 
-function todayIsoDate(): string {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function defaultCorrectivePayDate(originalPayDate: string): string {
+  const today = guamBusinessDate();
+  return today.slice(0, 4) === originalPayDate.slice(0, 4) && today >= originalPayDate ? today : originalPayDate;
 }
 
 export function CorrectivePaycheckModal({
@@ -123,13 +133,13 @@ export function CorrectivePaycheckModal({
     bonus: toStr(originalItem.bonus),
     reported_tips: toStr(originalItem.reported_tips),
     tips_paid_out: toStr(originalItem.tips_paid_out),
-    pay_date: todayIsoDate(),
+    pay_date: defaultCorrectivePayDate(originalPayPeriod.pay_date),
     reason: '',
     notes: '',
   }));
   const [preview, setPreview] = useState<CorrectivePaycheckPreview | null>(null);
   const [baseline, setBaseline] = useState<CorrectivePaycheckSnapshot | null>(null);
-  const [baselinePreview, setBaselinePreview] = useState<CorrectivePaycheckPreview | null>(null);
+  const reviewedKey = useRef<string | null>(null);
   const previewGeneration = useRef(0);
   const baselineLoaded = useRef(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -144,7 +154,8 @@ export function CorrectivePaycheckModal({
     const generation = ++previewGeneration.current;
     baselineLoaded.current = false;
     setBaseline(null);
-    setBaselinePreview(null);
+    reviewedKey.current = null;
+    const payDate = defaultCorrectivePayDate(originalPayPeriod.pay_date);
     setForm({
       hours_worked: toStr(originalItem.hours_worked),
       overtime_hours: toStr(originalItem.overtime_hours),
@@ -153,7 +164,7 @@ export function CorrectivePaycheckModal({
       bonus: toStr(originalItem.bonus),
       reported_tips: toStr(originalItem.reported_tips),
       tips_paid_out: toStr(originalItem.tips_paid_out),
-      pay_date: todayIsoDate(),
+      pay_date: payDate,
       reason: '',
       notes: '',
     });
@@ -168,7 +179,7 @@ export function CorrectivePaycheckModal({
         const inputs = baselineFormInputs(result);
         baselineLoaded.current = true;
         setBaseline(recorded);
-        setBaselinePreview(result);
+        reviewedKey.current = reviewKey(payDate, correctionInputs(inputs));
         setForm(current => ({ ...current, ...inputs }));
         setPreview(result);
       }).catch(err => {
@@ -179,31 +190,25 @@ export function CorrectivePaycheckModal({
     return () => { previewGeneration.current += 1; baselineLoaded.current = false; };
   }, [open, originalItem.id, originalItem.employee_id, originalPayPeriod.id, setIssueError, setPreviewError]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const inputError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
+  const numberError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
     .some(([, value]) => value !== '' && (!Number.isFinite(Number(value)) || !/^-?\d+(?:\.\d{1,2})?$/.test(value)))
     ? 'Hours and money must use no more than two decimal places. Review the value before requesting a preview or issuing.'
-    // Until the recorded hours load, nothing can be typed and there is nothing to compare with.
-    : baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
+    : null;
+  const hoursError = baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
+  const inputError = numberError ?? hoursError;
 
   const payDateError = form.pay_date && form.pay_date.slice(0, 4) !== originalPayPeriod.pay_date.slice(0, 4)
     ? 'Prior-year corrections require a separately reviewed prior-year process; this paycheck cannot move wages between tax years.'
     : null;
 
-  const correctedInputs: CorrectivePaycheckInputs = useMemo(
-    () => ({
-      hours_worked: num(form.hours_worked),
-      overtime_hours: num(form.overtime_hours),
-      holiday_hours: num(form.holiday_hours),
-      pto_hours: num(form.pto_hours),
-      bonus: num(form.bonus),
-      reported_tips: num(form.reported_tips),
-      tips_paid_out: num(form.tips_paid_out),
-    }),
-    [form.hours_worked, form.overtime_hours, form.holiday_hours, form.pto_hours, form.bonus, form.reported_tips, form.tips_paid_out],
+  const { hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out } = form;
+  const correctedInputs = useMemo(
+    () => correctionInputs({ hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out }),
+    [hours_worked, overtime_hours, holiday_hours, pto_hours, bonus, reported_tips, tips_paid_out],
   );
+  const currentReviewKey = reviewKey(form.pay_date, correctedInputs);
 
-  // Did the operator actually change anything? (Cheap local diff so we
-  // don't fire a preview request for an unchanged form.)
+  // Compare the typed totals with the latest amounts the server recorded.
   const inputsChanged = useMemo(() => {
     if (!baseline) return false;
     const o = baseline;
@@ -219,31 +224,40 @@ export function CorrectivePaycheckModal({
   }, [form, baseline]);
 
   // Debounced preview fetch when corrected inputs change.
-  const fetchPreview = useCallback(async (force = false) => {
-    if (inputError || payDateError) return;
-    if ((!baseline || !inputsChanged) && !force) {
-      setPreview(null);
-      setPreviewError(null);
-      return;
-    }
+  const fetchPreview = useCallback(async (refresh = false) => {
+    if (numberError || payDateError || (hoursError && !refresh)) return;
     setPreviewLoading(true);
     setPreviewError(null);
     const generation = ++previewGeneration.current;
     try {
-      const result = baseline ? await payPeriodsApi.correctivePaycheckPreview(originalPayPeriod.id, {
+      const readRecorded = () => fetchRecordedBaseline(originalPayPeriod.id, originalItem);
+      let baselineOnly = !baseline || Boolean(hoursError);
+      const result = baselineOnly ? await readRecorded() : await payPeriodsApi.correctivePaycheckPreview(originalPayPeriod.id, {
         employee_id: originalItem.employee_id,
         corrected_inputs: correctedInputs,
         pay_date: form.pay_date,
-      }) : await fetchRecordedBaseline(originalPayPeriod.id, originalItem);
+      }).catch(async (error: unknown) => {
+        if (!(error instanceof Error) || !/hours is too many for one paycheck/i.test(error.message)) throw error;
+        // The typed hours may have passed against the older recorded amounts.
+        // If those haven't changed, the refusal stands and is shown.
+        const latest = await readRecorded();
+        const recordedKey = (recorded: typeof latest.original) => reviewKey(form.pay_date, correctionInputs(recordedFormInputs(recorded)));
+        if (baseline && recordedKey(latest.recorded ?? latest.original) === recordedKey(baseline)) throw error;
+        baselineOnly = true;
+        return latest;
+      });
       if (generation === previewGeneration.current) {
-        setPreview(result);
+        const recorded = result.recorded ?? result.original;
         if (!baseline) {
-          const recorded = result.recorded ?? result.original;
           const inputs = baselineFormInputs(result);
           baselineLoaded.current = true;
-          setBaseline(recorded); setBaselinePreview(result);
+          reviewedKey.current = reviewKey(form.pay_date, correctionInputs(inputs));
           setForm(current => ({ ...current, ...inputs }));
+        } else {
+          reviewedKey.current = baselineOnly ? reviewKey(form.pay_date, correctionInputs(recordedFormInputs(recorded))) : currentReviewKey;
         }
+        setBaseline(recorded);
+        setPreview(!baseline || reviewedKey.current === currentReviewKey ? result : null);
       }
     } catch (err) {
       if (generation === previewGeneration.current) {
@@ -253,27 +267,26 @@ export function CorrectivePaycheckModal({
     } finally {
       if (generation === previewGeneration.current) setPreviewLoading(false);
     }
-  }, [baseline, inputsChanged, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, inputError, form.pay_date, payDateError]);
+  }, [baseline, currentReviewKey, setPreviewError, originalPayPeriod.id, originalItem, correctedInputs, numberError, hoursError, form.pay_date, payDateError]);
 
   useEffect(() => {
     if (!open || !baseline || !baselineLoaded.current) return;
     if (inputError || payDateError) {
       previewGeneration.current += 1;
+      reviewedKey.current = null;
       setPreview(null);
       setPreviewLoading(false);
       return;
     }
+    // Updating the baseline from this request must not schedule it again.
+    if (reviewedKey.current === currentReviewKey) return;
     previewGeneration.current += 1;
-    if (!inputsChanged) {
-      setPreview(baselinePreview);
-      setPreviewLoading(false);
-      return;
-    }
+    reviewedKey.current = null;
     setPreview(null);
-    setPreviewLoading(inputsChanged);
-    const handle = setTimeout(fetchPreview, 350);
+    setPreviewLoading(true);
+    const handle = setTimeout(() => void fetchPreview(), 350);
     return () => clearTimeout(handle);
-  }, [open, baseline, baselinePreview, inputsChanged, fetchPreview, inputError, payDateError]);
+  }, [open, baseline, currentReviewKey, fetchPreview, inputError, payDateError]);
 
   const canSubmit =
     !!baseline &&
@@ -328,6 +341,9 @@ export function CorrectivePaycheckModal({
   // The supplemental pays the way the employee is paid today: the service
   // copies the employee's delivery method, or paper_check when it is unset.
   const paidByDirectDeposit = (originalItem.employee_payment_delivery_method || 'paper_check') === 'direct_deposit';
+  const previewTitle = willGenerateCheck
+    ? (paidByDirectDeposit ? 'Extra pay by direct deposit' : 'Extra pay on a separate check')
+    : 'What this correction changes';
   const employeeName = originalItem.employee_name ?? 'this employee';
   const handleDialogOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && issuing) return;
@@ -342,88 +358,91 @@ export function CorrectivePaycheckModal({
           <DialogDescription>
             Issue a one-off corrective check for <strong>{employeeName}</strong> for pay period{' '}
             <strong>{originalPayPeriod.period_description ?? `${originalPayPeriod.start_date} – ${originalPayPeriod.end_date}`}</strong>.
-            The original committed period will not be touched — a separate
-            supplemental period carrying the delta will be created and committed.
-            YTD totals, tax sync, Guam income tax deposit, and reports will all reflect
-            the corrected amounts.
+            Payroll records the difference separately and updates year-to-date totals, taxes and reports.
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Inputs */}
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-gray-900">Corrected inputs</h3>
+            <h3 className="text-sm font-semibold text-gray-900">What the totals should be</h3>
             <p className="text-xs text-gray-500">
-              Enter the corrected absolute values. The remaining delta against
-              the original plus active corrections will be recorded separately.
+              Enter what each total should have been, not the difference. The difference uses the amounts already recorded, including earlier corrections.
             </p>
             {baseline && HOUR_FIELDS.some(field => (baseline[field] ?? 0) < 0) && (
               <p className="text-sm text-gray-700" role="status">
-                Voided corrections left a signed recorded balance. Negative hour components start at the verified original hours.
-                Review the desired absolute hours before issuing this correction.
+                Voiding earlier corrections left some recorded hours below zero.
+                Check what the total hours should have been before issuing this correction.
               </p>
             )}
 
             {inputError && <p role="alert" className="text-sm text-red-700">{inputError}</p>}
 
-            <FieldRow label="Regular hours" original={originalItem.hours_worked}>
+            <FieldRow label="Regular hours" recorded={baseline ? baseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
               <NumericInput
                 aria-label="Regular hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.hours_worked === '' ? null : Number(form.hours_worked)}
                 onValueChange={value => setForm(f => ({ ...f, hours_worked: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Overtime hours" original={originalItem.overtime_hours}>
+            <FieldRow label="Overtime hours" recorded={baseline ? baseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
               <NumericInput
                 aria-label="Overtime hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.overtime_hours === '' ? null : Number(form.overtime_hours)}
                 onValueChange={value => setForm(f => ({ ...f, overtime_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Holiday hours" original={originalItem.holiday_hours}>
+            <FieldRow label="Holiday hours" recorded={baseline ? baseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
               <NumericInput
                 aria-label="Holiday hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.holiday_hours === '' ? null : Number(form.holiday_hours)}
                 onValueChange={value => setForm(f => ({ ...f, holiday_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="PTO hours" original={originalItem.pto_hours}>
+            <FieldRow label="PTO hours" recorded={baseline ? baseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
               <NumericInput
                 aria-label="PTO hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.pto_hours === '' ? null : Number(form.pto_hours)}
                 onValueChange={value => setForm(f => ({ ...f, pto_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Bonus" original={originalItem.bonus} prefix="$">
+            <FieldRow label="Bonus" recorded={baseline ? baseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
               <NumericInput
                 aria-label="Bonus" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.bonus === '' ? null : Number(form.bonus)}
                 onValueChange={value => setForm(f => ({ ...f, bonus: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Reported tips" original={originalItem.reported_tips} prefix="$">
+            <FieldRow label="Reported tips" recorded={baseline ? baseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
               <NumericInput
                 aria-label="Reported tips" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.reported_tips === '' ? null : Number(form.reported_tips)}
                 onValueChange={value => setForm(f => ({ ...f, reported_tips: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Tips paid out" original={originalItem.tips_paid_out} prefix="$">
+            <FieldRow label="Tips paid out" recorded={baseline ? baseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
               <NumericInput
                 aria-label="Tips paid out" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.tips_paid_out === '' ? null : Number(form.tips_paid_out)}
                 onValueChange={value => setForm(f => ({ ...f, tips_paid_out: value == null ? '' : String(value) }))}
@@ -434,7 +453,7 @@ export function CorrectivePaycheckModal({
           {/* Preview */}
           <div className="space-y-3 rounded-lg border bg-gray-50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-gray-900">Computed delta</h3>
+              <h3 className="text-sm font-semibold text-gray-900">{previewTitle}</h3>
               <Button type="button" size="sm" variant="outline" disabled={issuing || previewLoading}
                 onClick={() => void fetchPreview(true)}>Refresh correction preview</Button>
               {previewLoading && (
@@ -444,7 +463,7 @@ export function CorrectivePaycheckModal({
 
             {!inputsChanged && (!preview || preview.meta.is_zero_change) && (
               <p className="text-sm italic text-gray-500">
-                No changes yet — adjust an input above to see the delta.
+                Change a total to see what the correction adds or takes off.
               </p>
             )}
 
@@ -483,8 +502,8 @@ export function CorrectivePaycheckModal({
 
             {preview && !preview.meta.is_zero_change && deltas && recorded && corrected && (
               <div className="space-y-2 text-sm">
-                <p className="text-xs text-gray-600">Recorded amounts include the frozen original and {preview.meta.active_corrective_count ?? 0} active corrections. Arrows show recorded → corrected target.</p>
-                <p className="text-xs text-gray-600">Frozen original: gross {formatCurrency(preview.original.gross_pay)} · net {formatCurrency(preview.original.net_pay)}.</p>
+                <p className="text-xs text-gray-600">Recorded amounts include the original paycheck and {preview.meta.active_corrective_count ?? 0} active corrections. Each line shows the recorded amount, the corrected amount and the difference.</p>
+                <p className="text-xs text-gray-600">Original paycheck: gross {formatCurrency(preview.original.gross_pay)} · net {formatCurrency(preview.original.net_pay)}.</p>
                 <DeltaLine label="Gross pay" original={recorded.gross_pay} corrected={corrected.gross_pay} delta={deltas.gross_pay} />
                 <DeltaLine label="Guam income tax" original={recorded.withholding_tax} corrected={corrected.withholding_tax} delta={deltas.withholding_tax} />
                 <DeltaLine label="Social Security" original={recorded.social_security_tax} corrected={corrected.social_security_tax} delta={deltas.social_security_tax} />
@@ -500,14 +519,14 @@ export function CorrectivePaycheckModal({
                         <>
                           <p className="font-medium">A new direct-deposit payment of {formatCurrency(deltas.net_pay)} will be recorded.</p>
                           <p>Send the transfer at the bank, then confirm it on
-                          the pay run&apos;s Paychecks tab. The supplemental period gets its own
+                          the correction’s Paychecks tab. It gets its own
                           pay stub, FIT deposit (if enabled), tax sync, and
                           transmittal. YTDs and reports update automatically.</p>
                         </>
                       ) : (
                         <>
                           <p className="font-medium">A new check will be cut for {formatCurrency(deltas.net_pay)}.</p>
-                          <p>The supplemental period gets its own check #, FIT
+                          <p>The correction gets its own check number, FIT
                           deposit (if enabled), tax sync, and transmittal.
                           YTDs and reports update automatically.</p>
                         </>
@@ -515,8 +534,8 @@ export function CorrectivePaycheckModal({
                     </>
                   ) : (
                     <>
-                      <p className="font-medium">No payment will be issued (net delta is {formatCurrency(deltas.net_pay)}).</p>
-                      <p>The supplemental will be recorded as an accounting
+                      <p className="font-medium">No payment will be issued (change in take-home pay is {formatCurrency(deltas.net_pay)}).</p>
+                      <p>The correction will be recorded as an accounting
                       adjustment so YTDs/W-2s correct themselves, but you'll
                       need to recover any overpayment (e.g. via a deduction
                       in the next regular period).</p>
@@ -539,7 +558,7 @@ export function CorrectivePaycheckModal({
               onChange={e => setForm(f => ({ ...f, reason: e.target.value }))}
               placeholder="e.g. Client reported actual 80h worked, original entry was 60h"
             />
-            <p className="mt-1 text-xs text-gray-500">Recorded on the corrective item and on the supplemental period's notes.</p>
+            <p className="mt-1 text-xs text-gray-500">Saved with the correction.</p>
           </div>
           <div>
             <Label htmlFor="cpr-pay-date">Corrective check pay date <span className="text-red-500">*</span></Label>
@@ -575,18 +594,22 @@ export function CorrectivePaycheckModal({
 
 interface FieldRowProps {
   label: string;
-  original?: number | null;
+  recorded?: number;
+  value: string;
   prefix?: string;
   children: React.ReactNode;
 }
 
-function FieldRow({ label, original, prefix, children }: FieldRowProps) {
+function FieldRow({ label, recorded, value, prefix, children }: FieldRowProps) {
+  const formatAmount = (amount: number) => prefix === '$' ? formatCurrency(amount) : amount.toFixed(2);
+  const difference = recorded === undefined ? null : Math.round((num(value) - recorded) * 100) / 100;
   return (
     <div className="grid grid-cols-1 gap-2 rounded-lg border border-neutral-100 p-2 sm:grid-cols-12 sm:items-center sm:border-0 sm:p-0">
       <Label className="text-sm sm:col-span-5">{label}</Label>
       <div className="sm:col-span-4">{children}</div>
       <div className="text-xs text-gray-500 sm:col-span-3 sm:text-right">
-        original {prefix === '$' ? formatCurrency(original ?? 0) : (original ?? 0)}
+        <div>Recorded {recorded === undefined ? '—' : formatAmount(recorded)}</div>
+        <div className="font-semibold">Difference {difference === null ? '—' : `${difference > 0 ? '+' : ''}${formatAmount(difference)}`}</div>
       </div>
     </div>
   );
@@ -611,7 +634,7 @@ function DeltaLine({ label, original, corrected, delta, bold }: DeltaLineProps) 
       <span className="text-center text-gray-400 sm:col-span-1">→</span>
       <span className="text-right sm:col-span-3">{formatCurrency(corrected)}</span>
       <span className={`col-span-3 text-right text-xs sm:col-span-12 ${deltaClass}`}>
-        Δ {positive ? '+' : ''}
+        Difference {positive ? '+' : ''}
         {formatCurrency(delta)}
       </span>
     </div>

@@ -34,6 +34,8 @@ describe('PayRunCorrections', () => {
     const checkSteps = screen.getByText(/For an uncashed paper check with the wrong amount, choose/).textContent ?? '';
     expect(checkSteps).toMatch(/wrong amount, choose Replace check/);
     expect(checkSteps).toMatch(/with the right amount goes to Lost check/);
+    expect(screen.getByRole('link', { name: 'Lost check on the Paychecks tab' }).getAttribute('href'))
+      .toBe('/companies/7/pay-runs/12/checks?return_to=%2Fcompanies%2F7%2Fpay-runs');
     expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
     expect(screen.getByText(/To redo the whole payroll, void it below/)).toBeTruthy();
