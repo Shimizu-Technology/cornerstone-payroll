@@ -51,7 +51,8 @@ export function WelcomeScreen(): ReactElement {
         <EmpButtonLink to="/sign-in" block>Sign in</EmpButtonLink>
         <p className="text-center text-[0.88rem] text-neutral-600">{firstTimeLine(brand.isFallback ? null : brand.name)}</p>
         <SetUpLink />
-        <Suspense fallback={null}><CantSignIn /></Suspense>
+        {/* No phone-sign-in request here; the sign-in screen makes that one. */}
+        <Suspense fallback={null}><CantSignIn phoneOffered={brand.phoneSignIn === true} /></Suspense>
       </div>
     </main>
   );
@@ -87,7 +88,7 @@ export function SignInScreen(): ReactElement {
         {phoneOffered && !byPhone && <EmpButton variant="secondary" block onClick={() => setByPhone(true)}>Sign in with my phone number</EmpButton>}
         <p className="text-center text-[0.88rem] text-neutral-600">{firstTimeLine(brand.isFallback ? null : brand.name)}</p>
         <SetUpLink />
-        <Suspense fallback={null}><CantSignIn /></Suspense>
+        <Suspense fallback={null}><CantSignIn phoneOffered={phoneOffered} /></Suspense>
       </div>
     </main>
   );

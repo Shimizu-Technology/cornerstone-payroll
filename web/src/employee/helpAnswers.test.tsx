@@ -115,8 +115,8 @@ describe('Help questions that depend on the worker and company', () => {
     const email = helpQuestions(input());
     const newPhone = answer(email, 'new-phone')?.text ?? '';
     expect(newPhone).toContain('Same phone number: sign in as usual.');
-    expect(newPhone).toContain('Sign in with one of your backup codes, then set up two-step sign-in again under Account, Sign-in & security.');
-    expect(newPhone).toContain('No backup codes? Ask Ana Example (Office manager).');
+    expect(newPhone).toContain('If you sign in with your email and your codes came from an app on your old phone or went to an old number: sign in with one of your backup codes, then set up two-step sign-in again under My info, Sign-in & security. No backup codes? Ask Ana Example (Office manager).');
+    expect(newPhone).not.toContain('Account');
     expect(newPhone).not.toContain('sign in with your phone number');
     const forgot = answer(email, 'forgot-password')?.text ?? '';
     expect(forgot).toContain('choose Forgot password? and we’ll email you a code to set a new one.');
@@ -124,7 +124,8 @@ describe('Help questions that depend on the worker and company', () => {
     expect(forgot).not.toContain('no reset by text');
 
     const phone = helpQuestions(input({ phoneSignIn: true }));
-    expect(answer(phone, 'forgot-password')?.text).toContain('You sign in with your phone number? There’s no reset by text, to keep your pay safe. Ask Ana Example (Office manager). After someone checks it’s you in person, you get a new sign-up code and choose a new password.');
-    expect(answer(phone, 'new-phone')?.text).toContain('You sign in with your phone number and it changed? Ask Ana Example (Office manager).');
+    expect(answer(phone, 'forgot-password')?.text).toContain('If you sign in with your phone number: there’s no reset by text, to keep your pay safe. Ask Ana Example (Office manager). After someone checks it’s you in person, you get a new sign-up code and choose a new password.');
+    // A phone sign-in takes only the text code, so backup codes are for email sign-ins.
+    expect(answer(phone, 'new-phone')?.text).toContain('If you sign in with your phone number and it changed: backup codes don’t work there. Ask Ana Example (Office manager).');
   });
 });

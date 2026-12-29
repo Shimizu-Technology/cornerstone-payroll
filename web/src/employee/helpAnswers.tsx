@@ -116,18 +116,20 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     a: `Bank details can't be changed in this app. Ask ${who} how to update where your pay goes.`,
   });
 
-  // How sign-in works here (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §5): email
-  // sign-ins reset by email; phone sign-ins have no reset by text, so a new
-  // number or a forgotten password means a new sign-up code after an in-person check.
+  // How sign-in works here (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4, §5): email
+  // sign-ins reset by email and can use backup codes; a phone sign-in takes only
+  // the text code (no backup codes, no reset by text), so a new number or a
+  // forgotten password means a new sign-up code after an in-person check.
+  // `phoneSignIn` is true wherever phone sign-in might be how this person signs
+  // in, so its lines always start "If you sign in with your phone number".
   questions.push({
     id: 'new-phone',
     q: 'I got a new phone',
     a: (
       <div className="space-y-2">
         <p><strong>Same phone number:</strong> sign in as usual. Text codes come to your number on the new phone. If you sign in with your email, we may email you a code to check it’s you.</p>
-        <p><strong>Codes from an app on your old phone, or a new number?</strong> Sign in with one of your backup codes, then set up two-step sign-in again under <strong>Account</strong>, <strong>Sign-in &amp; security</strong>.</p>
-        {phoneSignIn && <p><strong>You sign in with your phone number and it changed?</strong> Ask {who}. After someone checks it’s you in person, you get a new sign-up code for the new number.</p>}
-        <p>No backup codes? Ask {who}.</p>
+        <p><strong>If you sign in with your email</strong> and your codes came from an app on your old phone or went to an old number: sign in with one of your backup codes, then set up two-step sign-in again under <strong>My info</strong>, <strong>Sign-in &amp; security</strong>. No backup codes? Ask {who}.</p>
+        {phoneSignIn && <p><strong>If you sign in with your phone number</strong> and it changed: backup codes don’t work there. Ask {who}. After someone checks it’s you in person, you get a new sign-up code for the new number.</p>}
       </div>
     ),
   });
@@ -138,7 +140,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     a: (
       <div className="space-y-2">
         <p>On the sign-in screen, choose <strong>Forgot password?</strong> and we’ll email you a code to set a new one.</p>
-        {phoneSignIn && <p><strong>You sign in with your phone number?</strong> There’s no reset by text, to keep your pay safe. Ask {who}. After someone checks it’s you in person, you get a new sign-up code and choose a new password.</p>}
+        {phoneSignIn && <p><strong>If you sign in with your phone number:</strong> there’s no reset by text, to keep your pay safe. Ask {who}. After someone checks it’s you in person, you get a new sign-up code and choose a new password.</p>}
         <p>Still stuck? Ask {who}.</p>
       </div>
     ),

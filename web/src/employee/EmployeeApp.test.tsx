@@ -263,6 +263,21 @@ describe('employee app shell', () => {
     expect(document.querySelector('main')?.textContent).not.toMatch(/Cornerstone/);
   });
 
+  it('on the shared address, Help gives the phone sign-in advice too, since the app can\'t tell how this person signs in', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/help');
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => new Response(null, { status: 204 }),
+    }));
+    render(<EmployeeApp />);
+
+    await screen.findByText('Questions about your pay or this app?');
+    const newPhone = document.querySelector('[data-question="new-phone"]')?.textContent ?? '';
+    expect(newPhone).toContain('If you sign in with your phone number and it changed: backup codes don’t work there.');
+    expect(document.querySelector('[data-question="forgot-password"]')?.textContent).toContain('If you sign in with your phone number: there’s no reset by text');
+  });
+
   it('shows "isn\'t available" when the links endpoint answers 404', async () => {
     signedIn();
     vi.stubGlobal('fetch', respond({}));

@@ -298,6 +298,18 @@ describe('signing in with a phone', () => {
     await vi.waitFor(() => expect(fetched).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByRole('button', { name: 'Sign in with my phone number' })).toBeNull();
+    await screen.findByText("Can't sign in?");
+    expect(screen.queryByText(/If you sign in with your phone number/)).toBeNull();
+  });
+
+  it('on the shared address, "Can\'t sign in?" gives the phone advice wherever the phone button shows, with no extra request', async () => {
+    const fetched = vi.fn<typeof fetch>(async () => Response.json({ available: true }));
+    vi.stubGlobal('fetch', fetched);
+    window.history.pushState({}, '', '/sign-in');
+    render(<EmployeeApp />);
+    await screen.findByRole('button', { name: 'Sign in with my phone number' });
+    expect(await screen.findByText(/If you sign in with your phone number: there's no password reset by text, and backup codes don't work there\. Ask your manager for a new sign-up code\./)).toBeTruthy();
+    expect(fetched.mock.calls.filter(([input]) => String(input).includes('/employee/phone_sign_in'))).toHaveLength(1);
   });
 
   it.each([
