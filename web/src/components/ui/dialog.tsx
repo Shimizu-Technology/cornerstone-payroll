@@ -234,6 +234,23 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
   onOpenChangeRef.current = onOpenChange;
   const dismissOnEscapeRef = React.useRef(dismissOnEscape);
   dismissOnEscapeRef.current = dismissOnEscape;
+  // Once someone types or changes a field in this window (or a window opened
+  // from it), a tap outside no longer closes it, so their work isn't lost.
+  // Cancel, the X and Escape still close it. Each opening starts untouched.
+  const touchedRef = React.useRef(false);
+  React.useLayoutEffect(() => { if (open) touchedRef.current = false; }, [open]);
+  const markTouched = React.useCallback(() => { touchedRef.current = true; }, []);
+  const closeFromOutside = (): void => { if (!touchedRef.current) onOpenChange(false); };
+  // A press outside never takes focus from the field someone is typing in.
+  const keepFocusOnOutsidePress = (event: React.MouseEvent<HTMLElement>): void => {
+    if (event.target !== event.currentTarget) return;
+    // A press on the scrollbar still drags it.
+    const element = event.currentTarget;
+    const { offsetX, offsetY } = event.nativeEvent;
+    if (element.offsetWidth > element.clientWidth && offsetX >= element.clientWidth) return;
+    if (element.offsetHeight > element.clientHeight && offsetY >= element.clientHeight) return;
+    event.preventDefault();
+  };
   const registerTitleId = React.useCallback((explicitId: string | null): (() => void) => {
     const resolvedId = explicitId || generatedTitleId;
     setTitleId(resolvedId);
@@ -375,19 +392,21 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
 
   return createPortal(
     <DialogContext.Provider value={{ generatedTitleId, titleId, registerTitleId }}>
-    <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]">
+    <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]"
+      onChangeCapture={markTouched} onInputCapture={markTouched}>
       <div
         data-dialog-backdrop
         className="dialog-backdrop absolute inset-0 bg-black/55"
-        onClick={() => onOpenChange(false)}
+        onMouseDown={keepFocusOnOutsidePress}
+        onClick={closeFromOutside}
       />
 
       <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : placement === 'right' ? 'pointer-events-none flex items-stretch justify-end' : 'overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6')}
-        onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
+        onMouseDown={keepFocusOnOutsidePress} onClick={(event) => { if (event.target === event.currentTarget) closeFromOutside(); }}>
         {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div>
           : placement === 'right' ? <div className="pointer-events-auto h-full w-full sm:max-w-xl lg:max-w-2xl">{children}</div> : (
           <div className="flex min-h-full items-end justify-center py-0 sm:items-center sm:py-4 [&:has(.dialog-center-mobile)]:items-center [&:has(.dialog-top)]:items-start [&:has(.dialog-top)]:pt-8 sm:[&:has(.dialog-top)]:pt-12"
-            onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
+            onMouseDown={keepFocusOnOutsidePress} onClick={(event) => { if (event.target === event.currentTarget) closeFromOutside(); }}>
             <div className="relative w-full max-w-lg [&:has(.dialog-wide)]:max-w-7xl [&:has(.dialog-full)]:max-w-none">{children}</div>
           </div>
         )}
