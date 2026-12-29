@@ -231,3 +231,11 @@ it('does not offer it to a view-only login', async () => {
   await screen.findByText('Request #1');
   expect(screen.queryByText(/Someone left\?/)).toBeNull();
 });
+
+it.each([false, true])('links to Messages for a message’s progress (view-only: %s)', async (viewOnly) => {
+  auth.isClientViewer = viewOnly;
+  open('/change-requests');
+  await screen.findByText('Request #1');
+  expect(screen.getByText(/Asked Tasa Practice something in a message\?/).textContent).toContain('Replies are in Messages.');
+  expect(screen.getByRole('link', { name: 'Messages' }).getAttribute('href')).toBe('/messages');
+});
