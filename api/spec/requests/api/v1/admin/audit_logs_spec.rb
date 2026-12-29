@@ -220,6 +220,28 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     expect(presenter.headline).not_to include("accessed")
   end
 
+  it "writes the deposit schedule and W-2 steps as plain sentences, with a readable fallback" do
+    log = build(:audit_log, user: admin, company:, organization:, event_category: "activity",
+      action: "reports#update_federal_deposit_schedule_determination", record_type: "reports", record_id: nil)
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin saved how often this client deposits federal taxes")
+
+    {
+      "reports#confirm_federal_deposit_schedule_determination" => "Audit Admin confirmed how often this client deposits federal taxes",
+      "reports#start_quarterly_compliance_packet_workflow" => "Audit Admin started the quarterly compliance packet checklist",
+      "reports#w2_gu_preflight" => "Audit Admin checked the W-2s before filing",
+      "reports#w2_gu_mark_ready" => "Audit Admin marked the W-2s ready to file"
+    }.each do |action, headline|
+      log.action = action
+      expect(AuditLogPresenter.new(log).headline).to eq(headline)
+    end
+
+    # An action nobody has worded yet still reads as a sentence, without "for report".
+    log.action = "reports#update_future_deposit_plan"
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin updated future deposit plan")
+    log.action = "reports#recheck_future_deposit_plan"
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck future deposit plan”")
+  end
+
   it "writes settings changes as short sentences in activity history" do
     log = build(:audit_log, user: admin, company:, organization:, action: "update_company_workweek",
       record_type: "CompanyWorkweek", record_id: 1)
