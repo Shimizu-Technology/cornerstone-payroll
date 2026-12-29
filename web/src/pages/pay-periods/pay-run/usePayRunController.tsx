@@ -47,6 +47,7 @@ function documentBlockedEmployeesFrom(err: unknown): NewHireDocumentGap[] {
   return data?.code === 'new_hire_documents_required' && Array.isArray(data.blocked_employees) ? data.blocked_employees : [];
 }
 
+const SAVED_RELOAD_FAILED = 'Your changes were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; don\'t enter or import the hours again.';
 const SOURCE_CANCELED_NOTICE = 'Recalculation canceled. You can keep editing the worksheet.';
 
 export function usePayRunController({
@@ -1389,7 +1390,7 @@ export function usePayRunController({
     const result = await loadPayPeriod(scope.payRunId, true);
     if (!isCurrentRoute()) return false;
     if (result === 'failed') {
-      setError('Source hours were saved, but the current payroll could not load. Reload saved payroll before calculating, approving or committing; do not import the hours again.');
+      setError(SAVED_RELOAD_FAILED);
     }
     return result === 'loaded' || (result === 'superseded' && !savedImportReloadRequiredRef.current);
   };
@@ -1407,11 +1408,23 @@ export function usePayRunController({
     void loadPayPeriod(updatedPayPeriod.id, true);
   };
 
+  const worksheetHoursOf = (item: PayrollItem): Record<string, HoursEntry> => {
+    const key = String(item.employee_id);
+    return { [key]: buildHoursMap([item], employees)[key] };
+  };
+
   const handlePayrollItemSaved = (updated: PayrollItem) => {
     setPayrollItems(previous => previous.some(item => item.id === updated.id)
       ? previous.map(item => (item.id === updated.id ? updated : item))
       : [...previous, updated]);
-    if (payPeriod) void loadPayPeriod(payPeriod.id, true);
+    // The worksheet would otherwise calculate from the hours it had before this save.
+    setHoursMap(previous => ({ ...previous, ...worksheetHoursOf(updated) }));
+    if (payPeriod) void loadPayPeriod(payPeriod.id, true).then(result => {
+      if (result !== 'failed') return;
+      savedImportReloadRequiredRef.current = true;
+      setSavedImportReloadRequired(true);
+      setError(SAVED_RELOAD_FAILED);
+    });
   };
 
   const handlePayrollItemApplied = (updated?: PayrollItem) => {
@@ -1423,18 +1436,7 @@ export function usePayRunController({
         ? prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
         : [...prev, updated];
     });
-    setHoursMap((prev) => {
-      const updatedHours = buildHoursMap([updated], employees)[String(updated.employee_id)] || {
-        regular: toNumber(updated.hours_worked),
-        overtime: toNumber(updated.overtime_hours),
-        wage_rates: updated.wage_rate_hours,
-      };
-
-      return {
-        ...prev,
-        [String(updated.employee_id)]: updatedHours,
-      };
-    });
+    setHoursMap(prev => ({ ...prev, ...worksheetHoursOf(updated) }));
     // The apply bumped the worksheet revision and may have cleared draft
     // hours (payroll.firm_ops); reload so autosave and Calculate stay current,
     // preserving only genuinely unsaved local edits (including edits typed

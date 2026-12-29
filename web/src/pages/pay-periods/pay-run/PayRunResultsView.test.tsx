@@ -78,6 +78,7 @@ it.each([
   { employmentType: 'hourly', regular: 16, overtime: 2, displayed: 20, split: false },
   { employmentType: 'salary', regular: 16, overtime: 0, displayed: 0, split: false },
   { employmentType: 'salary', regular: 16, overtime: 0, displayed: 16, split: false },
+  { employmentType: 'salary', regular: 80, overtime: 5, displayed: 85, split: true },
   { employmentType: 'contractor', regular: 16, overtime: 0, displayed: 0, split: false },
   { employmentType: 'contractor', regular: 0, overtime: 0, displayed: 0, split: false },
   { employmentType: 'contractor', regular: 74.6, overtime: 1.2, displayed: 75.8, split: false },

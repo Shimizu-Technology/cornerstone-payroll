@@ -33,7 +33,8 @@ export function PayrollResultHours({ item, displayed, includesBaseSalary, employ
       : <span className="whitespace-normal text-xs font-medium text-neutral-600" title="Paid by salary; no hours were recorded for this payroll item">Salary</span>;
   }
   // Contractors earn the contract rate for every hour, including any hours in the overtime column.
-  const showSplit = item.employment_type === 'hourly' && (regular + overtime + holiday + pto).toFixed(2) === displayed.toFixed(2);
+  // Overtime can change a nonexempt salaried person's pay, so staff see it apart.
+  const showSplit = (item.employment_type === 'hourly' || (isSalary && overtime !== 0)) && (regular + overtime + holiday + pto).toFixed(2) === displayed.toFixed(2);
   const leave = [[holiday, 'holiday'], [pto, 'PTO']].flatMap(([quantity, label]) => {
     const value = Number(quantity);
     return value ? [`${value > 0 ? '+' : '−'}${Math.abs(value)} ${label}`] : [];
