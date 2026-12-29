@@ -39,8 +39,8 @@ const base = {
 
 const meta = { total: 1, unprinted: 0, prepared: 1, printed: 0, delivered: 0, voided: 0, direct_deposit_count: 0, check_stock_type: 'bottom_check' as const };
 
-function renderPanel(checks: CheckItem[], props: Partial<Parameters<typeof ChecksPanel>[0]> = {}) {
-  apiMocks.list.mockResolvedValue({ checks, direct_deposit_items: [], earnings_statement_items: [], meta: { ...meta, total: checks.length } });
+function renderPanel(checks: CheckItem[], props: Partial<Parameters<typeof ChecksPanel>[0]> = {}, statements: object[] = []) {
+  apiMocks.list.mockResolvedValue({ checks, direct_deposit_items: [], earnings_statement_items: statements, meta: { ...meta, total: checks.length } });
   return render(<MemoryRouter><FeedbackProvider><ChecksPanel payPeriod={{ id: 8, company_id: 7, status: 'committed' } as PayPeriod} {...props} /></FeedbackProvider></MemoryRouter>);
 }
 
@@ -57,6 +57,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Lost check on the pay period check list', () => {
+  it('opens the same Lost check window from the first list and returns focus there', async () => {
+    renderPanel([base], {}, [
+      { id: base.id, employee_name: base.employee_name, payment_delivery_method: 'paper_check', statement_only: false },
+      { id: 88, employee_name: 'Birch Demo', payment_delivery_method: 'direct_deposit', statement_only: false },
+    ]);
+    const row = await screen.findByRole('listitem', { name: 'Earnings statement for Avery Example' });
+    const trigger = within(row).getByRole('button', { name: /Lost check.*torn or damaged/i });
+    expect(within(await screen.findByRole('listitem', { name: /Birch Demo/ })).queryByRole('button', { name: /Lost check/ })).toBeNull();
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it.each([
     ['in a saved print package', { check_status: 'prepared' as const }],
     ['in an outdated package', { check_status: 'unprinted' as const, check_exposure_recorded: true }],

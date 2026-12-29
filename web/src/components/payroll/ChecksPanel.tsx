@@ -562,6 +562,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         ].some((value) => value?.toLowerCase().includes(normalizedSearch));
       })
     : checks;
+  const checksById = new Map(checks.map((item) => [item.id, item]));
   const statementSearchTerms = [normalizedSearch, statementSearch.trim().toLowerCase()].filter(Boolean);
   const filteredStatements = statementItems.filter((item) =>
     statementSearchTerms.every((term) => item.employee_name.toLowerCase().includes(term)));
@@ -748,25 +749,35 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                 <div key={String(statementOnly)} className="mt-4">
                   <h4 className="text-sm font-semibold text-neutral-800">{statementOnly ? 'Statement only · no payment issued' : 'Paychecks and direct deposits'} ({groupItems.length})</h4>
                   <ul className="mt-2 space-y-2">
-                    {groupItems.map((item) => (
-                      <li key={item.id} className="rounded-xl border border-neutral-200 p-4 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4" aria-label={`Earnings statement for ${item.employee_name}`}>
-                        <div>
-                          <label className="flex min-h-12 items-center gap-4">
-                            <input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedStubIdSet.has(item.id)} onChange={() => toggleStubSelection(item)} aria-label={`Select earnings statement for ${item.employee_name}`} />
-                            <span className="min-w-0 break-words font-semibold text-neutral-950">{item.employee_name}</span>
-                          </label>
-                          <CancellationSyncNotice state={item.payment_cancellation_sync} reviewHref={timeTrackingReviewHref} />
-                          <p className="ml-8 text-xs text-neutral-600">{item.statement_only ? 'No payment issued' : item.payment_delivery_method === 'direct_deposit' ? 'Direct deposit' : 'Paper check'} · Gross {formatCurrency(item.gross_pay)} · Deductions {formatCurrency(item.total_deductions)} · Net {formatCurrency(item.net_pay)}</p>
-                        </div>
-                        <div className="mt-4 grid grid-cols-2 gap-2 sm:mt-0 sm:flex sm:flex-wrap sm:justify-end [&>button]:min-h-11">
-                          <BankPaymentEvidence readOnly={readOnly} item={depositsById.get(item.id)} onConfirm={setDepositTarget} />
-                          {!readOnly && !item.statement_only && onChangePaymentMethod && <Button size="sm" variant="outline" aria-label={`Change payment method for ${item.employee_name}`} onClick={() => onChangePaymentMethod(item.id)}>Change method</Button>}
-                          <Button size="sm" variant="outline" onClick={() => void handleViewStatement(item)} disabled={isActionLoading(item.id, 'stub')}>View</Button>
-                          <Button size="sm" variant="outline" onClick={() => void handlePrintStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Print</Button>
-                          <Button size="sm" variant="outline" className={item.statement_only || !onChangePaymentMethod ? 'col-span-2 sm:col-span-1' : undefined} onClick={() => void handleDownloadStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Download</Button>
-                        </div>
-                      </li>
-                    ))}
+                    {groupItems.map((item) => {
+                      const check = !readOnly && !statementOnly && item.payment_delivery_method !== 'direct_deposit' ? checksById.get(item.id) : undefined;
+                      return (
+                        <li key={item.id} className="rounded-xl border border-neutral-200 p-4 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4" aria-label={`Earnings statement for ${item.employee_name}`}>
+                          <div>
+                            <label className="flex min-h-12 items-center gap-4">
+                              <input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedStubIdSet.has(item.id)} onChange={() => toggleStubSelection(item)} aria-label={`Select earnings statement for ${item.employee_name}`} />
+                              <span className="min-w-0 break-words font-semibold text-neutral-950">{item.employee_name}</span>
+                            </label>
+                            <CancellationSyncNotice state={item.payment_cancellation_sync} reviewHref={timeTrackingReviewHref} />
+                            <p className="ml-8 text-xs text-neutral-600">{item.statement_only ? 'No payment issued' : item.payment_delivery_method === 'direct_deposit' ? 'Direct deposit' : 'Paper check'} · Gross {formatCurrency(item.gross_pay)} · Deductions {formatCurrency(item.total_deductions)} · Net {formatCurrency(item.net_pay)}</p>
+                          </div>
+                          <div className="mt-4 grid grid-cols-2 gap-2 sm:mt-0 sm:flex sm:flex-wrap sm:justify-end [&>button]:min-h-11">
+                            <BankPaymentEvidence readOnly={readOnly} item={depositsById.get(item.id)} onConfirm={setDepositTarget} />
+                            {!readOnly && !item.statement_only && onChangePaymentMethod && <Button size="sm" variant="outline" aria-label={`Change payment method for ${item.employee_name}`} onClick={() => onChangePaymentMethod(item.id)}>Change method</Button>}
+                            <Button size="sm" variant="outline" onClick={() => void handleViewStatement(item)} disabled={isActionLoading(item.id, 'stub')}>View</Button>
+                            <Button size="sm" variant="outline" onClick={() => void handlePrintStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Print</Button>
+                            <Button size="sm" variant="outline" className={item.statement_only || !onChangePaymentMethod ? 'col-span-2 sm:col-span-1' : undefined} onClick={() => void handleDownloadStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Download</Button>
+                            {check && offersLostCheck(check) && <Button size="sm" variant="outline"
+                              className="col-span-2 border-orange-300 text-orange-700 hover:bg-orange-50"
+                              onClick={(event) => { lostReturnFocus.current = event.currentTarget; setLostTarget(check); }}
+                              disabled={actionLoading?.id === check.id}
+                              aria-label={`${LOST_CHECK_LABEL} #${check.check_number} for ${item.employee_name} (also for torn or damaged checks)`}>
+                              {LOST_CHECK_LABEL}<span className="ml-1.5 text-xs font-normal">· Torn or damaged too</span>
+                            </Button>}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               );
