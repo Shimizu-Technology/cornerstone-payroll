@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode, type ReactElement } from 'react';
 import { Link, createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { AirePayrollCalendarState, Employee, PayPeriod, TimeTrackingExclusionCounts } from '@/types';
+import type { AirePayrollCalendarState, Employee, PayPeriod, PayrollItem, TimeTrackingExclusionCounts } from '@/types';
 import { PayPeriodDetail as PayPeriodDetailPage } from './PayPeriodDetail';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { usePayRunController } from './pay-periods/pay-run/usePayRunController';
@@ -2053,7 +2053,7 @@ it('retains saved-import context, blocks stale approval/commit and retries canon
   const callback = componentMocks.timeTrackingImport.mock.calls.at(-1)![0].onImportComplete as () => Promise<boolean>;
   apiMocks.get.mockRejectedValueOnce(new Error('Saved source payroll read unavailable'));
   await act(async () => { expect(await callback()).toBe(false); });
-  expect(await screen.findByText(/Source hours were saved, but the current payroll could not load/)).toBeTruthy();
+  expect(await screen.findByText(/Your changes were saved, but the current payroll could not load/)).toBeTruthy();
   expect((payRunButton('Commit') as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole('button', { name: 'Refresh current setup' })).toBeNull();
   expect(apiMocks.commit).not.toHaveBeenCalled();
@@ -2061,8 +2061,8 @@ it('retains saved-import context, blocks stale approval/commit and retries canon
   apiMocks.get.mockResolvedValue({ pay_period: { ...original, status: 'calculated', notes: 'Canonical saved source hours' } });
   fireEvent.click(payRunButton('Reload saved payroll'));
   await screen.findByText('Canonical saved source hours');
-  expect(screen.queryByText(/Saved source hours need a current payroll reload before processing/)).toBeNull();
-  expect(screen.queryByText(/Source hours were saved, but the current payroll could not load/)).toBeNull();
+  expect(screen.queryByText(/What you saved isn't on this page yet/)).toBeNull();
+  expect(screen.queryByText(/Your changes were saved, but the current payroll could not load/)).toBeNull();
   expect((payRunButton('Refresh current setup') as HTMLButtonElement).disabled).toBe(false);
   expect(apiMocks.commit).not.toHaveBeenCalled();
   expect(apiMocks.runPayroll).not.toHaveBeenCalled();
@@ -2081,8 +2081,8 @@ it('accepts a newer successful canonical read when the saved-import reload is su
   await screen.findByText('Fresh canonical imported payroll');
   await act(async () => { finish({ pay_period: original }); expect(await pending).toBe(true); });
   expect(screen.getByText('Fresh canonical imported payroll')).toBeTruthy();
-  expect(screen.queryByText(/Source hours were saved, but the current payroll could not load/)).toBeNull();
-  expect(screen.queryByText(/Saved source hours need a current payroll reload before processing/)).toBeNull();
+  expect(screen.queryByText(/Your changes were saved, but the current payroll could not load/)).toBeNull();
+  expect(screen.queryByText(/What you saved isn't on this page yet/)).toBeNull();
 });
 
 it('requires the saved-import worksheet before clearing the hold and preserves saved field, loan and retirement context', async () => {
@@ -2098,7 +2098,7 @@ it('requires the saved-import worksheet before clearing the hold and preserves s
   const callback = componentMocks.timeTrackingImport.mock.calls.at(-1)![0].onImportComplete as () => Promise<boolean>;
   apiMocks.payrollFieldInputs.mockRejectedValueOnce(new Error('Worksheet unavailable'));
   await act(async () => { expect(await callback()).toBe(false); });
-  expect(await screen.findByText(/Source hours were saved, but the current payroll could not load/)).toBeTruthy();
+  expect(await screen.findByText(/Your changes were saved, but the current payroll could not load/)).toBeTruthy();
   expect((payRunButton('Recalculate') as HTMLButtonElement).disabled).toBe(true);
   expect((payRunButton('Approve') as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getAllByText('Retained allowance').length).toBeGreaterThan(0);
@@ -2107,7 +2107,7 @@ it('requires the saved-import worksheet before clearing the hold and preserves s
   expect(within(screen.getByRole('region', { name: 'Retained manual retirement entries' })).getByText(/Retained 401\(k\).*requested \$50.00, applied \$50.00/)).toBeTruthy();
   expect(apiMocks.runPayroll).not.toHaveBeenCalled();
   fireEvent.click(payRunButton('Reload saved payroll'));
-  await waitFor(() => expect(screen.queryByText(/Source hours were saved, but the current payroll could not load/)).toBeNull());
+  await waitFor(() => expect(screen.queryByText(/Your changes were saved, but the current payroll could not load/)).toBeNull());
   expect((payRunButton('Recalculate') as HTMLButtonElement).disabled).toBe(false);
   expect((within(screen.getByRole('region', { name: 'Payroll entry for Ana Cruz' })).getByLabelText('Retained allowance') as HTMLInputElement).value).toBe('75.00');
   expect(apiMocks.runPayroll).not.toHaveBeenCalled();
@@ -2132,7 +2132,7 @@ it('keeps the saved-import hold when a newer superseding read fails its required
   expect(screen.queryByRole('button', { name: 'Refresh current setup' })).toBeNull();
   fireEvent.click(payRunButton('Reload saved payroll'));
   await screen.findByText('Incomplete newer read');
-  expect(screen.queryByText(/Saved source hours need a current payroll reload before processing/)).toBeNull();
+  expect(screen.queryByText(/What you saved isn't on this page yet/)).toBeNull();
   expect(apiMocks.commit).not.toHaveBeenCalled();
   expect(apiMocks.runPayroll).not.toHaveBeenCalled();
 });
@@ -2672,6 +2672,41 @@ it('preserves staged worksheet hours when undoing an approved-run expected-entry
   expect(screen.getByLabelText('Staged hours').textContent).toBe('19');
 });
 
+
+it('calculates from a saved new paycheck, and waits for a reload when the page could not catch up', async () => {
+  vi.clearAllMocks();
+  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 15, status: 'active', pay_frequency: 'biweekly' } as Employee;
+  const period = { ...initialPayPeriod, status: 'calculated', payroll_items: [] } as unknown as PayPeriod;
+  const saved = { id: 90, employee_id: 30, employee_name: 'Ana Cruz', employment_type: 'hourly', hours_worked: 80, overtime_hours: 0, pay_rate: 15 } as unknown as PayrollItem;
+  apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  let controller!: Extract<ReturnType<typeof usePayRunController>, { status: 'ready' }>['sections'];
+  function Page() {
+    const result = usePayRunController({ initialPayPeriod: period });
+    if (result.status !== 'ready') return null;
+    controller = result.sections;
+    return <output aria-label="Worksheet hours">{controller.hours.hoursMap['30']?.regular}</output>;
+  }
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<Page />} /></Routes></MemoryRouter>);
+  await waitFor(() => expect(screen.getByLabelText('Worksheet hours').textContent).toBe('0'));
+
+  apiMocks.get.mockRejectedValueOnce(new Error('Payroll read unavailable'));
+  await act(async () => { controller.dialogs.handlePayrollItemSaved(saved); });
+  expect(screen.getByLabelText('Worksheet hours').textContent).toBe('80');
+  await waitFor(() => expect(controller.feedback.savedImportReloadRequired).toBe(true));
+  expect(controller.feedback.error).toMatch(/Your changes were saved, but the current payroll could not load/);
+
+  apiMocks.get.mockResolvedValue({ pay_period: { ...period, payroll_items: [saved] } });
+  await act(async () => { await controller.feedback.reloadSavedSourceImport(); });
+  expect(controller.feedback.savedImportReloadRequired).toBe(false);
+  expect(screen.getByLabelText('Worksheet hours').textContent).toBe('80');
+
+  // The paycheck loads but the worksheet's loans and fields don't: that is not caught up either.
+  apiMocks.payrollFieldInputs.mockRejectedValueOnce(new Error('Worksheet unavailable'));
+  await act(async () => { controller.dialogs.handlePayrollItemSaved(saved); });
+  await waitFor(() => expect(controller.feedback.savedImportReloadRequired).toBe(true));
+});
 
 it('supersedes an old input-preserving reload while the new run is still loading', async () => {
   vi.clearAllMocks();

@@ -1,5 +1,7 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { usePaycheckHoursPrompt } from './usePaycheckHoursPrompt';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { cloneElement, useState, useEffect, useId, useMemo, useRef, type ReactElement } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -312,8 +314,11 @@ export function ReplaceCheckModal({
     numericValid &&
     !hoursError;
 
+  const hoursPrompt = usePaycheckHoursPrompt();
+
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (hoursPrompt.inFlight.current || !canSubmit) return;
+    hoursPrompt.inFlight.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -321,13 +326,15 @@ export function ReplaceCheckModal({
         corrected_inputs: correctedInputs,
         reason: form.reason.trim(),
         expected_check_number: payrollItem.check_number ?? null,
-      });
+      }, hoursPrompt.confirmHighHours);
       onReplaced(result);
       notify({ tone: 'success', message: 'Replacement check created.' });
       onOpenChange(false);
     } catch (err) {
+      if (apiErrorCode(err) === 'high_hours_canceled') return;
       setSubmitError(err instanceof Error ? err.message : 'Failed to replace check');
     } finally {
+      hoursPrompt.inFlight.current = false;
       setSubmitting(false);
     }
   };
@@ -346,7 +353,7 @@ export function ReplaceCheckModal({
     onOpenChange(nextOpen);
   };
 
-  return (
+  return (<>
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!submitting}>
       <DialogContent className="dialog-wide max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
@@ -629,7 +636,8 @@ export function ReplaceCheckModal({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+    {hoursPrompt.dialog}
+  </>);
 }
 
 // ---------------------------------------------------------------------------
@@ -658,10 +666,12 @@ interface BucketInputProps {
 }
 
 function BucketInput({ label, value, onChange }: BucketInputProps) {
+  const id = useId();
   return (
     <div className="flex flex-col gap-1">
-      <Label className="text-xs text-gray-600">{label}</Label>
+      <Label htmlFor={id} className="text-xs text-gray-600">{label}</Label>
       <NumericInput
+        id={id}
         min={0}
         inputMode="decimal"
         value={value === '' ? null : Number(value)}
@@ -705,14 +715,15 @@ interface FieldRowProps {
   label: string;
   original?: number | null;
   prefix?: string;
-  children: React.ReactNode;
+  children: ReactElement<{ id?: string }>;
 }
 
 function FieldRow({ label, original, prefix, children }: FieldRowProps) {
+  const id = useId();
   return (
     <div className="grid grid-cols-1 gap-2 rounded-lg border border-neutral-100 p-2 sm:grid-cols-12 sm:items-center sm:border-0 sm:p-0">
-      <Label className="text-sm sm:col-span-5">{label}</Label>
-      <div className="sm:col-span-4">{children}</div>
+      <Label htmlFor={id} className="text-sm sm:col-span-5">{label}</Label>
+      <div className="sm:col-span-4">{cloneElement(children, { id })}</div>
       <div className="text-xs text-gray-500 sm:col-span-3 sm:text-right">
         was {prefix === '$' ? formatCurrency(original ?? 0) : (original ?? 0)}
       </div>

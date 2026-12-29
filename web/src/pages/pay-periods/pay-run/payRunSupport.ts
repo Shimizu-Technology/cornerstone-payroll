@@ -12,6 +12,21 @@ export const payrollHoursInputLabel = (employee: Employee, kind: 'Regular' | 'Ov
     .filter(Boolean).join(' · ')
 );
 
+export function isFlatFeeContractor(item: PayrollItem, employeePayType?: Employee['contractor_pay_type']) {
+  return item.employment_type === 'contractor' && (item.contractor_pay_type ?? employeePayType) !== 'hourly';
+}
+
+// Match the paycheck detail and register. The stored totals include every paid
+// rate bucket, including retained hours at a rate that is no longer active.
+export function payrollResultHours(item: PayrollItem) {
+  return {
+    regular: toNumber(item.hours_worked),
+    overtime: toNumber(item.overtime_hours),
+    holiday: toNumber(item.holiday_hours),
+    pto: toNumber(item.pto_hours),
+  };
+}
+
 export interface HoursEntry {
   regular: number;
   overtime: number;

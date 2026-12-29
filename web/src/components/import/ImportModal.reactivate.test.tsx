@@ -246,7 +246,7 @@ it('keeps the selected client revision after matching again when it is still the
 
   expect((screen.getByLabelText('Use this import for the client’s revision 2') as HTMLInputElement).checked).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: /Apply Import/ }));
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ use_submission_id: 5 })));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ use_submission_id: 5 }), expect.any(Function)));
 });
 
 it('locks the client revision choice while matching runs again', async () => {

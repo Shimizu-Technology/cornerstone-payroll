@@ -1,3 +1,5 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { usePaycheckHoursPrompt } from './usePaycheckHoursPrompt';
 import { formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useCallback, useEffect, useRef } from 'react';
@@ -318,8 +320,11 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
     }
   };
 
+  const hoursPrompt = usePaycheckHoursPrompt();
+
   const handleApply = async () => {
-    if (!payPeriodId) return;
+    if (hoursPrompt.inFlight.current || !payPeriodId) return;
+    hoursPrompt.inFlight.current = true;
     setApplying(true);
     setError('');
     setApplyNotice('');
@@ -330,7 +335,8 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
         tc.id,
         payPeriodId,
         empId ? Number(empId) : undefined,
-        wageRateId ? Number(wageRateId) : undefined
+        wageRateId ? Number(wageRateId) : undefined,
+        hoursPrompt.confirmHighHours,
       );
       if (response.kept_saved_hours) {
         setApplyNotice('Kept the saved hours.');
@@ -339,8 +345,9 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
       if (response.timecard) onTimecardUpdated(response.timecard);
       onPayrollUpdated?.(response.payroll_item);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Apply failed');
+      if (apiErrorCode(e) !== 'high_hours_canceled') setError(e instanceof Error ? e.message : 'Apply failed');
     } finally {
+      hoursPrompt.inFlight.current = false;
       setApplying(false);
     }
   };
@@ -518,6 +525,7 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
           </div>
         </div>
       )}
+      {hoursPrompt.dialog}
     </div>
   );
 }
@@ -1026,8 +1034,11 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
     }
   };
 
+  const hoursPrompt = usePaycheckHoursPrompt();
+
   const handleApplyToPayroll = async () => {
-    if (busy || dirty || !payPeriodId || !onApplied) return;
+    if (hoursPrompt.inFlight.current || busy || dirty || !payPeriodId || !onApplied) return;
+    hoursPrompt.inFlight.current = true;
     setApplying(true);
     setError('');
     setApplyNotice('');
@@ -1038,7 +1049,8 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
         tc.id,
         payPeriodId,
         empId ? Number(empId) : undefined,
-        wageRateId ? Number(wageRateId) : undefined
+        wageRateId ? Number(wageRateId) : undefined,
+        hoursPrompt.confirmHighHours,
       );
       if (response.kept_saved_hours) {
         setApplyNotice('Kept the saved hours.');
@@ -1047,8 +1059,9 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
       if (response.timecard) setTc(response.timecard);
       onApplied(response.timecard, response.payroll_item);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to apply to payroll');
+      if (apiErrorCode(e) !== 'high_hours_canceled') setError(e instanceof Error ? e.message : 'Failed to apply to payroll');
     } finally {
+      hoursPrompt.inFlight.current = false;
       setApplying(false);
     }
   };
@@ -1287,6 +1300,7 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
           </div>
         )}
       </div>
+      {hoursPrompt.dialog}
     </div>
   );
 }

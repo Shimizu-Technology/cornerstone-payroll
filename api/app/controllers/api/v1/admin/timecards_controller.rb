@@ -172,6 +172,7 @@ module Api
           employee = nil
           item = nil
           multi_rate_error = nil
+          hours_error = nil
           kept_saved_hours = false
 
           begin
@@ -205,6 +206,7 @@ module Api
                 item.pay_rate = employee.default_payroll_rate_on(pay_period.end_date)
               end
 
+              saved_hours = PayrollHoursLimit.hours_of(item)
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
               # Keeping the saved hours changes nothing, so the run stays
               # approved; the keep choice's audit record still commits.
@@ -215,13 +217,21 @@ module Api
               worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
               worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
 
+              multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
+              raise ActiveRecord::Rollback if multi_rate_error
+
+              entered = PayrollHoursLimit.hours_of(item)
+              if (message = PayrollHoursLimit.message(entered, saved_hours, pay_period.start_date, pay_period.end_date))
+                hours_error = "#{employee.full_name}: #{message}"
+                raise ActiveRecord::Rollback
+              end
+              PayrollHoursLimit.require_confirmation!(entered, saved_hours, period: pay_period, employee: employee,
+                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours)
+
               # The paycheck is about to be recalculated, which rewrites
               # scheduled loan lines that an approved run freezes. Each
               # refusal above returns before this, so a 422/409 keeps the approval.
               PayrollFrozenLines.release!(pay_period, reason: "A timecard was applied to payroll after approval.")
-
-              multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
-              raise ActiveRecord::Rollback if multi_rate_error
 
               item.import_source = "timecard_ocr"
               item.import_origin = "timecard_ocr"
@@ -244,7 +254,7 @@ module Api
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error
+          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error, PayrollHoursLimit::ConfirmationRequired
             raise
           rescue ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
             # A certified paycheck's refusal names the worker and the fix (CALCULATION_DESIGN.md §5.6).
@@ -256,7 +266,9 @@ module Api
 
           return render json: { kept_saved_hours: true } if kept_saved_hours
 
-          return render json: { error: multi_rate_error }, status: :unprocessable_entity if multi_rate_error
+          if (error = multi_rate_error || hours_error)
+            return render json: { error: error }, status: :unprocessable_entity
+          end
 
           unless item&.persisted?
             return render json: { error: "Could not apply timecard to payroll" }, status: :unprocessable_entity

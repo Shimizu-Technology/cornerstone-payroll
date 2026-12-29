@@ -361,15 +361,18 @@ class AnnualPayrollSummary
   # match and every employer contribution field counts, and each takes away
   # at most one employer row that may be its copy (a match its own built-in
   # match row, a field a matching row). Every row left counts, and a saved
-  # independent assignment always counts. Nothing is counted twice and nothing
+  # independent assignment always counts, unless the calculation recorded the
+  # row as the match it wrote. Nothing is counted twice and nothing
   # clear is dropped; a row that was really a second contribution is the one
   # amount that can be missed, which unconfirmed_employer_paycheck_count flags.
   def counted_once(item)
     independent = PayrollComponentMirrors.independent_type_ids(item)
     rows = item.payroll_item_deductions.select { |row| row.employer_contribution? && row.amount.to_d.nonzero? }
-    left = rows.reject { |row| independent.include?(row.deduction_type_id) }
+    own, left = rows.partition do |row|
+      independent.include?(row.deduction_type_id) && !PayrollRetirementTotals.recorded_employer_match_row?(item, row)
+    end
     take = ->(row) { left.delete_at(left.index { |candidate| candidate.equal?(row) }) if row }
-    total = rows.select { |row| independent.include?(row.deduction_type_id) }.sum(0.to_d) { |row| row.amount.to_d.round(2) }
+    total = own.sum(0.to_d) { |row| row.amount.to_d.round(2) }
 
     PayrollRetirementTotals::BUILT_IN_EMPLOYER_MATCHES.each do |label, (field, _group)|
       amount = item.public_send(field).to_d.round(2)

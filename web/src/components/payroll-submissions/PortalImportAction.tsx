@@ -1,6 +1,7 @@
+import { payRunPath } from '@/lib/routes';
 import { useEffect, useRef, useState } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { ImportModal } from '@/components/import/ImportModal';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
 import { useReportUnsaved } from '@/hooks/useReportUnsaved';
@@ -29,10 +30,14 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   const [tipsPaid, setTipsPaid] = useState(period.intake_descriptor?.tips_default === 'already_paid_out');
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
   const [savedImports, setSavedImports] = useState(0);
+  const [appliedSelection, setAppliedSelection] = useState<number | null>(null);
+  const [reviewFiles, setReviewFiles] = useState(false);
   const [startedRunId, setStartedRunId] = useState<number | null>(null);
   const [startError, setStartError] = useState<{ message: string; payDate: string | null } | null>(null);
   const selected = period.submissions.find(row => row.id === selectedId);
   const runId = period.pay_period_id || startedRunId;
+  const applied = selected && (appliedSelection === selected.id
+    || selected.imports?.some(record => record.pay_period_id === runId && record.status === 'applied'));
   // Typed reasons and a chosen workbook live only here; switching clients or leaving asks first.
   // Only what is on screen counts: a reason whose box was closed isn't being written.
   useReportUnsaved(Boolean(staffWorkbook || (selected && !selected.current && supersededReason.trim())
@@ -91,7 +96,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   // Opened from the pay run: go straight to the review when nothing else is needed first.
   const autoOpened = useRef(false);
   useEffect(() => {
-    if (!autoOpen || autoOpened.current || !runId || !selected?.current || needsWorkbook) return;
+    if (!autoOpen || autoOpened.current || !runId || !selected?.current || needsWorkbook || applied) return;
     autoOpened.current = true;
     void open();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
@@ -117,6 +122,8 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
     setSupersededReason('');
     setReplaceReason('');
     setSavedImports(count => count + 1);
+    setAppliedSelection(selectedId ?? null);
+    setReviewFiles(false);
     onApplied(payPeriod);
   };
   if (!selected) return <p className="text-sm text-neutral-700">No files from the client yet.</p>;
@@ -134,8 +141,18 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
       </div>}
     </section>;
   }
+  if (applied && !preview && !reviewFiles) return <section aria-label="Portal import" className="space-y-3">
+    <h3 className="font-semibold">Client files added to payroll</h3>
+    <div className="flex flex-wrap items-center gap-2">
+      {autoOpen
+        ? <Button onClick={onReviewClosed}>Back to payroll</Button>
+        : <ButtonLink to={payRunPath(companyId, runId, 'work')}>Open payroll</ButtonLink>}
+      <Button variant="ghost" onClick={() => setReviewFiles(true)}>Review the files</Button>
+    </div>
+  </section>;
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
+    {applied && <Button variant="ghost" onClick={() => setReviewFiles(false)}>Back to import summary</Button>}
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
     {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
       {period.submissions.map(row => <option key={row.id} value={row.id}>Revision {row.revision}{row.current ? ' (latest)' : ' (older, replaced by a newer one)'}</option>)}

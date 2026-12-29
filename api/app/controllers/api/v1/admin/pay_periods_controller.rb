@@ -565,6 +565,12 @@ module Api
             end
 
             begin
+              # "500abc" would pay nothing here and 500.00 elsewhere: refuse it.
+              if (amount_problem = PayrollAmountText.first_message(
+                  PayrollAmountText::PAYCHECK_LISTS.to_h { |list| [ list, params.dig(list, employee.id.to_s) ] }.compact,
+                  PayrollAmountText::PAYCHECK_LISTS, person: employee.full_name))
+                raise ArgumentError, amount_problem
+              end
               # Find or create payroll item for this employee
               payroll_item = @pay_period.payroll_items.find_or_initialize_by(employee_id: employee.id)
               payroll_item.employee = employee
@@ -1208,7 +1214,8 @@ module Api
             reason:              params[:reason],
             actor:               current_user,
             notes:               params[:notes],
-            expected_review_digest: params[:expected_review_digest]
+            expected_review_digest: params[:expected_review_digest],
+            high_hours_confirmation: high_hours_confirmation(employee.id)
           )
 
           render json: {
