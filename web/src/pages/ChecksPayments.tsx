@@ -300,6 +300,9 @@ export function ChecksPayments() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { key: locationKey } = useLocation();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
+  const requestedPaydayId = Number(searchParams.get('payday'));
+  const paydayId = activeCompanyId !== null && searchParams.get('company') === String(activeCompanyId) &&
+    Number.isSafeInteger(requestedPaydayId) && requestedPaydayId > 0 ? requestedPaydayId : undefined;
   const tab = pageTab(searchParams.get('tab'));
   const tabRef = useRef(tab);
   tabRef.current = tab;
@@ -1600,6 +1603,7 @@ export function ChecksPayments() {
           <PayrollLiabilityCenter
             selectedCompanyId={activeCompanyId}
             estimateSettingsPath={canSetUpEstimates && activeCompanyId ? companyModulesPath(activeCompanyId) : undefined}
+            paydayId={paydayId}
             center={liabilityCenter}
             loading={liabilityLoading}
             error={liabilityError}

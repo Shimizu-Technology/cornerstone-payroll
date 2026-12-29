@@ -83,7 +83,7 @@ it('gives Record payment every payroll and the proof-less paid check, whatever t
 
 it('says what each total includes', () => {
   renderCenter();
-  expect(screen.getByText('Every unpaid payroll, any date')).toBeTruthy();
+  expect(screen.getByText('All unpaid paydays')).toBeTruthy();
   expect(screen.getByText('Fully paid payrolls listed below')).toBeTruthy();
   expect(screen.getByText(/gets the Guam income tax withheld/)).toBeTruthy();
   expect(screen.getByText(/gets Social Security and Medicare/)).toBeTruthy();
@@ -111,4 +111,13 @@ it('lists unpaid taxes newest payday first and says who sets each due date', () 
     .filter((node) => !history.contains(node) && /^Payday /.test(node.textContent ?? ''))
     .map((node) => node.textContent);
   expect(unpaidPaydays).toEqual(['Payday Dec 20, 2026', 'Payday Oct 20, 2026']);
+});
+
+it('shows the chosen payday by agency before the totals for all unpaid paydays', () => {
+  render(<MemoryRouter><PayrollLiabilityCenter center={center} selectedCompanyId={7} paydayId={29} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
+  const payday = screen.getByRole('region', { name: 'This payday · Nov 20, 2026' });
+  expect(within(payday).getByText(DRT)).toBeTruthy();
+  expect(within(payday).getByText('$200.00')).toBeTruthy();
+  expect(within(payday).getByText('$0.00 still owed for this payday')).toBeTruthy();
+  expect(payday.compareDocumentPosition(screen.getByText('All unpaid paydays')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

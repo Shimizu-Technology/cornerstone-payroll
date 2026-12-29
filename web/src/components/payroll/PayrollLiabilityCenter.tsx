@@ -25,6 +25,7 @@ interface Props {
   selectedCompanyId: number | null;
   loading: boolean;
   estimateSettingsPath?: string;
+  paydayId?: number;
   error: string | null;
   onPrepare: (obligations: PayrollLiabilityCenterObligation[]) => void;
   onUpdated: (center: PayrollLiabilityCenterData) => void;
@@ -63,7 +64,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 // Every unpaid amount always shows, whatever its date, so last December's
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
-export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, loading, error, onPrepare, onUpdated }: Props) {
+export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, onPrepare, onUpdated }: Props) {
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -114,11 +115,25 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
 
   if (!center) return null;
 
+  const paydayObligations = paydayId === undefined ? [] : center.obligations.filter(row => row.pay_period_id === paydayId);
   return (
     <Card className="@container overflow-hidden">
+      {paydayId !== undefined && (
+        <section aria-labelledby="this-payday-taxes" className="space-y-3 border-b border-neutral-200 p-4 sm:p-6">
+          <h2 id="this-payday-taxes" className="text-base font-semibold text-neutral-950">
+            This payday{paydayObligations[0] && ` · ${formatDate(paydayObligations[0].pay_date)}`}
+          </h2>
+          {paydayObligations.length ? (
+            <div className="grid gap-2 @min-[36rem]:grid-cols-2">
+              {paydayObligations.map(row => <Summary key={row.key} label={row.authority} value={row.calculated_amount}
+                detail={`${formatCurrency(row.outstanding_amount)} still owed for this payday`} />)}
+            </div>
+          ) : <p className="text-sm text-neutral-600">No tax or withholding amounts are recorded for this payday.</p>}
+        </section>
+      )}
       <div className="space-y-4 border-b border-neutral-200 p-4 sm:p-6">
         <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-3">
-          <Summary label="Still owed" detail="Every unpaid payroll, any date" value={unpaidOwed} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
+          <Summary label="Still owed" detail="All unpaid paydays" value={unpaidOwed} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
           <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
           <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
         </div>
@@ -147,7 +162,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across {obligations.length} payroll {obligations.length === 1 ? 'obligation' : 'obligations'}.</p></div>
+                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across all unpaid paydays.</p></div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
