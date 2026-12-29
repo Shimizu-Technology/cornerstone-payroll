@@ -902,7 +902,7 @@ module Api
 
           refuse_hours_text!({}, entries)
           rated = PayrollWageRateInput.normalize(payroll_item: payroll_item, entries: entries)
-          raise ArgumentError, "Give each wage-rate row with hours a label." if PayrollHoursLimit.unlabeled_rate_hours?(entries)
+          raise ArgumentError, "Give each wage-rate row with hours a label." if PayrollHoursLimit.unlabeled_rate_hours?(rated)
 
           normalized = payroll_item.normalize_wage_rate_hours(rated)
           raise ArgumentError, "Give at least one wage-rate row a label." if normalized.empty?

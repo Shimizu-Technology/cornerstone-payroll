@@ -105,6 +105,17 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(response.parsed_body.fetch("errors").first).to include("label")
     end
 
+    it "takes a job's saved name when a row names the job only by its id" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 16.50)
+      patch paycheck, params: { payroll_item: { wage_rate_hours: [
+        { employee_wage_rate_id: kitchen.id, rate: kitchen.rate, regular_hours: 40 }
+      ] } }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(payroll_item.reload.hours_worked).to eq(40)
+      expect(payroll_item.wage_rate_hours.first).to include("label" => "Kitchen", "regular_hours" => 40)
+    end
+
     it "clears client regular-hours evidence when rate rows zero the saved total" do
       payroll_item.update!(hours_worked: 80, overtime_hours: 0, custom_columns_data: {
         "client_change_evidence" => { "kind" => "extra_hours", "delta_regular_hours" => 80 }

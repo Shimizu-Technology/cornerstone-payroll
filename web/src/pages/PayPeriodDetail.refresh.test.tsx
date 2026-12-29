@@ -2701,6 +2701,11 @@ it('calculates from a saved new paycheck, and waits for a reload when the page c
   await act(async () => { await controller.feedback.reloadSavedSourceImport(); });
   expect(controller.feedback.savedImportReloadRequired).toBe(false);
   expect(screen.getByLabelText('Worksheet hours').textContent).toBe('80');
+
+  // The paycheck loads but the worksheet's loans and fields don't: that is not caught up either.
+  apiMocks.payrollFieldInputs.mockRejectedValueOnce(new Error('Worksheet unavailable'));
+  await act(async () => { controller.dialogs.handlePayrollItemSaved(saved); });
+  await waitFor(() => expect(controller.feedback.savedImportReloadRequired).toBe(true));
 });
 
 it('supersedes an old input-preserving reload while the new run is still loading', async () => {
