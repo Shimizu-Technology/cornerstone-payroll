@@ -152,6 +152,33 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     expect(EmployeeVerificationItem.where(employee: salaried).pluck(:event_kind)).to eq([ "w4_change" ])
   end
 
+  # A paper W-4 a tax agency's lock-in letter rules out is kept as invalid.
+  # Both client save paths say only that, never that it was sent, and its scan
+  # has nothing to attach to.
+  [ [ "approval", false ], [ "client-managed", true ] ].each do |label, client_managed|
+    it "says only kept as invalid when the lock-in guard rejects a paper W-4 (#{label}), and takes no scan for it" do
+      allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(client_managed)
+      allow(W4LockInGuard).to receive(:check!).and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
+      patch "/api/v1/client/employees/#{salaried.id}", params: { employee: form_payload(salaried) }, headers: headers(manager), as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["message"]).to eq("Paper W-4 kept as invalid. Ask the employee for a new W-4.")
+      expect(response.parsed_body.to_json).not_to match(/sent to|submitted/i)
+      rejected = EmployeeChangeRequest.find(response.parsed_body.dig("w4_request", "id"))
+      expect(rejected).to have_attributes(request_kind: "w4", status: "rejected")
+      expect(salaried.employee_w4_elections).to be_empty
+
+      scan = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4\n%fictional scan\n"), "application/pdf", original_filename: "w4.pdf")
+      expect do
+        post "/api/v1/client/employees/#{salaried.id}/signed_form_uploads", headers: headers(manager), params: {
+          form_kind: "w4", file: scan, legibility_confirmed: true, received_on: paper[:received_on],
+          employee_change_request_id: rejected.id
+        }
+      end.not_to change(EmployeeSignedFormUpload, :count)
+      expect(response).to have_http_status(:not_found)
+    end
+  end
+
   it "lets firm staff enter the paper W-4 directly" do
     patch "/api/v1/admin/employees/#{salaried.id}", headers: headers(admin), as: :json, params: { employee: {
       w4_paper_entry: true, received_on: "2026-12-20", w4_signed_on: "2026-12-19", w4_form_version: 2026,

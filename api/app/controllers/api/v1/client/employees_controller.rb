@@ -18,6 +18,7 @@ module Api
         DEFAULT_PER_PAGE = 25
         MAX_PER_PAGE = 500
         AUDIT_FAILURE_MESSAGE = "This change was not saved because its activity record could not be written. Please try again."
+        PAPER_W4_KEPT_INVALID = "Paper W-4 kept as invalid. Ask the employee for a new W-4."
 
         class AuditWriteFailed < StandardError; end
 
@@ -953,7 +954,11 @@ module Api
         end
 
         def update_client_managed_message(result)
-          w4_note = "Your paper W-4 was sent to #{payroll_firm_name} for review." if result.w4_request
+          w4_note = if result.w4_request&.status == "rejected"
+            PAPER_W4_KEPT_INVALID
+          elsif result.w4_request
+            "Your paper W-4 was sent to #{payroll_firm_name} for review."
+          end
           if result.change_request
             message = if result.change_request.profile_address?
               "Your address request was sent for review. Your current address stays on file until it’s approved."
@@ -1040,7 +1045,7 @@ module Api
         # One plain sentence for a paper W-4, naming any other change sent with it.
         def paper_w4_message(change_request, w4_request = nil)
           # A W-4 kept as invalid says only that, never that it was sent.
-          return "Paper W-4 kept as invalid. Ask the employee for a new W-4." if w4_request&.status == "rejected"
+          return PAPER_W4_KEPT_INVALID if w4_request&.status == "rejected"
 
           sent = "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
           return sent unless change_request

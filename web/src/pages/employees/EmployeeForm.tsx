@@ -1687,7 +1687,8 @@ export function EmployeeForm() {
 
       if (!isCurrentSubmission()) return;
       const createdDocumentsMessage = `Employee created. Before their first payroll is approved, upload and verify: ${createdMissingDocuments.join(', ')}.`;
-      if (isClient && paperEntryActive && paperScan && paperScanLegible && (w4ReviewRequestId || w4ElectionId)) {
+      // A W-4 kept as invalid gets no scan: nothing was submitted to attach it to.
+      if (isClient && paperEntryActive && paperScan && paperScanLegible && !paperW4Rejected && (w4ReviewRequestId || w4ElectionId)) {
         try {
           await signedFormUploadsApi.uploadW4({
             companyId: requestedCompanyId, employeeId: savedEmployeeId, audience: 'client', file: paperScan,
