@@ -305,7 +305,7 @@ class PayrollHistoryQuery
     end
     portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id, pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
     statuses = PayrollSubmissions::FileStatus.new(portal_periods.values)
-    open_runs.to_h { |period| [ period.id, statuses.for(portal_periods[period.id]) ] }
+    open_runs.to_h { |period| [ period.id, statuses.for(portal_periods[period.id], pay_period_id: period.id) ] }
   end
 
   def serialize(row, native_period, current_package, warnings)

@@ -329,7 +329,7 @@ class FirmPayrollRunBoardQuery
       stage: stage,
       next_owner: next_owner,
       portal_files_enabled: company.portal_payroll_files_enabled?,
-      **(company.portal_payroll_files_enabled? ? { client_files_status: file_status.for(run.submission) } : {}),
+      **(company.portal_payroll_files_enabled? ? { client_files_status: file_status.for(run.submission, pay_period_id: run.pay_period&.id) } : {}),
       staff_contact: signals[:contacts][company.id],
       blockers: blockers,
       overdue: overdue,
