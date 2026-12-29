@@ -8,21 +8,22 @@ function takenText(loan: ClientLoanDeduction): string {
 }
 
 /**
- * Who has a loan being taken out of their pay, beside "Add a change", so a
+ * Who has a loan being taken out of their pay on this period's payday,
+ * beside "Add a change", so a
  * client can stop or change one with a Deduction row. The server sends the
  * amounts only: never what a loan is for or a staff note.
  */
-export function ClientLoansList(): ReactElement | null {
+export function ClientLoansList({ periodRef }: { periodRef: string }): ReactElement | null {
   const [loans, setLoans] = useState<ClientLoanDeduction[] | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
-    clientPayrollSubmissionsApi.loans()
+    clientPayrollSubmissionsApi.loans(periodRef)
       .then(data => { if (live) setLoans(data); })
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, []);
+  }, [periodRef]);
 
   if (failed) return <p className="text-sm text-neutral-600">Couldn’t load who has a loan taken out of pay. Reload the page to try again.</p>;
   if (!loans || loans.length === 0) return null;

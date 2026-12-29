@@ -30,9 +30,15 @@ RSpec.describe "Client employee loans", type: :request do
     user
   end
 
-  def get_loans(user, as_company = company)
+  # The period the client is sending for: Jun 14-27, paid Jul 3.
+  let!(:submission_period) do
+    PayrollSubmissionPeriod.create!(company: company, source: "schedule", start_date: Date.new(2026, 6, 14),
+      end_date: Date.new(2026, 6, 27), pay_date: Date.new(2026, 7, 3))
+  end
+
+  def get_loans(user, as_company = company, period: submission_period.id)
     stub_portal_user(Api::V1::Client::EmployeeLoansController, user, as_company)
-    get "/api/v1/client/employee_loans"
+    get "/api/v1/client/employee_loans", params: { period: period }.compact
   end
 
   it "shows the person, the amount each payday and what's left, never the loan's name or notes" do
@@ -67,15 +73,58 @@ RSpec.describe "Client employee loans", type: :request do
     expect(response.parsed_body["data"]).to eq([])
   end
 
-  it "shows a loan with no balance kept, with nothing for what's left" do
+  it "leaves out a loan with no balance kept, as the Installment Loans report does" do
+    # A $20 uniform deduction that starts in August, with no history yet.
     loan_type = DeductionType.create!(company: company, name: "Loan", category: "post_tax", sub_category: "loan")
-    no_balance = EmployeeLoan.create!(employee: rosa, company: company, name: "Uniform", tracking_mode: "recurring_no_balance",
-      payment_amount: 20, first_deduction_date: Date.new(2026, 6, 5), status: "active", deduction_type: loan_type)
+    EmployeeLoan.create!(employee: rosa, company: company, name: "Uniform", tracking_mode: "recurring_no_balance",
+      payment_amount: 20, first_deduction_date: Date.new(2026, 8, 7), status: "active", deduction_type: loan_type)
     rosa.employee_deductions.create!(deduction_type: loan_type, amount: 20, active: true)
     get_loans(client_user)
-    row = response.parsed_body["data"].find { |entry| entry["amount"] == "20.00" }
-    expect(row).to include("employee_id" => rosa.id, "left" => nil)
-    expect(no_balance).to be_persisted
+    expect(response.parsed_body["data"].map { |row| row["amount"] }).to eq([ "50.00" ])
+  end
+
+  it "leaves out a payroll field that starts after this payday" do
+    loan.employee_payroll_fields.first.update!(start_date: Date.new(2026, 7, 10))
+    get_loans(client_user)
+    expect(response.parsed_body["data"]).to eq([])
+
+    # The period whose payday it starts on does show it.
+    later = PayrollSubmissionPeriod.create!(company: company, source: "schedule", start_date: Date.new(2026, 6, 28),
+      end_date: Date.new(2026, 7, 11), pay_date: Date.new(2026, 7, 17))
+    get_loans(client_user, period: later.id)
+    expect(response.parsed_body["data"].sole).to include("employee_id" => rosa.id, "amount" => "50.00")
+  end
+
+  it "still shows a loan paid off only by a payroll staff haven't finished, with what the report says is left" do
+    draft = create(:pay_period, company: company, start_date: Date.new(2026, 6, 7), end_date: Date.new(2026, 6, 20), pay_date: Date.new(2026, 6, 26), status: "draft")
+    loan.record_payment!(amount: 400, pay_period: draft, date: draft.pay_date)
+    expect(loan.reload).to be_paid_off # staff see it paid off
+
+    report = InstallmentLoanReportBuilder.new(company, pay_period_scope: PayPeriod.client_finished).loans.sole
+    expect(report).to include(status_as_of: "active", balance_as_of: BigDecimal("400"))
+    get_loans(client_user)
+    expect(response.parsed_body["data"]).to eq([
+      { "employee_id" => rosa.id, "employee_name" => "Rosa Sample", "amount" => "50.00", "schedule" => "every_payday", "left" => "400.00" }
+    ])
+    expect(loan.reload).to be_paid_off # nothing was saved
+  end
+
+  it "shows what the payday would take: never more than what's left" do
+    finished = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 5, 24), end_date: Date.new(2026, 6, 6), pay_date: Date.new(2026, 6, 12))
+    loan.record_payment!(amount: 370, pay_period: finished, date: finished.pay_date)
+    get_loans(client_user)
+    expect(response.parsed_body["data"].sole).to include("amount" => "30.00", "left" => "30.00")
+  end
+
+  it "answers an older open tab with no period, and refuses a period that isn't this company's" do
+    get_loans(client_user, period: nil)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["data"].map { |row| row["employee_id"] }).to eq([ rosa.id ])
+
+    other_period = PayrollSubmissionPeriod.create!(company: other_company, source: "schedule", start_date: Date.new(2026, 6, 14),
+      end_date: Date.new(2026, 6, 27), pay_date: Date.new(2026, 7, 3))
+    get_loans(client_user, period: other_period.id)
+    expect(response).to have_http_status(:not_found)
   end
 
   it "shows a view-only login the same, since it already sees pay amounts" do

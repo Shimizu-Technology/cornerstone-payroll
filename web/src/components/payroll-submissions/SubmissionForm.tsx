@@ -899,7 +899,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{CHANGE_KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
             <Button type="button" variant="outline" onClick={() => setRows(list => [...list, blankRow(addKind)])}><Plus className="mr-1 h-4 w-4" aria-hidden />Add change</Button>
           </div>
-          <ClientLoansList />
+          <ClientLoansList periodRef={period.ref} />
 
 
         </>}

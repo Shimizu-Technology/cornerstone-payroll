@@ -57,7 +57,7 @@ async function mockClient(page: Page): Promise<void> {
     can_switch_company: false, billing_company_ids: [], current_company_id: 97,
   }));
   await page.route('**/api/v1/client/employees**', route => json(route, { data: people, meta: { current_page: 1, total_pages: 1, total_count: 2, per_page: 100 } }));
-  await page.route('**/api/v1/client/employee_loans', route => json(route, { data: loans }));
+  await page.route('**/api/v1/client/employee_loans?**', route => json(route, { data: loans }));
   await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: period }));
   await page.route('**/api/v1/client/dashboard_summary**', route => json(route, { data: {
     enabled: true, can_act: true, pending_changes: 0, attention_items: [], accepts_files: true, next_action: { kind: 'none' },

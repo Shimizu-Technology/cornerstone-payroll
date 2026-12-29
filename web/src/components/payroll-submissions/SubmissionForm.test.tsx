@@ -1200,7 +1200,7 @@ it('lists who has a loan taken out of pay beside Add a change: amount, schedule 
 it('shows nothing about loans when nobody has one, and says so plainly when they can’t be loaded', async () => {
   const view = render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  await waitFor(() => expect(mocks.loans).toHaveBeenCalled());
+  await waitFor(() => expect(mocks.loans).toHaveBeenCalledWith(period.ref));
   expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
   view.unmount();
 

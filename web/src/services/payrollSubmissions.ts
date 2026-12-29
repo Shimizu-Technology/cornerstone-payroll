@@ -156,8 +156,8 @@ export const clientPayrollSubmissionsApi = {
     const query = on ? `?on=${encodeURIComponent(on)}` : '';
     return api.get<PayrollIntakeProfile>(`/client/intake_profile${query}`);
   },
-  /** Who has a loan being taken out of their pay: amounts and what's left only, never what the loan is for. */
-  loans: () => api.get<{ data: ClientLoanDeduction[] }>('/client/employee_loans').then(response => response.data),
+  /** Who has a loan being taken out of their pay on this period's payday: amounts and what's left only, never what the loan is for. */
+  loans: (periodRef: string) => api.get<{ data: ClientLoanDeduction[] }>(`/client/employee_loans?period=${encodeURIComponent(periodRef)}`).then(response => response.data),
   submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
   /** The dates printed in an hours report the client chose, read before sending. Nothing is saved. */
   checkHoursReport: (ref: string, file: File) => {
