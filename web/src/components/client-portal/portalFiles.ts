@@ -68,3 +68,15 @@ export function sentFileMarkedWrong(request: PortalFileRequest): boolean {
   return request.status === 'requested' && request.last_response_set_aside_by === 'client'
     && Boolean(request.last_response_message_id && request.responded_at);
 }
+
+/**
+ * Beside the Download of a file the client said was wrong, naming the file
+ * still owed (the request's own title), so it can't be read as the payday's
+ * other files.
+ */
+export function wrongFileNote(message: ClientPortalMessage, audience: 'client' | 'staff'): string | null {
+  if (message.kind !== 'file_response' || !message.marked_wrong) return null;
+  const title = message.file_request?.title;
+  const owed = title ? ` for “${title}”` : '';
+  return audience === 'staff' ? `Client says this is the wrong file${owed}.` : `You said this is the wrong file${owed}.`;
+}

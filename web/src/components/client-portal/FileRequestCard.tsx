@@ -11,6 +11,7 @@ import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { supportToken } from '@/support/grant';
+import { useSupportSession } from '@/lib/support-session';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
@@ -35,9 +36,11 @@ function clientBadge(request: PortalFileRequest): string {
 function setAsideText(request: PortalFileRequest, audience: 'client' | 'staff', firm: string): string | null {
   if (!sentFileMarkedWrong(request) || !request.responded_at) return null;
   const sent = formatGuam(request.responded_at);
+  // Names the file still owed (this request's title), so it can't be read as
+  // the payday's other files, which the staff board lists separately.
   return audience === 'client'
-    ? `You said the file sent ${sent} was the wrong one. ${sentenceStart(firm)} still needs the right file.`
-    : `The client said the file sent ${sent} was the wrong one. The right one is coming.`;
+    ? `You said the file sent ${sent} for “${request.title}” was the wrong one. ${sentenceStart(firm)} still needs the right file.`
+    : `The client said the file sent ${sent} for “${request.title}” was the wrong one. The right one is coming.`;
 }
 
 function requestDetails(request: PortalFileRequest): string[] {
@@ -193,6 +196,7 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
   const headingId = `file-request-answer-${request.id}`;
   const sent = request.status === 'responded' && request.responded_at ? formatGuam(request.responded_at) : null;
   const setAside = setAsideText(request, 'client', firm);
+  const supportSession = useSupportSession();
   const [marking, setMarking] = useState(false);
   const markKey = useRef<{ responseId: number; key: string } | null>(null);
 
@@ -264,7 +268,8 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
           <Button type="button" size="sm" variant={sent ? 'outline' : 'primary'} disabled={sending || marking} onClick={onOpen}>
             <Upload className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : sent ? 'Wrong file? Send a different one' : 'Send the file'}
           </Button>
-          {sent && (
+          {/* Only the client says their own file was wrong; the server refuses it in a support session too. */}
+          {sent && !supportSession && (
             <Button type="button" size="sm" variant="outline" disabled={sending || marking} onClick={() => void markWrong()}>
               <RotateCcw className="mr-2 h-4 w-4" aria-hidden />{marking ? 'Saving…' : 'Wrong file, the right one is coming'}
             </Button>

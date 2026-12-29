@@ -23,7 +23,7 @@ type Props = {
 type Conflict =
   | { kind: 'time'; message: string }
   | { kind: 'counter'; previous: number; current: number }
-  | { kind: 'requests'; added: number[]; resolved: string[] }
+  | { kind: 'requests'; added: number[]; changed: number[]; resolved: string[] }
   | { kind: 'verification_changes'; addedCount: number; updatedCount: number; resolvedCount: number };
 const warningStyle = 'rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-950';
 const verificationItemKey = (item: { id: number; updated_at: string }) => `${item.id}:${item.updated_at}`;
@@ -105,6 +105,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
     try {
       await onConfirm(payPeriod.id, {
         acknowledged_outstanding_file_request_ids: requests.map(request => request.id),
+        acknowledged_outstanding_file_request_states: requests.map(request => ({ id: request.id, status: request.status })),
         ...(hasPaperChecks && numbering ? { expected_next_check_number: numbering.next_check_number } : {}),
         ...(unverifiedChanges.length > 0 ? {
           acknowledged_verification_items: unverifiedChanges.map((item) => ({ id: item.id, updated_at: item.updated_at })),
@@ -143,6 +144,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
             } else if (code === 'outstanding_file_requests_changed') {
               const updated = pay_period.outstanding_file_requests ?? [];
               setConflict({ kind: 'requests', added: updated.filter(request => !requests.some(old => old.id === request.id)).map(request => request.id),
+                changed: updated.filter(request => requests.some(old => old.id === request.id && old.status !== request.status)).map(request => request.id),
                 resolved: requests.filter(old => !updated.some(request => request.id === old.id)).map(request => request.title) });
             } else if (code === 'unverified_changes_changed') {
               const updated = pay_period.unverified_employee_changes ?? [];
@@ -203,13 +205,13 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
         </div>}
         {(!!requests.length || conflict?.kind === 'requests') && <section aria-label="Outstanding client file requests" className="space-y-3 text-sm">
           {conflict?.kind === 'requests' && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>
-            <p>{requests.length ? 'A file request was added or resolved. Review the list and tick the box again.' : 'A file request was added or resolved. No requests remain outstanding. Review the updated details, then confirm again.'}</p>
+            <p>{requests.length ? 'A file request was added, changed or resolved. Review the list and tick the box again.' : 'A file request was added or resolved. No requests remain outstanding. Review the updated details, then confirm again.'}</p>
             {!!conflict.resolved.length && <p className="mt-2 break-words">Resolved: {conflict.resolved.join('; ')}</p>}
           </div>}
           <div className={warningStyle}>
             <p className="font-semibold">Outstanding client file requests</p>
             {requests.length ? <>
-              <ul className="mt-2 list-disc space-y-2 pl-5">{requests.map(request => <li key={request.id} className="break-words">{request.title} — {request.status_label}{conflict?.kind === 'requests' && conflict.added.includes(request.id) && <span className="font-semibold"> — Added</span>}</li>)}</ul>
+              <ul className="mt-2 list-disc space-y-2 pl-5">{requests.map(request => <li key={request.id} className="break-words">{request.title} — {request.status_label}{conflict?.kind === 'requests' && conflict.added.includes(request.id) && <span className="font-semibold"> — Added</span>}{conflict?.kind === 'requests' && conflict.changed.includes(request.id) && <span className="font-semibold"> — Changed</span>}</li>)}</ul>
               <label className="mt-3 flex min-h-11 cursor-pointer items-start gap-3 leading-6">
                 <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={acknowledged} disabled={busy}
                   onChange={event => setAcknowledgedKey(event.target.checked ? requestKey : null)} />

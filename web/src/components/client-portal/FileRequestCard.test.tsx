@@ -13,6 +13,8 @@ vi.mock('@/services/api', () => ({
   adminPortalFileRequestsApi: { accept: vi.fn(), askAgain: vi.fn(), withdraw: vi.fn() },
 }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
+const support = vi.hoisted(() => ({ on: false }));
+vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: 'Example Bookkeeping' }) }));
 
@@ -28,7 +30,7 @@ const answer = (request: PortalFileRequest, onChanged = vi.fn().mockResolvedValu
 );
 
 beforeEach(() => { vi.clearAllMocks(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.on = false; });
 
 it('lets a client say the sent file was wrong without having the right one yet', async () => {
   vi.mocked(clientPortalFileRequestsApi.markWrongFile).mockResolvedValue({ data: markedWrong, message: { id: 42, thread_id: 3, created_at: '' } });
@@ -43,7 +45,7 @@ it('lets a client say the sent file was wrong without having the right one yet',
 it('shows a request marked wrong as still needed, to the client and to staff', () => {
   render(answer(markedWrong));
   expect(screen.getByText('Still needed')).toBeTruthy();
-  expect(screen.getByText(/You said the file sent .* was the wrong one\. Example Bookkeeping still needs the right file\./)).toBeTruthy();
+  expect(screen.getByText(/You said the file sent .* for “.+” was the wrong one\. Example Bookkeeping still needs the right file\./)).toBeTruthy();
   expect(screen.queryByText(/^Sent /)).toBeNull();
   expect(screen.getByRole('button', { name: 'Send the file' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Wrong file, the right one is coming' })).toBeNull();
@@ -51,7 +53,7 @@ it('shows a request marked wrong as still needed, to the client and to staff', (
 
   render(<FileRequestCard request={markedWrong} audience="staff" onChanged={vi.fn()} />);
   expect(screen.getByText('Waiting for the file')).toBeTruthy();
-  expect(screen.getByText(/The client said the file sent .* was the wrong one\. The right one is coming\./)).toBeTruthy();
+  expect(screen.getByText(/The client said the file sent .* for “.+” was the wrong one\. The right one is coming\./)).toBeTruthy();
   cleanup();
 
   render(<FileRequestCard request={markedWrong} audience="client" onChanged={vi.fn()} />);
@@ -62,4 +64,11 @@ it('gives a view-only client no new button', () => {
   auth.isClientViewer = true;
   render(<FileRequestCard request={sent} audience="client" onChanged={vi.fn()} />);
   expect(screen.queryByRole('button', { name: /Wrong file/ })).toBeNull();
+});
+
+it('never offers the wrong-file choice in a Sign in as or View As session', () => {
+  support.on = true;
+  render(answer(sent));
+  expect(screen.getByRole('button', { name: 'Wrong file? Send a different one' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Wrong file, the right one is coming' })).toBeNull();
 });

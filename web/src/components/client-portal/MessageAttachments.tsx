@@ -7,16 +7,17 @@ import type { ClientDocument } from '@/services/api';
 import { fileTypeLabel, formatFileSize, saveDocument, type PortalDocumentsApi } from './portalFiles';
 import { useFirmName } from '@/hooks/useFirmName';
 
-export function MessageAttachments({ documents, api }: { documents: ClientDocument[]; api: PortalDocumentsApi }): ReactElement | null {
+/** note: said beside each file's Download (a file the client said was wrong). */
+export function MessageAttachments({ documents, api, note }: { documents: ClientDocument[]; api: PortalDocumentsApi; note?: string | null }): ReactElement | null {
   if (!documents.length) return null;
   return (
     <ul className="mt-3 space-y-2" aria-label={`${documents.length} attached ${documents.length === 1 ? 'file' : 'files'}`}>
-      {documents.map(document => <AttachmentRow key={document.id} document={document} api={api} />)}
+      {documents.map(document => <AttachmentRow key={document.id} document={document} api={api} note={note} />)}
     </ul>
   );
 }
 
-function AttachmentRow({ document, api }: { document: ClientDocument; api: PortalDocumentsApi }): ReactElement {
+function AttachmentRow({ document, api, note }: { document: ClientDocument; api: PortalDocumentsApi; note?: string | null }): ReactElement {
   const firm = useFirmName();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [payload, setPayload] = useState<DocumentPreviewPayload | null>(null);
@@ -70,6 +71,7 @@ function AttachmentRow({ document, api }: { document: ClientDocument; api: Porta
               {[!archived && document.file_name !== document.title ? document.file_name : null, fileTypeLabel(document.file_name), formatFileSize(document.file_size)].filter(Boolean).join(' · ')}
             </span>
             {archived && <span className="block text-xs text-neutral-700">Kept with this message as a record. Ask {firm} if you need it.</span>}
+            {note && <span className="mt-1 block font-semibold text-warning-800">{note}</span>}
             {blockedNote && <span className="block text-xs text-neutral-700">{blockedNote}</span>}
             {error && <span role="alert" className="block text-xs text-danger-700">{error}</span>}
           </span>

@@ -731,6 +731,8 @@ export type AcknowledgedVerificationItem = {
 
 export type PayrollCommitSnapshot = {
   acknowledged_outstanding_file_request_ids: number[];
+  /** The state each request was shown in: a file marked wrong keeps its ID but not its state. */
+  acknowledged_outstanding_file_request_states?: { id: number; status: string }[];
   expected_next_check_number?: number;
   acknowledged_verification_items?: AcknowledgedVerificationItem[];
 };
@@ -6050,6 +6052,8 @@ export interface ClientPortalMessage {
   document?: ClientDocument | null;
   documents?: ClientDocument[];
   file_request?: PortalFileRequest | null;
+  /** This sent file is the one the client said was wrong; it stays marked after a newer file or a withdrawal. */
+  marked_wrong?: boolean;
 }
 
 export type PortalMessagePayload = { body?: string; document_ids?: number[]; idempotency_key: string };

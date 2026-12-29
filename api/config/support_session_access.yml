@@ -95,6 +95,10 @@ refused:
   api/v1/client/team_access:
     message: access
     actions: [create_change_request]
+  # Saying their own sent file was wrong is the client's word, like approving.
+  api/v1/client/portal_file_requests:
+    message: signing
+    actions: [mark_wrong_file]
   api/v1/employee_portal/account:
     message: access
     actions: [claim]
@@ -223,6 +227,7 @@ allowed:
 
   # Actions in controllers that also have refused or already-refusing actions.
   by action:
+    api/v1/client/portal_file_requests: [respond]
     api/v1/admin/companies: [create, payday_preview, create_migration_rehearsal, retry_migration_rehearsal,
                              create_migration_promotion_backup, apply_migration_promotion]
     api/v1/admin/timekeeping_assignments: [archive_review_group, archive_schedule, archive_site, archive_work_category,
@@ -411,7 +416,6 @@ allowed:
     - api/v1/admin/user_invitations # answers 410: invites are sent from Users
     - api/v1/client/documents
     - api/v1/client/employee_app_settings
-    - api/v1/client/portal_file_requests
     - api/v1/client/portal_messages
     - api/v1/client/portal_threads
 

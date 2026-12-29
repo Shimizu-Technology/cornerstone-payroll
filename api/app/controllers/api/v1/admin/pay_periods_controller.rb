@@ -937,6 +937,7 @@ module Api
           service = lifecycle_service
           service.commit!(
             acknowledged_outstanding_file_request_ids: params[:acknowledged_outstanding_file_request_ids],
+            acknowledged_outstanding_file_request_states: params[:acknowledged_outstanding_file_request_states],
             expected_next_check_number: params[:expected_next_check_number],
             acknowledged_verification_items: params[:acknowledged_verification_items]
           )

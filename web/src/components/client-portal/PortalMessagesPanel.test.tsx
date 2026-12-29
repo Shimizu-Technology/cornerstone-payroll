@@ -545,6 +545,25 @@ it('marks an earlier file for a request Replaced and keeps it in the conversatio
   expect(newer.textContent).not.toContain('Replaced');
 });
 
+it('keeps Wrong file on the file the client marked, after a newer file, with a note beside its Download that names the file owed', async () => {
+  const responded = { ...riley, status: 'responded' as const, status_label: 'File sent, waiting for Cornerstone', responded_at: '2026-11-12T01:00:00Z', last_response_message_id: 6 };
+  const conversation = requestThread(responded, [
+    { id: 5, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T00:33:00Z', file_request: responded, documents: [doc(80, 'wrong-week')], marked_wrong: true },
+    { id: 6, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T01:00:00Z', file_request: responded, documents: [doc(81, 'right-week')], marked_wrong: false },
+  ] as ClientPortalThread['messages']);
+  api.list.mockResolvedValue({ data: [conversation] }); api.get.mockResolvedValue({ data: conversation });
+  const { container } = render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audience="staff" audienceLabel="client" description="Staff messages" />));
+  await screen.findByText('The client sent a different file after this one.');
+  const older = container.querySelector('[data-message-id="5"]') as HTMLElement;
+  const newer = container.querySelector('[data-message-id="6"]') as HTMLElement;
+  expect(within(older).getByText('Wrong file')).toBeTruthy();
+  // Beside that file's own Download, naming the request it was sent for.
+  const row = within(older).getByRole('button', { name: /^Download / }).closest('li') as HTMLElement;
+  expect(within(row).getByText('Client says this is the wrong file for “Riley timesheet”.')).toBeTruthy();
+  expect(within(newer).queryByText('Wrong file')).toBeNull();
+  expect(newer.textContent).not.toMatch(/wrong file for/);
+});
+
 it('opens a linked request in view, and a view-only client sees it without a form', async () => {
   api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
   const scroll = vi.fn();

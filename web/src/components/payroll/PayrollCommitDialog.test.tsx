@@ -98,7 +98,7 @@ describe('Payroll commit confirmation', () => {
     expect(screen.getByRole('dialog').querySelector('script')).toBeNull();
     expect(screen.getByText('Paper checks will be numbered from 1200 (last used: 1199)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], expected_next_check_number: 1200 });
+    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [], expected_next_check_number: 1200 });
     await act(async () => {});
     view.rerender(<PayrollCommitDialog {...state} open={false} />);
     api.get.mockResolvedValue({ pay_period: { ...period, check_number_summary: { ...period.check_number_summary, next_check_number: 1300 } } });
@@ -121,7 +121,7 @@ describe('Payroll commit confirmation', () => {
     expect(screen.queryByText(/Voided pay period|Reversed paycheck/)).toBeNull();
     expect(screen.getByText('Review overtime classification')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], expected_next_check_number: 1200 });
+    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [], expected_next_check_number: 1200 });
   });
 
   it('lists unreviewed wage warnings and leaves committing available', async () => {
@@ -170,7 +170,7 @@ describe('Payroll commit confirmation', () => {
     expect(screen.getByText(/Riley's timesheet/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm commit' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [1], expected_next_check_number: 1200 });
+    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [1], acknowledged_outstanding_file_request_states: [{ id: 1, status: 'requested' }], expected_next_check_number: 1200 });
   });
   it.each(['outstanding_file_requests_changed', 'check_number_changed'])('reloads after %s and requires another confirmation', async code => {
     api.get.mockResolvedValueOnce({ pay_period: { ...period, outstanding_file_requests: [request] } })
@@ -185,7 +185,7 @@ describe('Payroll commit confirmation', () => {
     expect(document.activeElement).toBe(alert);
     expect(alert.textContent).toBe(code === 'check_number_changed'
       ? 'The next check number changed to 1300 (it was 1200). Check your stock, then confirm again.'
-      : 'A file request was added or resolved. Review the list and tick the box again.');
+      : 'A file request was added, changed or resolved. Review the list and tick the box again.');
     expect(alert.closest('section')?.getAttribute('aria-label')).toBe(code === 'check_number_changed' ? 'Check numbering' : 'Outstanding client file requests');
     expect(screen.queryByText(/Reload the record/)).toBeNull();
     expect(screen.getByText(/numbered from 1300/)).toBeTruthy();
@@ -193,7 +193,20 @@ describe('Payroll commit confirmation', () => {
     expect(screen.getByRole('button', { name: 'Confirm commit' })).toHaveProperty('disabled', true);
     expect(state.onConfirm).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [1, 2], expected_next_check_number: 1300 });
+    expect(state.onConfirm).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [1, 2], acknowledged_outstanding_file_request_states: [{ id: 1, status: 'requested' }, { id: 2, status: 'requested' }], expected_next_check_number: 1300 });
+  });
+  it('sends the state each request was shown in, and marks one the client has since changed', async () => {
+    const sent = { ...request, status: 'responded', status_label: 'File sent' };
+    api.get.mockResolvedValueOnce({ pay_period: { ...period, outstanding_file_requests: [sent] } })
+      .mockResolvedValue({ pay_period: { ...period, outstanding_file_requests: [request] } });
+    const state = props(); state.onConfirm.mockRejectedValueOnce(new ApiError('Changed.', 409, undefined, { code: 'outstanding_file_requests_changed' }));
+    render(<PayrollCommitDialog {...state} />); await loaded();
+    fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    expect(state.onConfirm).toHaveBeenCalledWith(12, expect.objectContaining({
+      acknowledged_outstanding_file_request_states: [{ id: 1, status: 'responded' }] }));
+    await screen.findByText(/Waiting for the file/); await loaded();
+    expect(screen.getByText((_, element) => element?.tagName === 'LI' && element.textContent === "Riley's timesheet — Waiting for the file — Changed")).toBeTruthy();
+    expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
   });
   it('keeps ordinary errors visible without reloading', async () => {
     const state = props(); state.onConfirm.mockRejectedValueOnce(new ApiError('Recalculate payroll', 422));
@@ -214,7 +227,7 @@ describe('Payroll commit confirmation', () => {
     api.get.mockResolvedValue({ pay_period: { ...period, payroll_items: [{ payment_delivery_method: 'direct_deposit' }] } });
     const state = props(); render(<PayrollCommitDialog {...state} />); await loaded();
     expect(screen.queryByText(/Paper checks will/)).toBeNull(); fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [] });
+    expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
   });
   it('hides stale totals and requests on the initial load and while reloading after a conflict', async () => {
     let finish!: (data: { pay_period: PayPeriod }) => void;
@@ -253,7 +266,7 @@ describe('Payroll commit confirmation', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(state.onConfirm).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
-    expect(state.onConfirm).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [], expected_next_check_number: 1200 });
+    expect(state.onConfirm).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [], expected_next_check_number: 1200 });
   });
 
   it('requires per-item checkboxes for unverified employee changes and reloads cleanly on 409 unverified_changes_changed', async () => {
@@ -318,6 +331,7 @@ describe('Payroll commit confirmation', () => {
 
     expect(state.onConfirm).toHaveBeenLastCalledWith(12, {
       acknowledged_outstanding_file_request_ids: [],
+      acknowledged_outstanding_file_request_states: [],
       expected_next_check_number: 1200,
       acknowledged_verification_items: [
         { id: 501, updated_at: '2026-11-28T01:10:00.000000Z' },

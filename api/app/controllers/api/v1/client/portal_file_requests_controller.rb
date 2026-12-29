@@ -13,7 +13,8 @@ module Api
           render_step(file_request_actions.respond!(@file_request, step_params))
         end
 
-        # "That was the wrong file; the right one is coming."
+        # "That was the wrong file; the right one is coming." Refused in a
+        # support session (config/support_session_access.yml).
         def mark_wrong_file
           render_step(file_request_actions.mark_wrong_file!(@file_request, step_params))
         end

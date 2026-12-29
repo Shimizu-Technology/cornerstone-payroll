@@ -89,7 +89,12 @@ module PortalFileRequests
     # as when staff ask again, and the sent file stays in the conversation.
     def mark_wrong_file!(request, params)
       body = message_body(params[:body])
-      step!(request, params, kind: "file_request_asked_again", body: body) do |locked, _message|
+      # A retry must name the same file: the one current when the step was saved.
+      same_file = lambda do |saved|
+        marked = request.messages.where(kind: "file_response").where("id < ?", saved.id).maximum(:id)
+        params[:response_message_id].to_s == marked.to_s
+      end
+      step!(request, params, kind: "file_request_asked_again", body: body, replay_matches: same_file) do |locked, _message|
         require_current_response!(locked, params, newer: "A newer file was sent. Look at that one first.")
         locked.update!(status: "requested")
         [ "portal_file_requests#mark_wrong_file", "file_request_responded" ]
@@ -138,7 +143,7 @@ module PortalFileRequests
 
     # Locks conversation then request, replays a retried step, and otherwise
     # saves the step's message before the block updates the request.
-    def step!(request, params, kind:, body:, documents: [])
+    def step!(request, params, kind:, body:, documents: [], replay_matches: nil)
       key = idempotency_key(params)
       message = nil
       replayed = false
@@ -147,7 +152,7 @@ module PortalFileRequests
         request.lock!
         if key && (message = request.client_portal_thread.messages.find_by(author_id: @actor.id, idempotency_key: key))
           unless message.portal_file_request_id == request.id && message.kind == kind && message.body.to_s == body.to_s &&
-              message.attachment_ids == documents.map(&:id)
+              message.attachment_ids == documents.map(&:id) && (replay_matches.nil? || replay_matches.call(message))
             raise Conflict, "This retry key was used for a different message"
           end
 

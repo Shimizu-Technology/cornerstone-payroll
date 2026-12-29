@@ -105,7 +105,8 @@ class PayPeriodLifecycleService
 
   attr_reader :acknowledged_outstanding_file_requests, :acknowledged_verification_items
 
-  def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil)
+  def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil,
+              acknowledged_outstanding_file_request_states: nil)
     acknowledgement_ids = { batch: [], entries: [] }
     created_receipt = nil
     with_financial_pay_period_lock do
@@ -143,6 +144,7 @@ class PayPeriodLifecycleService
 
         requests = pay_period.outstanding_client_file_requests.lock.to_a
         validate_file_request_snapshot!(requests, acknowledged_outstanding_file_request_ids)
+        validate_file_request_states!(requests, acknowledged_outstanding_file_request_states)
         validate_check_number_snapshot!(expected_next_check_number)
         required_verification_items = validate_verification_acknowledgements!(acknowledged_verification_items)
         PayrollSubmissions::LinkPayPeriod.for_commit!(pay_period)
@@ -213,6 +215,22 @@ class PayPeriodLifecycleService
       raise InvalidTransitionError, "Choose the outstanding client file request IDs you reviewed."
     end
     return if Array(acknowledged_ids).map(&:to_i).uniq.sort == requests.map(&:id).sort
+
+    raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
+  end
+
+  # The state each request was shown in (File sent, Waiting for the file).
+  # A file the client marked wrong keeps its ID, so IDs alone miss it. An
+  # older open tab sends no states and is checked by ID only, as before.
+  def validate_file_request_states!(requests, acknowledged_states)
+    return if acknowledged_states.nil?
+
+    shown = Array(acknowledged_states).each_with_object({}) do |entry, states|
+      entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+      entry = entry.to_h.stringify_keys
+      states[entry["id"].to_s] = entry["status"].to_s
+    end
+    return if requests.all? { |request| shown[request.id.to_s] == request.status.to_s }
 
     raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
   end
