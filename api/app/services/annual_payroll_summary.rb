@@ -171,6 +171,9 @@ class AnnualPayrollSummary
       employee_count: (native_items.map(&:employee_id) + imported_paychecks.map(&:employee_id)).compact.uniq.length,
       cornerstone_payroll_count: native_items.map(&:pay_period_id).uniq.length,
       cornerstone_paycheck_count: native_items.length,
+      # The first payday counted that the firm ran here, so the client can see
+      # where a part-year total starts.
+      first_cornerstone_pay_date: native_items.filter_map { |item| item.pay_period.pay_date }.min&.iso8601,
       quickbooks_payroll_count: regular_historical_period_count(imported_paychecks),
       quickbooks_paycheck_count: regular_historical_paycheck_count(imported_paychecks),
       quickbooks_record_count: imported_paychecks.length,

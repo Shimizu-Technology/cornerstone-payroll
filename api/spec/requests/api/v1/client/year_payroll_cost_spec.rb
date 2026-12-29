@@ -97,6 +97,14 @@ RSpec.describe "Client year payroll cost", type: :request do
     expect(response.parsed_body.dig("stats", "ytd_totals", "net_pay")).to eq(1090.0)
   end
 
+  it "names the first payday the firm ran here, so a part-year total says where it starts" do
+    paycheck(committed_run(pay_date: Date.new(2026, 9, 18)))
+    paycheck(committed_run(pay_date: Date.new(2026, 10, 2)))
+    body = reports
+    row = body.dig("report", "years").find { |year| year["year"] == body.fetch("current_year") }
+    expect(row).to include("cornerstone_payroll_count" => 2, "first_cornerstone_pay_date" => "2026-09-18")
+  end
+
   it "leaves out a voided run and counts its correction" do
     voided = create(:pay_period, :voided, company: company, start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14), pay_date: Date.new(2026, 4, 18))
     paycheck(voided)

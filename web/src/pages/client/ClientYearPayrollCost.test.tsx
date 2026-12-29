@@ -75,3 +75,16 @@ it('"See every year" is a router link to the annual totals, a new history entry'
   expect(after.split(' ')[1]).not.toBe(before.split(' ')[1]);
   expect(router.state.historyAction).toBe('PUSH');
 });
+
+it('says it counts only payroll the firm ran here, and from which payday, when earlier months are missing', () => {
+  renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 7, cornerstone_payroll_count: 7, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText(/This counts only payroll .* ran here, starting with the Sep 17, 2026 payday\. Earlier 2026 paydays aren't included\./)).toBeTruthy();
+  cleanup();
+  // A year that starts in early January has nothing missing to point out.
+  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  expect(screen.queryByText(/This counts only payroll/)).toBeNull();
+  cleanup();
+  // With earlier records the total already includes them.
+  renderCard(<ClientYearPayrollCost years={[row(2026, { quickbooks_record_count: 4, cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
+  expect(screen.queryByText(/This counts only payroll/)).toBeNull();
+});

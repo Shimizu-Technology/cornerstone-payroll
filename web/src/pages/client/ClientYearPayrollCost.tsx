@@ -6,6 +6,7 @@ import type { AnnualPayrollSummaryRow } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { useFirmName } from '@/hooks/useFirmName';
 import { clientUnconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
+import { formatDate } from '@/lib/display-date';
 
 /** The home page's "This year's payroll cost" links here. */
 export const YEAR_COST_ANCHOR = 'this-years-payroll-cost';
@@ -27,6 +28,9 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
   const unconfirmed = row?.unconfirmed_employer_paycheck_count ?? 0;
   const firm = useFirmName();
   const { search } = useLocation();
+  // No earlier records for the year and a first payday after early January:
+  // a part-year total says where it starts.
+  const onlyHere = Boolean(row && row.cornerstone_payroll_count > 0 && !earlierRecords);
   const paydays = !row ? 'No finished paydays yet this year'
     : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
       : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';
@@ -41,6 +45,11 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
             <p className="text-sm text-neutral-600">
               {currentYear} · {paydays}
             </p>
+            {onlyHere && row?.first_cornerstone_pay_date && row.first_cornerstone_pay_date > `${currentYear}-01-14` && (
+              <p className="max-w-3xl text-sm font-medium leading-6 text-neutral-800">
+                This counts only payroll {firm} ran here, starting with the {formatDate(row.first_cornerstone_pay_date)} payday. Earlier {currentYear} paydays aren&apos;t included.
+              </p>
+            )}
             {unconfirmed > 0 && (
               <p className="max-w-3xl text-sm font-medium leading-6 text-amber-800">
                 {clientUnconfirmedEmployerNote(unconfirmed, firm)}

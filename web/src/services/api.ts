@@ -3892,6 +3892,8 @@ export interface AnnualPayrollSummaryRow {
   employee_count: number;
   cornerstone_payroll_count: number;
   cornerstone_paycheck_count: number;
+  /** The first payday counted that the firm ran here (YYYY-MM-DD). */
+  first_cornerstone_pay_date?: string | null;
   quickbooks_payroll_count: number;
   quickbooks_paycheck_count: number;
   quickbooks_record_count: number;
