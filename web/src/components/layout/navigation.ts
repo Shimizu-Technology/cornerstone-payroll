@@ -100,6 +100,8 @@ import {
   UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
+import type { CompanyListItem } from '@/services/api';
+import { coworkerAccessBlock } from '@/lib/coworker-access';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
@@ -182,6 +184,13 @@ export interface NavigationCompany {
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
   practice_portal?: boolean;
+  /** Read for "Give a coworker access" (coworkerAccessBlock): where its message would be refused. */
+  client_view_only?: boolean;
+  test_workspace_read_only?: boolean;
+  test_workspace_expired?: boolean;
+  test_workspace_archived_at?: string | null;
+  test_workspace_sealed_at?: string | null;
+  test_workspace_purpose?: CompanyListItem['test_workspace_purpose'];
   test_workspace?: boolean;
   payroll_environment?: string;
   form_941x_workspace_available?: boolean;
@@ -269,7 +278,9 @@ export interface NavigationEntry {
 
 /** Only the firm makes logins; a client manager asks for one (view-only people can't). */
 function canAskForCoworkerAccess(ctx: NavigationContext): boolean {
-  return ctx.isClient && ctx.user?.client_access_level === 'manager' && !ctx.activeCompany?.practice_portal;
+  // A support session isn't known here; the page itself says so (useSupportSession).
+  return ctx.isClient && ctx.user?.client_access_level === 'manager'
+    && coworkerAccessBlock(ctx.activeCompany, { isClientViewer: false, supportSession: false }) === null;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [

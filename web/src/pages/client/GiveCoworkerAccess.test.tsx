@@ -6,8 +6,11 @@ import { clearAllDrafts, readDraft } from '@/components/client-portal/messageDra
 import { GiveCoworkerAccess } from './GiveCoworkerAccess';
 
 const auth = vi.hoisted(() => ({ user: { id: 5 }, isClientViewer: false }));
+const company = vi.hoisted(() => ({ current: { id: 2 } as Record<string, unknown> }));
+const support = vi.hoisted(() => ({ on: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth, useAuth: () => auth }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Example Bookkeeping', activeCompany: { id: 2 } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Example Bookkeeping', activeCompany: company.current }) }));
+vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 
 function Where() { const location = useLocation(); return <p data-testid="where">{location.pathname}{location.search}</p>; }
 const view = () => render(<MemoryRouter initialEntries={['/give-coworker-access']}><Routes>
@@ -16,7 +19,7 @@ const view = () => render(<MemoryRouter initialEntries={['/give-coworker-access'
 </Routes></MemoryRouter>);
 
 beforeEach(() => { clearAllDrafts(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.on = false; company.current = { id: 2 }; });
 
 it('writes a message to the firm with the name, email and what they can do, and opens it unsent', () => {
   view();
@@ -37,5 +40,25 @@ it('gives a view-only login no form or button', () => {
   auth.isClientViewer = true;
   view();
   expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
+});
+
+it('in a Sign in as or View As session, says so and offers no form', () => {
+  support.on = true;
+  view();
+  expect(screen.getByRole('note').textContent).toMatch(/You’re using Sign in as/);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
+});
+
+it.each([
+  [{ id: 2, practice_portal: true }, /This is your practice copy, so a message from here doesn't reach Example Bookkeeping/],
+  [{ id: 2, test_workspace_read_only: true }, /This payroll site can't send messages right now\. To add a coworker, contact Example Bookkeeping\./],
+  [{ id: 2, active: false }, /can't send messages right now/],
+])('offers no form where the message would be refused (%j), and says who to contact', (where, said) => {
+  company.current = where;
+  view();
+  expect(screen.getByText(said)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Write the message' })).toBeNull();
   expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
 });

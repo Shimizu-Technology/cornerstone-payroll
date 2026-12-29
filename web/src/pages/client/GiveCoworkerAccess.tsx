@@ -11,7 +11,9 @@ import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { messageDraftScope, startDraft } from '@/components/client-portal/messageDrafts';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { WhoToCall } from '@/components/client-portal/WhoToCall';
-import { supportToken } from '@/support/grant';
+import { SupportSessionNote } from '@/components/support/SupportSessionNote';
+import { useSupportSession } from '@/lib/support-session';
+import { coworkerAccessBlock } from '@/lib/coworker-access';
 
 export const GIVE_COWORKER_ACCESS_PATH = '/give-coworker-access';
 
@@ -38,9 +40,11 @@ export function GiveCoworkerAccess(): ReactElement {
   const firm = useFirmName();
   const Firm = sentenceStart(firm);
   const auth = useOptionalAuth();
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, activeCompany } = useCompany();
   const navigate = useNavigate();
-  const viewOnly = auth?.isClientViewer === true || Boolean(supportToken);
+  const supportSession = useSupportSession();
+  // Offered only where the message to the firm would be accepted.
+  const blocked = coworkerAccessBlock(activeCompany, { isClientViewer: auth?.isClientViewer === true, supportSession });
   const ids = { name: useId(), email: useId(), canDo: useId() };
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -64,9 +68,18 @@ export function GiveCoworkerAccess(): ReactElement {
       <div className="p-4 sm:p-6 lg:p-8">
         <Card className="max-w-2xl">
           <CardContent className="space-y-4 pt-6">
-            {viewOnly ? (
+            {blocked === 'view_only' ? (
               <div className="space-y-3">
                 <ViewOnlyNotice does="asks for a coworker's login" />
+                <WhoToCall question="Want a coworker added?" />
+              </div>
+            ) : blocked === 'support_session' ? (
+              <SupportSessionNote />
+            ) : blocked ? (
+              <div className="space-y-3">
+                <p className="text-sm text-neutral-700">{blocked === 'practice'
+                  ? `This is your practice copy, so a message from here doesn't reach ${firm}. To add a coworker to your real payroll site, contact ${firm}.`
+                  : `This payroll site can't send messages right now. To add a coworker, contact ${firm}.`}</p>
                 <WhoToCall question="Want a coworker added?" />
               </div>
             ) : (

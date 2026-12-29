@@ -10,14 +10,17 @@ const api = vi.hoisted(() => ({ get: vi.fn() }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
 vi.mock('@/services/api', () => ({ default: api }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClientViewer: auth.isClientViewer }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: { id: 3, name: 'Example Bakery' }, activeOrganizationName: 'Example Payroll Firm' }) }));
+const company = vi.hoisted(() => ({ current: { id: 3, name: 'Example Bakery' } as Record<string, unknown> }));
+const support = vi.hoisted(() => ({ on: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeCompany: company.current, activeOrganizationName: 'Example Payroll Firm' }) }));
+vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
 }));
 
 const render = (ui: ReactNode) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; });
+afterEach(() => { cleanup(); vi.resetAllMocks(); auth.isClientViewer = false; support.on = false; company.current = { id: 3, name: 'Example Bakery' }; });
 
 it('tells a view-only person to ask their company’s manager, since they can’t send messages', async () => {
   auth.isClientViewer = true;
@@ -48,4 +51,20 @@ it('lists each visit', async () => {
 
   expect(await screen.findByText('Sample Staff viewed as Sample Manager')).toBeTruthy();
   expect(screen.queryByText(/hasn't opened your portal/)).toBeNull();
+});
+
+it('links Give a coworker access only where its message would be accepted', async () => {
+  api.get.mockResolvedValue({ events: [] });
+  company.current = { id: 3, name: 'Example Bakery', practice_portal: true };
+  render(<SupportAccessLogs />);
+  expect(screen.getByText(/This page doesn't add anyone\. To give a coworker access, contact Example Payroll Firm\./)).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Give a coworker access' })).toBeNull();
+  await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");
+  cleanup();
+
+  company.current = { id: 3, name: 'Example Bakery' };
+  support.on = true;
+  render(<SupportAccessLogs />);
+  expect(screen.queryByRole('link', { name: 'Give a coworker access' })).toBeNull();
+  await screen.findByText("Example Payroll Firm hasn't opened your portal yet.");
 });
