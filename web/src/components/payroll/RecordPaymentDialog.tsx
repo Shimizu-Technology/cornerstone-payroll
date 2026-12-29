@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
-import { useFeedback } from '@/components/ui/action-feedback';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -57,9 +56,10 @@ function message(caught: unknown) {
 
 type DuplicateReceipt = { id: number; recordedOn: string; canApplyAfterReview: boolean };
 const UNSAVED_PAYMENT_MESSAGE = 'You have unsaved payment evidence. Leave without saving?';
-const SAVE_IN_PROGRESS_MESSAGE = 'A save is still running. Leave this window?';
-export const REMITTANCE_SAVE_FINISHED = 'payroll:remittance-save-finished';
-type DetachedFailure = (caught: unknown, action: string) => boolean;
+const SAVE_IN_PROGRESS_MESSAGE = 'This is still being saved. If you leave now, check Payment and wage evidence in Taxes owed to see whether it was saved.';
+type SaveFailure = (caught: unknown, action: string) => boolean;
+type SaveNotice = { text: string; role: 'status' | 'alert' };
+type SaveResult = { notice: SaveNotice; withdrawnId?: number; reloadEvidence?: boolean; focus?: boolean };
 
 function duplicateReceipt(caught: unknown): DuplicateReceipt | null {
   if (!(caught instanceof ApiError) || caught.status !== 409 || !caught.data || typeof caught.data !== 'object') return null;
@@ -81,13 +81,12 @@ interface RecordingProps {
 }
 
 export function RemittanceRecordingPanel(props: RecordingProps) {
-  const { activeCompanyId, activeCompany, scopeChangePending } = useCompany();
-  const scopeMatches = !scopeChangePending && (activeCompanyId === null || activeCompanyId === props.center.company_id);
-  const companyName = activeCompany?.id === props.center.company_id ? activeCompany.name : `Client #${props.center.company_id}`;
-  return <CompanyRemittanceRecordingPanel {...props} scopeMatches={scopeMatches} companyName={companyName} />;
+  const { activeCompanyId, scopeChangePending } = useCompany();
+  const sameClient = activeCompanyId === null || activeCompanyId === props.center.company_id;
+  return <CompanyRemittanceRecordingPanel key={props.center.company_id} {...props} sameClient={sameClient} scopeMatches={sameClient && !scopeChangePending} />;
 }
 
-function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMatches, companyName }: RecordingProps & { scopeMatches: boolean; companyName: string }) {
+function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClient, scopeMatches }: RecordingProps & { sameClient: boolean; scopeMatches: boolean }) {
   const companyId = center.company_id;
   const flag = center.remittance_recording_enabled;
   const enabled = scopeMatches && flag !== false;
@@ -96,7 +95,8 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
   const [loadingMore, setLoadingMore] = useState(false);
   const pagination = useRef<AbortController | null>(null);
   const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof; obligation?: PayrollLiabilityCenterObligation } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<SaveNotice | null>(null);
+  const [saveResult, setSaveResult] = useState<SaveResult | null>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const focusNotice = useRef(false);
   const [fetchError, setFetchError] = useState('');
@@ -105,29 +105,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
   const mounted = useRef(false);
   const scopeGeneration = useRef(0);
   const recordingGeneration = scopeGeneration.current;
-  const refreshOnReturn = useRef(false);
-  const { notify } = useFeedback({ acrossClients: true });
-
-  const refreshBalances = useCallback((status?: string) => {
-    refreshController.current?.abort();
-    const controller = new AbortController();
-    refreshController.current = controller;
-    void remittanceRecording.center(companyId, controller.signal).then((response) => {
-      if (!controller.signal.aborted) onUpdated(response.payroll_liability_center);
-    }).catch(() => {
-      if (!controller.signal.aborted && status) {
-        setNotice(`${status} Refresh the Liability Center for updated balances.`);
-      }
-    });
-  }, [companyId, onUpdated]);
+  const clientStillSelected = useRef(sameClient);
+  const stayedDuringSave = useRef(false);
 
   useLayoutEffect(() => {
+    clientStillSelected.current = sameClient;
     if (scopeMatches) return;
     scopeGeneration.current += 1;
     refreshController.current?.abort();
     pagination.current?.abort();
     focusNotice.current = false;
-  }, [scopeMatches]);
+  }, [sameClient, scopeMatches]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -138,21 +126,6 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
     };
   }, []);
 
-  useLayoutEffect(() => {
-    const refreshLateSave = () => {
-      refreshOnReturn.current = !scopeMatches;
-      if (!scopeMatches) return;
-      setRefresh(value => value + 1);
-      refreshBalances();
-    };
-    if (scopeMatches && refreshOnReturn.current) refreshLateSave();
-    const onSaveFinished = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail === companyId) refreshLateSave();
-    };
-    window.addEventListener(REMITTANCE_SAVE_FINISHED, onSaveFinished);
-    return () => window.removeEventListener(REMITTANCE_SAVE_FINISHED, onSaveFinished);
-  }, [companyId, refreshBalances, scopeMatches]);
-
   useEffect(() => {
     pagination.current?.abort();
     if (!enabled) {
@@ -160,7 +133,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
       setRecording(null);
       if (!scopeMatches) {
         setEditor(null);
-        setNotice('');
+        setNotice(null);
       }
       setFetchError('');
       return;
@@ -188,6 +161,39 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
   }, [companyId, enabled, flagKnown, center, refresh, scopeMatches]);
 
   useEffect(() => {
+    if (!saveResult) return;
+    if (!sameClient) {
+      setSaveResult(null);
+      return;
+    }
+    if (!scopeMatches) return;
+
+    setSaveResult(null);
+    setEditor(null);
+    setFetchError('');
+    setNotice(saveResult.notice);
+    focusNotice.current = Boolean(saveResult.focus);
+    if (saveResult.withdrawnId !== undefined) {
+      setRecording(current => current && {
+        ...current,
+        settlements: current.settlements.filter(proof => proof.id !== saveResult.withdrawnId),
+      });
+    }
+    if (saveResult.reloadEvidence) setRefresh(value => value + 1);
+    refreshController.current?.abort();
+    const controller = new AbortController();
+    refreshController.current = controller;
+    void remittanceRecording.center(companyId, controller.signal).then(response => {
+      if (!controller.signal.aborted) onUpdated(response.payroll_liability_center);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setNotice(current => current === saveResult.notice
+        ? { ...current, text: `${current.text} Refresh the Liability Center for updated balances.` }
+        : current);
+    });
+  }, [companyId, onUpdated, sameClient, saveResult, scopeMatches]);
+
+  useEffect(() => {
     if (editor || !focusNotice.current || !noticeRef.current) return;
     focusNotice.current = false;
     noticeRef.current.focus();
@@ -195,10 +201,12 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
 
   if (!scopeMatches) return <>{children?.()}</>;
 
+  const saveNotice = notice && <p ref={noticeRef} tabIndex={-1} role={notice.role}
+    className={notice.role === 'alert' ? 'text-sm text-danger-800' : 'text-sm text-neutral-800'}>{notice.text}</p>;
   if (!recording) return <>
     {children?.()}
-    {fetchError ? <p role="alert" className="p-4 text-sm">{fetchError}</p>
-      : notice && <p ref={noticeRef} tabIndex={-1} role="status" className="p-4 text-sm">{notice}</p>}
+    {fetchError && <p role="alert" className="p-4 text-sm">{fetchError}</p>}
+    {saveNotice && <div className="p-4">{saveNotice}</div>}
   </>;
 
   const loadMore = async () => {
@@ -229,47 +237,36 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
     }
   };
 
-  const windowIsGone = () => !mounted.current || recordingGeneration !== scopeGeneration.current;
-  const notifyAfterClosing = (tone: 'success' | 'error', message: string) => {
-    notify({ tone, message });
-    window.dispatchEvent(new CustomEvent(REMITTANCE_SAVE_FINISHED, { detail: companyId }));
-  };
-  const detachedFailure: DetachedFailure = (caught, action) => {
-    if (!windowIsGone()) return false;
+  const reportSaveFailure: SaveFailure = (caught, action) => {
+    const stayed = stayedDuringSave.current;
+    stayedDuringSave.current = false;
+    if (!mounted.current || !clientStillSelected.current) return true;
+    if (!stayed && recordingGeneration === scopeGeneration.current) return false;
     const duplicate = duplicateReceipt(caught);
     const refused = caught instanceof ApiError && caught.status >= 400 && caught.status < 500 && caught.status !== 408;
     const status = duplicate
-      ? `A matching receipt already exists for ${companyName}. The new payment evidence was not recorded.`
+      ? 'A matching receipt already exists. The new payment evidence was not recorded.'
       : refused
-        ? `${action} for ${companyName} was not recorded.`
-        : `The result of saving ${action.toLowerCase()} for ${companyName} could not be confirmed.`;
-    notifyAfterClosing('error', `${status} Check Payment and wage evidence in Taxes owed.`);
+        ? `${action} was not recorded.`
+        : `We couldn't confirm it was saved. Check Payment and wage evidence in Taxes owed.`;
+    setSaveResult({ notice: { role: 'alert', text: status }, reloadEvidence: !recording.withdraw_only });
     return true;
   };
 
   const saved = (status: string, withdrawnId?: number) => {
-    if (windowIsGone()) {
-      notifyAfterClosing('success', `${status} This was for ${companyName}.`);
-      return;
-    }
-
-    focusNotice.current = editor?.kind === 'payment' && Boolean(editor.obligation);
-    setEditor(null);
-    setFetchError('');
-    setNotice(status);
-    if (withdrawnId !== undefined) {
-      setRecording((current) => current ? {
-        ...current,
-        settlements: current.settlements.filter((item) => item.id !== withdrawnId),
-      } : current);
-    }
-    if (!recording.withdraw_only) setRefresh((value) => value + 1);
-    refreshBalances(status);
+    stayedDuringSave.current = false;
+    if (!mounted.current || !clientStillSelected.current) return;
+    setSaveResult({
+      notice: { role: 'status', text: status }, withdrawnId, reloadEvidence: !recording.withdraw_only,
+      focus: recordingGeneration === scopeGeneration.current && editor?.kind === 'payment' && Boolean(editor.obligation),
+    });
   };
 
   const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !payment.has_remittance_proof);
 
   const canRecord = (payPeriodId: number) => !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
+  // Declining the prompt keeps the editor open until the save can report to this panel.
+  const onStay = () => { stayedDuringSave.current = true; };
   return (<>
     {children?.((obligation) => canRecord(obligation.pay_period_id) && (
       <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11 w-full whitespace-normal"
@@ -281,7 +278,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>}
       {fetchError && <p className="text-sm text-danger-800" role="alert">{fetchError}</p>}
-      {notice && <p ref={noticeRef} tabIndex={-1} className="text-sm text-neutral-800" role="status">{notice}</p>}
+      {saveNotice}
       {!recording.withdraw_only && hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
       {recording.settlements.length > 0 && (
         <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
@@ -304,12 +301,12 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMat
         </ul>
       )}
       {recording.next_page && <Button type="button" variant="outline" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more evidence and payrolls'}</Button>}
-      {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={(status) => saved(status, editor.proof.id)} onDetachedFailure={detachedFailure} />}
+      {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={(status) => saved(status, editor.proof.id)} onSaveFailure={reportSaveFailure} onStay={onStay} />}
       {!recording.withdraw_only && editor?.kind === 'payment' && (
-        <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} initialObligation={editor.obligation} onClose={() => setEditor(null)} onSaved={saved} onDetachedFailure={detachedFailure} />
+        <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} initialObligation={editor.obligation} onClose={() => setEditor(null)} onSaved={saved} onSaveFailure={reportSaveFailure} onStay={onStay} />
       )}
       {!recording.withdraw_only && editor?.kind === 'wages' && (
-        <WageDeliveryDialog companyId={companyId} periods={recording.periods} onClose={() => setEditor(null)} onSaved={saved} onDetachedFailure={detachedFailure} />
+        <WageDeliveryDialog companyId={companyId} periods={recording.periods} onClose={() => setEditor(null)} onSaved={saved} onSaveFailure={reportSaveFailure} onStay={onStay} />
       )}
     </section>
   </>);
@@ -327,14 +324,15 @@ function cents(text: string | number) {
   return Math.round((Number(text) || 0) * 100);
 }
 
-export function RecordPaymentDialog({ center, recording, previous, initialObligation, onClose, onSaved, onDetachedFailure }: {
+export function RecordPaymentDialog({ center, recording, previous, initialObligation, onClose, onSaved, onSaveFailure, onStay }: {
   center: PayrollLiabilityCenter;
   recording: RecordingContext;
   previous?: RecordedProof;
   initialObligation?: PayrollLiabilityCenterObligation;
   onClose: () => void;
   onSaved: (status: string) => void;
-  onDetachedFailure?: DetachedFailure;
+  onSaveFailure?: SaveFailure;
+  onStay?: () => void;
 }) {
   const visiblePeriods = new Set(recording.periods.map(({ id }) => id).concat(previous?.intended_allocation.map(({ pay_period_id }) => pay_period_id) ?? []));
   const visibleObligations = center.obligations.filter(({ pay_period_id }) => visiblePeriods.has(pay_period_id));
@@ -428,7 +426,7 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
         ? `${success} ${formatCurrency(unapplied)} unapplied. ${result.review_message ?? 'Review with the recipient.'}`
         : result.review_message ? `${success} ${result.review_message}` : success);
     } catch (caught) {
-      if (onDetachedFailure?.(caught, 'Payment evidence')) return;
+      if (onSaveFailure?.(caught, 'Payment evidence')) return;
       const match = duplicateReceipt(caught);
       if (match) {
         setDuplicate(match);
@@ -446,7 +444,7 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
     <Dialog open onOpenChange={(open) => {
       if (!open && !busy && (!dirty || window.confirm(UNSAVED_PAYMENT_MESSAGE))) onClose();
     }} dismissOnEscape={!busy}>
-      {(dirty || busy) && <UnsavedPayrollChangesGuard dirty message={busy ? SAVE_IN_PROGRESS_MESSAGE : UNSAVED_PAYMENT_MESSAGE} />}
+      {(dirty || busy) && <UnsavedPayrollChangesGuard dirty blockSearchChanges={busy} message={busy ? SAVE_IN_PROGRESS_MESSAGE : UNSAVED_PAYMENT_MESSAGE} onStay={busy ? onStay : undefined} />}
       <DialogContent className="w-full max-w-2xl">
         <DialogHeader>
           <DialogTitle>{previous ? 'Correct payment evidence' : 'Record payment'}</DialogTitle>
@@ -564,12 +562,13 @@ function ProofAmount({ category, obligation, open, value, onChange }: {
   );
 }
 
-function WithdrawDialog({ companyId, proof, onClose, onSaved, onDetachedFailure }: {
+function WithdrawDialog({ companyId, proof, onClose, onSaved, onSaveFailure, onStay }: {
   companyId: number;
   proof: RecordedProof;
   onClose: () => void;
   onSaved: (status: string) => void;
-  onDetachedFailure: DetachedFailure;
+  onSaveFailure: SaveFailure;
+  onStay: () => void;
 }) {
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -585,7 +584,7 @@ function WithdrawDialog({ companyId, proof, onClose, onSaved, onDetachedFailure 
       await remittanceRecording.withdraw(companyId, proof.id, reason);
       onSaved('Payment proof withdrawn.');
     } catch (caught) {
-      if (!onDetachedFailure(caught, 'Payment proof withdrawal')) setError(message(caught));
+      if (!onSaveFailure(caught, 'Payment proof withdrawal')) setError(message(caught));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -594,7 +593,7 @@ function WithdrawDialog({ companyId, proof, onClose, onSaved, onDetachedFailure 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} dismissOnEscape={!busy}>
-      {busy && <UnsavedPayrollChangesGuard dirty message={SAVE_IN_PROGRESS_MESSAGE} />}
+      {busy && <UnsavedPayrollChangesGuard dirty blockSearchChanges message={SAVE_IN_PROGRESS_MESSAGE} onStay={onStay} />}
       <DialogContent className="w-full max-w-lg">
         <DialogHeader>
           <DialogTitle>Withdraw payment proof</DialogTitle>
@@ -613,12 +612,13 @@ function WithdrawDialog({ companyId, proof, onClose, onSaved, onDetachedFailure 
   );
 }
 
-function WageDeliveryDialog({ companyId, periods, onClose, onSaved, onDetachedFailure }: {
+function WageDeliveryDialog({ companyId, periods, onClose, onSaved, onSaveFailure, onStay }: {
   companyId: number;
   periods: RecordingContext['periods'];
   onClose: () => void;
   onSaved: (status: string) => void;
-  onDetachedFailure: DetachedFailure;
+  onSaveFailure: SaveFailure;
+  onStay: () => void;
 }) {
   const [periodId, setPeriodId] = useState(periods[0]?.id);
   const [busy, setBusy] = useState(false);
@@ -638,7 +638,7 @@ function WageDeliveryDialog({ companyId, periods, onClose, onSaved, onDetachedFa
       });
       onSaved('Wage delivery attestation saved.');
     } catch (caught) {
-      if (!onDetachedFailure(caught, 'Wage delivery attestation')) setError(message(caught));
+      if (!onSaveFailure(caught, 'Wage delivery attestation')) setError(message(caught));
     } finally {
       setBusy(false);
     }
@@ -646,7 +646,7 @@ function WageDeliveryDialog({ companyId, periods, onClose, onSaved, onDetachedFa
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} dismissOnEscape={!busy}>
-      {busy && <UnsavedPayrollChangesGuard dirty message={SAVE_IN_PROGRESS_MESSAGE} />}
+      {busy && <UnsavedPayrollChangesGuard dirty blockSearchChanges message={SAVE_IN_PROGRESS_MESSAGE} onStay={onStay} />}
       <DialogContent className="w-full max-w-lg">
         <DialogHeader>
           <DialogTitle>Attest wage delivery</DialogTitle>

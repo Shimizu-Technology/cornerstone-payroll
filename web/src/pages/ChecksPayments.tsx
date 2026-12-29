@@ -32,7 +32,6 @@ import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/component
 import { DRT } from '@/lib/constants';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
-import { REMITTANCE_SAVE_FINISHED } from '@/components/payroll/RecordPaymentDialog';
 import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
@@ -205,7 +204,7 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 }
 
 export function ChecksPayments() {
-  const { activeCompanyId, activeCompany, scopeChangePending } = useCompany();
+  const { activeCompanyId, activeCompany } = useCompany();
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canWrite = canWriteCompany(activeCompany);
   const auth = useOptionalAuth();
@@ -737,20 +736,6 @@ export function ChecksPayments() {
   // The register shows the same checks (numbers, printed and paid dates),
   // so every saved change reloads it too.
   const refreshRegister = useCallback(() => setCheckRegisterRefreshVersion(value => value + 1), []);
-  useLayoutEffect(() => {
-    // A loaded Taxes owed panel handles its own refresh. During loading or on
-    // another tab the page can still refresh the original client's balances.
-    if (scopeChangePending || (tab === 'taxes-owed' && !liabilityLoading && !liabilityError &&
-        liabilityCenter?.company_id === activeCompanyId)) return;
-    const refreshAfterSave = (event: Event) => {
-      if (!(event instanceof CustomEvent) || event.detail !== activeCompanyId) return;
-      void loadLiabilities();
-      void reloadChecks();
-      refreshRegister();
-    };
-    window.addEventListener(REMITTANCE_SAVE_FINISHED, refreshAfterSave);
-    return () => window.removeEventListener(REMITTANCE_SAVE_FINISHED, refreshAfterSave);
-  }, [activeCompanyId, liabilityCenter, liabilityError, liabilityLoading, loadLiabilities, refreshRegister, reloadChecks, scopeChangePending, tab]);
 
   // Shows the saved payment at once, then reloads the filtered page and its
   // totals: a Mark Paid under the Printed filter leaves the list, and an

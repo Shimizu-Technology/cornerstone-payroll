@@ -96,6 +96,63 @@ async function capture(page: Page, target: Locator, name: string) {
   await page.screenshot({ path: `${evidenceDir}/${before ? 'before' : 'after'}-${page.viewportSize()?.width}-${name}.png`, animations: 'disabled' });
 }
 
+test('a busy tax evidence save asks before the client picker, search, and Back', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await fixtures(page);
+  await page.route(/\/api\/v1\/companies(?:\?|$)/, route => route.fulfill({ json: {
+    companies: [
+      { id: 1, organization_id: 1, name: 'Demo Data Kitchen', active: true, payroll_environment: 'live' },
+      { id: 2, organization_id: 1, name: 'Demo Data Market', active: true, payroll_environment: 'live' },
+    ],
+    current_company_id: 1, can_switch_company: true,
+  } }));
+
+  let finishSave!: () => void;
+  const hold = new Promise<void>(resolve => { finishSave = resolve; });
+  await page.route('**/api/v1/admin/remittance_recording', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await hold;
+    return route.fulfill({ status: 422, json: { error: 'Receipt was refused.' } });
+  });
+
+  await page.goto('/checks-payments?tab=payments');
+  await page.getByRole('tab', { name: 'Taxes owed' }).click();
+  await page.getByRole('button', { name: 'Already paid? Record it' }).click();
+  const payment = page.getByRole('dialog', { name: 'Record payment' });
+  await payment.getByLabel('Confirmation number').fill('DEMO-EFTPS');
+  await payment.getByLabel('Total payment').fill('120');
+  await payment.getByRole('button', { name: 'Save payment evidence' }).click();
+  await expect(payment.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+
+  const stayOnTaxesOwed = async (attempt: () => Promise<unknown>) => {
+    const prompt = page.waitForEvent('dialog').then(async dialog => {
+      const message = dialog.message();
+      await dialog.dismiss();
+      return message;
+    });
+    await attempt();
+    expect(await prompt).toBe('This is still being saved. If you leave now, check Payment and wage evidence in Taxes owed to see whether it was saved.');
+    await expect(page).toHaveURL(/tab=taxes-owed/);
+    await expect(payment.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  };
+
+  try {
+    // Exercise the picker and command handlers even with their controls inert behind the active dialog.
+    const menu = page.getByRole('navigation', { name: 'Main menu', includeHidden: true });
+    await menu.getByRole('button', { name: /Demo Data Kitchen/, includeHidden: true }).dispatchEvent('click');
+    await stayOnTaxesOwed(() => menu.getByRole('button', { name: 'Demo Data Market', exact: true, includeHidden: true }).dispatchEvent('click'));
+    await page.keyboard.press('Control+Alt+k');
+    const search = page.getByRole('dialog', { name: 'Switch client', includeHidden: true });
+    await stayOnTaxesOwed(() => search.getByRole('button', { name: /Demo Data Market/, includeHidden: true }).dispatchEvent('click'));
+    await stayOnTaxesOwed(() => page.evaluate(() => history.back()));
+    await expect(menu.getByRole('button', { name: /Demo Data Kitchen/, includeHidden: true })).toBeVisible();
+  } finally {
+    finishSave();
+  }
+  await expect(payment).toBeHidden();
+  await expect(page.getByRole('region', { name: 'Payment and wage evidence' }).getByRole('alert')).toHaveText('Payment evidence was not recorded.');
+});
+
 for (const width of [390, 1280]) {
   test.describe(`staff retest at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height: width === 390 ? 844 : 900 }); });
