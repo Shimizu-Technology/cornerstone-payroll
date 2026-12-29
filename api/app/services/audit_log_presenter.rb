@@ -182,6 +182,25 @@ class AuditLogPresenter
   # Headlines that are whole without a subject: "Jordan Kline downloaded their W-4 copy".
   SUBJECTLESS_ACTIONS = %w[employee_w4#employee_copy].freeze
 
+  SETTINGS_ACTIONS = {
+    "update_company_workweek" => "changed the workweek",
+    "confirm_company_workweek" => "confirmed the workweek",
+    "approve_payday_exception" => "approved an exception to the payday rule",
+    "reports#update_quarterly_compliance_packet_task" => "updated the quarterly compliance packet task"
+  }.freeze
+  MODULE_ACTIONS = {
+    "module_switch#turned_on" => "turned on",
+    "module_switch#turned_off" => "turned off",
+    "organization_module_switch#turned_on" => "turned on",
+    "organization_module_switch#turned_off" => "turned off"
+  }.freeze
+  RECORD_ACTIONS = {
+    "create" => "added", "update" => "updated", "destroy" => "deleted",
+    "delete" => "deleted", "archive" => "archived", "restore" => "restored",
+    "approve" => "approved", "reject" => "rejected", "cancel" => "cancelled",
+    "send" => "sent", "open" => "opened", "confirm" => "confirmed"
+  }.freeze
+
   def self.preload_pay_period_subjects(logs)
     return load_pay_period_subjects(logs) if TenantScope.current
 
@@ -273,8 +292,12 @@ class AuditLogPresenter
       form_headline
     elsif log.action.in?(SUBJECTLESS_ACTIONS)
       "#{actor_name} #{verb}"
+    elsif (phrase = settings_phrase)
+      "#{actor_name} #{phrase}"
+    elsif (known_verb = verb)
+      [ actor_name, known_verb, subject ].compact_blank.join(" ")
     else
-      [ actor_name, verb, subject ].compact_blank.join(" ")
+      fallback_headline
     end
   end
 
@@ -296,7 +319,31 @@ class AuditLogPresenter
   end
 
   def verb
-    notice_outcome_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb || fallback_verb
+    notice_outcome_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb
+  end
+
+  def settings_phrase
+    return SETTINGS_ACTIONS[log.action] if SETTINGS_ACTIONS.key?(log.action)
+
+    direction = MODULE_ACTIONS[log.action] or return
+    metadata = log.metadata || {}
+    label = if log.action.start_with?("organization_module_switch#")
+      OrganizationModuleSwitchService::LABELS[metadata["switch_key"]]
+    else
+      ModuleSwitch::LABELS[metadata["key"]]
+    end
+    label ||= log.subject_name.presence || "a feature"
+    "#{direction} #{label}"
+  end
+
+  def fallback_headline
+    action = log.action.to_s.split(/[.#]/).last.to_s
+    if (past = RECORD_ACTIONS[action])
+      return "#{actor_name} #{past} #{subject.presence || 'a record'}"
+    end
+
+    label = action.tr("_", " ").squish.presence || "activity"
+    [ actor_name, "recorded “#{label}”", ("for #{subject}" if subject.present?) ].compact.join(" ")
   end
 
   # W-9 notice rows are written for every attempt, so the label follows the

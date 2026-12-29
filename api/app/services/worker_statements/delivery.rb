@@ -322,6 +322,10 @@ module WorkerStatements
     def recipient_for!(locked_company, employee, origin)
       recipient = WorkerStatements.on_file_email(employee, verified: origin == "self")
       unless recipient
+        if origin == "self" && WorkerStatements.on_file_email(employee, verified: false)
+          raise ValidationError.new("statement_email_unconfirmed", "Confirm the email already listed in My info before sending a pay stub.")
+        end
+
         message = if origin == "self"
           "Add and confirm your email in My info first."
         else

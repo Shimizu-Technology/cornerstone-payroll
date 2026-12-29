@@ -113,6 +113,54 @@ RSpec.describe "Staff remittance estimates", type: :request do
     expect(response).to have_http_status(:not_found)
   end
 
+  describe "the staff due-date editor context" do
+    let(:editor_path) { "/api/v1/admin/payroll_liability_center/due_date_context" }
+    let(:editor_params) { { pay_period_id: run.id, authority: } }
+
+    before do
+      activate
+      ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor:, expected_id: nil)
+    end
+
+    it "reads the existing estimate without entering a due date" do
+      get editor_path, headers: headers, params: editor_params
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("estimated_latest_on" => "2026-12-25")
+      expect(PayrollLiabilityObligationDueDate.where(pay_period: run)).to be_empty
+    end
+
+    it "does not follow a pay period into another company or firm" do
+      [ company.organization, create(:organization) ].each do |organization|
+        other_run = create(:pay_period, :committed, company: create(:company, organization:))
+        get editor_path, headers: headers, params: editor_params.merge(pay_period_id: other_run.id)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq("estimated_latest_on" => nil)
+        get editor_path, headers: headers(company_id: other_run.company_id), params: editor_params
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
+    %w[manager viewer].each do |level|
+      context "with a client with #{level} access" do
+        let(:caller) { create(:user, :with_client_assignment, company:, role: "client", client_access_level: level, clerk_id: "user_date_#{level}") }
+
+        it "denies the staff endpoint" do
+          get editor_path, headers: headers, params: editor_params
+          expect(response).to have_http_status(:forbidden)
+        end
+      end
+    end
+
+    context "with an employee identity" do
+      let(:caller) { create(:user, company:, role: "employee", clerk_id: "user_date_employee") }
+
+      it "denies the staff endpoint" do
+        get editor_path, headers: headers, params: editor_params
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+  end
+
   it "returns 404 for an active view-as session even when estimates are enabled" do
     actor.update!(role: "super_admin", view_as_allowed: true)
     activate

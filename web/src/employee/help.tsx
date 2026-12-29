@@ -51,7 +51,7 @@ export function HelpTab(): ReactElement {
     <Page title="Help">
       <div className="emp-cards-grid">
         <Card title={brand.isFallback ? 'Questions about your pay?' : `Ask ${brand.name}`}>
-          <ContactsCard contacts={contacts} lead="Questions about your pay or this app? These people can help." fallbackTitle="Questions about your pay or this app?" />
+          <ContactsCard contacts={contacts} allowCopy={!readOnly} lead="Questions about your pay or this app? These people can help." fallbackTitle="Questions about your pay or this app?" />
         </Card>
         <Card title="Common questions">
           <div className="emp-faq">

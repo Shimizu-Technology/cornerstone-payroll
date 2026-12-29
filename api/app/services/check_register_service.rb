@@ -113,7 +113,7 @@ class CheckRegisterService
       issuance_method: issued_event&.evidence_type,
       issuance_reference: issued_event&.evidence_reference,
       previous_check_numbers: item.check_events.map(&:check_number).compact.uniq - [ item.check_number ]
-    )
+    ).merge(committed_payroll: item.pay_period.committed?)
   end
 
   # When this paycheck was printed under its current number. A correction can

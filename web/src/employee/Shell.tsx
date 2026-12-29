@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, House, LogOut, ShieldCheck, Timer, UserRound, WifiOff, type LucideIcon } from 'lucide-react';
 import { keepFormNames } from './formNames';
@@ -19,9 +19,9 @@ const TABS: ReadonlyArray<{ to: string; label: string; icon: LucideIcon }> = [
   { to: '/help', label: 'Help', icon: CircleHelp },
 ];
 
-function MainNav(): ReactElement {
+function MainNav({ navRef }: { navRef: Ref<HTMLElement> }): ReactElement {
   return (
-    <nav className="emp-nav" aria-label="Main">
+    <nav ref={navRef} className="emp-nav" aria-label="Main">
       {TABS.map(({ to, label, icon: Icon }) => (
         <NavLink key={to} to={to} end={to === '/'} className="emp-tab" onClick={focusHeadingOnNextScreen}>
           <Icon aria-hidden="true" className="emp-tab-icon" />
@@ -208,7 +208,9 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
   // The header names a 1099 contractor's app as theirs, never "Employee pay" (review 1, point 5).
   const contractor = useIsContractor();
+  const shell = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
+  const nav = useRef<HTMLElement>(null);
 
   // The banner and status bars change the sticky top's height; anchor jumps land below it.
   useEffect(() => {
@@ -225,8 +227,23 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
     };
   }, []);
 
+  // Extra rows of larger tab labels need more room at the bottom of the page.
+  useEffect(() => {
+    const bar = nav.current;
+    const frame = shell.current;
+    if (!bar || !frame) return;
+    const update = () => frame.style.setProperty('--emp-tabbar-reserve', `${bar.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(bar);
+    return () => {
+      observer?.disconnect();
+      frame.style.removeProperty('--emp-tabbar-reserve');
+    };
+  }, [showNav]);
+
   return (
-    <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
+    <div ref={shell} className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
       <div ref={top} className="emp-top">
         {viewAs && <ViewOnlyBanner {...viewAs} />}
         <header className="emp-header">
@@ -241,7 +258,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
                 <span className="emp-brand-sub">{brand.appName ? brand.name : contractor ? 'Contractor pay' : 'Employee pay'}</span>
               </span>
             </span>
-            {showNav && <MainNav />}
+            {showNav && <MainNav navRef={nav} />}
             <PhoneAccountMenu destinations={destinations} />
             <div className="emp-header-signout">
               {supervisorWorkspaceUrl && (

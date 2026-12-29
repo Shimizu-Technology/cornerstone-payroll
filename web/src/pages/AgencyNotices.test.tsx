@@ -1623,7 +1623,7 @@ describe('AgencyNotices when logging is turned off', () => {
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
 
     expect(await screen.findByText('Logging letters is turned off for your clients')).toBeTruthy();
-    expect(screen.getByText(/An admin turns it on for each client/)).toBeTruthy();
+    expect(screen.getByText(/Ask the person who manages access for your payroll firm/)).toBeTruthy();
     expect(accessState.moduleStatus).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
     expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' }).getAttribute('href'))
