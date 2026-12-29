@@ -164,6 +164,15 @@ describe('My job', () => {
     // A calculated next check that pays a different rate has no start date of its own.
     show('/my-info', { ...JOB, pay: { type: 'hourly', rates: [{ label: null, rate: '18.00', change: { rate: '15.00', effective_on: null } }] } });
     expect((await jobCard()).textContent).toContain('$18.00 an hourYour next paycheck uses $15.00 an hour');
+    cleanup();
+
+    // The server names that check's payday, so the amount says which payday it is for.
+    show('/my-info', { ...JOB, pay: { type: 'hourly', rates: [{ label: null, rate: '650.00', change: { rate: '2275.00', effective_on: null, pay_date: '2026-12-31' } }] } });
+    expect((await jobCard()).textContent).toContain('$650.00 an hourYour Dec 31 paycheck uses $2,275.00 an hour');
+    cleanup();
+
+    show('/my-info', { ...JOB, pay: { type: 'flat_fee', per_period: '650.00', change: { per_period: '2275.00', annual: null, effective_on: null, pay_date: '2026-12-31' } } });
+    expect((await jobCard()).textContent).toContain('Your Dec 31 paycheck uses $2,275.00 each payday');
   });
 
   it('notes a salary change per payday, and shows the original hire date after a rehire', async () => {

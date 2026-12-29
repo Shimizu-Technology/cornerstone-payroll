@@ -38,17 +38,18 @@ function hasAmounts(pay: JobPay | null): boolean {
 
 /**
  * The amount the next paycheck will use: "Changes to $17.00 an hour on Dec 1",
- * or "Your next paycheck uses $15.00 an hour" once that check is calculated.
+ * or "Your Dec 31 paycheck uses $15.00 an hour" once that check is calculated,
+ * so it's clear which payday the amount is for.
  */
-function ChangeNote({ children, effectiveOn }: { children: ReactNode; effectiveOn: string | null }): ReactElement {
-  if (!effectiveOn) return <span className="emp-job-change">Your next paycheck uses {children}</span>;
+function ChangeNote({ children, effectiveOn, payDate }: { children: ReactNode; effectiveOn: string | null; payDate?: string | null }): ReactElement {
+  if (!effectiveOn) return <span className="emp-job-change">Your {payDate ? shortDate(payDate) : 'next'} paycheck uses {children}</span>;
   return <span className="emp-job-change">Changes to {children} on {shortDate(effectiveOn)}</span>;
 }
 
 function PeriodChange({ change }: { change: PeriodPayChange | null }): ReactElement | null {
   if (!change) return null;
   return (
-    <ChangeNote effectiveOn={change.effectiveOn}>
+    <ChangeNote effectiveOn={change.effectiveOn} payDate={change.payDate}>
       <Money value={change.perPeriod} /> each payday{change.annual && <> (<Money value={change.annual} /> a year)</>}
     </ChangeNote>
   );
@@ -61,7 +62,7 @@ function PayValue({ pay }: { pay: JobPay }): ReactElement {
       return (
         <span className="flex flex-col">
           <span><Money value={only.rate} /> an hour</span>
-          {only.change && <ChangeNote effectiveOn={only.change.effectiveOn}><Money value={only.change.rate} /> an hour</ChangeNote>}
+          {only.change && <ChangeNote effectiveOn={only.change.effectiveOn} payDate={only.change.payDate}><Money value={only.change.rate} /> an hour</ChangeNote>}
         </span>
       );
     }
@@ -73,7 +74,7 @@ function PayValue({ pay }: { pay: JobPay }): ReactElement {
               <span className="min-w-0 break-words font-normal">{rate.label ?? 'Hourly'}</span>
               <span className="shrink-0"><Money value={rate.rate} /> an hour</span>
             </span>
-            {rate.change && <ChangeNote effectiveOn={rate.change.effectiveOn}><Money value={rate.change.rate} /> an hour</ChangeNote>}
+            {rate.change && <ChangeNote effectiveOn={rate.change.effectiveOn} payDate={rate.change.payDate}><Money value={rate.change.rate} /> an hour</ChangeNote>}
           </li>
         ))}
       </ul>
