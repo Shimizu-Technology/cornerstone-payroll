@@ -24,13 +24,26 @@ RSpec.describe PayrollSubmissions::ExtraHoursPaycheck do
     expect(refusal).to be_nil
   end
 
+  it "keeps an explicit custom earnings override in the comparison even when it is empty" do
+    item.mark_custom_earnings_overridden!
+    item.save!
+    expect(refusal).to include("saved entries")
+  end
+
+  it "keeps a legacy null custom columns value distinct from the blank paycheck defaults" do
+    item.update_columns(custom_columns_data: nil)
+    expect(described_class.inputs(item)["custom_columns_data"]).to be_nil
+    expect(refusal).to include("saved entries")
+  end
+
   {
     pay_rate: 21, holiday_hours: 1, pto_hours: 1, overtime_hours: 1, reported_tips: 42, tips_paid_out: 8, tips: 3,
     tip_pool: "Evening", loan_deduction: 17, loan_payment: 18, named_loan_payments: { "123" => 17 },
     bonus: 25, imported_bonus: 25, non_taxable_pay: 3, withholding_tax_override: 1, additional_withholding_override: 1,
     employer_retirement_match: 12, retirement_payment: 8, withholding_tax_adjustment: 4,
     custom_earnings: [ { "label" => "Uniform", "amount" => 3 } ], custom_deductions: [ { "label" => "Club", "amount" => 2 } ],
-    custom_columns_data: { "notes" => "Staff entry" }, hours_source_key: "manual", check_memo: "Staff entry"
+    custom_columns_data: { "notes" => "Staff entry" }, hours_source_key: "manual", check_memo: "Staff entry",
+    qualified_overtime_compensation: 12
   }.each do |field, value|
     it "refuses a zero-file-hours paycheck with saved #{field}" do
       item.update_columns(field => value)

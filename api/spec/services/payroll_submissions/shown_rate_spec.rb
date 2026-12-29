@@ -46,8 +46,8 @@ RSpec.describe "Extra hours: the rate the client saw" do
   end
 
   it "checks the displayed regular rate and stores only the server's cents" do
-    employee.update_columns(pay_rate: 20.125)
-    employee.employee_compensation_changes.update_all(pay_rate: 20.125)
+    employee.update_columns(pay_rate: 20.13)
+    employee.employee_compensation_changes.update_all(pay_rate: 20.13)
     row = { "kind" => "extra_hours", "employee_id" => employee.id, "rate_source" => "regular", "regular_hours" => "4" }
     expect(refusal(row)).to include("Check the regular pay rate shown")
     expect(refusal(row.merge("shown_rate" => "20.125"))).to include("$20.13")

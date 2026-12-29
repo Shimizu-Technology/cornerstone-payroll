@@ -34,7 +34,7 @@ module PayrollSubmissions
     def for(employee, date)
       return nil unless employee && refusal(employee, date).nil?
 
-      Rate.new(employee.default_payroll_rate_on(date).to_d.round(2))
+      Rate.new(employee.default_payroll_rate_on(date).to_d)
     end
 
     # nil when the regular pay rate can be used; otherwise a plain sentence
@@ -50,8 +50,12 @@ module PayrollSubmissions
         return "#{name} is paid a salary, not by the hour. Write what to pay in the notes instead."
       end
       return "#{name} has a saved job. Choose the job these hours were worked in." if employee.wage_rates_on(date).any?
-      unless compensation.pay_rate.to_d.round(2).positive?
+      rate = employee.default_payroll_rate_on(date).to_d
+      unless rate.positive?
         return "#{name} has no hourly rate on file for this payday. Write the hours in the notes and ask your payroll firm to add the rate."
+      end
+      unless rate == rate.round(2)
+        return "#{name}’s regular pay rate uses fractions of a cent. Write the extra hours in the notes instead."
       end
 
       nil

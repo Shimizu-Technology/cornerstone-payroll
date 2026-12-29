@@ -2456,6 +2456,7 @@ export const payPeriodsApi = {
       no_tips_or_loans?: boolean;
       wage_rate_choices?: Record<string, number>;
       confirm_client_changes?: boolean;
+      confirmed_extra_hours_removal_employee_ids?: number[];
       reviewed_changes?: { change_index: number; amount?: string; hours?: string; regular_hours?: string; overtime_hours?: string; workweek?: number; baseline_regular_hours?: string; baseline_overtime_hours?: string; preview_token?: string; decision?: string; reason?: string; pay_choice?: string; saved_period_pay?: string; workbook_period_pay?: string }[];
     },
     confirmHighHours?: ConfirmHighHours,
@@ -3209,7 +3210,13 @@ export type ClientChangePrefillRow = {
   pay_conflict?: boolean;
 };
 
-export type ClientChangePrefill = { submission_id: number; revision: number; manual_review_warnings?: string[]; removals?: string[]; rows: ClientChangePrefillRow[] };
+export type ClientChangePrefill = {
+  submission_id: number;
+  revision: number;
+  manual_review_warnings?: string[];
+  earlier_extra_hours?: { employee_id: number; employee_name: string; hours: string; in_files: boolean; source_has_hours: boolean }[];
+  rows: ClientChangePrefillRow[];
+};
 
 export interface ImportSourceDocument {
   id: number;

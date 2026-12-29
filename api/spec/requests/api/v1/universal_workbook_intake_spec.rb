@@ -936,7 +936,9 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
              import_id: response.parsed_body.fetch("import_id"),
-             portal_source_id: response.parsed_body.dig("portal_source", "selection_id")
+             portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
+             confirm_client_changes: true,
+             confirmed_extra_hours_removal_employee_ids: [ employee_01.id ]
            },
            as: :json
       expect(response).to have_http_status(:ok), response.body

@@ -38,7 +38,9 @@ RSpec.describe PayrollSubmissions::ImportChanges do
   it "does not write on preview and requires explicit complete confirmation" do
     expect { service.proposals }.not_to change(PayrollItem, :count)
     expect(service.proposals.first).to include(amount: "4500.00", employee_id: owner.id)
-    expect { service.apply_to(rows, reviewed: reviewed, confirmed: false) }.to raise_error(ArgumentError, /Confirm/)
+    expect do
+      service.apply_to(rows.deep_dup, reviewed: reviewed, confirmed: false, previewed_baselines: previewed_baselines_for)
+    end.to raise_error(ArgumentError, /Confirm/)
     expect { service.apply_to(rows, reviewed: reviewed.first(1), confirmed: true) }.to raise_error(ArgumentError, /every/)
     bad_owner = [ reviewed.first.merge(amount: "4500.001"), reviewed.last ]
     expect { service.apply_to(rows, reviewed: bad_owner, confirmed: true, previewed_baselines: previewed_baselines_for) }.to raise_error(ArgumentError, /valid/)

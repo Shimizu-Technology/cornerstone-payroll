@@ -24,7 +24,7 @@ function json(route: Route, body: unknown, status = 200): Promise<void> {
 
 const company = {
   id: 97, organization_id: 4, organization_name: 'Cornerstone', name: 'Harbor Finch Kitchen', active: true,
-  active_employees: 2, total_employees: 2, pay_frequency: 'biweekly', payroll_intake_source_types: ['mosa_revel'],
+  active_employees: 3, total_employees: 3, pay_frequency: 'biweekly', payroll_intake_source_types: ['mosa_revel'],
   portal_payroll_files_enabled: true, historical_payroll_enabled: false, client_capabilities: [], client_management: true,
   payroll_environment: 'live', test_workspace: false, practice_portal: false, workspace_can_write: true, workspace_write_permissions: null,
 };
@@ -36,10 +36,10 @@ const period = {
   allowed_actions: ['submit', 'message'], submissions: [], drafts: [], history: [], standing_changes: [],
 };
 
-// Ken is hourly with no saved job; Mara is hourly with a saved job.
 const people = [
-  { id: 11, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.125', regular_extra_hours_rate: '18.13', wage_rates: [], status: 'active' },
+  { id: 11, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.13', regular_extra_hours_rate: '18.13', wage_rates: [], status: 'active' },
   { id: 12, first_name: 'Mara', last_name: 'Example', employment_type: 'hourly', pay_rate: '16.0', wage_rates: [{ id: 31, label: 'Prep', rate: '16.0' }], status: 'active' },
+  { id: 13, first_name: 'Robin', last_name: 'Example', employment_type: 'hourly', pay_rate: '10.125', wage_rates: [], status: 'active' },
 ];
 
 const loans = [
@@ -57,7 +57,7 @@ async function mockClient(page: Page): Promise<void> {
     companies: [company], can_manage_clients: false, can_view_client_management: false,
     can_switch_company: false, billing_company_ids: [], current_company_id: 97,
   }));
-  await page.route('**/api/v1/client/employees**', route => json(route, { data: people, meta: { current_page: 1, total_pages: 1, total_count: 2, per_page: 100 } }));
+  await page.route('**/api/v1/client/employees**', route => json(route, { data: people, meta: { current_page: 1, total_pages: 1, total_count: people.length, per_page: 100 } }));
   await page.route('**/api/v1/client/employee_loans', route => json(route, { data: loans }));
   await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: period }));
   await page.route('**/api/v1/client/dashboard_summary**', route => json(route, { data: {
@@ -88,13 +88,16 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
       await page.getByLabel('Yes, add what changed').check();
 
-      // Ken has no saved job and can choose the server's rounded regular rate.
+      // A fractional-cent rate is missing from the choices. A whole-cent rate is offered as saved.
       await page.getByRole('combobox', { name: 'Add a change' }).selectOption('extra_hours');
       await page.getByRole('button', { name: 'Add change' }).click();
-      await page.getByRole('combobox', { name: 'Employee', exact: true }).first().selectOption({ label: 'Ken Sample' });
-      const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' }).first();
-      await expect(job.locator('option')).toHaveText(['Choose a pay rate', 'Regular pay rate · $18.13/hr']);
       const employee = page.getByRole('combobox', { name: 'Employee', exact: true }).first();
+      await employee.selectOption({ label: 'Robin Example' });
+      const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' }).first();
+      await expect(job.locator('option')).toHaveText(['Choose a job']);
+      await expect(page.getByText(/Robin Example has no saved job.*write the hours in “Notes for Cornerstone”/)).toBeVisible();
+      await employee.selectOption({ label: 'Ken Sample' });
+      await expect(job.locator('option')).toHaveText(['Choose a pay rate', 'Regular pay rate · $18.13/hr']);
       await employee.focus();
       await page.keyboard.press('Tab');
       await expect(job).toBeFocused();

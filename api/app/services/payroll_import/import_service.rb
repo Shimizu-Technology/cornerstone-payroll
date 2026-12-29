@@ -297,7 +297,7 @@ module PayrollImport
       end
 
       matched.each do |row|
-        next if excluded_employee_ids.include?(row[:employee_id]) || readiness_blockers_by_employee_id.key?(row[:employee_id]) || row[:restore_client_hours_only]
+        next if excluded_employee_ids.include?(row[:employee_id]) || readiness_blockers_by_employee_id.key?(row[:employee_id]) || row[:restore_client_hours_only] || row[:keep_saved_paycheck]
 
         errors = RevelHoursValidation.errors(row)
         next if errors.empty?
@@ -310,6 +310,7 @@ module PayrollImport
       # for the period pay of a variable-salary employee on a regular run.
       missing_salary_names = employees_by_id.values.filter_map do |employee|
         next if excluded_employee_ids.include?(employee.id) || readiness_blockers_by_employee_id.key?(employee.id)
+        next if rows_by_employee_id.dig(employee.id, :keep_saved_paycheck)
         next unless employee.payroll_compensation_on(pay_period.end_date).variable_salary? && pay_period.includes_base_salary?
 
         item = pay_period.payroll_items.find_by(employee_id: employee.id) || PayrollItem.new(pay_period: pay_period, employee: employee)
@@ -323,6 +324,11 @@ module PayrollImport
       ActiveRecord::Base.transaction(requires_new: true) do
         matched.each do |row|
           employee_id = row[:employee_id]
+          if row[:keep_saved_paycheck]
+            results[:skipped] << { employee_id: employee_id, name: employees_by_id[employee_id]&.full_name,
+              reason: "Kept the saved paycheck after declining the client's extra hours.", code: "kept_saved_paycheck" }
+            next
+          end
           if row[:restore_client_hours_only]
             item = pay_period.payroll_items.find_by!(employee_id: employee_id)
             release_frozen_lines!

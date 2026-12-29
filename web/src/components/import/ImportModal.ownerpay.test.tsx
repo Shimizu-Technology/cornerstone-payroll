@@ -415,32 +415,74 @@ it('names each person once in the replace confirmation', async () => {
 
 it('lets staff decline an invalid client row with a required reason and records the decision', async () => {
   const data = preview([]);
-  data.client_change_prefill = { submission_id: 20, revision: 2, removals: ["Jordan: revision 1's 68 h will be removed"], rows: [
+  data.client_change_prefill = { submission_id: 20, revision: 2, earlier_extra_hours: [
+    { employee_id: 99, employee_name: 'Jordan Worker', hours: '68', in_files: false, source_has_hours: false },
+  ], rows: [
     { change_index: 0, kind: 'extra_hours', employee_id: 99, employee_name: 'Jordan Worker', hours: '68', extra_hours_mode: 'split', regular_hours: '68', overtime_hours: '0', error: 'Employee is excluded' },
   ] };
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
-  expect(screen.getByText("Jordan: revision 1's 68 h will be removed")).toBeTruthy();
+  expect(screen.queryByText('Extra hours to remove')).toBeNull();
   fireEvent.click(screen.getByLabelText('Don’t apply this change for Jordan Worker'));
   expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Reason for declining Jordan Worker'), { target: { value: 'Not working this period' } });
   fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: 0, hours: '68', decision: 'decline', reason: 'Not working this period' }] }), expect.any(Function)));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
+    confirmed_extra_hours_removal_employee_ids: [], reviewed_changes: [{ change_index: 0, hours: '68', decision: 'decline', reason: 'Not working this period' }],
+  }), expect.any(Function)));
 });
 
 it('requires confirmation when the only client change is removal of earlier extra hours', async () => {
   const data = preview([]);
   const removal = 'Avery Example: remove the 4 extra hours previously sent for this payroll.';
-  data.client_change_prefill = { submission_id: 20, revision: 2, removals: [removal], rows: [] };
+  data.client_change_prefill = { submission_id: 20, revision: 2, earlier_extra_hours: [
+    { employee_id: 99, employee_name: 'Avery Example', hours: '4', in_files: false, source_has_hours: false },
+  ], rows: [] };
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
   expect(screen.getByText(removal)).toBeTruthy();
   expect(applyButton().disabled).toBe(true);
   fireEvent.click(screen.getByLabelText(/Remove these hours from this payroll/));
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_client_changes: true, reviewed_changes: [] }), expect.any(Function)));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
+    confirm_client_changes: true, confirmed_extra_hours_removal_employee_ids: [99], reviewed_changes: [],
+  }), expect.any(Function)));
+});
+
+it('rechecks the people losing earlier hours when their file or client row decisions change', () => {
+  const data = preview([]);
+  data.client_change_prefill = { submission_id: 20, revision: 2, earlier_extra_hours: [
+    { employee_id: 1, employee_name: 'Avery Server', hours: '68', in_files: true, source_has_hours: true },
+  ], rows: [
+    { change_index: 0, kind: 'extra_hours', employee_id: 1, employee_name: 'Avery Server', hours: '70',
+      extra_hours_mode: 'split', regular_hours: '70', overtime_hours: '0' },
+  ] };
+  open(data);
+  const confirmation = () => screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const outcome = () => screen.getAllByLabelText('Outcome for Server, Avery')[0];
+  const removal = 'Avery Server: remove the 68 extra hours previously sent for this payroll.';
+  expect(screen.queryByText(removal)).toBeNull();
+  for (const disposition of ['excluded', 'deferred']) {
+    fireEvent.click(confirmation());
+    expect(confirmation().checked).toBe(true);
+    fireEvent.change(outcome(), { target: { value: disposition } });
+    expect(screen.getByText(removal)).toBeTruthy();
+    expect(confirmation().checked).toBe(false);
+    fireEvent.click(confirmation());
+    fireEvent.change(outcome(), { target: { value: 'included' } });
+    expect(screen.queryByText(removal)).toBeNull();
+    expect(confirmation().checked).toBe(false);
+  }
+  fireEvent.click(screen.getByLabelText('Don’t apply this change for Avery Server'));
+  expect(screen.getByText(removal)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Reason for declining Avery Server'), { target: { value: 'Use the corrected file' } });
+  fireEvent.click(confirmation());
+  expect(confirmation().checked).toBe(true);
+  fireEvent.click(screen.getByLabelText('Don’t apply this change for Avery Server'));
+  expect(screen.queryByText(removal)).toBeNull();
+  expect(confirmation().checked).toBe(false);
 });
 
 function skippedOwnerPreview() {

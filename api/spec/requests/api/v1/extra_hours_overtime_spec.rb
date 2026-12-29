@@ -32,6 +32,41 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
     Array(body.dig("client_change_prefill", "rows")).find { |row| row["change_index"] == index }&.fetch("preview_token", nil)
   end
 
+  it "saves real earnings, deductions, scheduled loan lines and retirement when staff only Calculate" do
+    setup_tax_config
+    company, staff = loan_schedule_company!
+    turn_on_loan_schedules!(company, staff)
+    stub_portal_user(Api::V1::Admin::PayPeriodsController, staff, company)
+    previous = regular_run!(company, "2026-11-01", "2026-11-15", "2026-11-15")
+    run = regular_run!(company, "2026-11-16", "2026-11-30", "2026-11-30")
+    earner = create(:employee, company: company, default_custom_earnings: [ { label: "Tool allowance", amount: 15 } ])
+    member = sample_employee!(company, "Member")
+    dues = DeductionType.create!(company: company, name: "Club dues", category: "post_tax", sub_category: "other", active: true)
+    member.employee_deductions.create!(deduction_type: dues, amount: 20, is_percentage: false, active: true)
+    borrower = sample_employee!(company, "Borrower")
+    loan = legacy_scheduled_loan!(borrower, actor: staff, amount: 25)
+    commit_run!(calculate_run!(previous, [ borrower ]), staff)
+    saver = create(:employee, :with_retirement, company: company, pay_rate: 25)
+    workers = [ earner, member, borrower, saver ]
+    workers.each do |worker|
+      run.payroll_items.create!(employee: worker, company: company, employment_type: "hourly", pay_rate: worker.pay_rate, hours_worked: 68)
+    end
+
+    post "/api/v1/admin/pay_periods/#{run.id}/run_payroll", params: { employee_ids: workers.map(&:id) }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("results", "errors")).to eq([])
+    earnings, deductions, loan_pay, retirement = workers.map { |worker| run.payroll_items.find_by!(employee: worker) }
+    expect(earnings.custom_columns_data).to include("custom_earnings_source" => "employee_default")
+    expect(earnings.custom_earnings).to contain_exactly(include("label" => "Tool allowance"))
+    expect(earnings.payroll_item_earnings.find_by!(label: "Tool allowance").amount).to eq(15)
+    expect(deductions.payroll_item_deductions.find_by!(deduction_type: dues).amount).to eq(20)
+    expect(loan_pay.loan_payment).to eq(25)
+    expect(loan_pay.payroll_item_deductions.find_by!(employee_loan: loan).amount).to eq(25)
+    expect(loan_pay.loan_schedule_lines.find_by!(employee_loan: loan)).to have_attributes(target: 25, taken: 25)
+    expect(retirement.retirement_payment).to eq(68)
+    expect(retirement.retirement_rule_snapshot.dig("applied", "traditional").to_d).to eq(68)
+  end
+
   describe "biweekly universal workbook (7-day workweek overtime)" do
     let(:company) do
       create(
@@ -109,14 +144,32 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       )
     end
 
-    it "pays client-only hours in both weeks at the rounded regular rate in effect at period end and rejects applying twice" do
+    it "keeps a fractional-cent regular rate out of the picker and refuses it on send" do
+      worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 10)
+      worker.employee_compensation_changes.update_all(pay_rate: 10.125)
+      worker.update_columns(pay_rate: 10.125)
+      stub_portal_user(Api::V1::Client::EmployeesController, client_user, company)
+      get "/api/v1/client/employees", params: { rates_on: pay_period.end_date.iso8601 }
+      expect(response).to have_http_status(:ok), response.body
+      listed = response.parsed_body.fetch("data").find { |row| row["id"] == worker.id }
+      expect(listed).not_to have_key("regular_extra_hours_rate")
+
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: {
+        payroll_workbook: workbook_upload(week1: "40", week2: "40"), no_changes: "false", changes: [ {
+          kind: "extra_hours", employee_id: worker.id, rate_source: "regular", shown_rate: "10.13", hours: "4", workweek: 1
+        } ].to_json
+      }
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.body).to include("Robin Example", "notes")
+    end
+
+    it "pays client-only hours in both weeks at the regular rate in effect at period end and rejects applying twice" do
       worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 19)
       EmployeeCompensationChangeService.new(employee: worker, actor: staff, source: "spec", pay_rate: 20.13,
         effective_on: pay_period.start_date + 7).call!
-      worker.employee_compensation_changes.where(effective_on: pay_period.start_date + 7).update_all(pay_rate: 20.125)
       worker.reload
       expect(worker.payroll_rate_on(pay_period.start_date)).to eq(19)
-      expect(worker.payroll_rate_on(pay_period.end_date)).to eq(BigDecimal("20.125"))
+      expect(worker.payroll_rate_on(pay_period.end_date)).to eq(BigDecimal("20.13"))
       expect(worker.wage_rates_on(pay_period.end_date)).to be_empty
 
       stub_portal_user(Api::V1::Client::EmployeesController, client_user, company)
@@ -170,6 +223,48 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(item.reload).to have_attributes(hours_worked: 40, overtime_hours: 2, gross_pay: BigDecimal("865.59"))
+    end
+
+    it "replaces 68 client-only hours with 70 after Calculate" do
+      worker = create(:employee, company: company, first_name: "Robin", last_name: "Example", pay_rate: 35)
+      changes = [ 1, 2 ].map { |week| { kind: "extra_hours", employee_id: worker.id, rate_source: "regular", shown_rate: "35", hours: "34", workweek: week } }
+      client_url = "/api/v1/client/payroll_submission_periods/#{ref}/submissions"
+      run_url = "/api/v1/admin/pay_periods/#{pay_period.id}"
+      post client_url, params: { payroll_workbook: workbook_upload(week1: "40", week2: "40"), no_changes: "false", changes: changes.to_json }
+      expect(response).to have_http_status(:created), response.body
+      first = response.parsed_body.dig("data", "submissions", 0)
+      post "#{run_url}/preview_import", params: { submission_id: first.fetch("id") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = response.parsed_body
+      apply_review = lambda do |preview, rows|
+        reviewed = rows.each_with_index.map do |change, index|
+          change.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(preview, index))
+        end
+        post "#{run_url}/apply_import", params: { import_id: preview.fetch("import_id"),
+          portal_source_id: preview.dig("portal_source", "selection_id"), confirm_client_changes: true, reviewed_changes: reviewed }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+      end
+      apply_review.call(data, changes)
+      item = pay_period.payroll_items.find_by!(employee: worker)
+      expect(item).to have_attributes(hours_worked: 68, overtime_hours: 0, gross_pay: 2380)
+
+      stub_portal_user(Api::V1::Admin::PayPeriodsController, staff, company)
+      post "#{run_url}/run_payroll", params: { employee_ids: [ worker.id ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload.custom_columns_data).to include("custom_earnings_source" => "employee_default")
+      expect(item.custom_earnings).to be_empty
+
+      corrected = changes.map { |change| change.merge(hours: "35") }
+      post client_url, params: { based_on_revision: 1, keep_document_ids: [ first.dig("documents", 0, "document", "id") ],
+        no_changes: "false", changes: corrected.to_json }
+      expect(response).to have_http_status(:created), response.body
+      post "#{run_url}/preview_import", params: { submission_id: response.parsed_body.dig("data", "submissions", 0, "id"),
+        supersedes_package_id: data.dig("source_package", "package_id"), supersession_reason: "Corrected client hours" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("client_change_prefill", "rows").pluck("error")).to eq([ nil, nil ])
+      apply_review.call(response.parsed_body, corrected)
+      expect(item.reload).to have_attributes(hours_worked: 70, overtime_hours: 0, gross_pay: 2450)
+      expect(item.wage_rate_hours.sum { |line| line.fetch("regular_hours").to_d }).to eq(70)
     end
 
     it "refuses a regular-rate submission if staff add a saved job before import" do
@@ -1090,6 +1185,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: response.parsed_body.fetch("import_id"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
+             confirmed_extra_hours_removal_employee_ids: [ employee.id, absent_worker.id ],
              reviewed_changes: []
            },
            as: :json
@@ -1475,6 +1571,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
+             confirmed_extra_hours_removal_employee_ids: [ alloc_worker.id, flat_worker.id ],
              reviewed_changes: []
            },
            as: :json
@@ -1599,6 +1696,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
+             confirmed_extra_hours_removal_employee_ids: [ alloc_worker.id, flat_worker.id ],
              reviewed_changes: []
            },
            as: :json

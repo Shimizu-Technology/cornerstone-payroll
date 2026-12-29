@@ -347,26 +347,6 @@ module Api
             validate_mosa_included_rows!(included_decisions, restorable_owner_ids: client_changes&.restorable_owner_ids || [])
             included_employee_ids = included_decisions.map { |decision| decision.row.employee_id }.compact.to_set
 
-            low_confidence_matches = import_record.raw_data.to_h.fetch("low_confidence_matches", []).to_a
-            low_confidence_matches = low_confidence_matches.select do |match|
-              included_employee_ids.include?((match["employee_id"] || match[:employee_id]).to_i)
-            end
-            hand_edited = included_hand_edited_hours(import_record, included_employee_ids)
-            if hand_edited.any? && !ActiveModel::Type::Boolean.new.cast(params[:confirm_hours_overwrite])
-              return render json: {
-                error: "Revel hours would replace hours entered by hand for #{hand_edited.map { |row| row['employee_name'] }.to_sentence}. Review and confirm before applying.",
-                details: { hand_edited_hours: hand_edited }
-              }, status: :unprocessable_entity
-            end
-
-            acknowledged_low_confidence = ActiveModel::Type::Boolean.new.cast(params[:acknowledge_low_confidence_matches])
-            if low_confidence_matches.any? && !acknowledged_low_confidence
-              return render json: {
-                error: "Review and confirm the suggested employee name matches before applying.",
-                details: { low_confidence_matches: low_confidence_matches }
-              }, status: :unprocessable_entity
-            end
-
             # The persisted server preview is authoritative. The browser may
             # exclude rows and select a saved job, but cannot rewrite hours or money.
             source_rows = import_record.matched_data.map(&:deep_symbolize_keys)
@@ -393,6 +373,7 @@ module Api
                   :decision, :reason, :pay_choice, :saved_period_pay, :workbook_period_pay
                 ])[:reviewed_changes],
                 confirmed: params[:confirm_client_changes],
+                confirmed_removal_ids: params.permit(confirmed_extra_hours_removal_employee_ids: []).fetch(:confirmed_extra_hours_removal_employee_ids, []),
                 dispositions: disposition_plan.decisions,
                 source_rows: source_rows,
                 previewed_baselines: import_record.raw_data.to_h.fetch("previewed_extra_hours_baselines", {})
@@ -401,6 +382,30 @@ module Api
 
             unpaid_owners = client_changes&.unpaid_owners || {}
             matched_data.reject! { |row| unpaid_owners.key?(row[:employee_id].to_i) }
+
+            # A declined resend can keep the saved paycheck even when the file
+            # contains a zero-hours row. Nothing from that row will overwrite it.
+            kept_employee_ids = matched_data.select { |row| row[:keep_saved_paycheck] }.pluck(:employee_id).map(&:to_i)
+            file_write_ids = included_employee_ids - kept_employee_ids
+            hand_edited = included_hand_edited_hours(import_record, file_write_ids)
+            if hand_edited.any? && !ActiveModel::Type::Boolean.new.cast(params[:confirm_hours_overwrite])
+              return render json: {
+                error: "Revel hours would replace hours entered by hand for #{hand_edited.map { |row| row['employee_name'] }.to_sentence}. Review and confirm before applying.",
+                details: { hand_edited_hours: hand_edited }
+              }, status: :unprocessable_entity
+            end
+
+            low_confidence_matches = import_record.raw_data.to_h.fetch("low_confidence_matches", []).to_a.select do |match|
+              file_write_ids.include?((match["employee_id"] || match[:employee_id]).to_i)
+            end
+            acknowledged_low_confidence = ActiveModel::Type::Boolean.new.cast(params[:acknowledge_low_confidence_matches])
+            if low_confidence_matches.any? && !acknowledged_low_confidence
+              return render json: {
+                error: "Review and confirm the suggested employee name matches before applying.",
+                details: { low_confidence_matches: low_confidence_matches }
+              }, status: :unprocessable_entity
+            end
+
             if included_decisions.any? { |decision| !unpaid_owners.key?(decision.row.employee_id) } && matched_data.empty?
               return render json: {
                 error: "Keep at least one matched employee in the import.",
@@ -424,6 +429,8 @@ module Api
             matched_employees = Employee.where(id: matched_ids, company_id: current_company_id).index_by(&:id)
             existing_items = @pay_period.payroll_items.where(employee_id: matched_ids).index_by(&:employee_id)
             worksheet_touched = matched_data.each_with_object({}) do |row, touched|
+              next if row[:keep_saved_paycheck]
+
               eid = row[:employee_id].to_i
               employee = matched_employees[eid]
               next if employee && PayrollReadinessPolicy.readiness_blocker_for(
@@ -734,8 +741,9 @@ module Api
 
         def change_prefill(submission, rows, source_package: nil)
           changes = PayrollSubmissions::ImportChanges.new(submission: submission, pay_period: @pay_period, session: source_package)
-          { submission_id: submission.id, revision: submission.revision, rows: changes.proposals(source_rows: rows.map(&:deep_symbolize_keys)),
-            removals: changes.removals(source_employee_ids: rows.map { |row| row.with_indifferent_access[:employee_id] }),
+          source_rows = rows.map(&:deep_symbolize_keys)
+          { submission_id: submission.id, revision: submission.revision, rows: changes.proposals(source_rows: source_rows),
+            earlier_extra_hours: changes.earlier_extra_hours(source_rows: source_rows),
             manual_review_warnings: changes.manual_review_warnings }
         end
 

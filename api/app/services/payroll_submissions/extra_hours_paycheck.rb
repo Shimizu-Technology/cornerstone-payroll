@@ -10,7 +10,7 @@ module PayrollSubmissions
     IGNORED_COLUMNS = %w[id created_at updated_at annual_tax_config_id gross_pay net_pay
       withholding_tax social_security_tax medicare_tax additional_medicare_tax employer_social_security_tax
       employer_medicare_tax fit_taxable_wages social_security_taxable_wages social_security_taxable_tips
-      medicare_taxable_wages additional_medicare_taxable_wages qualified_overtime_compensation
+      medicare_taxable_wages additional_medicare_taxable_wages
       total_additions total_deductions ytd_gross ytd_medicare_tax ytd_net ytd_retirement ytd_roth_retirement
       ytd_social_security_tax ytd_withholding_tax tax_rule_snapshot retirement_rule_snapshot].freeze
     COMPARED_COLUMNS = %w[additional_withholding additional_withholding_override bonus bonus_source
@@ -19,7 +19,7 @@ module PayrollSubmissions
       correction_reason custom_columns_data custom_deductions custom_earnings employee_id employer_retirement_match
       employer_roth_retirement_match employment_type holiday_hours hours_worked import_source imported_bonus
       insurance_payment loan_deduction loan_payment named_loan_payments non_taxable_pay overtime_hours
-      pay_period_id pay_rate payment_delivery_method payroll_adjustments pto_hours replaced_check_number
+      pay_period_id pay_rate payment_delivery_method payroll_adjustments pto_hours qualified_overtime_compensation replaced_check_number
       reported_tips reprint_of_check_number retirement_payment roth_retirement_payment salary_override
       scheduled_hours service_charge_wages timekeeping_context_snapshot timekeeping_source tip_pool tips
       tips_paid_out void_reason payroll_reversal_reason payroll_reversed_at payroll_reversed_by_id voided
@@ -94,8 +94,15 @@ module PayrollSubmissions
         context.delete("payment_delivery_method_overridden") if context["payment_delivery_method_overridden"] == false
         attributes["calculation_context_snapshot"] = context
         attributes["cash_tips_reported"] ||= 0
-        data = attributes.fetch("custom_columns_data").to_h
-        attributes["custom_columns_data"] = data.except("requested_loan_deduction") if data["requested_loan_deduction"] == "0.0"
+        data = attributes.fetch("custom_columns_data")
+        next unless data.is_a?(Hash)
+
+        data = data.dup
+        data.delete("requested_loan_deduction") if data["requested_loan_deduction"] == "0.0"
+        if data[PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY] == PayrollItem::EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE && attributes["custom_earnings"].blank?
+          data.delete(PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY)
+        end
+        attributes["custom_columns_data"] = data
       end
     end
 
