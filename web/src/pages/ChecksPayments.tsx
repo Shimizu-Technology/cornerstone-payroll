@@ -1089,7 +1089,7 @@ export function ChecksPayments() {
               setPaymentConfirmation(check.confirmation_number || '');
             }}
             disabled={busyId === check.id || (check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status))}
-            title={check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status) ? check.pay_period_id ? 'Generate a current check package first' : 'Record the physical print first' : undefined}
+            title={check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status) ? check.pay_period_id ? 'Get the check ready in Print checks first' : 'Record the physical print first' : undefined}
           >
             <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Paid
           </Button>

@@ -213,7 +213,7 @@ describe('UnifiedCheckPrintDialog', () => {
       const snapshot = screen.getByText('Saved printer settings');
       expect(snapshot.nextElementSibling?.textContent).toBe(`Payroll Room Printer${suffix}`);
       expect(screen.getByText(/^Printer settings saved with this PDF/).textContent).toBe(
-        `Printer settings saved with this PDF${suffix.replace('version', 'profile version')}. Later printer changes leave this PDF as saved.`
+        `Printer settings saved with this PDF${suffix}. Later printer changes leave this PDF as saved.`
       );
     }
   );
@@ -947,7 +947,7 @@ describe('UnifiedCheckPrintDialog', () => {
       payrollItemIds: [7],
     }));
     expect(await screen.findByText('Getting checks ready')).toBeTruthy();
-    expect(screen.getByText(/Safe to close/)).toBeTruthy();
+    expect(screen.getByText(/You can close this window while we get the checks ready/)).toBeTruthy();
   });
 
   it('opens a ready generation returned directly by an idempotent create retry', async () => {
@@ -2007,6 +2007,21 @@ describe('UnifiedCheckPrintDialog', () => {
     });
     afterEach(() => { authMocks.capabilities = new Set(); });
 
+    it('keeps the footer setup action disabled while check numbers are saving', async () => {
+      const user = userEvent.setup();
+      const save = deferred<{ updated_count: number; check_print_queue: CheckPrintQueueResponse }>();
+      apiMocks.updateCheckNumbers.mockReturnValueOnce(save.promise);
+      renderDialog();
+      const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+      await user.clear(field);
+      await user.type(field, '4001');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+      expect(screen.getByRole('button', { name: 'Set up a printer' })).toHaveProperty('disabled', true);
+      await act(async () => save.resolve({ updated_count: 1, check_print_queue: noPrinter }));
+      expect(screen.getByRole('button', { name: 'Set up a printer' })).toHaveProperty('disabled', false);
+    });
+
     it('sets one up inside the print window with standard alignment, and keeps the checks picked', async () => {
       const user = userEvent.setup();
       apiMocks.printQueue.mockResolvedValueOnce(noPrinter).mockResolvedValue({ ...noPrinter, meta: { ...noPrinter.meta,
@@ -2014,7 +2029,10 @@ describe('UnifiedCheckPrintDialog', () => {
       apiMocks.createPrinterProfile.mockResolvedValue({ printer_profile: created });
       renderDialog();
 
-      expect(await screen.findByText('Set up your printer once so the check lines up.')).toBeTruthy();
+      const help = await screen.findByText(/Set up your printer once so the check lines up/);
+      expect(help.textContent).toContain('Checks you picked stay picked if their details are still the same.');
+      const close = screen.getByRole('button', { name: /^Close$/ });
+      expect(help.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Get checks ready' })).toBeNull();
       const first = screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement;
       const other = screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement;

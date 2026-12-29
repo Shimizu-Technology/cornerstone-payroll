@@ -126,6 +126,7 @@ export function CorrectivePaycheckModal({
     notes: '',
   }));
   const [preview, setPreview] = useState<CorrectivePaycheckPreview | null>(null);
+  const [latestRecorded, setLatestRecorded] = useState<CorrectivePaycheckSnapshot | null>(null);
   const [baseline, setBaseline] = useState<CorrectivePaycheckSnapshot | null>(null);
   const [baselinePreview, setBaselinePreview] = useState<CorrectivePaycheckPreview | null>(null);
   const previewGeneration = useRef(0);
@@ -142,6 +143,7 @@ export function CorrectivePaycheckModal({
     const generation = ++previewGeneration.current;
     baselineLoaded.current = false;
     setBaseline(null);
+    setLatestRecorded(null);
     setBaselinePreview(null);
     setForm({
       hours_worked: toStr(originalItem.hours_worked),
@@ -234,6 +236,7 @@ export function CorrectivePaycheckModal({
         pay_date: form.pay_date,
       }) : await fetchRecordedBaseline(originalPayPeriod.id, originalItem);
       if (generation === previewGeneration.current) {
+        setLatestRecorded(result.recorded ?? result.original);
         setPreview(result);
         if (!baseline) {
           const recorded = result.recorded ?? result.original;
@@ -321,6 +324,7 @@ export function CorrectivePaycheckModal({
   const reportedTipsDelta = deltas?.reported_tips_delta ?? deltas?.reported_tips ?? 0;
   const tipsPaidOutDelta = deltas?.tips_paid_out_delta ?? deltas?.tips_paid_out ?? 0;
   const corrected = preview?.corrected;
+  const rowBaseline = latestRecorded ?? baseline;
   const recorded = preview?.recorded ?? preview?.original;
   const willGenerateCheck = preview?.meta.will_generate_check ?? false;
   // The supplemental pays the way the employee is paid today: the service
@@ -356,71 +360,78 @@ export function CorrectivePaycheckModal({
             </p>
             {baseline && HOUR_FIELDS.some(field => (baseline[field] ?? 0) < 0) && (
               <p className="text-sm text-gray-700" role="status">
-                Voided corrections left a signed recorded balance. Negative hour components start at the verified original hours.
-                Review the desired absolute hours before issuing this correction.
+                Voiding earlier corrections left some recorded hours below zero. Those boxes start with the original hours we verified.
+                Check what the total hours should have been before issuing this correction.
               </p>
             )}
 
             {inputError && <p role="alert" className="text-sm text-red-700">{inputError}</p>}
 
-            <FieldRow label="Regular hours" recorded={baseline ? baseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
+            <FieldRow label="Regular hours" recorded={rowBaseline ? rowBaseline.hours_worked ?? 0 : undefined} value={form.hours_worked}>
               <NumericInput
                 aria-label="Regular hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.hours_worked === '' ? null : Number(form.hours_worked)}
                 onValueChange={value => setForm(f => ({ ...f, hours_worked: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Overtime hours" recorded={baseline ? baseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
+            <FieldRow label="Overtime hours" recorded={rowBaseline ? rowBaseline.overtime_hours ?? 0 : undefined} value={form.overtime_hours}>
               <NumericInput
                 aria-label="Overtime hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.overtime_hours === '' ? null : Number(form.overtime_hours)}
                 onValueChange={value => setForm(f => ({ ...f, overtime_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Holiday hours" recorded={baseline ? baseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
+            <FieldRow label="Holiday hours" recorded={rowBaseline ? rowBaseline.holiday_hours ?? 0 : undefined} value={form.holiday_hours}>
               <NumericInput
                 aria-label="Holiday hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.holiday_hours === '' ? null : Number(form.holiday_hours)}
                 onValueChange={value => setForm(f => ({ ...f, holiday_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="PTO hours" recorded={baseline ? baseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
+            <FieldRow label="PTO hours" recorded={rowBaseline ? rowBaseline.pto_hours ?? 0 : undefined} value={form.pto_hours}>
               <NumericInput
                 aria-label="PTO hours" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.pto_hours === '' ? null : Number(form.pto_hours)}
                 onValueChange={value => setForm(f => ({ ...f, pto_hours: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Bonus" recorded={baseline ? baseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
+            <FieldRow label="Bonus" recorded={rowBaseline ? rowBaseline.bonus ?? 0 : undefined} value={form.bonus} prefix="$">
               <NumericInput
                 aria-label="Bonus" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.bonus === '' ? null : Number(form.bonus)}
                 onValueChange={value => setForm(f => ({ ...f, bonus: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Reported tips" recorded={baseline ? baseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
+            <FieldRow label="Reported tips" recorded={rowBaseline ? rowBaseline.reported_tips ?? 0 : undefined} value={form.reported_tips} prefix="$">
               <NumericInput
                 aria-label="Reported tips" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.reported_tips === '' ? null : Number(form.reported_tips)}
                 onValueChange={value => setForm(f => ({ ...f, reported_tips: value == null ? '' : String(value) }))}
               />
             </FieldRow>
-            <FieldRow label="Tips paid out" recorded={baseline ? baseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
+            <FieldRow label="Tips paid out" recorded={rowBaseline ? rowBaseline.tips_paid_out ?? 0 : undefined} value={form.tips_paid_out} prefix="$">
               <NumericInput
                 aria-label="Tips paid out" disabled={!baseline || issuing}
                 min={0}
+                notifyEmptyOnChange
                 inputMode="decimal"
                 value={form.tips_paid_out === '' ? null : Number(form.tips_paid_out)}
                 onValueChange={value => setForm(f => ({ ...f, tips_paid_out: value == null ? '' : String(value) }))}
@@ -480,8 +491,8 @@ export function CorrectivePaycheckModal({
 
             {preview && !preview.meta.is_zero_change && deltas && recorded && corrected && (
               <div className="space-y-2 text-sm">
-                <p className="text-xs text-gray-600">Recorded amounts include the frozen original and {preview.meta.active_corrective_count ?? 0} active corrections. Arrows show recorded → corrected target.</p>
-                <p className="text-xs text-gray-600">Frozen original: gross {formatCurrency(preview.original.gross_pay)} · net {formatCurrency(preview.original.net_pay)}.</p>
+                <p className="text-xs text-gray-600">Recorded amounts include the original paycheck and {preview.meta.active_corrective_count ?? 0} active corrections. Each line shows the recorded amount, the corrected amount and the difference.</p>
+                <p className="text-xs text-gray-600">Original paycheck: gross {formatCurrency(preview.original.gross_pay)} · net {formatCurrency(preview.original.net_pay)}.</p>
                 <DeltaLine label="Gross pay" original={recorded.gross_pay} corrected={corrected.gross_pay} delta={deltas.gross_pay} />
                 <DeltaLine label="Guam income tax" original={recorded.withholding_tax} corrected={corrected.withholding_tax} delta={deltas.withholding_tax} />
                 <DeltaLine label="Social Security" original={recorded.social_security_tax} corrected={corrected.social_security_tax} delta={deltas.social_security_tax} />
@@ -580,7 +591,7 @@ interface FieldRowProps {
 
 function FieldRow({ label, recorded, value, prefix, children }: FieldRowProps) {
   const formatAmount = (amount: number) => prefix === '$' ? formatCurrency(amount) : amount.toFixed(2);
-  const difference = recorded === undefined || value === '' ? null : Math.round((num(value) - recorded) * 100) / 100;
+  const difference = recorded === undefined ? null : Math.round((num(value) - recorded) * 100) / 100;
   return (
     <div className="grid grid-cols-1 gap-2 rounded-lg border border-neutral-100 p-2 sm:grid-cols-12 sm:items-center sm:border-0 sm:p-0">
       <Label className="text-sm sm:col-span-5">{label}</Label>
@@ -612,7 +623,7 @@ function DeltaLine({ label, original, corrected, delta, bold }: DeltaLineProps) 
       <span className="text-center text-gray-400 sm:col-span-1">→</span>
       <span className="text-right sm:col-span-3">{formatCurrency(corrected)}</span>
       <span className={`col-span-3 text-right text-xs sm:col-span-12 ${deltaClass}`}>
-        Δ {positive ? '+' : ''}
+        Difference {positive ? '+' : ''}
         {formatCurrency(delta)}
       </span>
     </div>

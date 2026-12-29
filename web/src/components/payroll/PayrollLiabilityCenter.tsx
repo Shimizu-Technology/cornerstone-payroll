@@ -213,7 +213,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
             <h2 className="text-base font-semibold text-neutral-950">Paid history</h2>
             <p className="mt-1 text-sm text-neutral-600">Fully paid payrolls by payday. The dates narrow only this list; unpaid amounts above and Record payment always include every payroll.</p>
           </div>
-          <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] @min-[48rem]:mx-0 @min-[48rem]:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-neutral-700"><span>Paid from</span>
               <input type="date" aria-label="Paid history from" value={paidFrom} onChange={(event) => setPaidFrom(event.target.value)} className="h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base shadow-sm sm:h-10 sm:text-sm" />
             </label>

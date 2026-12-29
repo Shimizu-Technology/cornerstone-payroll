@@ -65,7 +65,7 @@ function checkStatusBadge(item: CheckItem): ReactElement {
         Printed / ready{item.check_print_count > 1 ? ` (×${item.check_print_count})` : ''}
       </Badge>
     );
-  if (item.check_status === 'prepared') return <Badge variant="info">Package prepared</Badge>;
+  if (item.check_status === 'prepared') return <Badge variant="info">Saved for printing</Badge>;
   if (item.check_number) return <Badge variant="warning">Not prepared</Badge>;
   return <Badge variant="default">No Check</Badge>;
 }
@@ -82,7 +82,7 @@ function formatEventTime(value?: string | null) {
 function eventLabel(eventType: string): string {
   switch (eventType) {
     case 'assigned': return 'Assigned';
-    case 'prepared': return 'Package prepared';
+    case 'prepared': return 'Saved for printing';
     case 'printed': return 'Printed';
     case 'delivered': return 'Issued';
     case 'voided': return 'Voided';
@@ -294,7 +294,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         blob,
         filename: `check_${item.check_number || item.id}.pdf`,
         title: `Check #${item.check_number} — ${item.employee_name}`,
-        note: `Review this check here. Saving a package prepares it; recording its handoff marks it issued.${isFirstHawaiian4Up ? ' Print the matching stub separately on plain paper.' : ' A separate plain-paper stub is available when needed.'}`,
+        note: `Review this check here. Get the check ready in Print checks. After handing it over, record it as issued.${isFirstHawaiian4Up ? ' Print the matching stub separately on plain paper.' : ' A separate plain-paper stub is available when needed.'}`,
       });
       setPreviewItem(item);
     } catch (err) {
@@ -679,7 +679,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           <div>
             <p className="font-semibold">Paying by check, step by step</p>
             <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
-              <li>Choose <strong>Print checks</strong>, check the numbers, and save a package. That prepares the checks.</li>
+              <li>Choose <strong>Print checks</strong>, check the numbers, and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Open the saved PDF and print it on your check paper.</li>
               <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below, or <strong>Record all as issued</strong> when they all went out the same day.</li>
             </ol>

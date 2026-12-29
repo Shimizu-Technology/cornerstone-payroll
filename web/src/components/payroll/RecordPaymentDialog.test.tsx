@@ -18,7 +18,8 @@ const { record, get, withdraw, center: fetchCenter } = vi.hoisted(() => ({
 vi.mock('@/services/remittance-recording', () => ({
   remittanceRecording: { record, get, withdraw, center: fetchCenter },
 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 9, scopeChangePending: false }) }));
+const companyScope = vi.hoisted(() => ({ activeCompanyId: 9, scopeChangePending: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyScope }));
 
 const authority = 'Guam Department of Revenue and Taxation';
 const category = 'guam_income_tax_withheld';
@@ -56,6 +57,36 @@ afterEach(() => {
   withdraw.mockReset();
   fetchCenter.mockReset();
   vi.restoreAllMocks();
+  companyScope.activeCompanyId = 9;
+  companyScope.scopeChangePending = false;
+});
+
+it('keeps a due-date draft when a client switch is cancelled and hides recording during the switch', async () => {
+  get.mockResolvedValue(recording);
+  const panel = () => <RemittanceRecordingPanel center={center} onUpdated={vi.fn()}>
+    {recordAction => <><input type="date" aria-label="Due date" />{recordAction?.(center.obligations[0])}</>}
+  </RemittanceRecordingPanel>;
+  const { rerender } = render(panel());
+  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  const dueDate = screen.getByLabelText('Due date') as HTMLInputElement;
+  fireEvent.change(dueDate, { target: { value: '2026-10-30' } });
+
+  companyScope.scopeChangePending = true;
+  rerender(panel());
+  expect(screen.queryByRole('button', { name: 'Already paid? Record it' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.getByLabelText('Due date')).toBe(dueDate);
+
+  companyScope.scopeChangePending = false;
+  companyScope.activeCompanyId = 10;
+  rerender(panel());
+  expect(screen.queryByRole('button', { name: 'Already paid? Record it' })).toBeNull();
+
+  companyScope.activeCompanyId = 9;
+  rerender(panel());
+  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  expect(screen.getByLabelText('Due date')).toBe(dueDate);
+  expect(dueDate.value).toBe('2026-10-30');
 });
 
 it('previews receipt totals and open amounts, and only offers reservations on included lines', async () => {
@@ -257,7 +288,7 @@ it('merges overlapping pages using the latest row for each proof, payroll, and r
   fireEvent.click(screen.getByRole('button', { name: 'Record payment' }));
   fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
   fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
-  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*package prepared/ });
+  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*saved for printing/ });
   expect(prepared.disabled).toBe(true);
   expect(screen.queryByRole('checkbox', { name: /Payment #61/ })).toBeNull();
   expect(screen.getAllByRole('spinbutton', { name: /Amount for guam income tax withheld/ })).toHaveLength(1);

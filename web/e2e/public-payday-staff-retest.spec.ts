@@ -86,7 +86,9 @@ async function capture(page: Page, target: Locator, name: string) {
   if (!evidenceDir) return;
   console.log(`${name} at ${page.viewportSize()?.width}: ${JSON.stringify(metrics)}`);
   await page.evaluate(() => {
+    if (document.getElementById('staff-retest-demo-label')) return;
     const label = document.createElement('div');
+    label.id = 'staff-retest-demo-label';
     label.textContent = 'DEMO DATA';
     label.style.cssText = 'position:fixed;top:3px;left:50%;transform:translateX(-50%);z-index:99999;pointer-events:none;padding:2px 8px;border-radius:4px;background:#1f2937;color:#fff;font:600 10px system-ui';
     document.body.append(label);
@@ -104,6 +106,7 @@ for (const width of [390, 1280]) {
       const row = page.getByRole('listitem', { name: 'Earnings statement for Piper Example' });
       await capture(page, row.getByRole('button', { name: 'View' }), 'lost-check');
       if (before) return;
+      await expect(page.getByText('Saved for printing', { exact: true }).filter({ visible: true })).toBeVisible();
       const action = row.getByRole('button', { name: /Lost check.*torn or damaged/ });
       await action.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
@@ -131,7 +134,18 @@ for (const width of [390, 1280]) {
       const setup = page.getByRole('button', { name: 'Set up a printer', exact: true });
       await capture(page, setup, 'print-setup');
       if (before) return;
-      await expect(page.getByText('Set up your printer once so the check lines up.')).toBeVisible();
+      const help = page.getByText(/Set up your printer once so the check lines up/);
+      await expect(help).toBeVisible();
+      await expect(help).toContainText('Checks you picked stay picked if their details are still the same.');
+      const close = setup.locator('..').getByRole('button', { name: 'Close', exact: true });
+      const [helpBox, closeBox, setupBox] = await Promise.all([help.boundingBox(), close.boundingBox(), setup.boundingBox()]);
+      if (width === 390) {
+        expect(helpBox!.y + helpBox!.height).toBeLessThan(setupBox!.y);
+        expect(setupBox!.y + setupBox!.height).toBeLessThan(closeBox!.y);
+      } else {
+        expect(helpBox!.x + helpBox!.width).toBeLessThan(closeBox!.x);
+        expect(closeBox!.x + closeBox!.width).toBeLessThan(setupBox!.x);
+      }
       await expect(page.getByRole('button', { name: 'Get checks ready' })).toHaveCount(0);
       await setup.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Set up a printer' });
@@ -185,7 +199,7 @@ for (const width of [390, 1280]) {
       if (!before) await expect(dialog.getByRole('heading', { name: 'Extra pay on a separate check' })).toBeVisible();
       await capture(page, tips, 'corrective-paycheck');
       if (!before) {
-        await expect(dialog.getByText('Difference +$15.00')).toBeVisible();
+        await expect(tips.locator('../..').getByText('Difference +$15.00', { exact: true })).toBeVisible();
         await expect(dialog.getByLabel(/Corrective check pay date/)).toHaveValue('2026-12-31');
         await expect(tips).toBeFocused();
       }
@@ -208,6 +222,17 @@ for (const width of [390, 1280]) {
       if (!before) await expect(page.getByRole('button', { name: 'Already paid? Record it' })).toBeVisible();
       await capture(page, prepare, 'tax-receipt');
       if (before) return;
+      const history = page.getByRole('region', { name: 'Paid history' });
+      const [from, through] = await Promise.all([
+        history.getByLabel('Paid history from').boundingBox(),
+        history.getByLabel('Paid history through').boundingBox(),
+      ]);
+      const historyBox = (await history.boundingBox())!;
+      for (const date of [from!, through!]) {
+        expect(date.x).toBeGreaterThanOrEqual(historyBox.x);
+        expect(date.x + date.width).toBeLessThanOrEqual(historyBox.x + historyBox.width);
+      }
+      if (evidenceDir) await capture(page, history, 'paid-history');
       const action = page.getByRole('button', { name: 'Already paid? Record it' });
       await action.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Record payment' });

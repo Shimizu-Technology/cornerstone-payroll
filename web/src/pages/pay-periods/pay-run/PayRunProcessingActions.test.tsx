@@ -186,6 +186,22 @@ it.each(['approved', 'calculated'] as const)('shows the %s header blocker with a
   expect(screen.getByRole('button', { name: status === 'approved' ? 'Commit' : 'Approve' })).toHaveProperty('disabled', true);
 });
 
+it.each(['ready', 'parallel', 'voided', 'held'] as const)('shows Commit help only in the header when committing is available (%s)', (state) => {
+  const props = calculatedHeader({
+    isCalculated: false, isApproved: true, isVoided: state === 'voided', sourceHold: state === 'held' ? 'Review time' : undefined,
+  });
+  props.payPeriod = { ...props.payPeriod, status: 'approved', parallel_run: state === 'parallel' };
+  render(<MemoryRouter><PayRunProcessingActions {...props} /><PayRunStepAction {...props} step="commit" /></MemoryRouter>);
+
+  const help = screen.queryAllByText('Commit locks this payroll in.');
+  expect(help).toHaveLength(state === 'ready' ? 1 : 0);
+  if (state === 'ready') {
+    const header = within(screen.getByRole('region', { name: 'Payroll processing actions' }));
+    expect(header.getByText('Commit locks this payroll in.')).toBe(help[0]);
+    expect(header.getByRole('button', { name: 'Commit' }).getAttribute('aria-describedby')).toBe(help[0].id);
+  }
+});
+
 it('links the unapproved commit reason directly to results and opens collapsed approval controls', async () => {
   const props = { step: 'commit', companyId: 1, payPeriod: { id: 2, status: 'calculated', run_purpose: 'regular' }, isCalculated: true, calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [] } as unknown as ComponentProps<typeof PayRunStepAction>;
   render(<MemoryRouter><details id="payroll-results"><summary>Results</summary><button>Approve reviewed payroll</button></details><PayRunStepAction {...props} /></MemoryRouter>);

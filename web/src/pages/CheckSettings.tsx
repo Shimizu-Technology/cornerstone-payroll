@@ -1565,7 +1565,7 @@ export function CheckSettingsPage() {
               <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. If there&apos;s no printer for your paper yet, <strong>Print checks</strong> can set one up with standard alignment.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <PayRunChecksTab />.</li>
-              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
+              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
               <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
               <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>

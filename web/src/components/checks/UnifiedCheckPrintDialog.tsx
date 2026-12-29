@@ -1504,7 +1504,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         {printerSwitchStatus}
                       </>
                     ) : run ? (
-                      <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Older company printer settings'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Printer settings saved with this PDF{printerVersion ? ` · profile version ${printerVersion}` : ''}. Later printer changes leave this PDF as saved.</p></div>
+                      <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Older company printer settings'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Printer settings saved with this PDF{printerVersion ? ` · version ${printerVersion}` : ''}. Later printer changes leave this PDF as saved.</p></div>
                     ) : (
                       <>
                         <p className="mt-2 text-lg font-bold text-neutral-950" data-testid="selected-printer">{printerName ?? 'No printer chosen yet'}</p>
@@ -1571,14 +1571,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
           )}
 
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
-            {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">Safe to close — generation will continue in the background.</p>}
+            {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">You can close this window while we get the checks ready.</p>}
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
             {!run && !generationActive && !generateHeld && (printerName || printerWorking) && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : <>Printer: <strong>{printerName}</strong></>}</p>}
+            {offerPrinterSetup && <p id="check-print-setup-help" className="mr-auto self-center text-sm text-neutral-700 max-sm:order-last">
+              Set up your printer once so the check lines up. <span>Checks you picked stay picked if their details are still the same.</span>
+            </p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
-            {offerPrinterSetup && <>
-              <p id="check-print-setup-help" className="mr-auto self-center text-sm text-neutral-700">Set up your printer once so the check lines up.</p>
-              <Button className="min-h-11 gap-2" aria-describedby="check-print-setup-help" onClick={() => setProfileManagerOpen(true)}><Settings2 className="h-4 w-4" />Set up a printer</Button>
-            </>}
+            {offerPrinterSetup && <Button className="min-h-11 gap-2" aria-describedby="check-print-setup-help" onClick={() => setProfileManagerOpen(true)}
+              disabled={savingNumbers}><Settings2 className="h-4 w-4" />Set up a printer</Button>}
             {!offerPrinterSetup && !run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? holdTitleWords : undefined}>
               {!printerName && !printerWorking && !generateHeld && <span id="check-print-printer-needed" className="mb-1 text-sm font-medium text-amber-800">{noPrinterYet ? 'Set up a printer first' : 'Choose a printer first'}</span>}
               <Button loading={startingGeneration} loadingLabel="Getting started…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : !printerName && !printerWorking ? 'check-print-printer-needed' : undefined}>{replacementMode ? 'Get replacement checks ready' : 'Get checks ready'}</Button></span>}

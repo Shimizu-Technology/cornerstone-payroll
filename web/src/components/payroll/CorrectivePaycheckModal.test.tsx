@@ -55,6 +55,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('80'));
     await user.clear(input);
+    expect(screen.getByText('Difference -80.00')).toBeTruthy();
     await user.type(input, '85');
     expect(screen.getByText('Difference +5.00')).toBeTruthy();
     expect(document.activeElement).toBe(input);
@@ -104,7 +105,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('10'));
     await waitFor(() => expect(input.disabled).toBe(false));
-    await screen.findByText(/Review the desired absolute hours/);
+    await screen.findByText(/Check what the total hours should have been/);
     expect(api.preview).toHaveBeenCalledWith(12, { employee_id: 19, corrected_inputs: { hours_worked: 10, overtime_hours: 0, holiday_hours: 0, pto_hours: 0 } });
     await user.clear(input); await user.type(input, '1');
     await waitFor(() => expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$15.00'));
@@ -144,21 +145,21 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await user.type(screen.getByLabelText(/Reason/), 'Review the current twenty hours');
     expect(api.preview).toHaveBeenCalledOnce();
     expect(api.preview).toHaveBeenCalledWith(12, { employee_id: 19, corrected_inputs: {} });
-    expect(screen.queryByText(/Review the desired absolute hours/)).toBeNull();
+    expect(screen.queryByText(/Check what the total hours should have been/)).toBeNull();
     expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.issue).not.toHaveBeenCalled();
   });
 
-  it('initializes absolute inputs from active corrections and shows recorded-to-target arrows with the frozen original separate', async () => {
+  it('initializes absolute inputs from active corrections and shows recorded-to-target arrows with the original paycheck shown separately', async () => {
     const { user, onIssued } = setup();
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('80'));
     await user.clear(input); await user.type(input, '65');
-    await screen.findByText(/Frozen original: gross \$900.00/);
+    await screen.findByText(/Original paycheck: gross \$900.00/);
     const gross = screen.getByText('Gross pay').parentElement!;
     expect(gross.textContent).toContain('$1,200.00');
     expect(gross.textContent).toContain('$975.00');
-    expect(gross.textContent).toContain('-$225.00');
+    expect(gross.textContent).toContain('Difference -$225.00');
     expect(screen.getByText(/No payment will be issued/).textContent).toContain('-$180.00');
     await user.type(screen.getByLabelText(/Reason/), 'Verified target is 65 hours');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
@@ -186,7 +187,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
     expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
     await user.clear(input); await user.type(input, '70');
-    await screen.findByText(/Frozen original:/);
+    await screen.findByText(/Original paycheck:/);
     await act(async () => resolveOld(preview(65)));
     expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00');
     expect(screen.getByText('Gross pay').parentElement!.textContent).not.toContain('$975.00');
@@ -210,7 +211,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
     await waitFor(() => expect(input.value).toBe('80'));
     await user.clear(input); await user.type(input, '65');
-    await screen.findByText(/Frozen original:/);
+    await screen.findByText(/Original paycheck:/);
     await user.type(screen.getByLabelText(/Reason/), 'Verified absolute target');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     await screen.findByText(/correction preview changed/);
@@ -220,6 +221,8 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     api.preview.mockResolvedValue(refreshed);
     await user.click(screen.getByRole('button', { name: 'Refresh correction preview' }));
     await waitFor(() => expect(screen.getByText('Gross pay').parentElement!.textContent).toContain('$1,050.00'));
+    expect(screen.getByText('Recorded 70.00')).toBeTruthy();
+    expect(screen.getByText('Difference -5.00')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     expect(api.issue).toHaveBeenLastCalledWith(12, expect.objectContaining({ expected_review_digest: 'c'.repeat(64) }), expect.any(Function));
     expect(api.issue).toHaveBeenCalledTimes(2);

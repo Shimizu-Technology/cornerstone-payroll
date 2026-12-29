@@ -221,7 +221,7 @@ test('check printing reports durable background progress and allows every close 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
   await dialog.getByRole('button', { name: 'Get checks ready' }).click();
   await expect(dialog.getByText('Getting checks ready', { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/Safe to close/)).toBeVisible();
+  await expect(dialog.getByText(/You can close this window while we get the checks ready/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 });

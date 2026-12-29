@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -78,14 +78,14 @@ interface RecordingProps {
 
 export function RemittanceRecordingPanel(props: RecordingProps) {
   const { activeCompanyId, scopeChangePending } = useCompany();
-  if (scopeChangePending || (activeCompanyId !== null && activeCompanyId !== props.center.company_id)) return props.children?.() ?? null;
-  return <CompanyRemittanceRecordingPanel {...props} />;
+  const scopeMatches = !scopeChangePending && (activeCompanyId === null || activeCompanyId === props.center.company_id);
+  return <CompanyRemittanceRecordingPanel {...props} scopeMatches={scopeMatches} />;
 }
 
-function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: RecordingProps) {
+function CompanyRemittanceRecordingPanel({ center, onUpdated, children, scopeMatches }: RecordingProps & { scopeMatches: boolean }) {
   const companyId = center.company_id;
   const flag = center.remittance_recording_enabled;
-  const enabled = flag !== false;
+  const enabled = scopeMatches && flag !== false;
   const flagKnown = flag === true;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -98,6 +98,15 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: Record
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
+  const scopeGeneration = useRef(0);
+  const recordingGeneration = scopeGeneration.current;
+
+  useLayoutEffect(() => {
+    if (scopeMatches) return;
+    scopeGeneration.current += 1;
+    refreshController.current?.abort();
+    focusNotice.current = false;
+  }, [scopeMatches]);
 
   useEffect(() => {
     mounted.current = true;
@@ -113,6 +122,10 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: Record
     if (!enabled) {
       setLoadingMore(false);
       setRecording(null);
+      if (!scopeMatches) {
+        setEditor(null);
+        setNotice('');
+      }
       setFetchError('');
       return;
     }
@@ -136,13 +149,15 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: Record
       setFetchError(message(caught));
     });
     return () => controller.abort();
-  }, [companyId, enabled, flagKnown, center, refresh]);
+  }, [companyId, enabled, flagKnown, center, refresh, scopeMatches]);
 
   useEffect(() => {
     if (editor || !focusNotice.current || !noticeRef.current) return;
     focusNotice.current = false;
     noticeRef.current.focus();
   }, [editor, notice, recording]);
+
+  if (!scopeMatches) return <>{children?.()}</>;
 
   if (!recording) return <>
     {children?.()}
@@ -179,7 +194,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children }: Record
   };
 
   const saved = (status: string, withdrawnId?: number) => {
-    if (!mounted.current) return;
+    if (!mounted.current || recordingGeneration !== scopeGeneration.current) return;
 
     focusNotice.current = editor?.kind === 'payment' && Boolean(editor.obligation);
     setEditor(null);
@@ -449,7 +464,7 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
                   <input type="checkbox" checked={selected.includes(payment)} disabled={!canReplace(payment)}
                     onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, payment.id] : current.filter((id) => id !== payment.id))} />
                   {payment.check_number ? `Check #${payment.check_number}` : `Payment #${payment.id}`} · {formatCurrency(Number(payment.amount))}
-                  {payment.printed_at ? ' · printed' : payment.prepared_at ? ' · package prepared' : ''}
+                  {payment.printed_at ? ' · printed' : payment.prepared_at ? ' · saved for printing' : ''}
                 </label>
               ))}
               {selected.length > 0 && (
