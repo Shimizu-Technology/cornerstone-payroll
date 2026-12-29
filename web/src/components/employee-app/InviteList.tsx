@@ -85,7 +85,7 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
 
 type Pending = { operation: InviteBatch['operation']; ids: number[]; scope: 'everyone' | 'selected'; key: string };
 
-export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, groupUnconfirmed, recordPath, refresh, onStarted }: {
+export function InviteList({ people, companyId, audience, enabled, canManage, groupRunning, groupUnconfirmed, group, goneGroupId, onGroupRead, onGroupGone, recordPath, refresh, onStarted }: {
   people: RolloutPerson[];
   companyId: number;
   audience: 'admin' | 'client';
@@ -94,6 +94,11 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   groupRunning: boolean;
   /** The running group couldn't be read for a while, so nothing here says it's still going out. */
   groupUnconfirmed?: boolean;
+  /** The group in the progress panel as last read, and one the server no longer has; a row that reads one says so back. */
+  group?: InviteBatch | null;
+  goneGroupId?: number | null;
+  onGroupRead?: (batch: InviteBatch) => void;
+  onGroupGone?: (batchId: number) => void;
   recordPath: (employeeId: number) => string;
   refresh: () => void;
   onStarted: (batch: InviteBatch) => void;
@@ -113,7 +118,9 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   const firm = useFirmName();
   const canAct = canManage && enabled;
   // One result per person; each finished invite reloads who can be invited.
-  const rowInvites = useRowInvites({ companyId, audience, onStarted, onFinished: refresh });
+  const rowInvites = useRowInvites({
+    companyId, audience, group, goneGroupId, onStarted, onRead: onGroupRead, onGone: onGroupGone, onFinished: refresh,
+  });
 
   const counts = useMemo(() => {
     const result = Object.fromEntries(FILTERS.map(([key]) => [key, 0])) as Record<Filter, number>;

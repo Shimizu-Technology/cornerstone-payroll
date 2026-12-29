@@ -41,10 +41,16 @@ export interface RowInvites {
  * The page keeps one of these, so the phone and computer copies of a row
  * show the same result, and one poll follows each queued invite.
  */
-export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
+export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, onFinished, group = null, goneGroupId = null }: {
   companyId: number;
   audience: 'admin' | 'client';
   onStarted?: (batch: InviteBatch) => void;
+  /** A row's group was read, or the server no longer has it: the page tells its progress panel. */
+  onRead?: (batch: InviteBatch) => void;
+  onGone?: (batchId: number) => void;
+  /** The group the page's progress panel shows, as last read by the panel or a row, so both say the same. */
+  group?: InviteBatch | null;
+  goneGroupId?: number | null;
   /** An invite ended (sent or not): reload who can be invited. */
   onFinished?: () => void;
 }): RowInvites {
@@ -53,8 +59,9 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
   const keys = useRef(new Map<number, string>());
   // Blocks a second tap that lands before React re-renders the busy button.
   const inFlight = useRef(new Set<number>());
-  const callbacks = useRef({ onStarted, onFinished });
-  useEffect(() => { callbacks.current = { onStarted, onFinished }; });
+  const callbacks = useRef({ onStarted, onRead, onGone, onFinished });
+  const latestSteps = useRef(steps);
+  useEffect(() => { callbacks.current = { onStarted, onRead, onGone, onFinished }; latestSteps.current = steps; });
 
   useEffect(() => {
     setSteps(new Map());
@@ -75,6 +82,15 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     callbacks.current.onFinished?.();
     return true;
   }, [put]);
+
+  // The panel read this group (or found it gone): the row's unfinished invite follows it.
+  useEffect(() => {
+    for (const [personId, value] of latestSteps.current) {
+      if (value.kind !== 'queued' && value.kind !== 'unconfirmed') continue;
+      if (value.batchId === goneGroupId) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+      else if (group && value.batchId === group.id && !settle(personId, group)) put(personId, { kind: 'queued', batchId: group.id, readAt: Date.now() });
+    }
+  }, [goneGroupId, group, put, settle]);
 
   const invite = useCallback(async (personId: number) => {
     if (inFlight.current.has(personId)) return;
@@ -107,10 +123,12 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
         try {
           const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId, signal);
           const readAt = Date.now();
+          callbacks.current.onRead?.(data);
           for (const personId of people) if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt });
         } catch (caught) {
           if (!groupGone(caught)) throw caught;
           for (const personId of people) put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+          callbacks.current.onGone?.(batchId);
           callbacks.current.onFinished?.();
         }
       }
@@ -148,10 +166,12 @@ export function useRowInvites({ companyId, audience, onStarted, onFinished }: {
     put(personId, { kind: 'unconfirmed', batchId, checking: true });
     try {
       const { data } = await employeeAppRolloutApi(companyId, audience).group(batchId);
+      callbacks.current.onRead?.(data);
       if (!settle(personId, data)) put(personId, { kind: 'queued', batchId, readAt: Date.now() });
     } catch (caught) {
       if (groupGone(caught)) {
         put(personId, { kind: 'done', text: CHECK_STATUS, problem: true });
+        callbacks.current.onGone?.(batchId);
         callbacks.current.onFinished?.();
       } else {
         put(personId, { kind: 'unconfirmed', batchId, checking: false });

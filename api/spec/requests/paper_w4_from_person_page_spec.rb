@@ -53,6 +53,23 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     }
   end
 
+  # A client login's paper W-4 scan needs these on besides the W-4 ones.
+  def enable_client_scans!
+    claims = { "sub" => admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 1 ], "two_factor_enabled" => true }
+    ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil)
+    ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: admin, expected_id: nil, checks: { "staff_script" => "Passed" })
+    ModuleSwitch.turn_on!(company, "hr.signed_form_uploads", actor: admin, expected_id: nil, session_claims: claims,
+      checks: { "upload_walkthrough" => "Passed", "r2_private_bucket" => "Verified", "r2_no_overwrite_412" => "Verified" })
+  end
+
+  def upload_scan(employee, **target)
+    scan = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"),
+      "application/pdf", original_filename: "w4.pdf")
+    post "/api/v1/client/employees/#{employee.id}/signed_form_uploads", headers: headers(manager), params: {
+      form_kind: "w4", file: scan, legibility_confirmed: true, received_on: paper[:received_on], **target
+    }
+  end
+
   around { |example| travel_to(Time.utc(2026, 12, 21, 2)) { example.run } }
 
   before { enable_w4_review!(company, admin) }
@@ -154,9 +171,10 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
 
   # A paper W-4 a tax agency's lock-in letter rules out is kept as invalid.
   # Both client save paths say only that, never that it was sent, and its scan
-  # has nothing to attach to.
+  # has nothing to attach to (scan uploads are on, and a W-4 that was kept takes one).
   [ [ "approval", false ], [ "client-managed", true ] ].each do |label, client_managed|
     it "says only kept as invalid when the lock-in guard rejects a paper W-4 (#{label}), and takes no scan for it" do
+      enable_client_scans!
       allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(client_managed)
       allow(W4LockInGuard).to receive(:check!).and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
       patch "/api/v1/client/employees/#{salaried.id}", params: { employee: form_payload(salaried) }, headers: headers(manager), as: :json
@@ -168,14 +186,17 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
       expect(rejected).to have_attributes(request_kind: "w4", status: "rejected")
       expect(salaried.employee_w4_elections).to be_empty
 
-      scan = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4\n%fictional scan\n"), "application/pdf", original_filename: "w4.pdf")
-      expect do
-        post "/api/v1/client/employees/#{salaried.id}/signed_form_uploads", headers: headers(manager), params: {
-          form_kind: "w4", file: scan, legibility_confirmed: true, received_on: paper[:received_on],
-          employee_change_request_id: rejected.id
-        }
-      end.not_to change(EmployeeSignedFormUpload, :count)
+      expect { upload_scan(salaried, employee_change_request_id: rejected.id) }.not_to change(EmployeeSignedFormUpload, :count)
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("error" => "Paper W-4 request not found for this employee")
+
+      allow(W4LockInGuard).to receive(:check!).and_call_original
+      patch "/api/v1/client/employees/#{hourly.id}", params: { employee: form_payload(hourly) }, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      target = client_managed ? { employee_w4_election_id: hourly.employee_w4_elections.order(:id).last.id }
+        : { employee_change_request_id: response.parsed_body.dig("w4_request", "id") }
+      expect { upload_scan(hourly, **target) }.to change(EmployeeSignedFormUpload, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
     end
   end
 

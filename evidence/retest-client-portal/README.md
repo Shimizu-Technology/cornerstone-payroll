@@ -40,7 +40,7 @@ At 200% zoom on a 1280x800 laptop the menu box is about 110px tall, too short fo
 
 | Item | Screen | Before | After |
 | --- | --- | --- | --- |
-| 3 | Year cost: one sentence from the first payday counted, "Counts paydays from Jan 13, 2026. Anything paid before that isn't included." No schedule guess. | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r3-after-390-year-cost.png) · [1280](r3-after-1280-year-cost.png) |
-| 6 | Row invite unread for 2 minutes: the "Sending invites" panel says it couldn't confirm too, with Check again (whole page) | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) | [390](r3-after-390-row-invite-unreadable.png) · [1280](r3-after-1280-row-invite-unreadable.png) |
+| 3 | Year cost: one sentence from the first payday counted, "Counts paydays from Jan 13, 2026 on. Earlier paydays aren't included." No schedule guess. | [390](r2-before-390-year-cost-late-start.png) · [1280](r2-before-1280-year-cost-late-start.png) | [390](r3-after-390-year-cost.png) · [1280](r3-after-1280-year-cost.png) |
+| 6 | Row invite unread for 2 minutes: the "Sending invites" panel says it couldn't confirm too, with Check again, and no line still says invites are going out | [390](r2-after-390-row-invite-unreadable.png) · [1280](r2-after-1280-row-invite-unreadable.png) | [390](r3-after-390-row-invite-unreadable.png) · [1280](r3-after-1280-row-invite-unreadable.png) |
 
 Items 1, 5, 7 and 8 (finalize versions, paper W-4 kept as invalid with a scan, malformed states, wrong-file ID) are checked by request specs and screen tests, not pictures. Item 4's page wording for a plan without portal messages is checked by screen tests.

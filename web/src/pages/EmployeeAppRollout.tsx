@@ -30,6 +30,13 @@ export function EmployeeAppRollout({ audience }: { audience: 'admin' | 'client' 
     showSettings={audience === 'client' ? !viewOnly : canManageSettings} />;
 }
 
+/** Of two reads of the company's invite groups, the one to show: the newer group, and never a step back in the same one. */
+function newestRead(previous: InviteBatch | null, next: InviteBatch): InviteBatch {
+  if (!previous || next.id > previous.id) return next;
+  if (next.id < previous.id || next.done < previous.done) return previous;
+  return previous.state !== 'running' && next.state === 'running' ? previous : next;
+}
+
 function CompanyRollout({ companyId, companyName, audience, showSettings }: {
   companyId: number;
   companyName: string;
@@ -39,31 +46,37 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
   const [rollout, setRollout] = useState<Rollout | null>(null);
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  // The group this person just started, until the rollout reload carries it.
-  const [started, setStarted] = useState<InviteBatch | null>(null);
+  // The newest group, as last read by the page, its progress panel or a row, so they never disagree.
+  const [latestGroup, setLatestGroup] = useState<InviteBatch | null>(null);
+  // A group the server no longer has.
+  const [goneGroup, setGoneGroup] = useState<number | null>(null);
   const [hiddenGroup, setHiddenGroup] = useState<number | null>(null);
   // The progress panel couldn't read the running group, so the list stops saying it's going out.
   const [groupUnconfirmed, setGroupUnconfirmed] = useState(false);
   const activeDemo = useCompany().activeCompany?.demo;
   const firm = useFirmName();
+  const showGroup = useCallback((next: InviteBatch) => setLatestGroup((previous) => newestRead(previous, next)), []);
+  const refresh = useCallback(() => setAttempt((value) => value + 1), []);
+  const dropGroup = useCallback((batchId: number) => { setGoneGroup(batchId); refresh(); }, [refresh]);
   const getRollout = useCallback(() => employeeAppRolloutApi(companyId, audience).get(), [companyId, audience]);
 
   useEffect(() => {
     let current = true;
     void getRollout().then(({ data }) => {
-      if (current) { setRollout(data); setLoadError(''); }
+      if (!current) return;
+      setRollout(data);
+      setLoadError('');
+      if (data.invite_batch) showGroup(data.invite_batch);
     }).catch(() => {
       if (current) setLoadError('Could not load the company rollout. Try again.');
     });
     return () => { current = false; };
-  }, [getRollout, attempt]);
+  }, [getRollout, attempt, showGroup]);
 
   function recordPath(employeeId: number) {
     return employeePath(companyId, employeeId, 'overview', { returnTo: employeeAppRolloutPath(companyId) });
   }
-  const refresh = () => setAttempt((value) => value + 1);
-  const latest = rollout?.invite_batch ?? null;
-  const group = started && (!latest || latest.id < started.id || (latest.id === started.id && latest.done < started.done)) ? started : latest;
+  const group = latestGroup && latestGroup.id !== goneGroup ? latestGroup : null;
   const shownGroup = group && group.id !== hiddenGroup ? group : null;
 
   return (
@@ -101,10 +114,11 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
             </CardHeader>
             <CardContent className="space-y-4">
               {shownGroup && <InviteGroupProgress batch={shownGroup} companyId={companyId} audience={audience} recordPath={recordPath}
-                onFinished={(batch) => { setStarted(batch); refresh(); }} onUnconfirmed={setGroupUnconfirmed} onHide={() => setHiddenGroup(shownGroup.id)} />}
+                onFinished={refresh} onRead={showGroup} onGone={dropGroup} onUnconfirmed={setGroupUnconfirmed} onHide={() => setHiddenGroup(shownGroup.id)} />}
               <InviteList people={rollout.people ?? []} companyId={companyId} audience={audience} enabled={rollout.enabled}
-                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} groupUnconfirmed={groupUnconfirmed} recordPath={recordPath} refresh={refresh}
-                onStarted={(batch) => { setStarted(batch); setHiddenGroup(null); }} />
+                canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} groupUnconfirmed={groupUnconfirmed}
+                group={group} goneGroupId={goneGroup} onGroupRead={showGroup} onGroupGone={dropGroup} recordPath={recordPath} refresh={refresh}
+                onStarted={(batch) => { showGroup(batch); setHiddenGroup(null); }} />
             </CardContent>
           </Card>
           <Card>

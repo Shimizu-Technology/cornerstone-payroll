@@ -332,3 +332,26 @@ it('keeps a button with tabindex -1 out of the Tab cycle, as outside a dialog', 
   expect(document.activeElement?.textContent).not.toBe('More below');
   expect(document.activeElement).not.toBe(last);
 });
+
+it('moves from a focused tabindex -1 heading to its neighbors, and starts on a control Tab reaches', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent>
+    <button type="button" tabIndex={-1}>Hidden tag</button>
+    <DialogTitle>Steps</DialogTitle>
+    <a href="/one">One</a>
+    <a href="/two">Two</a>
+    <h3 tabIndex={-1}>Step heading</h3>
+    <a href="/three">Three</a>
+    <a href="/four">Four</a>
+  </DialogContent></Dialog>);
+  const user = userEvent.setup();
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement?.textContent).not.toBe('Hidden tag');
+  const heading = screen.getByRole('heading', { name: 'Step heading' });
+  heading.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Three' }));
+  heading.focus();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Two' }));
+});

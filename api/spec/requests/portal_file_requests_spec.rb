@@ -628,7 +628,9 @@ RSpec.describe "Portal file requests", type: :request do
       [ state.merge(status: "") ],
       [ state, state ],
       [ state, state.merge(id: request.id + 1000) ],
-      []
+      [],
+      [ nil ],
+      nil
     ].each do |states|
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
         acknowledged_outstanding_file_request_ids: [ request.id ], acknowledged_outstanding_file_request_states: states,

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import {
-  employeeAppRolloutApi, formatEmployeeAppDate, inviteOutcomeMessage, type InviteBatch,
+  employeeAppRolloutApi, formatEmployeeAppDate, groupGone, inviteOutcomeMessage, type InviteBatch,
 } from '@/services/employee-app-rollout-api';
 import { UNCONFIRMED_AFTER_MS } from './useRowInvites';
 
@@ -16,12 +16,16 @@ const problem = (outcome: InviteBatch['results'][number]['outcome']) => outcome 
 // reloads so everyone's status is current. If the group can't be read for
 // UNCONFIRMED_AFTER_MS it stops saying "Sending", by the same rule as a row
 // invite (useRowInvites), so the row and this panel never disagree.
-export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onUnconfirmed, onHide }: {
+export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onRead, onGone, onUnconfirmed, onHide }: {
   batch: InviteBatch;
   companyId: number;
   audience: 'admin' | 'client';
   recordPath: (employeeId: number) => string;
   onFinished: (batch: InviteBatch) => void;
+  /** The group was read: the page passes it to the rows, so both show the same thing. */
+  onRead?: (batch: InviteBatch) => void;
+  /** The server no longer has this group. */
+  onGone?: (batchId: number) => void;
   /** The group couldn't be read for a while (true), or was read again (false), so the page around it says the same. */
   onUnconfirmed?: (unconfirmed: boolean) => void;
   onHide: () => void;
@@ -40,15 +44,23 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
   }, [initial]);
 
   const read = useCallback(async (signal?: AbortSignal) => {
-    const { data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal);
+    let data: InviteBatch;
+    try {
+      ({ data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal));
+    } catch (caught) {
+      if (!onGone || !groupGone(caught)) throw caught;
+      onGone(batch.id);
+      return;
+    }
     setBatch(data);
+    onRead?.(data);
     setReadAt(Date.now());
     setUnconfirmed(false);
     if (data.state !== 'running' && !finishedRef.current) {
       finishedRef.current = true;
       onFinished(data);
     }
-  }, [audience, batch.id, companyId, onFinished]);
+  }, [audience, batch.id, companyId, onFinished, onGone, onRead]);
 
   useLiveRefresh({
     intervalMs: POLL_MS,

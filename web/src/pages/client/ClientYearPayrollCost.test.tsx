@@ -78,11 +78,11 @@ it('"See every year" is a router link to the annual totals, a new history entry'
 
 it('names the first payday counted in one sentence that is true whatever came before', () => {
   renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 7, cornerstone_payroll_count: 7, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
-  expect(screen.getByText('Counts paydays from Sep 17, 2026. Anything paid before that isn’t included.')).toBeTruthy();
+  expect(screen.getByText('Counts paydays from Sep 17, 2026 on. Earlier paydays aren’t included.')).toBeTruthy();
   cleanup();
   // An early January start reads the same way: no cutoff, no guess.
   renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
-  expect(screen.getByText('Counts paydays from Jan 9, 2026. Anything paid before that isn’t included.')).toBeTruthy();
+  expect(screen.getByText('Counts paydays from Jan 9, 2026 on. Earlier paydays aren’t included.')).toBeTruthy();
   expect(screen.queryByText(/ran here|Earlier 2026 paydays/)).toBeNull();
 });
 

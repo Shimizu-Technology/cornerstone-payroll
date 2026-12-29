@@ -103,10 +103,13 @@ class PayPeriodLifecycleService
     pay_period
   end
 
+  # The commit came without file request states (an older open tab), unlike a null value.
+  STATES_NOT_SENT = Object.new.freeze
+
   attr_reader :acknowledged_outstanding_file_requests, :acknowledged_verification_items
 
   def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil,
-              acknowledged_outstanding_file_request_states: nil)
+              acknowledged_outstanding_file_request_states: STATES_NOT_SENT)
     acknowledgement_ids = { batch: [], entries: [] }
     created_receipt = nil
     with_financial_pay_period_lock do
@@ -225,7 +228,7 @@ class PayPeriodLifecycleService
   # older open tab sends no states and is checked by ID only, as before.
   # Anything malformed gets the same refusal as a changed list, never a 500.
   def validate_file_request_states!(requests, acknowledged_states)
-    return if acknowledged_states.nil?
+    return if acknowledged_states.equal?(STATES_NOT_SENT)
 
     shown = parse_file_request_states(acknowledged_states)
     unchanged = shown && shown.size == requests.size && requests.all? do |request|
