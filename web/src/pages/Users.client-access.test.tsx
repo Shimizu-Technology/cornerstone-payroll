@@ -156,3 +156,14 @@ describe('Client access level', () => {
     expect(payload).not.toHaveProperty('expected_client_access_level');
   });
 });
+
+it('labels employee app logins and shows their business when the list can identify it', async () => {
+  apiMocks.users.list.mockResolvedValue({ data: [
+    { ...viewer, id: 40, role: 'portal_employee', name: 'Dee Example', company_id: 1, assigned_companies: [] },
+    { ...viewer, id: 41, role: 'portal_employee', name: 'Kai Example', company_id: 99, assigned_companies: [] },
+  ] });
+  render(<Users />);
+  expect(await screen.findAllByText('Employee app')).toHaveLength(4);
+  expect(await screen.findAllByText('Sample Bakery')).toHaveLength(2);
+  expect(screen.queryByText('Portal Employee')).toBeNull();
+});

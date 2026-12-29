@@ -87,6 +87,7 @@ function inviteFailureReason(response: InvitationDeliveryResponse): string {
 
 // The account list keeps the editor's "(legacy)" marker for older admin accounts.
 function accountRoleLabel(role: UserRole): string {
+  if (role === 'portal_employee') return 'Employee app';
   return allRoleOptions.find((option) => option.value === role)?.label ?? roleLabel(role);
 }
 
@@ -749,6 +750,12 @@ export function Users() {
           </span>
         </div>
       );
+    }
+    if (user.role === 'portal_employee') {
+      const assigned = user.assigned_companies ?? [];
+      const home = availableCompanies.find(company => company.id === user.company_id);
+      const names = [...new Set([...assigned.map(company => company.name), ...(home ? [home.name] : [])])];
+      return names.length ? <p className="mt-1 break-words text-sm text-neutral-700">{names.join(', ')}</p> : null;
     }
     const assignedCompanies = assignedCompaniesForUser(user);
     const activeTaxGrant = user.active_tax_staff_access_grant;
