@@ -10,11 +10,17 @@ export function payrollFileFormatsPath(companyId: number): string {
 /** The "What this client can do" part of How this client runs. */
 export const CLIENT_CAN_DO_ID = 'client-can-do';
 export const CLIENT_PORTAL_MODULE = 'company.portals_and_hr';
-export const FILE_FORMATS_EDITOR = 'A firm admin or a manager with Client management access can change Payroll file formats.';
+export const FILE_FORMATS_EDITOR = 'A firm admin, a manager, or someone with Client management access can change Payroll file formats.';
 
 export function canChangePayrollFileFormats(company: CompanyListItem | null | undefined, supportSession: boolean, hasConfiguration: boolean): boolean {
   return Boolean(company && !supportSession && canWriteCompany(company, 'manage_client_configuration') &&
     (company.client_capabilities?.includes('manage_client_configuration') ?? hasConfiguration));
+}
+
+/** What to tell someone who can't change Payroll file formats here. Nothing on a read-only workspace: nobody can. */
+export function payrollFileFormatsNote(company: CompanyListItem | null | undefined, supportSession: boolean): string | undefined {
+  if (!canWriteCompany(company)) return undefined;
+  return supportSession ? 'Exit Sign in as to change Payroll file formats.' : FILE_FORMATS_EDITOR;
 }
 
 export type ClientFileSending = {

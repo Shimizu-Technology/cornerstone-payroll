@@ -163,7 +163,7 @@ for (const viewport of VIEWPORTS) {
         can_override_client_approval: false, can_record_client_approval: false }) }));
       await page.goto('/companies/1/pay-runs/7/work');
       await check(page.getByRole('link', { name: 'Approved by your firm · Waiting for the client to approve' })).toBeVisible();
-      await check(page.getByText('If a client manager with a portal login said yes by phone or email, a firm admin can record it on this page.').first()).toBeVisible();
+      await check(page.getByText('If the client said yes by phone or email, a firm admin can record it on this page.').first()).toBeVisible();
       await check(page.getByRole('link', { name: 'See the client approval status' }).first()).toBeVisible();
       await shot(page, 'waiting-for-client-staff', width);
       await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
@@ -177,9 +177,9 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/pay-runs/7/work');
       await page.getByText(/Client review revision 2/).first().scrollIntoViewIfNeeded();
       const card = page.locator('#payroll-client-review');
-      const phoneApproval = card.getByText(/Use this when the manager said yes by phone or in person/);
+      const phoneApproval = card.getByText(/Use this when the client said yes by phone or in person/);
       await check(phoneApproval).toBeVisible();
-      await check(card.getByText(/Use this when the manager said yes in writing/)).toBeVisible();
+      await check(card.getByText(/Use this when a client manager with a portal login said yes in writing/)).toBeVisible();
       if (PREFIX !== 'before-') await phoneApproval.scrollIntoViewIfNeeded();
       await shot(page, 'waiting-for-client-admin', width);
     });
@@ -309,10 +309,10 @@ test('staff without Client management see who can turn on file sending', async (
   await baseRoutes(page, profileRoutes, { role: 'accountant' }, { ...workbookOff, client_capabilities: ['payroll_operations'] });
   await page.goto('/companies/1/operating-profile');
   const card = page.locator('#client-can-do');
-  await expect(card.getByText(/A firm admin or a manager with Client management access/)).toBeVisible();
+  await expect(card.getByText(/A firm admin, a manager, or someone with Client management access/)).toBeVisible();
   await expect(card.getByRole('link', { name: 'Turn on in Payroll file formats' })).toHaveCount(0);
   await page.goto('/companies/1/payroll-submissions');
-  await expect(page.getByText(/A firm admin or a manager with Client management access/)).toBeVisible();
+  await expect(page.getByText(/A firm admin, a manager, or someone with Client management access/)).toBeVisible();
   await expect(page.getByRole('link', { name: /Turn on .*Send payroll files here/ })).toHaveCount(0);
 });
 

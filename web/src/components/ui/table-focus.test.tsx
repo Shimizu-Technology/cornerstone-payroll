@@ -3,14 +3,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './table';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 function worksheet({ fixedColumn = true, fixedHeader = true, left = 140, top = 60, width = 110 } = {}) {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
   render(<Table>
     <TableHeader><TableRow><TableHead style={fixedHeader ? { position: 'sticky', top: 0 } : {}}>Name</TableHead><TableHead>Hours</TableHead></TableRow></TableHeader>
-    <TableBody><TableRow><TableCell stickyLeft={fixedColumn}>Casey Example</TableCell><TableCell><input aria-label="Hours" /></TableCell></TableRow></TableBody>
+    <TableBody><TableRow><TableCell stickyLeft={fixedColumn}>Casey Example</TableCell><TableCell><label htmlFor="hours-box">Edit</label><input id="hours-box" aria-label="Hours" /></TableCell></TableRow></TableBody>
   </Table>);
   const table = screen.getByRole('table');
   const scroller = table.parentElement!;
@@ -61,4 +61,31 @@ it('does not adjust vertical scroll without a fixed header', () => {
   const { scroller, focus } = worksheet({ fixedHeader: false, left: 103, top: 5 });
   focus();
   expect([scroller.scrollLeft, scroller.scrollTop]).toEqual([45, 50]);
+});
+
+it('does not move the table when a tap focuses the control after the release', () => {
+  const { hours, scroller, focus } = worksheet({ left: 103, top: 43 });
+  fireEvent.pointerDown(hours, { pointerType: 'touch' });
+  fireEvent.pointerUp(hours, { pointerType: 'touch' });
+  focus();
+  expect([scroller.scrollLeft, scroller.scrollTop]).toEqual([50, 50]);
+});
+
+it('does not move the table when a press on the label focuses its control', () => {
+  const { scroller, focus } = worksheet({ left: 103, top: 43 });
+  fireEvent.pointerDown(screen.getByText('Edit'));
+  focus();
+  expect([scroller.scrollLeft, scroller.scrollTop]).toEqual([50, 50]);
+});
+
+it.each([
+  ['released outside the table', () => { fireEvent.pointerUp(document.body); vi.advanceTimersByTime(500); }],
+  ['swallowed by a menu, then a key pressed outside the table', () => { fireEvent.keyDown(document.body, { key: 'Tab' }); }],
+])('reveals a later keyboard focus after a press %s', (_case, end) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const { hours, scroller, focus } = worksheet({ left: 103, top: 43 });
+  fireEvent.pointerDown(hours);
+  end();
+  focus();
+  expect([scroller.scrollLeft, scroller.scrollTop]).toEqual([45, 45]);
 });

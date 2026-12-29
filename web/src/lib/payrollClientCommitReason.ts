@@ -20,10 +20,10 @@ export function clientApprovalRecordingGuidance(period: PayPeriod, supportSessio
   if (period.status !== 'approved' || !period.client_payroll_approval_required || hasOpenChangeRequest(period.payroll_review)) return;
   if (period.payroll_review?.status === 'approved' && period.payroll_review.published_at) return;
 
-  if (supportSession) return 'Exit Sign in as. A firm admin can record the yes from their own login after the payroll is sent.';
   if (!period.payroll_review?.published_at) return 'Roll back approval, then use “Approve and send to client” to send the payroll first.';
+  if (supportSession) return 'Exit Sign in as. A firm admin can record the client’s yes from their own login.';
   if (!period.can_record_client_approval && !period.can_override_client_approval) {
-    return 'If a client manager with a portal login said yes by phone or email, a firm admin can record it on this page.';
+    return 'If the client said yes by phone or email, a firm admin can record it on this page.';
   }
 }
 

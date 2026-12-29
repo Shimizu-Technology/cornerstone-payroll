@@ -10,7 +10,7 @@ import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { clientPeriodState } from '@/lib/clientPeriodState';
-import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, FILE_FORMATS_EDITOR } from '@/lib/clientFileSending';
+import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, payrollFileFormatsNote } from '@/lib/clientFileSending';
 import { useSupportSession } from '@/lib/support-session';
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
@@ -57,7 +57,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
           <ul className="mt-1 list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>
           {company.client_portal_enabled !== false && planAllowsPortal && (canEditFormats
             ? <Link className="mt-2 inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4" to={`${companyOperatingProfilePath(company.id)}#${CLIENT_CAN_DO_ID}`}>Turn on “Send payroll files here”</Link>
-            : <p className="mt-2">{FILE_FORMATS_EDITOR}</p>)}
+            : <p className="mt-2 empty:hidden">{payrollFileFormatsNote(company, supportSession)}</p>)}
         </div>}
         {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" className="mt-2" onClick={() => void load()}>Try again</Button></div>}
         {!rows && !error && <p role="status">Loading pay periods…</p>}

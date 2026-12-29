@@ -35,7 +35,7 @@ import { useGuamToday } from '@/lib/useGuamToday';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
-import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, FILE_FORMATS_EDITOR, payrollFileFormatsPath } from '@/lib/clientFileSending';
+import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, payrollFileFormatsNote, payrollFileFormatsPath } from '@/lib/clientFileSending';
 import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import type { CompanyListItem } from '@/services/api';
 
@@ -412,12 +412,13 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
  * What this client can do, at the top of the page: the switches people look
  * for by name (Dec 29 blind test: "let a client send payroll files").
  */
-function ClientCanDo({ company, companyId, portalEnabled, canEditFormats }: {
-  company: CompanyListItem | undefined; companyId: number; portalEnabled: boolean; canEditFormats: boolean;
+function ClientCanDo({ company, companyId, portalEnabled, canEditFormats, supportSession }: {
+  company: CompanyListItem | undefined; companyId: number; portalEnabled: boolean; canEditFormats: boolean; supportSession: boolean;
 }) {
   const { permitsCompanyModule } = useOptionalEntitlements();
   const planAllowsPortal = permitsCompanyModule(CLIENT_PORTAL_MODULE, companyId);
   const files = clientFileSending({ ...company, client_portal_enabled: portalEnabled }, planAllowsPortal);
+  const editorNote = canEditFormats || !portalEnabled || !planAllowsPortal || files.on ? undefined : payrollFileFormatsNote(company, supportSession);
   const card = useRef<HTMLDivElement>(null);
   const { hash, key } = useLocation();
   // Page search and Pay period files link here.
@@ -442,7 +443,7 @@ function ClientCanDo({ company, companyId, portalEnabled, canEditFormats }: {
                 <ul className="list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>
               </>}
             <p>Only a client manager with a portal login can send files. Viewers can see files.</p>
-            {!canEditFormats && portalEnabled && planAllowsPortal && !files.on && <p>{FILE_FORMATS_EDITOR}</p>}
+            {editorNote && <p>{editorNote}</p>}
           </div>
           {canEditFormats && portalEnabled && planAllowsPortal && <Link className={`${INLINE_LINK} shrink-0`} to={payrollFileFormatsPath(companyId)}>{files.on ? 'Change payroll file formats' : 'Turn on in Payroll file formats'}</Link>}
         </div>
@@ -688,7 +689,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         description="Configure this client’s payroll workflow, portal access, and filing defaults." />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         <SectionJumpLinks links={jumpLinks} />
-        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} />
+        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} supportSession={supportSession} />
         {canEditFormats && <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>

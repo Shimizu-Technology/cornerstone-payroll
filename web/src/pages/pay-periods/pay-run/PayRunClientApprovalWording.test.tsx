@@ -41,7 +41,7 @@ it('says whose approval is done beside Commit, and tells a non-admin a firm admi
   const props = actions({ status: 'approved', client_payroll_approval_required: true, payroll_review: sent, can_override_client_approval: false }, { isApproved: true });
   render(<MemoryRouter><PayRunStepAction {...props} step="commit" /></MemoryRouter>);
   const reason = screen.getByText(/Approved by your firm\. Waiting for the client to approve before you can commit\./);
-  expect(reason.textContent).toContain('If a client manager with a portal login said yes by phone or email, a firm admin can record it on this page.');
+  expect(reason.textContent).toContain('If the client said yes by phone or email, a firm admin can record it on this page.');
   // The link only shows where things stand; it isn't an action.
   expect(screen.getByRole('link', { name: 'See the client approval status' }).getAttribute('href')).toContain('#payroll-client-review');
 });
@@ -68,23 +68,24 @@ it('the client review card says the firm approved and the client is awaited', ()
 
 it('tells someone who cannot record the client’s yes that a firm admin can, without showing the admin buttons', () => {
   banner({ can_override_client_approval: false, can_record_client_approval: false });
-  expect(screen.getByText('If a client manager with a portal login said yes by phone or email, a firm admin can record it on this page.')).toBeTruthy();
+  expect(screen.getByText('If the client said yes by phone or email, a firm admin can record it on this page.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Approve for client' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Record Email Approval' })).toBeNull();
 });
 
 it('tells a firm admin when to use each way of recording the client’s yes', () => {
   banner({ can_override_client_approval: true, can_record_client_approval: true });
-  expect(screen.getByText('Did a client manager with a portal login say yes outside the portal?')).toBeTruthy();
+  expect(screen.getByText('Did the client say yes outside the portal?')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Record Email Approval' })).toBeTruthy();
-  expect(screen.getByText(/Use this when the manager said yes in writing\..*This counts as the client’s approval\./)).toBeTruthy();
+  expect(screen.getByText(/Use this when a client manager with a portal login said yes in writing\..*This counts as the client’s approval\./)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Approve for client' })).toBeTruthy();
-  expect(screen.getByText(/Use this when the manager said yes by phone or in person\..*The client can see the reason you give\./)).toBeTruthy();
+  expect(screen.getByText(/Use this when the client said yes by phone or in person\..*The client can see the reason you give\./)).toBeTruthy();
 });
 
 it.each([
   { scenario: 'before a preview is published', payroll_review: { ...sent, published_at: null }, impersonating: false, message: /Roll back approval, then use .* to send the payroll first/ },
-  { scenario: 'during Sign in as', payroll_review: sent, impersonating: true, message: /Exit Sign in as. A firm admin can record the yes from their own login/ },
+  { scenario: 'before a preview is published, during Sign in as', payroll_review: { ...sent, published_at: null }, impersonating: true, message: /Roll back approval, then use .* to send the payroll first/ },
+  { scenario: 'during Sign in as', payroll_review: sent, impersonating: true, message: /Exit Sign in as. A firm admin can record the client’s yes from their own login/ },
 ])('gives the next step $scenario in the review card and beside Commit', ({ payroll_review, impersonating, message }) => {
   setClerkImpersonating(impersonating);
   const period = { status: 'approved', client_payroll_approval_required: true, payroll_review,

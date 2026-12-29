@@ -1,4 +1,4 @@
-import { forwardRef, useRef, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
+import { forwardRef, useEffect, useRef, type HTMLAttributes, type TdHTMLAttributes, type ThHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
 import { keepFocusedCellInView } from './table-focus';
 
@@ -15,28 +15,53 @@ interface StickyCellProps {
   stickyLeft?: boolean;
 }
 
+/**
+ * Remembers which control a press landed on until the press has done its work,
+ * even when it is released outside the table or a menu swallows the release.
+ */
+function usePressedControl() {
+  const press = useRef<{ target: EventTarget; listeners: AbortController } | null>(null);
+  const clear = () => {
+    press.current?.listeners.abort();
+    press.current = null;
+  };
+  useEffect(() => clear, []);
+
+  const start = (target: EventTarget) => {
+    clear();
+    const current = { target, listeners: new AbortController() };
+    press.current = current;
+    const options = { capture: true, signal: current.listeners.signal };
+    // A tap can focus the control a moment after it is released.
+    const release = () => { setTimeout(() => { if (press.current === current) clear(); }, 500); };
+    window.addEventListener('pointerup', release, options);
+    window.addEventListener('pointercancel', clear, options);
+    window.addEventListener('keydown', clear, options);
+  };
+
+  /** Whether this focus came from pressing the control, or its label. */
+  const causedFocus = (focused: Element) => {
+    const target = press.current?.target;
+    clear();
+    if (!(target instanceof Element)) return false;
+    return focused.contains(target) || target.closest('label')?.control === focused;
+  };
+
+  return { start, causedFocus };
+}
+
 const Table = forwardRef<HTMLTableElement, TableProps>(
   ({ className, containerClassName, stickyHeader = false, ...props }, ref) => {
-    const pressed = useRef<EventTarget | null>(null);
+    const press = usePressedControl();
     return (
       // A box someone tabs into must never sit under the fixed name column or
       // the fixed titles (hours table, Dec 29 blind test).
       <div
         className={cn('relative isolate max-w-full overflow-auto overscroll-x-contain', containerClassName)}
-        onPointerDownCapture={event => { pressed.current = event.target; }}
-        onPointerUpCapture={() => {
-          const target = pressed.current;
-          // A tap can focus the control after pointerup, before click.
-          setTimeout(() => { if (pressed.current === target) pressed.current = null; }, 0);
-        }}
-        onPointerCancelCapture={() => { pressed.current = null; }}
-        onKeyDownCapture={() => { pressed.current = null; }}
+        onPointerDownCapture={event => press.start(event.target)}
         onFocus={event => {
-          const press = pressed.current;
-          pressed.current = null;
           // Moving the pressed control before click can make the click miss it.
-          if (press instanceof Node && event.target.contains(press)) return;
-          keepFocusedCellInView(event);
+          if (!press.causedFocus(event.target)) keepFocusedCellInView(event);
         }}
       >
         <table
