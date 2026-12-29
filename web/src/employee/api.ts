@@ -50,6 +50,7 @@ export const EMPLOYEE_APP_UNAVAILABLE_MESSAGE =
 export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
+  | 'statement_email_unconfirmed'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_number_unsupported'
@@ -238,7 +239,8 @@ export function errorForStatus(
   if (status === 403 || status === 404) return new EmployeeApiError('not_found', status);
   if (status === 429 && code === 'email_code_daily_limit') return new EmployeeApiError(code, status);
   if (status === 422 && (
-    code === 'emergency_contact_limit'
+    code === 'statement_email_unconfirmed'
+    || code === 'emergency_contact_limit'
     || code === 'personal_email_required'
     || code === 'access_proof_invalid'
     || code === 'disclosure_outdated'

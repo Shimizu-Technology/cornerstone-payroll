@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { formatGuamDateTime } from '@/lib/utils';
 import type { PayRunSections } from './usePayRunController';
@@ -33,6 +33,16 @@ function Step({ id, title, number, current, summary, children, savedStatus }: { 
 
 export function PayRunSteps({ sections }: { sections: PayRunSections }) {
   const { payPeriod } = sections.processing;
+  const [bonusFocus, setBonusFocus] = useState<{ runId: number; employeeId: number } | null>(null);
+  const clearBonusFocus = useCallback(() => setBonusFocus(null), []);
+  const focusBonusAmount = (employeeId: number) => {
+    if (payPeriod.run_purpose !== 'bonus') return;
+    sections.hours.setHoursTableOpen(true);
+    sections.hours.setDepartmentFilter('all');
+    sections.hours.setEmployeeTypeFilter('all');
+    sections.hours.setSearchTerm('');
+    setBonusFocus({ runId: payPeriod.id, employeeId });
+  };
   const state = payRunSteps(payPeriod, sections.processing.sourceHold);
   const hours = sections.results.payrollItems.reduce((sum, item) => sum + sections.results.payrollItemDisplayedHours(item), 0);
   const committedAt = payPeriod.committed_at || payPeriod.lifecycle?.committed?.timestamp;
@@ -64,7 +74,8 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
         sections.roster.setHoursMap(prev => ({ ...prev, [id]: prev[id] || { regular: 0, overtime: 0 } }));
         const step = document.getElementById('payroll-hours') as HTMLDetailsElement | null;
         if (step) step.open = true;
-        document.getElementById('payroll-loan-inputs')?.scrollIntoView({ block: 'start' });
+        if (payPeriod.run_purpose === 'bonus') focusBonusAmount(id);
+        else document.getElementById('payroll-loan-inputs')?.scrollIntoView({ block: 'start' });
       }} />
     {/* Imported rows replace what was on screen, as after any other import. */}
     <PayRunClientFiles key={`client-files-${payPeriod.id}`} payPeriod={payPeriod} canEdit={sections.roster.canEditPayPeriod && !sections.roster.financialActionsHeld}
@@ -76,7 +87,13 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       <div id="payroll-blockers" tabIndex={-1} className="space-y-3"><PayRunBlockers {...sections.blockers} part="hours" /></div>
       <div id="time-tracking-hours"><PayRunSourceCheckpoint {...sections.source} /></div>
       {hasFeedback && state.current === 'hours' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
-      <div id="payroll-loan-inputs" tabIndex={-1} className="scroll-mt-16 space-y-4"><PayRunLoanInputs {...sections.loans} /><PayRunRoster {...sections.roster} /><PayRunHoursWorksheet {...sections.hours} /></div><PayRunSavedRecords {...sections.results} /><PayRunTimecardOcr {...sections.ocr} /><PayRunEmptyState {...sections.empty} />
+      <div id="payroll-loan-inputs" tabIndex={-1} className="scroll-mt-16 space-y-4">
+        <PayRunLoanInputs {...sections.loans} />
+        <PayRunRoster {...sections.roster} onEnterPay={focusBonusAmount} />
+        <PayRunHoursWorksheet {...sections.hours} bonusFocusId={bonusFocus?.runId === payPeriod.id ? bonusFocus.employeeId : undefined}
+          onBonusFocusHandled={clearBonusFocus} />
+      </div>
+      <PayRunSavedRecords {...sections.results} /><PayRunTimecardOcr {...sections.ocr} /><PayRunEmptyState {...sections.empty} />
     </Step>
     <Step id="payroll-results" title="Results" number={2} current={state.current === 'results'} summary={payPeriod.status === 'draft' ? 'Calculate after hours and pay are added' : `${sections.results.payrollItems.length} employee record${sections.results.payrollItems.length === 1 ? '' : 's'} · Review saved pay`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'results' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}

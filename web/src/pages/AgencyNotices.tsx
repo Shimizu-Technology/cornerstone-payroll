@@ -248,14 +248,14 @@ function LoggingOffNotice() {
         <p className="font-semibold text-neutral-950">Logging letters is turned off for your clients</p>
         <p className="text-neutral-800">
           {inPracticeCopy
-            ? <>Practice copies can’t log letters. To log one, switch to the live client; an admin turns logging on there, under <strong>Modules</strong> on its <strong>How this client runs</strong> page.</>
+            ? <>Practice copies can’t log letters. To log one, switch to the live client. The person who manages your firm’s access turns logging on there, under <strong>Modules</strong> on its <strong>How this client runs</strong> page.</>
             : canTurnOn
               ? <>You can turn it on for each client: open the client’s <strong>How this client runs</strong> page, go to <strong>Modules</strong> and turn on “{NOTICES_MODULE}”.</>
               : isAdmin && notInPlan
                 ? <>“{NOTICES_MODULE}” isn’t in {planOwner}, so it can’t be turned on for {name} yet. Its Modules page says which plan includes it.</>
                 : isAdmin && companyId
                   ? <>We couldn’t check whether it can be turned on for {name}. Its <strong>Modules</strong> page, on <strong>How this client runs</strong>, shows “{NOTICES_MODULE}”.</>
-                  : <>An admin turns it on for each client, under <strong>Modules</strong> on the client’s <strong>How this client runs</strong> page (“{NOTICES_MODULE}”). Ask an admin to turn it on for the client the letter is for.</>}
+                  : <>Ask the person who manages access for your payroll firm, such as the firm owner, to open <strong>How this client runs</strong> for the client on the letter. They can turn on “{NOTICES_MODULE}” under <strong>Modules</strong>.</>}
           {' '}Letters already logged stay here to read.
         </p>
         {activeCompany && !inPracticeCopy && (

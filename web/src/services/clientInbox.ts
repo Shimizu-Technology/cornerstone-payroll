@@ -1,3 +1,4 @@
+import type { ClientFilesStatus } from '@/lib/client-files-status';
 import api from './api';
 import { formatDate } from '@/lib/display-date';
 
@@ -170,6 +171,7 @@ export type RunBoardRow = {
   stage: RunBoardStage;
   next_owner: RunBoardOwner;
   portal_files_enabled: boolean;
+  client_files_status?: ClientFilesStatus;
   staff_contact: { user_id: number; name: string; team_role: 'lead' | 'backup' } | null;
   blockers: RunBoardBlocker[];
   overdue: boolean;

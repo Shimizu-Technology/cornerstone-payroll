@@ -161,6 +161,7 @@ body {
  */
 .emp-shell {
   --emp-tabbar-height: 56px;
+  --emp-tabbar-space: env(safe-area-inset-bottom, 0px);
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -387,7 +388,7 @@ html:has(.emp-shell) {
 
 .emp-main {
   flex: 1;
-  padding: 0 env(safe-area-inset-right, 0px) calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
+  padding: 0 env(safe-area-inset-right, 0px) var(--emp-tabbar-space) env(safe-area-inset-left, 0px);
 }
 
 .emp-container {
@@ -398,7 +399,7 @@ html:has(.emp-shell) {
 
 /* Scrolled to, it stops above the phone tabs and the phone's bottom inset, not under them. */
 .emp-clear-tabbar {
-  scroll-margin-bottom: calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px);
+  scroll-margin-bottom: calc(var(--emp-tabbar-space) + 16px);
 }
 
 /* A pay stub PDF on a phone runs edge to edge, past the page's side padding. */
@@ -437,6 +438,7 @@ html:has(.emp-shell) {
   color: #475569;
   font-size: 0.8rem;
   font-weight: 600;
+  text-align: center;
   text-decoration: none;
   transition: background-color 150ms ease, color 150ms ease;
 }
@@ -456,6 +458,28 @@ html:has(.emp-shell) {
 
 .emp-tab:active {
   background: #f1f5f9;
+}
+
+@media (max-width: 599px) {
+  .emp-shell {
+    --emp-tabbar-space: var(--emp-tabbar-reserve, calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)));
+  }
+
+  /* At large text sizes the name and Account can use separate rows. */
+  .emp-header-inner { flex-wrap: wrap; }
+  .emp-brand { flex-basis: 8rem; }
+  .emp-brand > :first-child {
+    max-width: 43px;
+    max-height: 43px;
+    font-size: min(1.125rem, 21px);
+  }
+  .emp-header .emp-header-account { font-size: min(1.06rem, 7vw); }
+  .emp-header-account > svg { max-width: 24px; max-height: 24px; }
+  .emp-tab {
+    font-size: min(0.8rem, 6vw);
+    line-height: 1.25;
+  }
+  .emp-tab > span { max-width: 100%; overflow-wrap: anywhere; }
 }
 
 .emp-page {
@@ -1158,12 +1182,24 @@ html:has(.emp-shell) {
 /* ---------- Home ---------- */
 .emp-payday {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding: 12px 16px;
-  background: #fff;
-  border: 1px solid #e2e8f0;
+  background: var(--color-primary-50);
+  border: 1px solid var(--color-primary-200);
   border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.emp-payday > svg { max-width: 28px; max-height: 28px; }
+.emp-payday-date {
+  font-size: 1.3rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.emp-payday-countdown {
+  margin-top: 2px;
+  font-size: 0.95rem;
+  font-weight: 600;
 }
 
 .emp-notice-inline {

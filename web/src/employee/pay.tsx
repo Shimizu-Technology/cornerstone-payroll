@@ -339,15 +339,15 @@ function NextPayday(): ReactElement | null {
   const until = daysUntilLabel(date, today());
   if (!until) return null;
   return (
-    <div className="emp-payday">
+    <section className="emp-payday" aria-label="Next payday">
       <CalendarDays aria-hidden="true" className="size-6 shrink-0 text-[var(--action)]" />
       <div className="min-w-0 flex-1">
         <p className="emp-label-quiet">Next payday</p>
-        <p className="font-bold">{weekdayDate(date)}</p>
+        <p className="emp-payday-date">{weekdayDate(date)}</p>
+        <p className="emp-payday-countdown">{until}</p>
         {state.info.nextPaydayExpected && <p className="emp-hint">Expected. The date is set when payroll starts.</p>}
       </div>
-      <Chip tone="brand">{until}</Chip>
-    </div>
+    </section>
   );
 }
 
@@ -373,13 +373,8 @@ export function HomeTab(): ReactElement {
           <ClockHomeCard key={`clock:${session.link.id}`} />
         </Suspense>
       )}
-      <JobLine />
       <NextPayday />
-      {session.info.features.phoneClock && (
-        <Suspense fallback={null}>
-          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
-        </Suspense>
-      )}
+      <JobLine />
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
       {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
@@ -407,6 +402,11 @@ export function HomeTab(): ReactElement {
             <div className="emp-wide-only"><QuestionsCard /></div>
           </div>
         </div>
+      )}
+      {session.info.features.phoneClock && (
+        <Suspense fallback={null}>
+          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
+        </Suspense>
       )}
     </Page>
   );
@@ -1033,9 +1033,9 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
  * up front, so the button never moves when it appears (UI-07).
  */
 function StubEmailButton({ id }: { id: string }): ReactElement | null {
-  const { api, state: session } = useReadySession();
+  const { api, state: session, readOnly, isFormer } = useReadySession();
   const linkId = session.link.id;
-  const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed'>('idle');
+  const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed' | 'confirm_email'>('idle');
   const [message, setMessage] = useState('');
   if (!session.info.features.statementEmail) return null;
   const send = async (): Promise<void> => {
@@ -1046,8 +1046,12 @@ function StubEmailButton({ id }: { id: string }): ReactElement | null {
       setState('sent');
       setMessage(`Sent to your email. The link works ${sent.maxUses} times until ${guamDate(sent.expiresAt)}.`);
     } catch (error) {
-      setState('failed');
-      setMessage(statementEmailProblem(error));
+      if (error instanceof EmployeeApiError && error.kind === 'statement_email_unconfirmed') {
+        setState('confirm_email');
+      } else {
+        setState('failed');
+        setMessage(statementEmailProblem(error));
+      }
     }
   };
   return (
@@ -1057,8 +1061,14 @@ function StubEmailButton({ id }: { id: string }): ReactElement | null {
         <Mail aria-hidden="true" className="size-6" />
         {state === 'working' ? 'Sending…' : 'Email it to me'}
       </EmpButton>
-      <p className={state === 'failed' ? 'emp-field-error' : 'emp-hint'} role={state === 'failed' ? 'alert' : 'status'}
-        style={{ minHeight: '1.5em' }}>{message}</p>
+      <p className={state === 'failed' || state === 'confirm_email' ? 'emp-field-error' : 'emp-hint'}
+        role={state === 'failed' || state === 'confirm_email' ? 'alert' : 'status'} style={{ minHeight: '1.5em' }}>
+        {state === 'confirm_email'
+          ? <>The email you already have on file needs confirming. {session.info.features.profileRequests && !readOnly && !isFormer
+            ? <Link to="/my-info#personal-email" className="emp-link-inline">Go to Personal email</Link>
+            : <Link to="/help" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>See who can help</Link>}.</>
+          : message}
+      </p>
     </div>
   );
 }
@@ -1179,7 +1189,7 @@ export function StubDetailView({
           <StubPdfButton id={stub.id} filename={stubPdfFilename(stub)}
             label={quickbooks ? 'View original stub (PDF)' : 'Download PDF'} />
         )}
-        {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={stub.id} id={stub.id} />}
+        {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={`email:${stub.id}`} id={stub.id} />}
         {/* A QuickBooks note is the recorded-adjustment note: the amounts above include it, the PDF doesn't. */}
         {quickbooks && stub.originalPdf && stub.note && (
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>

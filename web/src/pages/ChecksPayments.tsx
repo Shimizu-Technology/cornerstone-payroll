@@ -1,3 +1,5 @@
+import { companyModulesPath } from '@/lib/routes';
+import { useSupportSession } from '@/lib/support-session';
 import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseReasonSelect';
 import { refreshWarning } from '@/components/ui/run-with-feedback';
 import type { PaymentReleaseReason } from '@/types';
@@ -33,7 +35,7 @@ import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCen
 import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
-import { canWriteCompany } from '@/lib/company-write-access';
+import { isTestWorkspaceCompany, canWriteCompany } from '@/lib/company-write-access';
 import { LOST_CHECK_LABEL } from '@/components/checks/lostCheck';
 import { StopPaymentQuestion } from '@/components/checks/StopPaymentQuestion';
 import type { BankStopPaymentAnswer } from '@/types';
@@ -205,7 +207,10 @@ export function ChecksPayments() {
   const { activeCompanyId, activeCompany } = useCompany();
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canWrite = canWriteCompany(activeCompany);
-  const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
+  const auth = useOptionalAuth();
+  const canUsePrinterProfiles = auth?.hasCapability('use_printer_profiles') === true;
+  const supportSession = useSupportSession();
+  const canSetUpEstimates = canWrite && auth?.isAdmin && auth.hasCapability('manage_organization') && !supportSession && !isTestWorkspaceCompany(activeCompany);
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
   // The count and total of every payment the filters match, and which page
   // of them is shown: both from the server, never worked out from one page.
@@ -295,14 +300,22 @@ export function ChecksPayments() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { key: locationKey } = useLocation();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
+  const requestedPaydayId = Number(searchParams.get('payday'));
+  const paydayId = activeCompanyId !== null && searchParams.get('company') === String(activeCompanyId) &&
+    Number.isSafeInteger(requestedPaydayId) && requestedPaydayId > 0 ? requestedPaydayId : undefined;
   const tab = pageTab(searchParams.get('tab'));
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const setTab = useCallback((next: PageTab) => {
+  const setTab = useCallback((next: PageTab, paymentId?: number) => {
     setSearchParams(previous => {
       const params = new URLSearchParams(previous);
       params.set('tab', next);
       if (next !== 'payments') params.delete('payment');
+      else if (paymentId !== undefined) params.set('payment', String(paymentId));
+      if (next !== pageTab(previous.get('tab'))) {
+        params.delete('payday');
+        params.delete('company');
+      }
       return params;
     });
   }, [setSearchParams]);
@@ -888,12 +901,7 @@ export function ChecksPayments() {
       if (response.replacement_check) {
         const replacement = response.replacement_check;
         setCreatedPaymentId(replacement.id);
-        setSearchParams(previous => {
-          const next = new URLSearchParams(previous);
-          next.set('tab', 'payments');
-          next.set('payment', String(replacement.id));
-          return next;
-        });
+        setTab('payments', replacement.id);
       } else if (lost && isPayrollTaxCheck(check)) {
         setTab('taxes-owed');
       } else if (lost) {
@@ -1594,6 +1602,8 @@ export function ChecksPayments() {
         {tab === 'taxes-owed' && (
           <PayrollLiabilityCenter
             selectedCompanyId={activeCompanyId}
+            estimateSettingsPath={canSetUpEstimates && activeCompanyId ? companyModulesPath(activeCompanyId) : undefined}
+            paydayId={paydayId}
             center={liabilityCenter}
             loading={liabilityLoading}
             error={liabilityError}

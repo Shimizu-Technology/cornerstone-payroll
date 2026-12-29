@@ -302,6 +302,20 @@ describe('EmployeeAppSwitch', () => {
     expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('directs firm-owned setup to a firm admin and keeps the Shimizu support link', async () => {
+    mocks.get.mockResolvedValue({ data: state({}, [
+      { key: 'subdomain', name: 'Company address', status: 'failed', detail: 'Set the company web address before turning on the employee app.' },
+      { key: 'rls_guard', name: 'Company isolation', status: 'failed', detail: null },
+    ]) });
+    renderPage();
+
+    const summary = await screen.findByRole('region', { name: /things to fix/ });
+    expect(within(summary).getByText(/Ask the firm admin who handles employee app setup for this company/)).toBeTruthy();
+    expect(summary.querySelector('a[href^="tel:"]')).toBeNull();
+    expect(within(summary).getByRole('link', { name: 'support@shimizu-technology.com' }).getAttribute('href'))
+      .toBe('mailto:support@shimizu-technology.com');
+  });
+
   it('turns a part off with a reason, without needing the checks', async () => {
     const on = state();
     on.switches[0] = { ...on.switches[0], on: true, open_today: true };

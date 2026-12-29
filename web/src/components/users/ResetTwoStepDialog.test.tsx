@@ -127,7 +127,11 @@ describe('ResetTwoStepDialog', () => {
     expect(dialog.getByText('Backup codes').nextElementSibling?.textContent).toBe("Couldn't read");
     await user.click(dialog.getByRole('radio', { name: 'I met with them in person' }));
     await user.click(dialog.getByRole('checkbox', { name: /I confirmed this is really/ }));
-    expect(dialog.getByRole('button', { name: 'Reset two-step sign-in' })).toHaveProperty('disabled', true);
+    const reset = dialog.getByRole('button', { name: 'Reset two-step sign-in' });
+    expect(reset).toHaveProperty('disabled', true);
+    expect(document.getElementById(reset.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Reset is unavailable until Payroll can check their sign-in setup. Choose Check again.',
+    );
   });
 
   it('sends the setup it showed with a new operation id, then says what happened and what to tell them', async () => {

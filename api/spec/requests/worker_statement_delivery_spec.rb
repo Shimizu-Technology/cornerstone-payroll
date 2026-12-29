@@ -281,6 +281,9 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
 
       TenantScope.with_company(company.id) { employee_b.update_columns(email_verified_at: nil) }
       expect(email_own(stub_b.id.to_s, user: worker_b, link: link_b)).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("statement_email_unconfirmed")
+      TenantScope.with_company(company.id) { employee_b.update_columns(email: nil) }
+      expect(email_own(stub_b.id.to_s, user: worker_b, link: link_b)).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("code")).to eq("no_email_on_file")
       expect(links.map(&:employee_id)).to eq([ employee_a.id ])
     end

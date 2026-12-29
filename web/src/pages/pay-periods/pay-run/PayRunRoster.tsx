@@ -12,6 +12,7 @@ import { addBackSummary } from './addBackText';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunRoster({
+  onEnterPay,
   additionalEmployeeIds,
   companyId,
   employees,
@@ -38,7 +39,7 @@ export function PayRunRoster({
   setSalaryOverrideMap,
   setTipsMap,
   setTipsPaidOutMap
-}: PayRunSectionProps<'roster'>) {
+}: PayRunSectionProps<'roster'> & { onEnterPay?: (employeeId: number) => void }) {
   const [restoringId, setRestoringId] = useState<number | null>(null);
   const restoring = restoringId !== null;
   const [restoreError, setRestoreError] = useState('');
@@ -154,6 +155,7 @@ export function PayRunRoster({
                                 ...prev,
                                 [String(emp.id)]: { regular: 0, overtime: 0, wage_rates: prev[String(emp.id)]?.wage_rates },
                               }));
+                              onEnterPay?.(emp.id);
                             }}
                             className="min-h-11 rounded-lg px-3 py-2 text-xs font-medium text-primary-700 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
                           >

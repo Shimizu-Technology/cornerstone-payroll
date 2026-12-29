@@ -3,7 +3,7 @@
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
 import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
-import { Fragment, useContext, useState, type MouseEvent } from 'react';
+import { Fragment, useContext, useLayoutEffect, useState, type MouseEvent } from 'react';
 
 import { UNSAFE_DataRouterContext, Link } from 'react-router';
 
@@ -110,12 +110,28 @@ export function PayRunHoursWorksheet({
   updateWageRateHours,
   restoreSavedHours,
   worksheetDraftBar,
-  worksheetPayrollFields
-}: PayRunSectionProps<'hours'>) {
+  worksheetPayrollFields,
+  bonusFocusId,
+  onBonusFocusHandled,
+}: PayRunSectionProps<'hours'> & { bonusFocusId?: number; onBonusFocusHandled?: () => void }) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   // Applying Payroll time rewrites hours and reloads the run, so the worksheet
   // takes no edits until that finishes; none can be lost to the reload.
   const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
+  useLayoutEffect(() => {
+    if (bonusFocusId === undefined) return;
+
+    // The Enter pay handler opens the worksheet and clears the filters in
+    // the same render. Focus the amount input for the visible layout.
+    const frame = requestAnimationFrame(() => {
+      const inputs = document.querySelectorAll<HTMLInputElement>(`input[data-bonus-employee="${bonusFocusId}"]`);
+      const input = Array.from(inputs).find(candidate => candidate.getClientRects().length > 0);
+      input?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      input?.focus({ preventScroll: true });
+      onBonusFocusHandled?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [bonusFocusId, onBonusFocusHandled]);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   // A bonus or commission run pays amounts, not hours: put the amount first and
   // name the worksheet for what is typed into it (round 1, O2).
@@ -310,7 +326,7 @@ export function PayRunHoursWorksheet({
                   ? `${formatCurrency(payRate / periodsPerYear)}/period`
                   : `${formatCurrency(payRate)}${hasHours ? '/hr' : '/period'}`;
                 const bonusField = <label className="block text-xs font-medium text-neutral-600">Bonus this payroll
-                    <NumericInput className="mt-1 min-h-11 w-full" aria-label={`Bonus this payroll for ${name}`} value={bonusMap[String(emp.id)] ?? 0} onValueChange={(value) => { const amount = value ?? 0; if (amount === (bonusMap[String(emp.id)] ?? 0)) return; setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount })); setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount })); }} min={0} max={99999999.99} fixedDecimalsOnBlur={2} />
+                    <NumericInput className="mt-1 min-h-11 w-full" data-bonus-employee={emp.id} aria-label={`Bonus this payroll for ${name}`} value={bonusMap[String(emp.id)] ?? 0} onValueChange={(value) => { const amount = value ?? 0; if (amount === (bonusMap[String(emp.id)] ?? 0)) return; setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount })); setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount })); }} min={0} max={99999999.99} fixedDecimalsOnBlur={2} />
                   </label>;
                 return <section key={emp.id} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4" aria-label={`Payroll entry for ${name}`}>
                   <div className="flex items-start justify-between gap-3">
@@ -411,6 +427,7 @@ export function PayRunHoursWorksheet({
                       const bonusCell = (
                         <TableCell className={`min-w-[180px] text-center align-top ${rowTone}`}>
                           <NumericInput
+                            data-bonus-employee={emp.id}
                             aria-label={`Bonus this payroll for ${emp.first_name} ${emp.last_name}`}
                             value={bonusMap[String(emp.id)] ?? 0}
                             onValueChange={(value) => {

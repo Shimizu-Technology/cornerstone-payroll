@@ -66,8 +66,8 @@ module Api
           period_id = Integer(params[:pay_period_id].to_s, exception: false)
           return head :bad_request unless period_id&.between?(1, 2**63 - 1) && params[:authority].is_a?(String)
 
-          estimate = bounded_read { due_date_estimate(period_id, params[:authority]) }
-          render json: { estimated_latest_on: estimate }
+          context = bounded_read { { estimated_latest_on: due_date_estimate(period_id, params[:authority]) } }
+          render json: context
         rescue ActiveRecord::QueryCanceled
           render json: { error: "The due-date estimate took too long to load. Try again." }, status: :service_unavailable
         end

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { brandFrom } from './brand';
-import { BrandContext } from './contexts';
+import { BrandContext, EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
 import type { HelpContact } from './contracts';
 import { SomethingLooksWrong } from './payProblem';
 
@@ -16,9 +17,13 @@ vi.mock('./contexts', async (importOriginal) => ({
 const ANA: HelpContact = { name: 'Ana Example', role: 'Office manager', phone: '6715550123', email: 'office@harborfinch.example', textOk: true };
 const branded = brandFrom({ name: 'Harbor Finch Kitchen', logo_url: null, primary_color: '#214f44', accent_color: null, main_phone: '6715550100' });
 
-function show(contacts: HelpContact[], brand = branded): void {
+function show(contacts: HelpContact[], brand = branded, readOnly = false): void {
   useEmployeeData.mockReturnValue({ state: { status: 'ready', data: contacts }, reload: vi.fn() });
-  render(<BrandContext.Provider value={brand}><SomethingLooksWrong payDate="2026-12-31" /></BrandContext.Provider>);
+  render(
+    <EmployeeSessionContext.Provider value={{ readOnly } as EmployeeSessionValue}>
+      <BrandContext.Provider value={brand}><SomethingLooksWrong payDate="2026-12-31" /></BrandContext.Provider>
+    </EmployeeSessionContext.Provider>,
+  );
 }
 
 beforeEach(() => { contractor.value = false; });
@@ -34,6 +39,9 @@ describe('Something looks wrong? on a pay stub', () => {
     expect(within(section).getByTestId('contact-phone').textContent).toBe('(671) 555-0123');
     expect(within(section).getByTestId('contact-email').textContent).toBe('office@harborfinch.example');
     expect(within(section).getByRole('link', { name: /^Call Ana Example/ }).getAttribute('href')).toBe('tel:6715550123');
+    const call = within(section).getByRole('link', { name: /^Call Ana Example/ });
+    const copy = within(section).getByRole('button', { name: 'Copy number for Ana Example' });
+    expect(call.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(section).getByRole('link', { name: /^Text Ana Example/ }).getAttribute('href')).toBe('sms:6715550123');
     expect(within(section).getByRole('link', { name: /^Email Ana Example/ }).getAttribute('href')).toBe('mailto:office@harborfinch.example');
   });
@@ -43,11 +51,21 @@ describe('Something looks wrong? on a pay stub', () => {
     expect(screen.getByText(/Have these ready: the payday \(Dec 31, 2026\), and what looks wrong, like missing hours or a wrong amount\./)).toBeTruthy();
   });
 
-  it('never sends anything or says it was sent: there is no button, only the phone\'s own links', () => {
+  it('copies the displayed phone number without saying anything was sent', async () => {
+    const user = userEvent.setup();
     show([ANA]);
     const section = screen.getByTestId('stub-something-wrong');
-    expect(within(section).queryAllByRole('button')).toHaveLength(0);
+    await user.click(within(section).getByRole('button', { name: 'Copy number for Ana Example' }));
+    expect(await navigator.clipboard.readText()).toBe('(671) 555-0123');
+    expect(within(section).getByRole('status').textContent).toBe('Number copied.');
     expect(section.textContent).not.toMatch(/\bsent\b|\bsend\b|message/i);
+  });
+
+  it('keeps the number visible in a view-only session', () => {
+    show([ANA], branded, true);
+    const section = screen.getByTestId('stub-something-wrong');
+    expect(within(section).getByTestId('contact-phone').textContent).toBe('(671) 555-0123');
+    expect(within(section).queryAllByRole('button')).toHaveLength(0);
   });
 
   it('with no contact set up, uses Help\'s fallback and the main line, printed, never Cornerstone', () => {

@@ -718,7 +718,7 @@ describe('PayPeriods final paycheck query parameters', () => {
   });
 
   // Round 4 item 1: only a regular run marks its cycle created.
-  it('keeps Create pay run for the cycle after a bonus run for the same dates', async () => {
+  it('keeps Create pay run for the cycle after a bonus on the same payday', async () => {
     apiMocks.readiness.mockReset();
     apiMocks.payPeriodCreate.mockReset();
     apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
@@ -740,7 +740,9 @@ describe('PayPeriods final paycheck query parameters', () => {
     );
     const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
     fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    const bonusPayday = within(form).getByLabelText('Bonus payday');
+    fireEvent.change(bonusPayday, { target: { value: '2026-12-15' } });
+    fireEvent.submit(bonusPayday.closest('form') as HTMLFormElement);
 
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ run_purpose: 'bonus' }), false));
     await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledTimes(2));
@@ -1185,8 +1187,13 @@ describe('PayPeriods usability 4a-ii', () => {
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
 
     fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
-    expect(within(form).getByText('Paying it on one day? Use the same start and end date.')).toBeTruthy();
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    expect(within(form).queryByLabelText('Start Date')).toBeNull();
+    expect(within(form).queryByLabelText('End Date')).toBeNull();
+    const bonusPayday = within(form).getByLabelText('Bonus payday');
+    expect(bonusPayday).toHaveProperty('value', '');
+    fireEvent.change(bonusPayday, { target: { value: '2026-12-24' } });
+    expect(within(form).getByText('Pay period: Dec 24, 2026 (one day).')).toBeTruthy();
+    fireEvent.submit(bonusPayday.closest('form') as HTMLFormElement);
 
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(
       expect.objectContaining({ run_purpose: 'bonus', start_date: '2026-12-24', end_date: '2026-12-24' }), false,
