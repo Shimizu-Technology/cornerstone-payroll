@@ -146,6 +146,26 @@ for (const width of retestWidths) {
     await retestShot(page, header, 'approval', width);
   });
 
+  for (const status of ['pending', 'changes_requested']) {
+    test(`round 2: the ${status} client approval link stays next to other attention items at ${width}px`, async ({ page }) => {
+      await retestViewport(page, width);
+      await fixture(page, {
+        ...payPeriod, status: 'approved', client_payroll_approval_required: true, intake_stale_at: '2026-10-31T00:00:00Z',
+        payroll_review: { ...sentReview, status, change_request_open: status === 'changes_requested' },
+      });
+      await page.goto('/companies/1/pay-runs/2/work');
+      const header = page.getByLabel('Payroll status and attention');
+      await expect(header.getByRole('link', { name: /Source changed/ })).toBeVisible();
+      const statusLink = header.getByRole('link', { name: 'See the client approval status' });
+      await expect(statusLink).toHaveAttribute('href', /#payroll-commit$/);
+      const sentence = status === 'pending' ? 'Waiting for the client to approve' : 'Client asked for changes';
+      await expect(header.getByText(sentence, { exact: true })).toHaveCount(1);
+      await statusLink.focus();
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(/#payroll-commit$/);
+    });
+  }
+
   test(`retest 3: the approval panel tells staff who records a yes at ${width}px`, async ({ page }) => {
     await retestViewport(page, width);
     await fixture(page, { ...payPeriod, status: 'approved', client_payroll_approval_required: true, payroll_review: sentReview });
