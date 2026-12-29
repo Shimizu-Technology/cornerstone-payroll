@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
 import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
-import { getDueDateEstimate } from '@/services/remittance-queue';
+import { getDisplayedDueDateEstimate, getDueDateEstimate } from '@/services/remittance-queue';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
 // Read at run time: the staging image builds web/ on its own, where docs/ isn't present to import.
@@ -17,7 +17,7 @@ const fixture = JSON.parse(
 ) as { remittance_estimates: RemittanceEstimates };
 
 vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.fn() }));
-vi.mock('@/services/remittance-queue', () => ({ getDueDateEstimate: vi.fn(async () => null) }));
+vi.mock('@/services/remittance-queue', () => ({ getDisplayedDueDateEstimate: vi.fn(async () => ({})), getDueDateEstimate: vi.fn(async () => null) }));
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
@@ -225,6 +225,15 @@ describe('PayrollLiabilityCenter', () => {
       due_date: '2026-09-20',
     }));
     expect(onUpdated).toHaveBeenCalledWith(updated);
+  });
+
+  it('shows a draft deposit estimate without filling the due date', async () => {
+    vi.mocked(getDisplayedDueDateEstimate).mockResolvedValue({
+      tax_deposit_date: { status: 'deposit_due', due_on: '2026-09-18', draft: true, activation_id: 1, rule: 'monthly' },
+    });
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: true, obligations: [center.obligations[1]] }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(await screen.findByText(/Draft deposit estimate Sep 18, 2026/)).toBeTruthy();
+    expect(screen.getByLabelText('Due date for United States Treasury 2026-08-31')).toHaveProperty('value', '');
   });
 
   it('shows the optional reason for a later date and submits it with the reviewed date', async () => {

@@ -24,6 +24,7 @@ interface Props {
   center: PayrollLiabilityCenterData | null;
   selectedCompanyId: number | null;
   loading: boolean;
+  estimateSettingsPath?: string;
   error: string | null;
   onPrepare: (obligations: PayrollLiabilityCenterObligation[]) => void;
   onUpdated: (center: PayrollLiabilityCenterData) => void;
@@ -62,7 +63,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 // Every unpaid amount always shows, whatever its date, so last December's
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
-export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
+export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, loading, error, onPrepare, onUpdated }: Props) {
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -134,7 +135,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 
       <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, newest first</span></h2>
-      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. The app doesn’t work out legal deposit deadlines on its own.</p>
+      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. Estimates are shown separately from dates staff enter.</p>
       {unpaidGroups.length === 0 ? (
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
@@ -161,7 +162,9 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                         <Amount label="Still owed" value={obligation.outstanding_amount} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
                         <div className="col-span-full @min-[64rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
-                            obligation={obligation} saving={savingKey === obligation.key} disabled={savingKey !== null}
+                            obligation={obligation} estimatesEnabled={center.remittance_estimates_enabled === true}
+                            settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} firm={sentenceStart(firm)}
+                            saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}

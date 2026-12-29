@@ -105,7 +105,7 @@ it('lists unpaid taxes newest payday first and says who sets each due date', () 
   const { container } = render(<MemoryRouter><PayrollLiabilityCenter center={unordered} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
 
   expect(screen.getByRole('heading', { name: /Unpaid · every payroll, newest first/ })).toBeTruthy();
-  expect(screen.getByTestId('liability-due-date-owner').textContent).toBe('Your payroll firm staff set each due date on its row. The app doesn’t work out legal deposit deadlines on its own.');
+  expect(screen.getByTestId('liability-due-date-owner').textContent).toBe('Your payroll firm staff set each due date on its row. Estimates are shown separately from dates staff enter.');
   const history = screen.getByRole('region', { name: 'Paid history' });
   const unpaidPaydays = Array.from(container.querySelectorAll('p'))
     .filter((node) => !history.contains(node) && /^Payday /.test(node.textContent ?? ''))
