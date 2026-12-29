@@ -708,10 +708,13 @@ export function Clients() {
   useEffect(() => {
     if (handledEditNavigationRef.current === locationKey || loading) return;
     handledEditNavigationRef.current = locationKey;
-    if (showForm || !editCompanyId) return;
+    if (showForm) return;
+    // Going anywhere else drops an edit that is still loading, so it can't open late.
+    cancelPendingEdit();
+    if (!editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
     if (match) void handleEditRef.current(match.id, hash === '#payroll-file-formats' ? locationKey : null);
-  }, [companies, loading, editCompanyId, hash, locationKey, showForm]);
+  }, [cancelPendingEdit, companies, loading, editCompanyId, hash, locationKey, showForm]);
 
   const handleOpenRename = (client: CompanyListItem) => {
     if (!canRenameClient(client) || client.migration_rehearsal_status === 'pending' || renameBusyRef.current) return;

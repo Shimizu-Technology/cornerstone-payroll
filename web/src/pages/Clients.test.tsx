@@ -1089,6 +1089,27 @@ describe('Client payroll file formats', () => {
       }
     });
 
+    it.each([['the client list', ''], ['a client that can’t be edited', '?edit=45']])('drops a loading edit when the page moves to %s', async (_name, next) => {
+      const url = window.location.href;
+      let finish!: () => void;
+      apiMocks.list.mockResolvedValue({ companies: [target, { ...second, id: 45, test_workspace_read_only: true }] });
+      apiMocks.get.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ company: details }); }));
+      window.history.replaceState({ key: 'edit-link' }, '', `?edit=${target.id}`);
+      try {
+        const { rerender } = render(<Clients />);
+        const row = await screen.findByRole('row', { name: new RegExp(target.name) });
+        expect(await within(row).findByRole('button', { name: 'Loading...' })).toBeTruthy();
+        window.history.replaceState({ key: 'moved-on' }, '', next || window.location.pathname);
+        rerender(<Clients />);
+        expect(editButton(target.name)).toHaveProperty('disabled', false);
+        await act(async () => finish());
+        expect(screen.queryByRole('heading', { name: 'Edit Client' })).toBeNull();
+        expect(apiMocks.get).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, '', url);
+      }
+    });
+
     it('keeps the typed form when Back returns to an edit link', async () => {
       const url = window.location.href;
       window.history.replaceState({ key: 'edit-link' }, '', `?edit=${second.id}#payroll-file-formats`);

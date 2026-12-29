@@ -237,6 +237,8 @@ test('staff search and the phone client picker open the existing add client form
   await mockFirm(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/companies/97/pay-runs/702/work');
+  // The shortcut only works once the page has loaded.
+  await expect(page.getByRole('button', { name: /Find a page or client/ })).toBeVisible();
   await page.keyboard.press('Control+k');
   const search = page.getByRole('dialog', { name: 'Find a page or client' });
   await search.getByRole('textbox').fill('Add a client');
@@ -254,6 +256,8 @@ test('staff search and the phone client picker open the existing add client form
 test('staff who cannot add clients cannot find or open the new client form', async ({ page }) => {
   await mockFirm(page, () => staffPeriod, 'accountant');
   await page.goto('/companies/97/pay-runs/702/work');
+  // The shortcut only works once the page has loaded.
+  await expect(page.getByRole('button', { name: /Find a page or client/ })).toBeVisible();
   await page.keyboard.press('Control+k');
   const search = page.getByRole('dialog', { name: 'Find a page or client' });
   await search.getByRole('textbox').fill('Add a client');
