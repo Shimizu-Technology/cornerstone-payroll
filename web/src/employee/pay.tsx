@@ -23,7 +23,7 @@ import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
 import { DeliveryNotice } from './deliveryNotice';
-import { DeliveryHomeCards } from './paperless';
+import { DeliveryHomeCards, PayStubDeliveryChoice } from './paperless';
 import { W9RequestCard } from './w9Card';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
@@ -656,6 +656,7 @@ function PayDesktop(): ReactElement {
                   linkTo={(s) => `/pay/${s.id}${suffix}`}
                 />
               )}
+          <PayStubDeliveryChoice />
         </Card>
         <Card title="Pay stub">
           {selectedId
@@ -707,7 +708,8 @@ function PayListPhone(): ReactElement {
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);
   return (
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
-      <Card><ContractorTaxNote />{body}</Card>
+      {/* The desktop card's title, for screen readers: its sections' h3s don't skip a level. */}
+      <Card><h2 className="sr-only">Your pay</h2><ContractorTaxNote />{body}<PayStubDeliveryChoice /></Card>
     </Page>
   );
 }

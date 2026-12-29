@@ -129,3 +129,33 @@ export function mountDefaultDialogHarness(): void {
 export function mountStepUpDialogHarness(): void {
   renderHarness(<StepUpDialogHarness />);
 }
+
+// A small form like a client's "Ask for a raise" window (wave 6 retest K2):
+// typed work stays when someone taps outside; Cancel still closes.
+function TypedWorkHarness(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <p data-testid="typed-work-state">{open ? 'Window open' : 'Window closed'}</p>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogTitle>Ask for a raise for Rosa Example</DialogTitle>
+          <label className="mt-4 block text-sm font-medium">New hourly rate
+            <input aria-label="New hourly rate" className="mt-1 block min-h-11 w-full rounded-lg border px-3" />
+          </label>
+          <label className="mt-3 block text-sm font-medium">Note (optional)
+            <textarea aria-label="Note" className="mt-1 block w-full rounded-lg border px-3" />
+          </label>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="min-h-11 rounded-full border px-4" onClick={() => setOpen(false)}>Cancel</button>
+            <button type="button" className="min-h-11 rounded-full bg-blue-800 px-4 text-white">Send</button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+export function mountTypedWorkDialogHarness(): void {
+  renderHarness(<TypedWorkHarness />);
+}

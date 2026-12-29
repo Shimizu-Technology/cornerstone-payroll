@@ -3,13 +3,14 @@ import { Download, FileText, TriangleAlert } from 'lucide-react';
 import type { TaxForm } from './contracts';
 import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
+import { PayStubDeliveryChoice } from './paperless';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData, type EmployeeData } from './useEmployeeData';
-import { WITHHOLDING_PATH } from './withholding';
+import { W4_FORM_PATH, WITHHOLDING_PATH } from './withholding';
 import { ContractorPaperLine, TaxFormDue, W2PaperLine } from './taxFormTiming';
 import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { useWhoToTell } from './helpContacts';
@@ -169,10 +170,19 @@ function W4Card({ who }: { who: string }): ReactElement {
   return (
     <Card title="Tax taken from your pay (W-4)">
       <div className="space-y-4">
+        {/* Looking is its own way in, so nobody has to tap "Change" just to read it (wave 6 retest). */}
         {withholding && (
-          <EmpButtonLink to={WITHHOLDING_PATH} variant={canSign ? 'primary' : 'secondary'} onClick={focusHeadingOnNextScreen}>
-            {canSign ? 'Change your W-4' : 'See your W-4'}
-          </EmpButtonLink>
+          <div className="flex flex-col gap-4">
+            <EmpButtonLink to={WITHHOLDING_PATH} variant="secondary" onClick={focusHeadingOnNextScreen}>
+              See what your W-4 says now
+            </EmpButtonLink>
+            {canSign && (
+              // Straight to the form, as Home's W-4 card does; it sends anyone who can't sign yet back to the W-4 page.
+              <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen}>
+                Change your W-4
+              </EmpButtonLink>
+            )}
+          </div>
         )}
         {!canSign && !readOnly && <PaperW4Steps who={who} />}
         {!withholding && readOnly && <p className="text-neutral-700">Your W-4 isn't shown in this app.</p>}
@@ -222,6 +232,8 @@ export function TaxesTab(): ReactElement {
         {features.deliveryConsent && (
           <DeliveryConsentSection kinds={['w2gu']} loaded={consents} />
         )}
+        {/* People looked here for the pay stub choice too. */}
+        <PayStubDeliveryChoice card loaded={consents} />
       </div>
     </Page>
   );

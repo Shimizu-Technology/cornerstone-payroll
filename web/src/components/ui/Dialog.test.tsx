@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { NumericInput } from './numeric-input';
+import { PayeePicker } from '@/components/checks/PayeePicker';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './dialog';
 import { beginStepUpOverlay } from './dialog-overlay';
+
+vi.mock('@/services/check-payees', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/check-payees')>()),
+  checkPayeesApi: { list: vi.fn().mockResolvedValue({ check_payees: [{ id: 2, name: 'Island Power Co', default_check_type: null, active: true, deactivated_at: null, lock_version: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }], can_manage: true }), create: vi.fn() },
+}));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -379,4 +385,168 @@ it('reaches a notice’s controls after the dialog’s, even when the notice com
   note.focus();
   await user.tab({ shift: true });
   expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Only' }));
+});
+
+function backdrop(): HTMLElement {
+  return document.querySelector<HTMLElement>('[data-dialog-backdrop]')!;
+}
+
+it('closes on an outside tap while nothing has been typed', async () => {
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Ask for a raise</DialogTitle><input aria-label="New rate" /></DialogContent></Dialog>);
+  await userEvent.click(backdrop());
+  expect(changed).toHaveBeenCalledWith(false);
+});
+
+it('keeps typed work on an outside tap, while Cancel and Escape still close', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Ask for a raise</DialogTitle>
+    <input aria-label="New rate" /><button type="button" onClick={() => changed(false)}>Cancel</button>
+  </DialogContent></Dialog>);
+  await user.type(screen.getByRole('textbox', { name: 'New rate' }), '14');
+  await user.click(backdrop());
+  // Focus stays in the window, on the window itself.
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
+  // The centered layout's own outside area too.
+  await user.click(backdrop().nextElementSibling as HTMLElement);
+  expect(changed).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(changed).toHaveBeenCalledTimes(1);
+  await user.keyboard('{Escape}');
+  expect(changed).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['a choice list', <select key="s" aria-label="Reason" defaultValue=""><option value="">Pick one</option><option value="quit">Quit</option></select>],
+  ['a checkbox', <input key="c" type="checkbox" aria-label="Paid lunch" />],
+  ['a text box', <textarea key="t" aria-label="Note" />],
+  ['a date', <input key="d" type="date" aria-label="Start date" />],
+])('counts a change to %s as typed work', async (_kind, field) => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Details</DialogTitle>{field}</DialogContent></Dialog>);
+  const control = document.querySelector<HTMLElement>('[role="dialog"] select, [role="dialog"] input, [role="dialog"] textarea')!;
+  if (control instanceof HTMLSelectElement) await user.selectOptions(control, 'quit');
+  else if (control instanceof HTMLInputElement && control.type === 'checkbox') await user.click(control);
+  else if (control instanceof HTMLInputElement && control.type === 'date') await user.type(control, '2027-01-11');
+  else await user.type(control, 'Back Jan 4');
+  await user.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('counts a press on a button, option or switch as work, not only typing', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  function Memo(): React.ReactElement {
+    const [memo, setMemo] = React.useState('GRT');
+    return <Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Edit template</DialogTitle>
+      <input aria-label="Name" /><output aria-label="Memo">{memo}</output>
+      <button type="button" onClick={() => setMemo((current) => `${current} {Month}`)}>Insert {'{Month}'}</button>
+    </DialogContent></Dialog>;
+  }
+  render(<Memo />);
+  await user.click(screen.getByRole('button', { name: 'Insert {Month}' }));
+  await user.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
+  expect(screen.getByRole('status', { name: 'Memo' }).textContent).toBe('GRT {Month}');
+});
+
+it.each([
+  ['a preview with only buttons', 'center' as const, null],
+  ['the phone menu, even with its client search open', 'left' as const, <input key="q" aria-label="Find a client" />],
+])('still closes %s on an outside tap after a button press', async (_kind, placement, field) => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed} placement={placement}><DialogContent><DialogTitle>Look around</DialogTitle>
+    <button type="button">Next page</button>{field}
+  </DialogContent></Dialog>);
+  if (field) await user.type(screen.getByRole('textbox', { name: 'Find a client' }), 'Coral');
+  await user.click(screen.getByRole('button', { name: 'Next page' }));
+  await user.click(backdrop());
+  expect(changed).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it('counts a press on a map as work, in a window with nothing else to fill in', async () => {
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Set pin</DialogTitle><div data-dialog-work><span>Pin</span></div></DialogContent></Dialog>);
+  fireEvent.pointerDown(screen.getByText('Pin'));
+  await userEvent.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('counts a list choice made with only the keyboard as work', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Write a check</DialogTitle>
+    <input role="combobox" aria-label="Payable to" aria-expanded="true" aria-controls="payees" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+    <ul id="payees" role="listbox" aria-label="Payees"><li role="option" aria-selected="true">Power company</li></ul>
+  </DialogContent></Dialog>);
+  screen.getByRole('combobox', { name: 'Payable to' }).focus();
+  await user.keyboard('{ArrowDown}');
+  await user.keyboard('{Enter}');
+  await user.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('lets a money field tidy itself on an outside press, then keeps focus on the window', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  function Amount(): React.ReactElement {
+    const [amount, setAmount] = React.useState<number | null>(null);
+    return <Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Bonus</DialogTitle>
+      <NumericInput aria-label="Amount" value={amount} onValueChange={setAmount} fixedDecimalsOnBlur={2} />
+    </DialogContent></Dialog>;
+  }
+  render(<Amount />);
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), '14.5');
+  await user.click(backdrop());
+  expect((screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement).value).toBe('14.50');
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('closes a payee list on an outside press and does not open it again', async () => {
+  const user = userEvent.setup();
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent><DialogTitle>Write a check</DialogTitle>
+    <PayeePicker value={null} onChange={vi.fn()} allowAddNew={false} />
+  </DialogContent></Dialog>);
+  await user.type(screen.getByRole('combobox', { name: 'Payable to' }), 'Power');
+  expect(screen.getByRole('combobox', { name: 'Payable to' }).getAttribute('aria-expanded')).toBe('true');
+  await user.click(backdrop());
+  expect(screen.getByRole('combobox', { name: 'Payable to' }).getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
+});
+
+it('keeps the outer window open after typing in a window opened from it', async () => {
+  const user = userEvent.setup();
+  const outerChanged = vi.fn();
+  function Outer(): React.ReactElement {
+    const [inner, setInner] = React.useState(true);
+    return <Dialog open onOpenChange={outerChanged}><DialogContent><DialogTitle>Employee</DialogTitle>
+      <Dialog open={inner} onOpenChange={setInner}><DialogContent><DialogTitle>Add a note</DialogTitle><input aria-label="Note" />
+        <button type="button" onClick={() => setInner(false)}>Done</button></DialogContent></Dialog>
+    </DialogContent></Dialog>;
+  }
+  render(<Outer />);
+  await user.type(screen.getByRole('textbox', { name: 'Note' }), 'Raise');
+  await user.click(screen.getByRole('button', { name: 'Done' }));
+  // Wait until the inner window has fully gone, so the tap lands on the outer window's backdrop.
+  await waitFor(() => expect(document.querySelectorAll('[data-dialog-portal]')).toHaveLength(1));
+  expect(screen.queryByRole('dialog', { name: 'Add a note' })).toBeNull();
+  await user.click(backdrop());
+  expect(outerChanged).not.toHaveBeenCalled();
+});
+
+it('starts untouched each time it opens again', async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  const view = (open: boolean): React.ReactElement => <Dialog open={open} onOpenChange={changed}><DialogContent><DialogTitle>Note</DialogTitle><input aria-label="Note" /></DialogContent></Dialog>;
+  const { rerender } = render(view(true));
+  await user.type(screen.getByRole('textbox', { name: 'Note' }), 'x');
+  rerender(view(false));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  rerender(view(true));
+  await user.click(backdrop());
+  expect(changed).toHaveBeenCalledWith(false);
 });

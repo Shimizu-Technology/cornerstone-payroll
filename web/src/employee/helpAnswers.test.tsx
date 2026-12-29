@@ -95,7 +95,7 @@ describe('Help questions that depend on the worker and company', () => {
   it('a contractor reads about the 1099-NEC, never a W-2GU, W-4 or time off, and no clock unless they have one', () => {
     const due = { taxYear: 2026, dueOn: '2027-02-01' };
     const off = helpQuestions(input({ contractor: true, who: 'Harbor Finch Kitchen', taxFormsDue: due }));
-    expect(off.map((item) => item.id)).toEqual(['pay-different', 'stub-wrong', 'contact-details', '1099', 'bank', 'home-screen']);
+    expect(off.map((item) => item.id)).toEqual(['pay-different', 'stub-wrong', 'contact-details', '1099', 'bank', 'new-phone', 'forgot-password', 'home-screen']);
     expect(answer(off, '1099')?.text).toContain('Your 2026 1099-NEC is due to you by Mon, Feb 1, 2027.');
     const withClock = helpQuestions(input({ contractor: true, features: ALL_ON, who: 'Harbor Finch Kitchen' }));
     expect(withClock.map((item) => item.id)).toContain('clock');
@@ -107,7 +107,25 @@ describe('Help questions that depend on the worker and company', () => {
 
   it('an employee sees every question, with W-2GU and no 1099-NEC', () => {
     expect(helpQuestions(input({ features: ALL_ON })).map((item) => item.id)).toEqual([
-      'pay-different', 'stub-wrong', 'contact-details', 'w4', 'w2gu', 'time-off', 'clock', 'bank', 'home-screen',
+      'pay-different', 'stub-wrong', 'contact-details', 'w4', 'w2gu', 'time-off', 'clock', 'bank', 'new-phone', 'forgot-password', 'home-screen',
     ]);
+  });
+
+  it('a new phone and a forgotten password: true for email sign-in, and for phone sign-in only where the employer has it', () => {
+    const email = helpQuestions(input());
+    const newPhone = answer(email, 'new-phone')?.text ?? '';
+    expect(newPhone).toContain('Same phone number: sign in as usual.');
+    expect(newPhone).toContain('If you sign in with your email and your codes came from an app on your old phone or went to an old number: sign in with one of your backup codes, then set up two-step sign-in again under My info, Sign-in & security. No backup codes? Ask Ana Example (Office manager).');
+    expect(newPhone).not.toContain('Account');
+    expect(newPhone).not.toContain('sign in with your phone number');
+    const forgot = answer(email, 'forgot-password')?.text ?? '';
+    expect(forgot).toContain('choose Forgot password? and we’ll email you a code to set a new one.');
+    expect(forgot).toContain('Still stuck? Ask Ana Example (Office manager).');
+    expect(forgot).not.toContain('no reset by text');
+
+    const phone = helpQuestions(input({ phoneSignIn: true }));
+    expect(answer(phone, 'forgot-password')?.text).toContain('If you sign in with your phone number: there’s no reset by text, to keep your pay safe. Ask Ana Example (Office manager). After someone checks it’s you in person, you get a new sign-up code and choose a new password.');
+    // A phone sign-in takes only the text code, so backup codes are for email sign-ins.
+    expect(answer(phone, 'new-phone')?.text).toContain('If you sign in with your phone number and it changed: backup codes don’t work there. Ask Ana Example (Office manager).');
   });
 });

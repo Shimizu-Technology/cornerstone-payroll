@@ -19,15 +19,17 @@ export interface HelpAnswerInput {
   /** A view-only look or a former employee: nothing can be changed here. */
   readOnly: boolean;
   taxFormsDue?: EmployeeContextInfo['taxFormsDue'];
+  /** The employer lets people sign in with a phone number and password (brand.phoneSignIn). */
+  phoneSignIn?: boolean;
 }
 
 export interface HelpQuestion {
-  id: 'pay-different' | 'stub-wrong' | 'contact-details' | 'w4' | 'w2gu' | '1099' | 'time-off' | 'clock' | 'bank' | 'home-screen';
+  id: 'pay-different' | 'stub-wrong' | 'contact-details' | 'w4' | 'w2gu' | '1099' | 'time-off' | 'clock' | 'bank' | 'new-phone' | 'forgot-password' | 'home-screen';
   q: string;
   a: ReactNode;
 }
 
-export function helpQuestions({ features, contractor, company, who, readOnly, taxFormsDue }: HelpAnswerInput): HelpQuestion[] {
+export function helpQuestions({ features, contractor, company, who, readOnly, taxFormsDue, phoneSignIn = false }: HelpAnswerInput): HelpQuestion[] {
   const questions: HelpQuestion[] = [];
   const canChange = !readOnly;
 
@@ -112,6 +114,36 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     id: 'bank',
     q: 'My bank account changed',
     a: `Bank details can't be changed in this app. Ask ${who} how to update where your pay goes.`,
+  });
+
+  // How sign-in works here (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4, §5): email
+  // sign-ins reset by email and can use backup codes; a phone sign-in takes only
+  // the text code (no backup codes, no reset by text), so a new number or a
+  // forgotten password means a new sign-up code after an in-person check.
+  // `phoneSignIn` is true wherever phone sign-in might be how this person signs
+  // in, so its lines always start "If you sign in with your phone number".
+  questions.push({
+    id: 'new-phone',
+    q: 'I got a new phone',
+    a: (
+      <div className="space-y-2">
+        <p><strong>Same phone number:</strong> sign in as usual. Text codes come to your number on the new phone. If you sign in with your email, we may email you a code to check it’s you.</p>
+        <p><strong>If you sign in with your email</strong> and your codes came from an app on your old phone or went to an old number: sign in with one of your backup codes, then set up two-step sign-in again under <strong>My info</strong>, <strong>Sign-in &amp; security</strong>. No backup codes? Ask {who}.</p>
+        {phoneSignIn && <p><strong>If you sign in with your phone number</strong> and it changed: backup codes don’t work there. Ask {who}. After someone checks it’s you in person, you get a new sign-up code for the new number.</p>}
+      </div>
+    ),
+  });
+
+  questions.push({
+    id: 'forgot-password',
+    q: 'I forgot my password',
+    a: (
+      <div className="space-y-2">
+        <p>On the sign-in screen, choose <strong>Forgot password?</strong> and we’ll email you a code to set a new one.</p>
+        {phoneSignIn && <p><strong>If you sign in with your phone number:</strong> there’s no reset by text, to keep your pay safe. Ask {who}. After someone checks it’s you in person, you get a new sign-up code and choose a new password.</p>}
+        <p>Still stuck? Ask {who}.</p>
+      </div>
+    ),
   });
 
   questions.push({

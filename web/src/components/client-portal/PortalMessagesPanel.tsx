@@ -1,7 +1,7 @@
 import { formatGuamDateTime } from '@/lib/utils';
 import { useFeedback, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, FileQuestion, MessageSquare, Plus, Wifi } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,7 +16,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
 import { sentFileMarkedWrong, stepLabel, wrongFileNote, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
-import { hasDraft, messageDraftScope } from './messageDrafts';
+import { claimOfferedDraft, hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFirmName } from '@/hooks/useFirmName';
@@ -112,6 +112,9 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
   // Drafts belong to one person and one client.
   const draftScope = messageDraftScope(user?.id, companyId);
+  // A question asked on another page ("Ask …") becomes a draft here, before anything below reads drafts.
+  const { state: arrivedWith } = useLocation();
+  useState(() => claimOfferedDraft(arrivedWith));
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const filter = FILTERS.some(option => option.value === searchParams.get('conversations')) ? searchParams.get('conversations') || '' : '';

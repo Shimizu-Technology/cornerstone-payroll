@@ -1,0 +1,64 @@
+import { useEffect, useId, useRef, type ReactElement } from 'react';
+import { useLocation } from 'react-router';
+import { Card, CardContent } from '@/components/ui/card';
+import { AskFirm } from '@/components/client-portal/AskFirm';
+import { useCompany } from '@/contexts/CompanyContext';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { formatDate } from '@/lib/display-date';
+import { STAFF_W2_ANCHOR, staffW2Year, w2DueOn } from '@/lib/staffW2Due';
+import { guamToday } from '@/lib/tax-practice';
+
+/**
+ * One plain answer to "where are my staff's W-2s?": who prepares them, when
+ * they're due, and where staff see theirs. It opens no staff-only report, and
+ * its words stay true whoever files and whatever the employee app shows.
+ */
+export function ClientStaffW2s({ today = guamToday() }: { today?: string }): ReactElement {
+  const firm = useFirmName();
+  const Firm = sentenceStart(firm);
+  const { activeCompany } = useCompany();
+  const { year, past } = staffW2Year(today);
+  const due = w2DueOn(year);
+  const moved = !due.endsWith('-01-31');
+  const headingId = useId();
+  // Search opens Reports at this card: bring keyboard focus here too.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== `#${STAFF_W2_ANCHOR}`) return;
+    cardRef.current?.scrollIntoView?.({ block: 'start' });
+    cardRef.current?.focus({ preventScroll: true });
+  }, [hash]);
+  return (
+    <Card ref={cardRef} id={STAFF_W2_ANCHOR} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-24 lg:scroll-mt-44">
+      <CardContent className="space-y-4 p-4 text-sm leading-6 text-neutral-700 sm:p-6">
+        <h2 id={headingId} className="text-lg font-semibold text-neutral-950">Your staff’s W-2s</h2>
+        <dl className="space-y-4">
+          <div>
+            <dt className="font-semibold text-neutral-900">Who prepares them</dt>
+            <dd>{Firm} prepares them from the payroll it runs for you, unless you agreed on something else. Not sure? Ask {firm}.</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-neutral-900">When they’re due</dt>
+            <dd>
+              The {year} forms {past ? 'were' : 'are'} due to your staff by {formatDate(due, { includeWeekday: true })}.
+              {moved && (past
+                ? ' January 31 fell on a weekend that year, so the date moved to the next weekday.'
+                : ' January 31 falls on a weekend this time, so the date moves to the next weekday.')}
+            </dd>
+          </div>
+          {activeCompany && (
+            <div>
+              <dt className="font-semibold text-neutral-900">Where your staff see theirs</dt>
+              <dd>{activeCompany.employee_portal_enabled === true
+                ? `In the employee app, under Tax forms, if your company shows tax forms there. If not, ask ${firm} how they reach your staff.`
+                : `Your company doesn’t use the employee app, so your staff don’t see theirs online. Ask ${firm} how they reach your staff.`}</dd>
+            </div>
+          )}
+        </dl>
+        <AskFirm question="Questions about W-2s?" subject="Staff W-2s"
+          body={`A question about our staff's ${year} W-2s:`} />
+      </CardContent>
+    </Card>
+  );
+}

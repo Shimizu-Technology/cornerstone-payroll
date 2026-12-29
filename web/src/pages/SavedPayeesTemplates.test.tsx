@@ -382,6 +382,17 @@ describe('Saved payees & templates', () => {
     expect(memo.value).toBe('GRT {Month}');
   });
 
+  it('keeps an inserted placeholder when someone taps outside the window', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    fireEvent.click(document.querySelector('[data-dialog-backdrop]') as HTMLElement);
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect((within(dialog).getByLabelText('Memo pattern') as HTMLInputElement).value.match(/\{Month\}/g)).toHaveLength(2);
+  });
+
   it('shows server validation for a template on the matching fields', async () => {
     mocks.templates.update.mockRejectedValue(new ApiError('refused', 422, undefined, {
       errors: ['Memo pattern uses {Month}, which a yearly template doesn\'t have', 'Name is already used by another template'],

@@ -17,8 +17,11 @@ import { ContactsCard } from './whoToTell';
 /**
  * Under sign-in and on Welcome: generic, no named contacts before sign-in,
  * and the company's main phone only if the client shows it.
+ * `phoneOffered`: the screen's own answer to whether it offers "Sign in with
+ * my phone number" (usePhoneOffered), so this asks the server nothing more.
+ * Welcome, which doesn't ask, also says yes at the shared address.
  */
-export function CantSignIn(): ReactElement {
+export function CantSignIn({ phoneOffered }: { phoneOffered: boolean }): ReactElement {
   const brand = useBrand();
   return (
     <details className="emp-details">
@@ -26,6 +29,8 @@ export function CantSignIn(): ReactElement {
       <div className="space-y-2 pt-2 text-neutral-700">
         <p>Forgot your password? Choose <strong>Forgot password?</strong> on the sign-in screen and we'll email you a code.</p>
         <p>On a new phone or computer, we'll email you a code to check it's you.</p>
+        <p>Sign in with your email and lost the phone your two-step codes go to? Use one of your backup codes.</p>
+        {phoneOffered && <p>If you sign in with your phone number: there's no password reset by text, and backup codes don't work there. Ask your manager{brand.isFallback ? '' : ` at ${brand.name}`} for a new sign-up code.</p>}
         <p>{askManager(brand, 'Still stuck? Ask your manager')}</p>
         {brand.mainPhone && !brand.isFallback && (
           <p><a className="emp-link" href={telHref(brand.mainPhone)}>Call {formatPhone(brand.mainPhone)}</a></p>
@@ -46,6 +51,8 @@ export function HelpTab(): ReactElement {
   const company = brand.isFallback ? (contractor ? 'the company' : 'your employer') : brand.name;
   const questions = helpQuestions({
     features: session.info.features, contractor, company, who, readOnly: readOnly === true, taxFormsDue: session.info.taxFormsDue,
+    // On the shared address the app can't tell how this person signs in.
+    phoneSignIn: brand.phoneSignIn === true || brand.sharedAddress === true,
   });
   return (
     <Page title="Help">

@@ -263,6 +263,40 @@ describe('employee app shell', () => {
     expect(document.querySelector('main')?.textContent).not.toMatch(/Cornerstone/);
   });
 
+  it('on the shared address, Help gives the phone sign-in advice too, since the app can\'t tell how this person signs in', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/help');
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch', status: 'active' }]),
+      '/employee/context': () => new Response(null, { status: 204 }),
+    }));
+    render(<EmployeeApp />);
+
+    // The employer's name is known by now, but not how this person signs in.
+    await screen.findByRole('heading', { name: 'Ask Harbor Finch' });
+    const newPhone = document.querySelector('[data-question="new-phone"]')?.textContent ?? '';
+    expect(newPhone).toContain('If you sign in with your phone number and it changed: backup codes don’t work there.');
+    expect(document.querySelector('[data-question="forgot-password"]')?.textContent).toContain('If you sign in with your phone number: there’s no reset by text');
+  });
+
+  it.each(['#100%', '#emp-main'])('opens a page at the top for a hash that is no part of it (%s)', async hash => {
+    signedIn();
+    window.history.pushState({}, '', `/help${hash}`);
+    const scrollTo = vi.fn();
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: { scrollTo } });
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => new Response(null, { status: 204 }),
+    }));
+    try {
+      render(<EmployeeApp />);
+      expect(await screen.findByRole('heading', { level: 1, name: 'Help' })).toBeTruthy();
+      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    } finally {
+      Reflect.deleteProperty(document, 'scrollingElement');
+    }
+  });
+
   it('shows "isn\'t available" when the links endpoint answers 404', async () => {
     signedIn();
     vi.stubGlobal('fetch', respond({}));

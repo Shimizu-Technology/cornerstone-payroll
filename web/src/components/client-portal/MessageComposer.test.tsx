@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
@@ -55,4 +55,29 @@ it('shows a failed upload once the send that was running ends, and the first Rem
   expect(remove.disabled).toBe(false);
   fireEvent.click(remove);
   expect(screen.queryByText('timesheet.csv')).toBeNull();
+});
+
+it('keeps "attach the file first" when Send is pressed the moment the box shows', async () => {
+  let show!: () => void;
+  const loaded = new Promise<void>(resolve => { show = resolve; });
+  function Loading() {
+    const [ready, setReady] = useState(false);
+    useEffect(() => { void loaded.then(() => setReady(true)); }, []);
+    return <FeedbackProvider>{ready && <MessageComposer draftKey="company:1:request:8" documentsApi={{} as PortalDocumentsApi}
+      label="Note" submitLabel="Send file" uploadOnly requireAttachment onSend={vi.fn()} />}</FeedbackProvider>;
+  }
+  const observer = new MutationObserver(() => {
+    const send = screen.queryByRole('button', { name: 'Send file' });
+    if (!send) return;
+    observer.disconnect();
+    send.click();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  try {
+    render(<Loading />);
+    show();
+    expect(await screen.findByText('Attach the requested file first.')).toBeTruthy();
+  } finally {
+    observer.disconnect();
+  }
 });

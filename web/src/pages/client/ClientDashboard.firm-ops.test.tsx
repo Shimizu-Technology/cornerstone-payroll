@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction, type ClientOpenFileRequest } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone' }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeCompany: { id: 2, name: 'Harbor Finch Kitchen' }, activeOrganizationName: 'Cornerstone' }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => <p>Legacy pay period files card</p> }));
 vi.mock('@/services/api', () => ({
@@ -46,12 +46,18 @@ it('keeps the existing dashboard when payroll.firm_ops is off', async () => {
   expect(screen.getByText('Legacy pay period files card')).toBeTruthy();
   expect(screen.queryByRole('region', { name: /Approve payroll|Send payroll files|Next payroll/ })).toBeNull();
   expect(clientDashboardApi.summary).toHaveBeenCalledWith(undefined, 2);
+  // No firm dates in the app: it says so, with a way to ask, and never makes a date up.
+  const note = screen.getByRole('heading', { name: 'Send-by and approve-by days' }).closest('section') as HTMLElement;
+  expect(note.textContent).toContain('Cornerstone hasn’t put send-by or approve-by days here.');
+  expect(within(note).getByRole('button', { name: 'Ask Cornerstone' })).toBeTruthy();
 });
 
 it('falls back to the existing dashboard when the summary cannot load', async () => {
   vi.mocked(clientDashboardApi.summary).mockRejectedValue(new Error('unavailable'));
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   expect(await screen.findByText('Legacy pay period files card')).toBeTruthy();
+  // Unknown, so it doesn't claim the firm has no dates.
+  expect(screen.queryByRole('heading', { name: 'Send-by and approve-by days' })).toBeNull();
 });
 
 it('reserves the attention area while it checks, without showing either dashboard early', () => {
@@ -70,7 +76,7 @@ it('asks a client manager to approve payroll first, with firm schedule dates in 
   expect(within(region).getByText('Payroll Nov 29 – Dec 12, 2026')).toBeTruthy();
   expect(within(region).getByText('Ready for your approval')).toBeTruthy();
   expect(within(region).getByRole('link', { name: 'Open payroll preview' })).toHaveProperty('pathname', '/companies/2/pay-runs/19/overview');
-  expect(within(region).getByRole('heading', { name: 'Firm schedule dates' })).toBeTruthy();
+  expect(within(region).getByRole('heading', { name: 'Dates for this payday' })).toBeTruthy();
   expect(within(region).getByText('Mon, Dec 14, 2026')).toBeTruthy();
   expect(within(region).getByText('Wed, Dec 16, 2026')).toBeTruthy();
   expect(within(region).getByText('Fri, Dec 18, 2026')).toBeTruthy();

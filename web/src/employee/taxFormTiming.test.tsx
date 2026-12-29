@@ -214,16 +214,21 @@ describe('how the paper W-2GU comes', () => {
 describe('the W-4 card on Tax forms', () => {
   it.each([
     { name: 'online signing on', features: { withholding: true, w4Drafts: true }, readOnly: false, button: 'Change your W-4', paper: false },
-    { name: 'history only', features: { withholding: true }, readOnly: false, button: 'See your W-4', paper: true },
+    { name: 'history only', features: { withholding: true }, readOnly: false, button: null, paper: true },
     { name: 'all off', features: {}, readOnly: false, button: null, paper: true },
-    { name: 'view only', features: { withholding: true, w4Drafts: true }, readOnly: true, button: 'See your W-4', paper: false },
+    { name: 'view only', features: { withholding: true, w4Drafts: true }, readOnly: true, button: null, paper: false },
   ])('$name', ({ features, readOnly, button, paper }) => {
     session({ features: { stubs: true, taxForms: false, profileRequests: true, deliveryConsent: false, ...features } }, { readOnly });
     data();
     render(<MemoryRouter><TaxesTab /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'View withholding and W-4 copies' })).toBeNull();
-    if (button) expect(screen.getByRole('link', { name: button })).toBeTruthy();
-    else expect(screen.queryByRole('link', { name: /your W-4/ })).toBeNull();
+    // Looking at the W-4 on file is its own way in, apart from changing it.
+    const look = screen.queryByRole('link', { name: 'See what your W-4 says now' });
+    expect(Boolean(look)).toBe('withholding' in features);
+    if (look) expect(look.getAttribute('href')).toBe('/taxes/withholding');
+    // Change goes straight to the form, as Home does.
+    if (button) expect(screen.getByRole('link', { name: button }).getAttribute('href')).toBe('/taxes/withholding/form');
+    else expect(screen.queryByRole('link', { name: 'Change your W-4' })).toBeNull();
     expect(Boolean(screen.queryByTestId('paper-w4'))).toBe(paper);
     if (paper) {
       expect(screen.getByRole('link', { name: /Blank Form W-4/ }).getAttribute('href')).toBe('https://www.irs.gov/pub/irs-pdf/fw4.pdf');

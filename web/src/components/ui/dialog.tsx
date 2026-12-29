@@ -203,6 +203,16 @@ function releaseDialog(documentValue: Document, portal: HTMLElement, explicitRes
   if (state.restoreTarget?.isConnected) state.restoreTarget.focus();
 }
 
+/** Choosing one of these can change a value without typing, so pressing it always counts as work. */
+const CHOICE = '[role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+/** A plain button may change a value too ("Insert {Month}"), but only where there is something to fill in. */
+const BUTTON = 'button, [role="button"]';
+const FILLABLE = 'input:not([type="hidden"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="switch"], [role="checkbox"], [role="radio"], [data-dialog-work]';
+/** Work done by touch alone, such as placing a pin on a map: any press there counts. */
+const WORK_AREA = '[data-dialog-work]';
+/** A list where Enter or Space picks the highlighted choice, with no typing and no press. */
+const CHOICE_LIST = '[role="combobox"], [role="listbox"]';
+
 interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -234,6 +244,40 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
   onOpenChangeRef.current = onOpenChange;
   const dismissOnEscapeRef = React.useRef(dismissOnEscape);
   dismissOnEscapeRef.current = dismissOnEscape;
+  // Once someone types, changes a field, picks a choice, or presses a button in
+  // a window with something to fill in (or in a window opened from it), a tap
+  // outside no longer closes it, so their work isn't lost. Cancel, the X and
+  // Escape still close it. Each opening starts untouched. The phone menu and
+  // previews hold no work, so a tap outside always closes them.
+  const touchedRef = React.useRef(false);
+  React.useLayoutEffect(() => { if (open) touchedRef.current = false; }, [open]);
+  const markTouched = React.useCallback(() => { touchedRef.current = true; }, []);
+  const markTouchedOnPress = React.useCallback((event: React.MouseEvent<HTMLElement>): void => {
+    if (!(event.target instanceof Element)) return;
+    const holdsWork = (area: Element | null | undefined): boolean => Boolean(area?.querySelector(FILLABLE));
+    if (event.target.closest(CHOICE)) touchedRef.current = true;
+    else if (event.target.closest(BUTTON) && (holdsWork(portalRef.current) || holdsWork(event.target.closest('[data-dialog-portal]')))) touchedRef.current = true;
+  }, []);
+  // A pin that is dragged sends no click, so the press itself counts.
+  const markTouchedOnPointerDown = React.useCallback((event: React.PointerEvent<HTMLElement>): void => {
+    if (event.target instanceof Element && event.target.closest(WORK_AREA)) touchedRef.current = true;
+  }, []);
+  const markTouchedOnKey = React.useCallback((event: React.KeyboardEvent<HTMLElement>): void => {
+    if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest(CHOICE_LIST)) touchedRef.current = true;
+  }, []);
+  const closeFromOutside = (): void => { if (placement === 'left' || !touchedRef.current) onOpenChange(false); };
+  // A press outside lets the field blur as usual (a money field is tidied, a
+  // list closes), then keeps focus on the window itself rather than the page.
+  const keepFocusInWindow = (event: React.MouseEvent<HTMLElement>): void => {
+    if (event.target !== event.currentTarget) return;
+    // A press on the scrollbar still drags it.
+    const element = event.currentTarget;
+    const { offsetX, offsetY } = event.nativeEvent;
+    if (element.offsetWidth > element.clientWidth && offsetX >= element.clientWidth) return;
+    if (element.offsetHeight > element.clientHeight && offsetY >= element.clientHeight) return;
+    event.preventDefault();
+    portalRef.current?.querySelector<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+  };
   const registerTitleId = React.useCallback((explicitId: string | null): (() => void) => {
     const resolvedId = explicitId || generatedTitleId;
     setTitleId(resolvedId);
@@ -351,6 +395,8 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       const focused = document.activeElement;
       if (isTargetInExternalOverlay(documentDialogStates.get(document), focused)) return;
       if (focused instanceof HTMLElement && focused !== dialog && dialog?.contains(focused)) return;
+      // Someone already at work here (a quick type and a tap outside) keeps the focus where it is.
+      if (touchedRef.current && focused === dialog) return;
       const first = dialog && Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
         .find((element) => element.offsetParent !== null && !element.closest('[inert]') && element.getAttribute('tabindex') !== '-1');
       (first || dialog)?.focus();
@@ -375,19 +421,21 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
 
   return createPortal(
     <DialogContext.Provider value={{ generatedTitleId, titleId, registerTitleId }}>
-    <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]">
+    <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]"
+      onChangeCapture={markTouched} onInputCapture={markTouched} onClickCapture={markTouchedOnPress} onPointerDownCapture={markTouchedOnPointerDown} onKeyDownCapture={markTouchedOnKey}>
       <div
         data-dialog-backdrop
         className="dialog-backdrop absolute inset-0 bg-black/55"
-        onClick={() => onOpenChange(false)}
+        onMouseDown={keepFocusInWindow}
+        onClick={closeFromOutside}
       />
 
       <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : placement === 'right' ? 'pointer-events-none flex items-stretch justify-end' : 'overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6')}
-        onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
+        onMouseDown={keepFocusInWindow} onClick={(event) => { if (event.target === event.currentTarget) closeFromOutside(); }}>
         {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div>
           : placement === 'right' ? <div className="pointer-events-auto h-full w-full sm:max-w-xl lg:max-w-2xl">{children}</div> : (
           <div className="flex min-h-full items-end justify-center py-0 sm:items-center sm:py-4 [&:has(.dialog-center-mobile)]:items-center [&:has(.dialog-top)]:items-start [&:has(.dialog-top)]:pt-8 sm:[&:has(.dialog-top)]:pt-12"
-            onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
+            onMouseDown={keepFocusInWindow} onClick={(event) => { if (event.target === event.currentTarget) closeFromOutside(); }}>
             <div className="relative w-full max-w-lg [&:has(.dialog-wide)]:max-w-7xl [&:has(.dialog-full)]:max-w-none">{children}</div>
           </div>
         )}

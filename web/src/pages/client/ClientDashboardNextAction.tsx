@@ -139,7 +139,7 @@ export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly
         <p className="text-neutral-700">{copy.body}</p>
         {action.firm_schedule ? (
           <section aria-labelledby="next-action-firm-dates" className="space-y-2">
-            <h3 id="next-action-firm-dates" className="text-sm font-semibold text-neutral-900">Firm schedule dates</h3>
+            <h3 id="next-action-firm-dates" className="text-sm font-semibold text-neutral-900">Dates for this payday</h3>
             <FirmScheduleDatesList dates={action.firm_schedule} payDateExpected={action.pay_date_expected} />
           </section>
         ) : action.pay_date ? <p className="text-neutral-700">{state.payDateLabel} {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}

@@ -165,6 +165,22 @@ describe('employee electronic-delivery consent screens', () => {
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeNull();
   });
 
+  it('once paper has stopped for this person, the card says so instead of "today, choosing only saves your answer"', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/my-info');
+    const payload = makeConsentsPayload({ payStatus: 'consented' });
+    payload.consents = payload.consents.map((row) => (row.kind === 'pay_statements' ? { ...row, paper_continues: false, electronic_only_ready: true } : row));
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 3, company_name: 'Harbor Finch', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Jordan', status: 'active', features: { profile_requests: false, delivery_consent: true } }),
+      'GET /employee/delivery_consents': () => Response.json(payload),
+    }));
+    render(<EmployeeApp />);
+    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    expect(within(payCard).getByText('Yours come only in this app. No paper copy is sent.')).toBeTruthy();
+    expect(payCard.textContent).not.toContain('Today, choosing only saves your answer');
+  });
+
   it('shows the full disclosure before consent, omits "pilot", and shows draft marker only for staff/dev', async () => {
     signedIn();
     window.history.pushState({}, '', '/my-info');
@@ -182,7 +198,7 @@ describe('employee electronic-delivery consent screens', () => {
     const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
     expect(within(payCard).getByText('Paper delivery')).toBeTruthy();
     expect(payCard.textContent).not.toMatch(/\bpilot\b/i);
-    expect(within(payCard).getByText(/Paper copies continue for everyone for now\./)).toBeTruthy();
+    expect(within(payCard).getByText(/^Today, choosing only saves your answer, and paper copies still come\. When paperless delivery starts, saying yes means you get yours only in this app\.$/)).toBeTruthy();
     // Consent can't be given with the disclosure folded away.
     expect(within(payCard).queryByRole('button', { name: 'Read the disclosure' })).toBeNull();
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeNull();

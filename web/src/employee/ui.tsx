@@ -85,16 +85,21 @@ export function BrandMark({ size = 'md' }: { size?: 'md' | 'lg' }): ReactElement
  * beside the heading; `before` (a Back link) sits above it.
  */
 export function Page({ title, actions, before, children }: { title: string; actions?: ReactNode; before?: ReactNode; children: ReactNode }): ReactElement {
+  const page = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useDocumentTitle(title);
 
   useEffect(() => {
-    document.scrollingElement?.scrollTo?.(0, 0);
+    // A link to a part of this screen (My info's pay stub card) already scrolled there when the
+    // part was on screen first; the reset waits for parts that load later, which scroll themselves.
+    // The hash is compared as it is: these anchors need no decoding, and a malformed one must not crash the screen.
+    const target = document.getElementById(window.location.hash.slice(1));
+    if (!target || !page.current?.contains(target)) document.scrollingElement?.scrollTo?.(0, 0);
     if (takeHeadingFocusRequest()) heading.current?.focus({ preventScroll: true });
   }, []);
 
   return (
-    <div className="emp-page">
+    <div ref={page} className="emp-page">
       {before}
       <div className="emp-page-head">
         <h1 ref={heading} tabIndex={-1} className="emp-h1">{keepFormNames(title)}</h1>
@@ -133,6 +138,9 @@ export function Card({
   className?: string;
   children: ReactNode;
   id?: string;
+  /** -1 with ref: a link can bring focus to this card (My info's delivery cards). */
+  tabIndex?: number;
+  ref?: Ref<HTMLElement>;
   'data-print-target'?: 'true';
 }): ReactElement {
   return (

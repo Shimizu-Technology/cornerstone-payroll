@@ -14,8 +14,8 @@ type Answer = 'paperless' | 'keep_paper' | 'not_answered';
 
 const DISCLOSURE_TEXT = 'Purpose and scope\nElectronic pay statements under Guam UETA.\n\nRight to withdraw consent\nWithdraw in one tap.';
 
-function consents({ pay = 'not_answered', w2 = 'not_answered', version = '2026-11-25-draft-1', text = DISCLOSURE_TEXT }: {
-  pay?: Answer; w2?: Answer; version?: string; text?: string;
+function consents({ pay = 'not_answered', w2 = 'not_answered', version = '2026-11-25-draft-1', text = DISCLOSURE_TEXT, paperContinues = true, ready = false }: {
+  pay?: Answer; w2?: Answer; version?: string; text?: string; paperContinues?: boolean; ready?: boolean;
 } = {}) {
   const item = (kind: 'pay_statements' | 'w2gu', answer: Answer) => ({
     kind,
@@ -43,10 +43,10 @@ function consents({ pay = 'not_answered', w2 = 'not_answered', version = '2026-1
     },
     requires_access_proof: kind === 'w2gu',
     email_notice_locked_on: false,
-    paper_continues: true,
-    electronic_only_ready: false,
+    paper_continues: paperContinues,
+    electronic_only_ready: ready,
   });
-  return { paper_delivery_continues: true, consents: [item('pay_statements', pay), item('w2gu', w2)] };
+  return { paper_delivery_continues: paperContinues, consents: [item('pay_statements', pay), item('w2gu', w2)] };
 }
 
 function respond(routes: Record<string, (init?: RequestInit) => Response>): ReturnType<typeof vi.fn<typeof fetch>> {
@@ -197,6 +197,27 @@ describe('"Go paperless?" step', () => {
       disclosure_version: '2026-11-25-draft-1',
       disclosure_digest: 'a'.repeat(64),
     });
+  });
+
+  it('once paperless delivery has started, says a yes stops paper, before and after', async () => {
+    openAt('/go-paperless');
+    vi.stubGlobal('fetch', respond({
+      ...session(),
+      'GET /employee/delivery_consents': () => Response.json(consents({ ready: true })),
+      'POST /employee/delivery_consents': () => Response.json(consents({ pay: 'paperless', ready: true, paperContinues: false }), { status: 201 }),
+    }));
+    render(<EmployeeApp />);
+
+    const yes = await screen.findByRole('button', { name: 'Yes, go paperless' });
+    expect(screen.getByText('If you say yes, paper pay stubs stop.')).toBeTruthy();
+    expect(screen.queryByText('Paper pay stubs keep coming for now.')).toBeNull();
+    expect(screen.queryByText(/for when paperless delivery starts/)).toBeNull();
+    await userEvent.click(yes);
+    const form = screen.getByRole('form', { name: 'Go paperless' });
+    await userEvent.click(within(form).getByRole('checkbox'));
+    await userEvent.click(within(form).getByRole('button', { name: 'Go paperless' }));
+    expect(await homeHeading()).toBeTruthy();
+    expect(screen.getByText("You're set to go paperless. Your pay stubs now come only in this app.")).toBeTruthy();
   });
 
   it('Back returns from the consent form to the three choices', async () => {
@@ -450,6 +471,15 @@ describe('Home cards', () => {
     expect(payCard()).toBeNull();
   });
 
+  it('says on the Home card that paper stops with a yes, once paperless delivery has started', async () => {
+    openAt('/');
+    vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents({ ready: true })) }));
+    render(<EmployeeApp />);
+    expect(await homeHeading()).toBeTruthy();
+    expect(await screen.findByText('Go paperless or keep paper. Paper pay stubs come until you say yes to paperless.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('keep coming for now');
+  });
+
   it('opens the step from the card, where Decide later hides the card for this visit', async () => {
     openAt('/');
     vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents()) }));
@@ -589,5 +619,61 @@ describe('Keep paper on the consent cards', () => {
     expect(within(card).queryByRole('button', { name: 'Keep paper pay statements' })).toBeNull();
     // Consent is still there for later.
     expect(within(card).getByRole('button', { name: 'Consent to electronic pay statements' })).toBeTruthy();
+  });
+});
+
+describe('Pay and Tax forms', () => {
+  const withStubs = (): Record<string, (init?: RequestInit) => Response> => ({
+    ...session(),
+    '/employee/context': () => Response.json({
+      first_name: 'Jordan', status: 'active',
+      features: { stubs: true, tax_forms: true, profile_requests: false, delivery_consent: true },
+    }),
+    'GET /employee/statements': () => Response.json({ statements: [], years: [], next_page: null }),
+  });
+
+  it('Pay shows how pay stubs come, what choosing does today and later, and opens the step', async () => {
+    openAt('/pay');
+    vi.stubGlobal('fetch', respond({ ...withStubs(), 'GET /employee/delivery_consents': () => Response.json(consents()) }));
+    render(<EmployeeApp />);
+
+    const choice = await screen.findByTestId('pay-stub-delivery');
+    expect(within(choice).getByRole('heading', { name: 'How you get pay stubs' })).toBeTruthy();
+    expect(choice.textContent).toContain('Today, choosing only saves your answer, and paper copies still come. When paperless delivery starts, saying yes means you get yours only in this app.');
+    await userEvent.click(within(choice).getByRole('link', { name: 'Choose paper or paperless' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Go paperless?' })).toBeTruthy();
+  });
+
+  it('Tax forms names the answer so far and links to My info to change it', async () => {
+    openAt('/taxes');
+    vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents({ pay: 'keep_paper' })) }));
+    render(<EmployeeApp />);
+
+    const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    expect(card.textContent).toContain('You chose paper. Today, choosing only saves your answer');
+    await userEvent.click(within(card).getByRole('link', { name: 'Change how you get pay stubs' }));
+    const payStubs = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    expect(window.location.pathname).toBe('/my-info');
+    expect(document.activeElement).toBe(payStubs);
+  });
+
+  it.each([
+    [{ paperContinues: true, ready: true }, 'pay_statements', 'not_answered', 'Paperless delivery has started. Paper copies still come until you say yes; then you get yours only in this app.'],
+    [{ paperContinues: false, ready: true }, 'pay_statements', 'paperless', 'You chose paperless. Yours come only in this app. No paper copy is sent.'],
+  ] as const)('once paperless delivery starts, says what is true now (%j)', async (live, _kind, answer, line) => {
+    openAt('/pay');
+    vi.stubGlobal('fetch', respond({ ...withStubs(), 'GET /employee/delivery_consents': () => Response.json(consents({ pay: answer, ...live })) }));
+    render(<EmployeeApp />);
+    const choice = await screen.findByTestId('pay-stub-delivery');
+    expect(choice.textContent).toContain(line);
+    expect(choice.textContent).not.toContain('Today, choosing only saves your answer');
+  });
+
+  it('stays away when electronic delivery is off for the employer', async () => {
+    openAt('/taxes');
+    vi.stubGlobal('fetch', respond({ ...session({ deliveryConsent: false }), 'GET /employee/delivery_consents': () => Response.json(consents()) }));
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'How you get pay stubs' })).toBeNull();
   });
 });

@@ -6,7 +6,7 @@ import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi } from '@/servi
 import { PayrollPeriodsList } from './PayrollPeriodsList';
 
 const company = vi.hoisted(() => ({ name: undefined as string | undefined }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.name }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: company.name, activeCompanyId: 2, activeCompany: { id: 2, name: 'Harbor Finch Kitchen' } }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/services/payrollSubmissions', () => ({
   clientPayrollSubmissionsApi: { list: vi.fn() },
@@ -71,4 +71,26 @@ it('tells clients when they sent files and who set the periods up, without revis
   render(<MemoryRouter><PayrollPeriodsList audience="staff" /></MemoryRouter>);
   const staffRow = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
   expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Revision 2 sent Nov 17, 12:00 PM ChST');
+});
+
+it('says plainly when the firm has put no send-by or approve-by days here, and offers a way to ask', async () => {
+  company.name = 'Tasa Bookkeeping';
+  const row = {
+    ref: '9', label: 'Nov 15 – 28, 2026', start_date: '2026-11-15', end_date: '2026-11-28', pay_date: '2026-12-04', status: 'waiting_for_files',
+    status_label: 'Waiting for files', open_for_files: true, opens_on: '2026-11-28',
+  };
+  vi.mocked(clientPayrollSubmissionsApi.list).mockResolvedValue({ data: [row], meta: { derives_from_schedule: true } } as unknown as Awaited<ReturnType<typeof clientPayrollSubmissionsApi.list>>);
+  render(<MemoryRouter><PayrollPeriodsList audience="client" /></MemoryRouter>);
+  const note = (await screen.findByRole('heading', { name: 'Send-by and approve-by days' })).closest('section') as HTMLElement;
+  expect(note.textContent).toContain('Tasa Bookkeeping hasn’t put send-by or approve-by days here.');
+  expect(within(note).getByRole('button', { name: 'Ask Tasa Bookkeeping' })).toBeTruthy();
+  cleanup();
+
+  // With the firm's dates on, the dates answer it and the note stays away.
+  vi.mocked(clientPayrollSubmissionsApi.list).mockResolvedValue({ data: [{ ...row,
+    firm_schedule: { files_due_on: '2026-11-30', approval_due_on: '2026-12-02', pay_date: '2026-12-04', files_due_overridden: false, approval_due_overridden: false, warnings: [] } }],
+  meta: { derives_from_schedule: true } } as unknown as Awaited<ReturnType<typeof clientPayrollSubmissionsApi.list>>);
+  render(<MemoryRouter><PayrollPeriodsList audience="client" /></MemoryRouter>);
+  await screen.findByRole('link', { name: /Payroll Nov 15 – 28, 2026/ });
+  expect(screen.queryByRole('heading', { name: 'Send-by and approve-by days' })).toBeNull();
 });

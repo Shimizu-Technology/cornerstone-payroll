@@ -25,6 +25,7 @@ import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { addClientPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
+import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
 
 type CommandPaletteMode = 'all' | 'companies';
 
@@ -216,6 +217,16 @@ export function CommandPalette({
         kind: 'navigation',
         href: '/missing-check',
       });
+      add({
+        id: 'staff-w2s',
+        label: "Where are my staff's W-2s?",
+        description: 'Who prepares them, when they’re due, and where your staff see theirs.',
+        group: 'Help',
+        keywords: ['w-2', 'w2', 'w-2gu', 'w2gu', 'w-2s', 'w2s', 'year-end', 'year end', 'tax forms', 'wage statement', 'wage and tax statement'],
+        icon: <FileSpreadsheet className="h-4 w-4" />,
+        kind: 'navigation',
+        href: `/reports#${STAFF_W2_ANCHOR}`,
+      });
     }
 
     if (!navContext.isClient) {
@@ -406,7 +417,7 @@ export function CommandPalette({
   const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : 'Try another word, like payroll, printer, W-2, or a client name.';
+    : isClient ? 'Try another word, like payroll, W-2, or deadline.' : 'Try another word, like payroll, printer, W-2, or a client name.';
   const normalizedQuery = normalize(query);
 
   return createPortal(

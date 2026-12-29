@@ -15,6 +15,7 @@ import { useSupportSession } from '@/lib/support-session';
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { NoSendByDaysNote } from '@/components/client-portal/NoSendByDaysNote';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
 
 export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' }): ReactElement {
@@ -52,6 +53,8 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
         description={audience === 'client' ? (canSend && !viewOnly ? 'Send timesheets and payroll changes for each pay period.' : viewOnly ? 'See the files and payroll previews for each pay period.' : 'Review files and payroll previews for each pay period.') : 'What each client sent for a pay period, and where review stands.'} />
       <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
         <p className="text-sm text-neutral-600">{derived ? 'Periods follow the pay schedule.' : `Periods are the pay periods ${firm} has set up.`} {audience === 'client' ? (canSend ? 'A period opens for files on its last day.' : 'Open a period to review its files or jump to its conversation in Messages.') : 'Change the schedule in Pay Schedule settings.'}</p>
+        {/* Firm tools off: the firm's send-by and approve-by days aren't in the app. Say so, and how to ask. */}
+        {audience === 'client' && rows && rows.length > 0 && !rows.some(row => row.firm_schedule) && <NoSendByDaysNote />}
         {audience === 'staff' && company && !files.on && <div role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
           <p className="font-semibold">This client can’t send payroll files here yet</p>
           <ul className="mt-1 list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>

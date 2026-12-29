@@ -115,7 +115,7 @@ for (const width of [390, 1280]) {
         await signIn(page);
         await mockWithholding(page, false, { signingOpen: open });
         await page.goto(`/taxes?${tenantQuery}`);
-        await page.getByRole('link', { name: /^(Change|See) your W-4$/ }).click();
+        await page.getByRole('link', { name: 'See what your W-4 says now' }).click();
         await expect(page.getByRole('heading', { name: 'Current withholding' })).toBeVisible();
         await expect(page.getByRole('link', { name: 'Complete my W-4' })).toHaveCount(open ? 1 : 0);
         if (open) await page.getByRole('link', { name: 'Complete my W-4' }).click();
@@ -134,7 +134,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await signIn(page);
     const submissions = await mockWithholding(page, update);
     await page.goto(`/taxes?${tenantQuery}`);
-    await page.getByRole('link', { name: /^(Change|See) your W-4$/ }).click();
+    await page.getByRole('link', { name: 'See what your W-4 says now' }).click();
     await expect(page.getByRole('heading', { name: 'Withholding (W-4)' })).toBeVisible();
 
     if (scenario === 'new hire') {

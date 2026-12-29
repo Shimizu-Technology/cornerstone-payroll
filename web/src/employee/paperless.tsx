@@ -17,10 +17,10 @@ import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { afterSignUpPath } from './signupState';
 import {
-  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
+  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, paperlessLine, PAY_STUB_DELIVERY_ANCHOR, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
-import { useDeliveryConsents } from './deliveryConsents';
+import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { isSessionError } from './useEmployeeData';
 
 function itemFor(state: DeliveryConsentsState, kind: DeliveryConsentKind): DeliveryConsentItem | undefined {
@@ -139,7 +139,9 @@ function PaperlessQuestion(): ReactElement {
       }));
       answered.current = true;
       update(next);
-      finish("You're set to go paperless. Paper pay stubs still come for now.");
+      finish(itemFor(next, 'pay_statements')?.paperContinues === false
+        ? "You're set to go paperless. Your pay stubs now come only in this app."
+        : "You're set to go paperless. Paper pay stubs still come for now.");
     } catch (failure) {
       failed(failure, "Couldn't save your answer. Try again in a minute.");
     } finally {
@@ -172,8 +174,14 @@ function PaperlessQuestion(): ReactElement {
         <div className="space-y-4">
           <p className="emp-lead">Get your pay stubs in this app instead of on paper.</p>
           <ul className="emp-paperless-points">
-            <li>Paper pay stubs keep coming for now.</li>
-            <li>We save your answer for when paperless delivery starts.</li>
+            {item.electronicOnlyReady ? (
+              <li>If you say yes, paper pay stubs stop.</li>
+            ) : (
+              <>
+                <li>Paper pay stubs keep coming for now.</li>
+                <li>We save your answer for when paperless delivery starts.</li>
+              </>
+            )}
             <li>You can change it any time in My info.</li>
           </ul>
 
@@ -277,6 +285,52 @@ function PaperlessQuestion(): ReactElement {
   );
 }
 
+// ---------- Pay and Tax forms ----------
+
+/**
+ * "How you get pay stubs", on Pay and Tax forms, where people looked for the
+ * choice: the answer so far, what choosing does, and the way in. Unanswered
+ * opens the "Go paperless?" step; answered opens My info's card to change it.
+ */
+export function PayStubDeliveryChoice({ card = false, loaded }: {
+  card?: boolean;
+  /** The answers, when the page already loaded them (Tax forms): the server logs each read. */
+  loaded?: DeliveryConsents;
+}): ReactElement | null {
+  if (!useCanAsk()) return null;
+  return loaded ? <PayStubDeliveryLine card={card} state={loaded.state} /> : <OwnPayStubDeliveryLine card={card} />;
+}
+
+function OwnPayStubDeliveryLine({ card }: { card: boolean }): ReactElement | null {
+  return <PayStubDeliveryLine card={card} state={useDeliveryConsents().state} />;
+}
+
+function PayStubDeliveryLine({ card, state }: { card: boolean; state: DeliveryConsents['state'] }): ReactElement | null {
+  // Quiet: a load problem here never gets in the way of pay or tax forms.
+  if (state.status !== 'ready') return null;
+  const item = itemFor(state.data, 'pay_statements');
+  if (!item?.disclosure) return null;
+  const unanswered = item.answer === 'not_answered';
+  const answer = item.status === 'consented' ? 'You chose paperless.'
+    : item.status === 'withdrawn' || item.answer === 'keep_paper' ? 'You chose paper.' : null;
+  const body = (
+    <div className="space-y-4" data-testid="pay-stub-delivery">
+      {!card && <h3 className="emp-label-quiet">How you get pay stubs</h3>}
+      <p className="text-neutral-700">{answer ? `${answer} ` : ''}{paperlessLine(item)}</p>
+      <EmpButtonLink
+        to={unanswered ? PAPERLESS_PATH : `/my-info#${PAY_STUB_DELIVERY_ANCHOR}`}
+        variant="secondary"
+        className="emp-btn-small"
+        // My info brings focus to its pay stub card instead of its heading.
+        onClick={unanswered ? focusHeadingOnNextScreen : undefined}
+      >
+        {unanswered ? 'Choose paper or paperless' : 'Change how you get pay stubs'}
+      </EmpButtonLink>
+    </div>
+  );
+  return card ? <Card title="How you get pay stubs">{body}</Card> : <div className="emp-pay-delivery">{body}</div>;
+}
+
 // ---------- Home ----------
 
 /**
@@ -318,6 +372,8 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
   // A 1099 contractor gets no W-2GU.
   const showW2 = session.info.workerType !== '1099' && unanswered('w2gu') && inW2GuSeason(at);
   if (!showPay && !showW2) return null;
+  // Once paperless delivery has started, a yes stops paper, so "for now either way" is no longer true.
+  const started = (kind: DeliveryCardKind): boolean => itemFor(state.data, kind)?.electronicOnlyReady === true;
 
   return (
     <div className="emp-ask-cards">
@@ -330,7 +386,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           state={{ from: 'home' }}
           linkLabel="Choose"
         >
-          Go paperless or keep paper. Paper pay stubs keep coming for now either way.
+          Go paperless or keep paper. {started('pay_statements') ? 'Paper pay stubs come until you say yes to paperless.' : 'Paper pay stubs keep coming for now either way.'}
         </AskCard>
       )}
       {showW2 && (
@@ -341,7 +397,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           to="/taxes"
           linkLabel="Choose for W-2GU"
         >
-          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. Paper copies keep coming for now.
+          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. {started('w2gu') ? 'A paper copy comes unless you do.' : 'Paper copies keep coming for now.'}
         </AskCard>
       )}
     </div>

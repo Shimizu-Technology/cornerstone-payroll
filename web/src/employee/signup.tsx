@@ -336,8 +336,9 @@ export function ActivateScreen(): ReactElement {
   const api = useAnonymousApi();
   const company = useCompany();
   const navigate = useNavigate();
+  const phoneSignInOffered = usePhoneOffered();
   // Only for a printed code: an emailed invite link is for someone with email.
-  const phoneOffered = usePhoneOffered() && !token;
+  const phoneOffered = phoneSignInOffered && !token;
   const [method, setMethod] = useState<'email' | 'phone'>('email');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -445,7 +446,7 @@ export function ActivateScreen(): ReactElement {
           <EmpButton variant="secondary" block onClick={() => { setStep('email'); setFailure(null); }}>
             {method === 'phone' ? 'Use a different number' : 'Use a different email'}
           </EmpButton>
-          <CantSignIn />
+          <CantSignIn phoneOffered={phoneSignInOffered} />
         </div>
       </AuthFrame>
     );
@@ -567,7 +568,7 @@ export function ActivateScreen(): ReactElement {
         <p className="text-center">
           Already have an account? <SignInToClaim />
         </p>
-        <CantSignIn />
+        <CantSignIn phoneOffered={phoneSignInOffered} />
       </form>
     </AuthFrame>
   );
