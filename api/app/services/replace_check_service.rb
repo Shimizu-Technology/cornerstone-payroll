@@ -258,9 +258,14 @@ class ReplaceCheckService
       raise MissingHistoricalContextError,
             "This payroll item predates immutable calculation snapshots and cannot be safely recomputed automatically"
     end
-    use_bucket_hours!
+    if (message = PayrollHoursLimit.not_a_number_message(wage_rates: @corrected_inputs[:wage_rate_hours]))
+      raise InvalidInputError, message
+    end
+    # The certified rules read everything that was sent, before the totals are
+    # dropped: a changed total beside unchanged rate rows is refused, never lost.
     CertifiedPayroll::CorrectionInputs.refuse_changed!(@payroll_item, @corrected_inputs, InvalidInputError)
     @corrected_inputs = CertifiedPayroll::CorrectionInputs.without_bucket_echo(@payroll_item, @corrected_inputs)
+    use_bucket_hours!
     if @corrected_inputs[:wage_rate_hours].present?
       buckets = @payroll_item.normalize_wage_rate_hours(@corrected_inputs[:wage_rate_hours])
       raise InvalidInputError, "Give at least one wage-rate row a label." if buckets.empty?
@@ -273,9 +278,6 @@ class ReplaceCheckService
     buckets = @corrected_inputs[:wage_rate_hours]
     return if buckets.blank?
 
-    if (message = PayrollHoursLimit.not_a_number_message(wage_rates: buckets))
-      raise InvalidInputError, message
-    end
     if PayrollHoursLimit.unlabeled_rate_hours?(buckets)
       raise InvalidInputError, "Give each wage-rate row with hours a label."
     end
