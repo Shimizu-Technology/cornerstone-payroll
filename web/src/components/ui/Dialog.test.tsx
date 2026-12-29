@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { NumericInput } from './numeric-input';
@@ -465,6 +465,14 @@ it.each([
   await user.click(screen.getByRole('button', { name: 'Next page' }));
   await user.click(backdrop());
   expect(changed).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it('counts a press on a map as work, in a window with nothing else to fill in', async () => {
+  const changed = vi.fn();
+  render(<Dialog open onOpenChange={changed}><DialogContent><DialogTitle>Set pin</DialogTitle><div data-dialog-work><span>Pin</span></div></DialogContent></Dialog>);
+  fireEvent.pointerDown(screen.getByText('Pin'));
+  await userEvent.click(backdrop());
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it('counts a list choice made with only the keyboard as work', async () => {

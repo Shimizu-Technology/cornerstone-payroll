@@ -207,7 +207,9 @@ function releaseDialog(documentValue: Document, portal: HTMLElement, explicitRes
 const CHOICE = '[role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 /** A plain button may change a value too ("Insert {Month}"), but only where there is something to fill in. */
 const BUTTON = 'button, [role="button"]';
-const FILLABLE = 'input:not([type="hidden"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="switch"], [role="checkbox"], [role="radio"]';
+const FILLABLE = 'input:not([type="hidden"]), select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="switch"], [role="checkbox"], [role="radio"], [data-dialog-work]';
+/** Work done by touch alone, such as placing a pin on a map: any press there counts. */
+const WORK_AREA = '[data-dialog-work]';
 /** A list where Enter or Space picks the highlighted choice, with no typing and no press. */
 const CHOICE_LIST = '[role="combobox"], [role="listbox"]';
 
@@ -255,6 +257,10 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
     const holdsWork = (area: Element | null | undefined): boolean => Boolean(area?.querySelector(FILLABLE));
     if (event.target.closest(CHOICE)) touchedRef.current = true;
     else if (event.target.closest(BUTTON) && (holdsWork(portalRef.current) || holdsWork(event.target.closest('[data-dialog-portal]')))) touchedRef.current = true;
+  }, []);
+  // A pin that is dragged sends no click, so the press itself counts.
+  const markTouchedOnPointerDown = React.useCallback((event: React.PointerEvent<HTMLElement>): void => {
+    if (event.target instanceof Element && event.target.closest(WORK_AREA)) touchedRef.current = true;
   }, []);
   const markTouchedOnKey = React.useCallback((event: React.KeyboardEvent<HTMLElement>): void => {
     if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element && event.target.closest(CHOICE_LIST)) touchedRef.current = true;
@@ -389,6 +395,8 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       const focused = document.activeElement;
       if (isTargetInExternalOverlay(documentDialogStates.get(document), focused)) return;
       if (focused instanceof HTMLElement && focused !== dialog && dialog?.contains(focused)) return;
+      // Someone already at work here (a quick type and a tap outside) keeps the focus where it is.
+      if (touchedRef.current && focused === dialog) return;
       const first = dialog && Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
         .find((element) => element.offsetParent !== null && !element.closest('[inert]') && element.getAttribute('tabindex') !== '-1');
       (first || dialog)?.focus();
@@ -414,7 +422,7 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
   return createPortal(
     <DialogContext.Provider value={{ generatedTitleId, titleId, registerTitleId }}>
     <div ref={portalRef} data-dialog-portal data-state={open ? 'open' : 'closed'} className="fixed inset-0 z-[100]"
-      onChangeCapture={markTouched} onInputCapture={markTouched} onClickCapture={markTouchedOnPress} onKeyDownCapture={markTouchedOnKey}>
+      onChangeCapture={markTouched} onInputCapture={markTouched} onClickCapture={markTouchedOnPress} onPointerDownCapture={markTouchedOnPointerDown} onKeyDownCapture={markTouchedOnKey}>
       <div
         data-dialog-backdrop
         className="dialog-backdrop absolute inset-0 bg-black/55"

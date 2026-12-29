@@ -24,7 +24,7 @@ export function AskFirm({ question, subject, body, className = '' }: {
   subject: string;
   body: string;
   className?: string;
-}): ReactElement {
+}): ReactElement | null {
   const firm = useFirmName();
   const auth = useOptionalAuth();
   const { activeCompany, activeCompanyId } = useCompany();
@@ -34,6 +34,8 @@ export function AskFirm({ question, subject, body, className = '' }: {
   const blocked = coworkerAccessBlock(activeCompany, {
     isClientViewer: auth?.isClientViewer === true, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
   });
+  // Until the company is known there's no conversation to put the question in.
+  if (activeCompanyId == null) return null;
   if (blocked) return <WhoToCall question={question} className={className} />;
   return (
     <div className={className}>

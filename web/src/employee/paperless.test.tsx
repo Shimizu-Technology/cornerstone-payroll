@@ -471,6 +471,15 @@ describe('Home cards', () => {
     expect(payCard()).toBeNull();
   });
 
+  it('says on the Home card that paper stops with a yes, once paperless delivery has started', async () => {
+    openAt('/');
+    vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents({ ready: true })) }));
+    render(<EmployeeApp />);
+    expect(await homeHeading()).toBeTruthy();
+    expect(await screen.findByText('Go paperless or keep paper. Paper pay stubs come until you say yes to paperless.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('keep coming for now');
+  });
+
   it('opens the step from the card, where Decide later hides the card for this visit', async () => {
     openAt('/');
     vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents()) }));

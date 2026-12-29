@@ -372,6 +372,8 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
   // A 1099 contractor gets no W-2GU.
   const showW2 = session.info.workerType !== '1099' && unanswered('w2gu') && inW2GuSeason(at);
   if (!showPay && !showW2) return null;
+  // Once paperless delivery has started, a yes stops paper, so "for now either way" is no longer true.
+  const started = (kind: DeliveryCardKind): boolean => itemFor(state.data, kind)?.electronicOnlyReady === true;
 
   return (
     <div className="emp-ask-cards">
@@ -384,7 +386,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           state={{ from: 'home' }}
           linkLabel="Choose"
         >
-          Go paperless or keep paper. Paper pay stubs keep coming for now either way.
+          Go paperless or keep paper. {started('pay_statements') ? 'Paper pay stubs come until you say yes to paperless.' : 'Paper pay stubs keep coming for now either way.'}
         </AskCard>
       )}
       {showW2 && (
@@ -395,7 +397,7 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
           to="/taxes"
           linkLabel="Choose for W-2GU"
         >
-          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. Paper copies keep coming for now.
+          Your {upcomingW2GuYear(at)} Form W-2GU comes by {session.info.taxFormsDue?.taxYear === upcomingW2GuYear(at) ? formatDate(session.info.taxFormsDue.dueOn) : 'January 31'}. You can choose to get it in this app. {started('w2gu') ? 'A paper copy comes unless you do.' : 'Paper copies keep coming for now.'}
         </AskCard>
       )}
     </div>

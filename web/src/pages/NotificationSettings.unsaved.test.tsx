@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { claimOfferedDraft, clearAllDrafts, hasDraft, readDraft } from '@/components/client-portal/messageDrafts';
+import { claimOfferedDraft, clearAllDrafts, clearDraft, hasDraft, readDraft } from '@/components/client-portal/messageDrafts';
 import { NotificationSettings } from './NotificationSettings';
 
 // "Ask" on Notifications goes to Messages: with choices not saved yet, it asks first.
@@ -51,7 +51,7 @@ it('goes straight to Messages when nothing is unsaved', async () => {
   expect(hasDraft('5:7:new')).toBe(false);
   claimOfferedDraft(router.state.location.state);
   expect(readDraft('5:7:new').subject).toBe('Reminder before payroll files are due');
-  clearAllDrafts();
+  clearDraft('5:7:new');
   claimOfferedDraft(router.state.location.state);
   expect(hasDraft('5:7:new')).toBe(false);
 });

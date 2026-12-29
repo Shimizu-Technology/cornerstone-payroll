@@ -229,6 +229,7 @@ export function SitePinMap({
       ) : (
         <div
           ref={containerRef}
+          data-dialog-work
           className={cn(
             'site-pin-map w-full min-w-0 overflow-hidden',
             fillHeight ? 'min-h-0 flex-1' : 'h-64 rounded-lg border border-neutral-300 sm:h-72',

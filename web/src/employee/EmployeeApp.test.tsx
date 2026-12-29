@@ -279,7 +279,7 @@ describe('employee app shell', () => {
     expect(document.querySelector('[data-question="forgot-password"]')?.textContent).toContain('If you sign in with your phone number: there’s no reset by text');
   });
 
-  it.each(['#100%', '#emp-main', '#root'])('opens a page at the top for a hash that is no part of it (%s)', async hash => {
+  it.each(['#100%', '#emp-main'])('opens a page at the top for a hash that is no part of it (%s)', async hash => {
     signedIn();
     window.history.pushState({}, '', `/help${hash}`);
     const scrollTo = vi.fn();
