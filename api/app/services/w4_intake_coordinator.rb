@@ -134,24 +134,30 @@ class W4IntakeCoordinator
   def profile_changed?(employee)
     return false if profile_attributes.empty?
 
-    latest = employee.employee_w4_elections.recent_first.first&.profile_attributes
-    # The edit form sends back the W-4 on the employee's profile, which isn't
-    # the latest one when a later W-4 is already scheduled.
-    shown = employee_profile(employee) if latest.nil? || digital_w4_on?
-    [ latest, shown ].compact.none? { |baseline| same_profile?(baseline.merge(profile_attributes), baseline) }
+    baseline = employee.employee_w4_elections.recent_first.first&.profile_attributes || employee_profile(employee)
+    submitted = digital_w4_on? ? without_form_echoes(profile_attributes, baseline) : profile_attributes
+    candidate = comparison_election(baseline.merge(submitted))
+    existing = comparison_election(baseline)
+    (EmployeeW4Election::SNAPSHOT_ATTRIBUTES + [ :effective_on ]).any? do |attribute|
+      candidate.public_send(attribute) != existing.public_send(attribute)
+    end
   end
 
-  def same_profile?(values, baseline)
-    candidate = comparison_election(values)
-    existing = comparison_election(baseline)
-    (EmployeeW4Election::SNAPSHOT_ATTRIBUTES + [ :effective_on ]).all? do |attribute|
-      candidate.public_send(attribute) == existing.public_send(attribute)
+  # With online W-4s on, the edit form still sends back the W-4 it loaded, in
+  # its own words: no source as "", no extra withholding as 0, and Married
+  # filing separately as "single", the same box on the form. None of those is
+  # a new W-4. Anything else still needs paper entry.
+  def without_form_echoes(submitted, baseline)
+    submitted.reject do |field, value|
+      case field
+      when :w4_source_reference then value.blank? && baseline[field].blank?
+      when :additional_withholding then baseline[field].nil? && value.to_s.match?(/\A0*(\.0*)?\z/)
+      when :filing_status then value.to_s == "single" && baseline[field].to_s == "married_separate"
+      end
     end
   end
 
   def comparison_election(values)
-    # A missing source comes back from the form as "", which is not a change.
-    EmployeeW4Election.new(values.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES)
-      .merge(effective_on: values[:w4_effective_on], w4_source_reference: values[:w4_source_reference].presence))
+    EmployeeW4Election.new(values.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES).merge(effective_on: values[:w4_effective_on]))
   end
 end
