@@ -17,7 +17,7 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
   # Each page's text runs, one per line, in drawing order: a layout merge
   # would interleave the form's printed text with the values on it.
   def pdf_text(bytes)
-    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| page.runs(merge: true).map(&:text).join("\n") }
+    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| PdfText.runs(page).map(&:text).join("\n") }
   end
 
   # The golden case pipeline of certified_payroll_report_golden_spec.rb: calculate, commit, build in week order.
@@ -26,7 +26,7 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
   def worker_ids_on_first_page(bytes)
     left, right = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.dig(:payroll, :columns, :identifying_number)
     tops, bottom = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.fetch(:payroll).values_at(:row_tops, :row_bottom)
-    runs = PDF::Reader.new(StringIO.new(bytes)).pages.first.runs(merge: false)
+    runs = PdfText.glyphs(PDF::Reader.new(StringIO.new(bytes)).pages.first)
       .select { |run| run.x >= left && run.x < right && run.y < tops.first && run.y > bottom }
     runs.group_by { |run| tops.rindex { |top| run.y < top } }.sort.map { |_row, cells| cells.sort_by { |run| -run.y }.map(&:text).join }
   end
@@ -564,7 +564,7 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       # Every note is in the PDF itself, whole.
       # Body text only: the large watermark letters would interleave with it.
       continuation_text = compact(PDF::Reader.new(StringIO.new(bytes)).pages.last(pages.count { |page| page[:kind] == "continuation" })
-        .flat_map { |page| page.runs(merge: true).select { |run| run.font_size < 14 }.map(&:text) }.join)
+        .flat_map { |page| PdfText.runs(page).select { |run| run.font_size < 14 }.map(&:text) }.join)
       pages.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }.each do |block|
         expect(continuation_text).to include(compact(block[:text]))
       end
@@ -594,7 +594,7 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       bytes = described_class.new(report: report_for(rows: [ row(0, 9701) ], workers: [ worker(9701, [ { "label" => label, "amount" => "18.40" } ]) ])).generate
       map = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.fetch(:payroll)
       left, right = map[:columns].fetch(:other)
-      runs = PDF::Reader.new(StringIO.new(bytes)).pages.first.runs(merge: false)
+      runs = PdfText.glyphs(PDF::Reader.new(StringIO.new(bytes)).pages.first)
         .select { |run| run.x >= left && run.x < right && run.y < map[:row_splits][0] && run.y > map[:row_tops][1] }
       expect(compact(runs.sort_by { |run| [ -run.y.round, run.x ] }.map(&:text).join)).to eq(compact(label))
       expect(runs.map(&:font_size).min).to be >= described_class::OTHER_LABEL_FLOOR
@@ -633,7 +633,7 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       end
       bytes = described_class.new(report: report_for(rows: [ r ], workers: [ worker(9501, []) ])).generate
       map = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.fetch(:payroll)
-      runs = PDF::Reader.new(StringIO.new(bytes)).pages.first.runs(merge: false)
+      runs = PdfText.glyphs(PDF::Reader.new(StringIO.new(bytes)).pages.first)
         .select { |run| run.x >= map[:day_edges].first && run.x < map[:day_edges].last && run.y < map[:row_tops][0] && run.y > map[:row_tops][1] }
       cells = runs.group_by { |run| [ map[:day_edges].rindex { |edge| run.x >= edge }, run.y > map[:row_splits][0] ] }
       # One baseline per cell: each value on a single line, never wrapped mid-number.

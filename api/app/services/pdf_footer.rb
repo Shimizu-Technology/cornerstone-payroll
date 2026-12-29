@@ -48,7 +48,7 @@ module PdfFooter
     return raw_pdf if reader.pages.length <= 1
 
     expected_footer_text = normalized_pdf_text(footer_text)
-    actual_last_page_text = normalized_pdf_text(reader.pages.last.text)
+    actual_last_page_text = normalized_pdf_text(PdfText.text(reader.pages.last))
 
     return raw_pdf unless actual_last_page_text == expected_footer_text
 

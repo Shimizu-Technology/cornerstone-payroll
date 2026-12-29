@@ -131,7 +131,7 @@ module PayrollImport
 
     def extract_text
       reader = PDF::Reader.new(file_path)
-      reader.pages.map(&:text).join("\n")
+      PdfText.pages_text(reader)
     end
 
     def detect_period(text, source_name)
