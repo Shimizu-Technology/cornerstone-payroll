@@ -351,7 +351,7 @@ module Api
             low_confidence_matches = low_confidence_matches.select do |match|
               included_employee_ids.include?((match["employee_id"] || match[:employee_id]).to_i)
             end
-            hand_edited = included_hand_edited_hours(import_record, included_employee_ids)
+            hand_edited = included_hand_edited_hours(import_record, included_decisions)
             if hand_edited.any? && !ActiveModel::Type::Boolean.new.cast(params[:confirm_hours_overwrite])
               return render json: {
                 error: "Revel hours would replace hours entered by hand for #{hand_edited.map { |row| row['employee_name'] }.to_sentence}. Review and confirm before applying.",
@@ -370,7 +370,7 @@ module Api
             # The persisted server preview is authoritative. The browser may
             # exclude rows and select a saved job, but cannot rewrite hours or money.
             source_rows = import_record.matched_data.map(&:deep_symbolize_keys)
-            matched_data = source_rows.select { |row| included_employee_ids.include?(row[:employee_id].to_i) }
+            matched_data = included_matched_rows(source_rows, included_decisions)
 
             rate_choices = params.permit(wage_rate_choices: {}).to_h.fetch("wage_rate_choices", {})
             matched_data.each do |row|
@@ -1098,8 +1098,23 @@ module Api
           settings.tips_default if saved && OperatingProfileCatalog::TIPS_DEFAULTS.include?(settings.tips_default)
         end
 
-        def included_hand_edited_hours(import_record, included_employee_ids)
-          rows = import_record.matched_data.select { |row| included_employee_ids.include?(row["employee_id"].to_i) }
+        # Two file rows can name the same person. Keep the row staff included,
+        # not every row for that person. Reviews saved before rows carried their
+        # source id still match by employee.
+        def included_matched_rows(rows, included_decisions)
+          employee_ids_by_row = included_decisions.to_h { |decision| [ decision.row.id, decision.row.employee_id ] }
+          included_employee_ids = employee_ids_by_row.values.compact.to_set
+          rows.select do |row|
+            row = row.with_indifferent_access
+            employee_id = row[:employee_id].to_i
+            next included_employee_ids.include?(employee_id) if row[:source_row_id].blank?
+
+            employee_ids_by_row[row[:source_row_id].to_i] == employee_id
+          end
+        end
+
+        def included_hand_edited_hours(import_record, included_decisions)
+          rows = included_matched_rows(import_record.matched_data, included_decisions)
           items = @pay_period.payroll_items.where(employee_id: rows.map { |row| row["employee_id"] }).index_by(&:employee_id)
           applied_hours = PayrollImport::LivePreviewRowState.applied_hours_by_employee(@pay_period)
           rows.filter_map { |row| PayrollImport::LivePreviewRowState.hand_edited_hours(row, items[row["employee_id"].to_i], applied_hours: applied_hours) }

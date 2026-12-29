@@ -24,7 +24,8 @@ module PayrollSubmissions
         existing = paychecks.find_by(employee_id: employee.id) if employee
         rate = active_rate(employee, row) if row["kind"] == "extra_hours"
         previous = existing&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
-        files = row["kind"] == "extra_hours" ? extra_hours_source_rows : source_rows
+        # With two file rows for one person, extra hours go on the included row.
+        files = row["kind"] == "extra_hours" ? source_rows + extra_hours_source_rows : source_rows
         source = files.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
         in_files = ExtraHoursPaycheck.file_row?(source)
         pay = pay_state(existing, source)
@@ -151,6 +152,7 @@ module PayrollSubmissions
           applied_value = row[:period_pay].presence || change[:saved_period_pay] || value
           @review_decisions << change.merge(decision: decision, reviewed_value: value, applied_value: applied_value, pay_choice: input[:pay_choice], reason: input[:reason])
         else
+          refuse_other_duplicate_row!(change, row, source_rows)
           verify_extra_hours_baseline!(change, input, previewed_baselines)
           running_state = running_extra_hours[employee_key]
           unless running_state
@@ -406,6 +408,15 @@ module PayrollSubmissions
         pay_period: @period,
         session: @session
       )
+    end
+
+    # The review worked the new hours out from the person's first file row.
+    # Previewing again would do the same, so say what staff can do instead.
+    def refuse_other_duplicate_row!(change, row, source_rows)
+      reviewed = source_rows.find { |source| source[:employee_id].to_s == change[:employee_id].to_s }
+      return if reviewed.nil? || reviewed[:source_row_id] == row[:source_row_id]
+
+      raise ArgumentError, "#{change[:employee_name]} is on two file rows, and these extra hours were worked out from the row you left out. Include that row instead, or choose “Don’t apply this change” and add the hours on the payroll worksheet."
     end
 
     def verify_extra_hours_baseline!(change, input, previewed_baselines)

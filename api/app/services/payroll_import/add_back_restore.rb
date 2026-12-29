@@ -80,8 +80,11 @@ module PayrollImport
     def source_row
       return @source_row if defined?(@source_row)
 
-      applied = session.rows.exists?(employee_id: @employee.id, disposition: "included", status: "applied")
-      row = applied && import_record.matched_data.find { |candidate| candidate["employee_id"].to_i == @employee.id }
+      applied_ids = session.rows.where(employee_id: @employee.id, disposition: "included", status: "applied").ids
+      row = applied_ids.any? && import_record.matched_data.find do |candidate|
+        candidate["employee_id"].to_i == @employee.id &&
+          (candidate["source_row_id"].blank? || applied_ids.include?(candidate["source_row_id"].to_i))
+      end
       @source_row = row ? row.deep_symbolize_keys : nil
     end
 

@@ -1414,6 +1414,61 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(item.regular_pay).to eq(50)
     end
 
+    context "with two file rows for the same person" do
+      let(:two_rows) do
+        File.binread(build_revel_pdf([
+          { name: "Example, Avery", regular_hours: 30, overtime_hours: 0, regular_pay: 300 },
+          { name: "Example, Avery", regular_hours: 10, overtime_hours: 0, regular_pay: 100 }
+        ], period_start: run.start_date, period_end: run.end_date))
+      end
+
+      def keep_row(data, hours)
+        rows = data.dig("preview", "source_rows").select { |row| row["employee_id"] == employee.id }
+        expect(rows.size).to eq(2)
+        kept = data.dig("preview", "matched").find { |row| row["employee_id"] == employee.id && row["regular_hours"].to_d == hours }
+        data.dig("preview", "source_rows").map do |row|
+          next { id: row.fetch("id"), disposition: "included" } unless row["employee_id"] == employee.id && row["id"] != kept.fetch("source_row_id")
+
+          { id: row.fetch("id"), disposition: "excluded", disposition_reason: "Same person listed twice" }
+        end
+      end
+
+      [ 30, 10 ].each do |hours|
+        it "pays only the #{hours}-hour row staff kept" do
+          source = revision(bytes: two_rows)
+          source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
+          data = preview(source)
+          post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), confirm_client_changes: true,
+            reviewed_changes: [ { change_index: 0, amount: "4500.00" } ], rows: keep_row(data, hours),
+            portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
+
+          expect(response).to have_http_status(:ok), response.body
+          expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(hours_worked: hours, gross_pay: hours * 10)
+        end
+      end
+
+      it "adds the client's extra hours to the reviewed row and says what to do when staff keep the other one" do
+        job = create(:employee_wage_rate, employee: employee, label: "Service", rate: 10, is_primary: true)
+        source = revision(bytes: two_rows)
+        source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" },
+          { "kind" => "extra_hours", "employee_id" => employee.id, "employee_wage_rate_id" => job.id, "wage_rate" => "10.0",
+            "hours" => "5", "regular_hours" => "5", "overtime_hours" => "0" } ])
+        data = preview(source)
+        input = { import_id: data.fetch("import_id"), confirm_client_changes: true,
+          reviewed_changes: [ { change_index: 0, amount: "4500.00" }, { change_index: 1, regular_hours: "5", overtime_hours: "0", preview_token: preview_token_for(data, 1) } ],
+          portal_source_id: data.dig("portal_source", "selection_id") }
+
+        post "#{url}/apply_import", params: input.merge(rows: keep_row(data, 10)), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.fetch("error")).to include(employee.full_name, "two file rows")
+        expect(run.payroll_items.where(employee: employee)).to be_empty
+
+        post "#{url}/apply_import", params: input.merge(rows: keep_row(data, 30)), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(hours_worked: 35, gross_pay: 350)
+      end
+    end
+
     # A job that pays less than the worker's default rate, alone and in both orders.
     { "one job" => %w[bar], "the default-rate job first" => %w[maintenance bar], "the other job first" => %w[bar maintenance] }.to_a.product([ false, true ]).each do |(name, order), calculated|
       it "pays a corrected send once for a worker in neither file with #{name}#{', after Calculate' if calculated}" do
