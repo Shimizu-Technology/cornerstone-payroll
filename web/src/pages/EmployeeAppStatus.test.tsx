@@ -379,6 +379,38 @@ describe('Employee app status report', () => {
       expect(screen.queryByText(/Invites are going out now/)).toBeNull();
     });
 
+    it('keeps Invite off on the other rows while one person’s invite can’t be confirmed', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let failing = true;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: null, people: [
+            { id: 3, name: 'Cy Placeholder', can_invite: true, state: 'not_invited' }, { id: 1, name: 'Ana Sample', can_invite: true, state: 'not_invited' },
+          ] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/90') {
+          if (failing) throw Object.assign(new Error('Unavailable'), { status: 503 });
+          return { data: group({ state: 'finished', done: 1, sent: 1, results: [{ id: 3, name: 'Cy Placeholder', outcome: 'sent' }] }) };
+        }
+        return { data: report([ana, cy]) };
+      });
+      mocks.post.mockResolvedValue({ data: group() });
+      openPage();
+      const table = await screen.findByRole('table');
+      const other = () => within(table).getByRole('button', { name: 'Invite Ana Sample' }) as HTMLButtonElement;
+      await waitFor(() => expect(other().disabled).toBe(false));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+      expect(within(table).getByText('We couldn’t confirm this was sent. Refresh the page to check.')).toBeTruthy();
+      expect(other().disabled).toBe(true);
+
+      failing = false;
+      await user.click(within(table).getByRole('button', { name: /Check again/ }));
+      expect(await within(table).findByText('Invite email sent.')).toBeTruthy();
+      await waitFor(() => expect(other().disabled).toBe(false));
+    });
+
     it('shows one result for a person on the phone and computer rows, and reloads who can be invited when it ends', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       let invited = false;

@@ -29,7 +29,7 @@ export interface RowInvites {
   invite: (personId: number) => Promise<void>;
   /** Read an unconfirmed invite's group once more. */
   checkAgain: (personId: number) => Promise<void>;
-  /** A row invite is starting or its email is still going out. */
+  /** A row invite is starting, its email is still going out, or we can't tell: the server refuses another until it ends. */
   busy: boolean;
 }
 
@@ -194,7 +194,7 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
 
   const step = useCallback((personId: number) => steps.get(personId) ?? IDLE, [steps]);
   const used = useCallback((personId: number) => steps.has(personId), [steps]);
-  const busy = useMemo(() => [...steps.values()].some((value) => value.kind === 'starting' || value.kind === 'queued'), [steps]);
+  const busy = useMemo(() => [...steps.values()].some((value) => value.kind === 'starting' || value.kind === 'queued' || value.kind === 'unconfirmed'), [steps]);
   return useMemo(() => ({ step, used, invite, checkAgain, busy }), [busy, checkAgain, invite, step, used]);
 }
 

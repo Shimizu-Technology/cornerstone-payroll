@@ -67,6 +67,29 @@ describe('InviteGroupProgress', () => {
     expect(await within(panel).findByRole('heading', { name: 'Invites finished' })).toBeTruthy();
   });
 
+  it('drops a late answer about an earlier group once another group shows', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held: (() => void)[] = [];
+    mocks.get.mockRejectedValue(Object.assign(new Error('Network down'), { status: 503 }));
+    const calls = { onFinished: vi.fn(), onRead: vi.fn(), onGone: vi.fn(), onHide: vi.fn() };
+    const panel = (shown: InviteBatch) => <MemoryRouter><InviteGroupProgress batch={shown} companyId={7} audience="client" recordPath={(id) => `/people/${id}`} {...calls} /></MemoryRouter>;
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    for (const late of [() => Promise.resolve({ data: sent() }), () => Promise.reject(Object.assign(new Error('Not found'), { status: 404 }))]) {
+      const { rerender } = render(panel(batch()));
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+      mocks.get.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { held.push(resolve); }); return late(); });
+      await user.click(screen.getByRole('button', { name: 'Check again' }));
+      rerender(panel(batch({ id: 91, total: 4, done: 2, sent: 2 })));
+      await act(async () => { held.pop()!(); await vi.advanceTimersByTimeAsync(50); });
+      expect(screen.getByRole('heading', { name: 'Sending invites' })).toBeTruthy();
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuemax')).toBe('4');
+      cleanup();
+    }
+    expect(calls.onRead).not.toHaveBeenCalled();
+    expect(calls.onFinished).not.toHaveBeenCalled();
+    expect(calls.onGone).not.toHaveBeenCalled();
+  });
+
   it('keeps saying Sending while the group can be read', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mocks.get.mockResolvedValue({ data: batch() });

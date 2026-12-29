@@ -729,6 +729,8 @@ class EmployeeChangeRequest < ApplicationRecord
 
   def apply_profile_address!(reviewer:)
     before_values = employee.slice(*proposed_changes.keys)
+    # A rate left blank on file isn't part of an address request.
+    employee.blank_rates_read_as_zero = true
     employee.update!(proposed_changes)
     EmployeeContactChangeToConfirm.record!(
       employee: employee, actor: requested_by, before_values: before_values,

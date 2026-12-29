@@ -205,7 +205,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: result.w4_request ? paper_w4_message(result.change_request, result.w4_request) : update_message(result.change_request)
+              message: result.w4_request ? paper_w4_message(result) : update_message(result.change_request)
             }
           end
         rescue ModuleSwitch::Off => e
@@ -967,7 +967,7 @@ module Api
             end
             return [ w4_note, message ].compact.join(" ")
           end
-          return w4_note if w4_note
+          return [ w4_note, other_changes_saved(result) ].compact.join(" ") if w4_note
 
           "Saved. Payroll staff at #{payroll_firm_name} have been notified to verify this change."
         end
@@ -1042,15 +1042,21 @@ module Api
           raise AuditWriteFailed, e.message
         end
 
-        # One plain sentence for a paper W-4, naming any other change sent with it.
-        def paper_w4_message(change_request, w4_request = nil)
-          # A W-4 kept as invalid says only that, never that it was sent.
-          return PAPER_W4_KEPT_INVALID if w4_request&.status == "rejected"
+        # What happened to a paper W-4, then to any other change made with it.
+        def paper_w4_message(result)
+          # A W-4 kept as invalid is never said to be sent; the other changes still were.
+          rejected = result.w4_request.status == "rejected"
+          w4_note = rejected ? PAPER_W4_KEPT_INVALID : "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
+          others = if result.change_request
+            rejected ? "Your other changes went to #{payroll_firm_name} for approval." : "Your other changes went to them for approval too."
+          else
+            other_changes_saved(result)
+          end
+          [ w4_note, others ].compact.join(" ")
+        end
 
-          sent = "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
-          return sent unless change_request
-
-          "#{sent} Your other changes went to them for approval too."
+        def other_changes_saved(result)
+          "Your other changes were saved." if result.applied_direct_fields.present?
         end
 
         def update_message(change_request)
