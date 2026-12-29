@@ -346,8 +346,7 @@ it('moves from a focused tabindex -1 heading to its neighbors, and starts on a c
     <a href="/four">Four</a>
   </DialogContent></Dialog>);
   const user = userEvent.setup();
-  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
-  expect(document.activeElement?.textContent).not.toBe('Hidden tag');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'One' })));
   const heading = screen.getByRole('heading', { name: 'Step heading' });
   heading.focus();
   await user.tab();
@@ -371,6 +370,8 @@ it('reaches a notice’s controls after the dialog’s, even when the notice com
   const portal = screen.getByRole('dialog');
   expect(notice.compareDocumentPosition(portal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const user = userEvent.setup();
+  // The dialog takes its starting focus on the next frame; without this wait it can land mid-test.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Only' })));
   const note = screen.getByText('Last note');
   note.focus();
   await user.tab();
