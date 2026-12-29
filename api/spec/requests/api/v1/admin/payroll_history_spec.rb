@@ -289,6 +289,36 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
     expect(response.parsed_body.fetch("data").sole.fetch("id")).to eq(period.id)
   end
 
+  def status_for(run)
+    get "/api/v1/admin/payroll_history"
+    expect(response).to have_http_status(:ok)
+    row = response.parsed_body.fetch("data").sole
+    expect(row.fetch("id")).to eq(run.id)
+    row.fetch("client_files_status")
+  end
+
+  it "reports the current client files for the open payday in this company" do
+    company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+    dates = { start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-18" }
+    run = create(:pay_period, company:, **dates)
+    [ company.organization, create(:organization) ].each do |organization|
+      create(:pay_period, company: create(:company, organization:), **dates)
+    end
+    files = PayrollSubmissionPeriod.create!(company:, pay_period: run, source: "pay_period", **dates)
+
+    expect(status_for(run)).to eq("not_sent")
+    first = files.submissions.create!(company:, revision: 1, submitted_at: Time.current,
+      content_fingerprint: "synthetic-content-1", request_fingerprint: "synthetic-request-1")
+    expect(status_for(run)).to eq("waiting")
+    record = PayrollImportRecord.create!(pay_period: run, status: "applied")
+    PayrollSubmissionImport.create!(payroll_submission: first, current_submission: first, payroll_import: record,
+      source_route: "portal", selected_by: admin, applied_at: Time.current)
+    expect(status_for(run)).to eq("used")
+    files.submissions.create!(company:, revision: 2, submitted_at: Time.current,
+      content_fingerprint: "synthetic-content-2", request_fingerprint: "synthetic-request-2")
+    expect(status_for(run)).to eq("waiting")
+  end
+
   context "when the current staff member is an accountant" do
     let(:current_actor) { create(:user, company: company, organization: company.organization, role: "accountant") }
 
@@ -299,9 +329,18 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
   end
 
   context "when the current user is a client" do
-    let(:current_actor) { create(:user, company: company, organization: company.organization, role: "client") }
+    let(:current_actor) { create(:user, company: company, organization: company.organization, role: "client", client_access_level: "viewer") }
 
     it "denies access to the staff payroll-history endpoints" do
+      get "/api/v1/admin/payroll_history"
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  context "when the current user is an employee" do
+    let(:current_actor) { create(:user, company:, role: "employee") }
+
+    it "denies access to staff payroll history" do
       get "/api/v1/admin/payroll_history"
       expect(response).to have_http_status(:forbidden)
     end

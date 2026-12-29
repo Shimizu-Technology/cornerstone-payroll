@@ -105,9 +105,15 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
   end
 
   describe "authorization and visibility" do
-    it "refuses client users" do
-      client = create(:user, company: company_a, organization: org, role: "client", platform_owner: false)
+    it "refuses view-only client users" do
+      client = create(:user, company: company_a, organization: org, role: "client", client_access_level: "viewer", platform_owner: false)
       actor_ref[:user] = client
+      get path
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "refuses employees" do
+      actor_ref[:user] = create(:user, company: company_a, organization: org, role: "employee", platform_owner: false)
       get path
       expect(response).to have_http_status(:forbidden)
     end
@@ -213,6 +219,20 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       row = body.fetch("data").find { |candidate| candidate.fetch("key") == key }
       expect(row).to be_present, "missing #{key}"
       row.values_at("stage", "next_owner")
+    end
+
+    it "shows current file status only for open portal paydays" do
+      waiting = create(:pay_period, company: portal_co, **period_dates(1))
+      sent = PayrollSubmissionPeriod.create!(source: "schedule", company: portal_co, status: "submitted", **period_dates(2))
+      sent.submissions.create!(company: portal_co, revision: 1, submitted_at: Time.current,
+        content_fingerprint: "synthetic-content", request_fingerprint: "synthetic-request")
+      create(:pay_period, company: manual_co, **period_dates(3))
+
+      result = board
+      rows = rows_for(result, portal_co)
+      expect(rows.find { |row| row["pay_period_id"] == waiting.id }).to include("client_files_status" => "not_sent")
+      expect(rows.find { |row| row["submission_period_id"] == sent.id }).to include("client_files_status" => "waiting")
+      expect(rows_for(result, manual_co).sole).not_to have_key("client_files_status")
     end
 
     it "derives each pre-commit stage from authoritative Payroll records" do

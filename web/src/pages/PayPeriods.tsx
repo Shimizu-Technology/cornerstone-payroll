@@ -1,3 +1,4 @@
+import { CLIENT_FILES_LABEL, type ClientFilesStatus } from '@/lib/client-files-status';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PriorProviderHistoryNotice, PriorProviderHistoryRecordedNotice } from '@/components/payroll/PriorProviderHistoryNotice';
 import { PaydayTimingWarning } from '@/components/payroll/PaydayTimingWarning';
@@ -70,8 +71,10 @@ const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   adjustment: 'Adjustment',
 };
 
+type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus };
+
 interface PayPeriodMobileCardProps {
-  period: PayrollHistoryRecord;
+  period: PayRunListRecord;
   readOnly: boolean;
   commitBlocked: boolean;
   actionInFlight: string | null;
@@ -135,6 +138,7 @@ function PayPeriodMobileCard({
         {period.test_workspace_role === 'practice' && <span className="inline-flex items-center"><Badge variant="info">Practice payroll</Badge><HelpTip label="practice payroll">A real completed payroll recreated for training, with original inputs but no copied result.</HelpTip></span>}
         {!readOnly && period.parallel_run && <span className="inline-flex items-center"><Badge variant="info"><LockKeyhole className="mr-2 h-3 w-3" />Parallel · cannot commit</Badge><HelpTip label="parallel payroll">This payroll is for comparison only. It cannot trigger payment, checks, filing, or a live commit.</HelpTip></span>}
       </div>
+      {period.client_files_status && <p className="mt-2 text-sm text-neutral-700">{CLIENT_FILES_LABEL[period.client_files_status]}</p>}
       <div className="mt-4 grid grid-cols-2 gap-3">
         <MobileField label="Employees" value={period.employee_count || 0} />
         <MobileField label="Gross" value={period.total_gross ? formatCurrency(period.total_gross) : '—'} />
@@ -180,7 +184,7 @@ export function PayPeriods() {
       ? payRunPath(activeCompanyId, payRunId, tab, { returnTo })
       : correctionRunPath(undefined, payRunId, { returnTo })
   );
-  const [payPeriods, setPayPeriods] = useState<PayrollHistoryRecord[]>([]);
+  const [payPeriods, setPayPeriods] = useState<PayRunListRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { dismiss: dismissFeedback, notify } = useFeedback();
@@ -1006,7 +1010,7 @@ export function PayPeriods() {
   };
 
   const companyPayPeriods = useMemo(
-    (): PayrollHistoryRecord[] => payPeriodCompanyId === activeCompanyId ? payPeriods : [],
+    () => payPeriodCompanyId === activeCompanyId ? payPeriods : [],
     [activeCompanyId, payPeriodCompanyId, payPeriods],
   );
   const companyStatusCounts = payPeriodCompanyId === activeCompanyId ? statusCounts : {};
@@ -1266,6 +1270,7 @@ export function PayPeriods() {
                           {period.test_workspace_role === 'baseline' && <span className="inline-flex items-center"><Badge variant="warning">Locked reference history</Badge><HelpTip label="locked reference history">Copied payrolls preserve year-to-date totals and cannot be edited.</HelpTip></span>}
                           {period.test_workspace_role === 'practice' && <span className="inline-flex items-center"><Badge variant="info">Practice payroll</Badge><HelpTip label="practice payroll">A real completed payroll recreated for training, with original inputs but no copied result.</HelpTip></span>}
                         </div>
+                        {period.client_files_status && <p className="mt-1 text-xs text-neutral-700">{CLIENT_FILES_LABEL[period.client_files_status]}</p>}
                       </TableCell>
                       <TableCell className={rowTone}>
                         <span className="text-sm text-neutral-700">

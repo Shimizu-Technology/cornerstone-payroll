@@ -99,7 +99,8 @@ class FirmPayrollRunBoardQuery
     check_budget!
     packages = review_packages(runs)
     check_budget!
-    rows = runs.map { |run| serialize(run, packages[run.pay_period&.id]) }
+    file_status = PayrollSubmissions::FileStatus.new(runs.filter_map { |run| run.submission if run.company.portal_payroll_files_enabled? }.uniq)
+    rows = runs.map { |run| serialize(run, packages[run.pay_period&.id], file_status) }
     check_budget!
     rows_by_key = rows.index_by { |row| row[:key] }
     committed_rows.each { |row| rows_by_key[row[:key]] = row }
@@ -291,7 +292,7 @@ class FirmPayrollRunBoardQuery
     [ "awaiting_files", portal_files ? "client" : "cornerstone" ]
   end
 
-  def serialize(run, package)
+  def serialize(run, package, file_status)
     company = run.company
     schedule = run.schedule || schedules.find do |candidate|
       candidate.company_id == company.id && candidate.effective_on <= run.end_date && (candidate.ends_on.nil? || candidate.ends_on >= run.end_date)
@@ -328,6 +329,7 @@ class FirmPayrollRunBoardQuery
       stage: stage,
       next_owner: next_owner,
       portal_files_enabled: company.portal_payroll_files_enabled?,
+      **(company.portal_payroll_files_enabled? ? { client_files_status: file_status.for(run.submission) } : {}),
       staff_contact: signals[:contacts][company.id],
       blockers: blockers,
       overdue: overdue,
