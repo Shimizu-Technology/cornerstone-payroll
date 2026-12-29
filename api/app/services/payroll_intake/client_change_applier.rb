@@ -52,22 +52,11 @@ module PayrollIntake
 
       period_rates = employee.wage_rates_on(pay_period.end_date)
       resolved_rates = inputs.map do |input|
-        if PayrollSubmissions::RegularPayRate.regular?(input)
-          next regular_rate!(payroll_item, employee, input)
-        end
-
         rate = period_rates.find { |candidate| candidate.id.to_s == input[:employee_wage_rate_id].to_s }
         unless rate && rate.rate == input[:rate].to_d
           raise ArgumentError, "Saved job and rate changed for #{employee.full_name}. Review the client change again."
         end
         rate
-      end
-      # Hours at the regular pay rate go on the paycheck's own hours: a person
-      # with no saved job has no job lines, and payroll pays every hour at the
-      # paycheck's rate. Hours worked at a saved job never mix with them.
-      regular_only = resolved_rates.all? { |rate| rate.id.nil? }
-      if !regular_only && resolved_rates.any? { |rate| rate.id.nil? }
-        raise ArgumentError, "#{employee.full_name} has hours at a saved job and at the regular pay rate. Review the client change again."
       end
 
       restore_client_hours_baseline!(payroll_item) if row[:workbook_only]
@@ -76,7 +65,7 @@ module PayrollIntake
       baseline_allocations = payroll_item.wage_rate_hours.deep_dup
       allocations = payroll_item.wage_rate_hours.deep_dup
 
-      if !regular_only && allocations.empty? && [ payroll_item.hours_worked, payroll_item.overtime_hours, payroll_item.holiday_hours, payroll_item.pto_hours ].any? { |hours| hours.to_d.positive? }
+      if allocations.empty? && [ payroll_item.hours_worked, payroll_item.overtime_hours, payroll_item.holiday_hours, payroll_item.pto_hours ].any? { |hours| hours.to_d.positive? }
         base = if use_selected_wage_rate_for_existing && row[:selected_wage_rate_id].present?
           period_rates.find { |candidate| candidate.id.to_s == row[:selected_wage_rate_id].to_s }
         else
@@ -115,14 +104,9 @@ module PayrollIntake
       inputs.each_with_index do |input, idx|
         rate = resolved_rates[idx]
         rounded_rate = rate.rate.round(2)
-        # The regular pay rate's one line is the whole paycheck.
-        entry = if regular_only
-          { "regular_hours" => running_regular, "overtime_hours" => running_overtime }
-        else
-          allocations.find do |allocation|
-            allocation["employee_wage_rate_id"].to_s == rate.id.to_s &&
-              (allocation["rate"].to_d == rate.rate || allocation["rate"].to_d == rounded_rate)
-          end
+        entry = allocations.find do |allocation|
+          allocation["employee_wage_rate_id"].to_s == rate.id.to_s &&
+            (allocation["rate"].to_d == rate.rate || allocation["rate"].to_d == rounded_rate)
         end
         unless entry
           entry = {
@@ -168,7 +152,6 @@ module PayrollIntake
         last_resolved = resolved
         applied_entries << {
           employee_wage_rate_id: rate.id,
-          rate_source: (PayrollSubmissions::RegularPayRate::SOURCE if regular_only),
           hours_mode: resolved[:hours_mode],
           workweek: resolved[:workweek],
           workweek_start_date: input[:workweek_start_date] || resolved[:workweek_start_date],
@@ -244,20 +227,6 @@ module PayrollIntake
     private
 
     attr_reader :pay_period
-
-    # The rate payroll pays this paycheck at must still be the regular pay
-    # rate the client's hours were checked against.
-    def regular_rate!(payroll_item, employee, input)
-      rate = PayrollSubmissions::RegularPayRate.for(employee, pay_period.end_date)
-      unless rate && rate.rate == input[:rate].to_d
-        raise ArgumentError, "Regular pay rate changed for #{employee.full_name}, or a saved job was added. Review the client change again."
-      end
-      if payroll_item.wage_rate_hours.present? || payroll_item.pay_rate.to_d != rate.rate
-        raise ArgumentError, "#{employee.full_name}'s paycheck isn't at the regular pay rate of $#{format('%.2f', rate.rate)}. Fix the rate on the worksheet, then preview again."
-      end
-
-      rate
-    end
 
     def resolve_client_hours_deltas!(baseline_regular, baseline_overtime, employee, input, rate, baseline_week1:, baseline_week2:, line_baseline_regular:, line_baseline_overtime:)
       if ExtraHoursPolicy.contractor?(employee, as_of: pay_period.end_date)

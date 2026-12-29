@@ -28,20 +28,6 @@ it('loads every employee page for the picker', async () => {
   expect(fetchPage).toHaveBeenCalledTimes(2);
 });
 
-it('shows the regular pay rate only for an hourly person with no saved job', async () => {
-  const fetchPage = vi.fn(async () => ({
-    data: [
-      { id: 1, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.0', wage_rates: [] },
-      { id: 2, first_name: 'Jo', last_name: 'Job', employment_type: 'hourly', pay_rate: '18.0', wage_rates: [{ id: 9, label: 'Bar', rate: '19.0' }] },
-      { id: 3, first_name: 'Sal', last_name: 'Aried', employment_type: 'salary', pay_rate: '52000.0', wage_rates: [] },
-      { id: 4, first_name: 'Zero', last_name: 'Rate', employment_type: 'hourly', pay_rate: '0.0', wage_rates: [] },
-    ],
-    meta: { current_page: 1, total_pages: 1, total_count: 4, per_page: 200 },
-  }));
-  const picked = await loadAllEmployees(fetchPage);
-  expect(picked.map(row => row.regular_rate)).toEqual(['18.0', undefined, undefined, undefined]);
-});
-
 it('keeps text typed while a period message is sending', async () => {
   let resolve: () => void = () => undefined;
   const message = vi.fn(() => new Promise<{ data: never; thread_id: number }>(done => { resolve = () => done({ data: undefined as never, thread_id: 3 }); }));

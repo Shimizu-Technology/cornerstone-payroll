@@ -145,26 +145,13 @@ module PayrollSubmissions
       end
       if kind == "extra_hours" && employee
         compensation = employee.payroll_compensation_on(@rates_on)
-        # A one-off row that chose "Regular pay rate": the server resolves the
-        # person's own rate. Every-period defaults always name a saved job (a
-        # default with no job is one whose job was deleted).
-        regular = result["standing_change_id"].nil? && row["employee_wage_rate_id"].blank? && RegularPayRate.regular?(row)
-        rate = if regular
-          RegularPayRate.for(employee, @rates_on)
-        else
-          employee.wage_rates_on(@rates_on).find { |candidate| candidate.id == integer(row["employee_wage_rate_id"]) }
-        end
-        if regular && rate.nil?
-          @errors[key] << RegularPayRate.refusal(employee, @rates_on)
-        elsif !(employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?)
+        rate = employee.wage_rates_on(@rates_on).find { |candidate| candidate.id == integer(row["employee_wage_rate_id"]) }
+        unless employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?
           @errors[key] << "Choose an active employee and their saved job and rate for extra hours."
         else
-          # Same keys in the same order as before for a saved job, so a
-          # resent row still matches what was sent (content fingerprint).
-          result.merge!(regular ? { "rate_source" => RegularPayRate::SOURCE } : { "employee_wage_rate_id" => rate.id })
-          result.merge!("wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
+          result.merge!("employee_wage_rate_id" => rate.id, "wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
           normalize_extra_hours!(row, result, compensation, key)
-          moved = shown_rate_refusal(row, employee, rate, regular)
+          moved = shown_rate_refusal(row, employee, rate)
           @errors[key] << moved if moved
         end
       end
@@ -182,21 +169,20 @@ module PayrollSubmissions
       result
     end
 
-    # Every extra-hours row sends the rate the form showed beside it
-    # (shown_rate). The server's own rate is the one stored and paid; a row
-    # without a rate, or with one that differs, is refused, so the client
-    # never sends hours at a rate they didn't see. shown_rate itself is never
-    # stored, so stored rows and their fingerprints don't change.
-    def shown_rate_refusal(row, employee, rate, regular)
+    # Every extra-hours row sends the saved job's rate the form showed beside
+    # it (shown_rate). The server's own rate is the one stored; a row without
+    # a rate, or with one that differs, is refused, so the client never sends
+    # hours at a rate they didn't see. shown_rate itself is never stored, so
+    # stored rows and their fingerprints don't change.
+    def shown_rate_refusal(row, employee, rate)
       text = row["shown_rate"].to_s.strip
       return "Reload this page and check the rate for #{employee.full_name}, then send again." if text.empty?
 
       shown = BigDecimal(text, exception: false)
       return nil if shown && shown == rate.rate
 
-      what = regular ? "regular pay rate" : "#{rate.label} rate"
       was = shown ? ", not $#{format('%.2f', shown)}" : ""
-      "#{employee.full_name}'s #{what} is now $#{format('%.2f', rate.rate)}#{was}. Check it and send again."
+      "#{employee.full_name}'s #{rate.label} rate is now $#{format('%.2f', rate.rate)}#{was}. Check it and send again."
     end
 
     def normalize_extra_hours!(row, result, compensation, key)

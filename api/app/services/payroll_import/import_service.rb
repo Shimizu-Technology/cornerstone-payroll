@@ -372,19 +372,8 @@ module PayrollImport
             next
           end
 
-          # Client extra hours on a row that brings no hours of its own (the
-          # person is in neither file, or only in the tips sheet) land on the
-          # saved paycheck. Decided before anything is rewritten
-          # (PayrollSubmissions::SavedPaycheck): staff's paycheck refuses, one
-          # an earlier import wrote is rebuilt from this import.
-          saved = (row[:client_extra_hours].present? || row[:client_extra_hours_list].present?) && row[:workbook_only] &&
-            PayrollSubmissions::SavedPaycheck.classify(payroll_item, pay_period: pay_period)
-
           begin
             applied = PayrollItem.transaction(requires_new: true) do
-              raise ArgumentError, PayrollSubmissions::SavedPaycheck.refusal(employee) if saved == :saved
-
-              PayrollSubmissions::SavedPaycheck.clear_imported!(payroll_item) if saved == :imported
               if row[:workbook_only]
                 # A workbook can supply adjustments without owning the worked hours.
                 payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"

@@ -54,34 +54,14 @@ RSpec.describe PayrollSubmissions::ImportChanges do
     expect { service.apply_to(rows, reviewed: stale_reviewed, confirmed: true, previewed_baselines: baselines) }.to raise_error(ArgumentError, /Preview again/)
   end
 
-  it "uses exact per-person amounts and saved-job hours, preserving workbook money" do
+  it "uses exact per-person amounts and additive saved-job hours, preserving workbook money" do
+    create(:payroll_item, company: company, employee: worker, pay_period: period, hours_worked: 2, overtime_hours: 1)
     result = service.apply_to(rows, reviewed: reviewed, confirmed: true, previewed_baselines: previewed_baselines_for)
     expect(result.first[:period_pay]).to eq("4500.00")
     expect(result.first[:period_pay_evidence]).to include(source_type: "client_submission", submission_id: submission.id)
     expect(result.last).to include(loan_deduction: 200.00, total_tips: 3,
       client_extra_hours: include(hours: "68", regular_hours: "68", overtime_hours: "0", employee_wage_rate_id: rate.id, rate: "35.0"))
     expect(PayrollItem.where(employee: owner)).to be_empty
-  end
-
-  # This example used to add the 68 saved-job hours on top of a paycheck staff had saved (2 h + 1 OT).
-  # A tips-sheet-only row with extra hours over a staff paycheck is now refused in preview and apply.
-  it "refuses saved-job hours for a tips-sheet-only person whose paycheck staff saved, in preview and apply" do
-    create(:payroll_item, company: company, employee: worker, pay_period: period, hours_worked: 2, overtime_hours: 1)
-    refusal = "#{worker.full_name} already has a paycheck saved on this payroll. Add these hours there by hand, or decline with a reason."
-    expect(service.proposals(source_rows: rows).last[:error]).to eq(refusal)
-    expect { service.apply_to(rows, reviewed: reviewed, confirmed: true, previewed_baselines: previewed_baselines_for) }
-      .to raise_error(ArgumentError, refusal)
-  end
-
-  context "when the client sends no extra hours" do
-    let(:changes) { [ { kind: "owner_pay", employee_id: owner.id, amount: "4500.00" } ] }
-
-    it "keeps a tips-sheet-only person's tips and loan over a staff paycheck, as before" do
-      create(:payroll_item, company: company, employee: worker, pay_period: period, hours_worked: 2, overtime_hours: 1)
-      result = service.apply_to(rows, reviewed: reviewed.first(1), confirmed: true)
-      expect(result.last).to include(employee_id: worker.id, loan_deduction: 200.00, total_tips: 3)
-      expect(result.last).not_to have_key(:client_extra_hours)
-    end
   end
 
   it "lets staff edit values and adds extra hours to Revel instead of the worksheet" do

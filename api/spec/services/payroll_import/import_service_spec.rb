@@ -86,12 +86,10 @@ RSpec.describe PayrollImport::ImportService do
     end
   end
 
-  # The worker here used to start from 2 saved hours; client hours on a saved paycheck are now refused,
-  # so removal is checked for a worker whose only hours came from the client.
   describe "removing previously imported client hours" do
     let!(:worker) { create(:employee, company: company, pay_rate: 35) }
     let!(:job) { create(:employee_wage_rate, employee: worker, rate: 35, label: "Maintenance", is_primary: true) }
-    let(:item) { pay_period.payroll_items.find_by!(employee: worker) }
+    let!(:item) { create(:payroll_item, company: company, employee: worker, pay_period: pay_period, pay_rate: 35, hours_worked: 2, import_source: "mosa_revel") }
 
     before do
       allow_any_instance_of(PayrollItem).to receive(:calculate!) { |paycheck| paycheck.save! }
@@ -99,13 +97,13 @@ RSpec.describe PayrollImport::ImportService do
         client_extra_hours: { hours: "68", regular_hours: "68", overtime_hours: "0", employee_wage_rate_id: job.id, rate: "35" },
         client_change_evidence: { kind: "extra_hours", submission_id: 1 } }
       expect(service.apply!(matched: [ row ])[:errors]).to be_empty
-      expect(item.hours_worked).to eq(68)
+      expect(item.reload.hours_worked).to eq(70)
     end
 
     it "restores workbook-only baseline hours and allocations when the change is skipped or removed" do
       result = service.apply!(matched: [ { employee_id: worker.id, workbook_only: true, total_tips: 0 } ])
       expect(result[:errors]).to be_empty
-      expect(item.reload.hours_worked).to eq(0)
+      expect(item.reload.hours_worked).to eq(2)
       expect(item.wage_rate_hours).to be_empty
       expect(item.custom_columns_data["client_change_evidence"]).to be_nil
     end
@@ -162,14 +160,12 @@ RSpec.describe PayrollImport::ImportService do
     end
   end
 
-  # This used to put the client's 68 hours on top of the saved two-job split and restore the split when a
-  # corrected send removed them. Client hours on a saved paycheck are now refused, so the split never moves.
-  describe "client hours over a saved worksheet split" do
+  describe "restoring a worksheet split from before the client's hours" do
     let!(:worker) { create(:employee, company: company, pay_rate: 35) }
     let!(:maintenance) { create(:employee_wage_rate, employee: worker, rate: 35, label: "Maintenance", is_primary: true) }
     let!(:kitchen) { create(:employee_wage_rate, employee: worker, rate: 18, label: "Kitchen") }
 
-    it "refuses the client's hours and keeps each job's own hours and rate" do
+    it "keeps each job's own hours and rate after a corrected revision removes the client's hours" do
       allow_any_instance_of(PayrollItem).to receive(:calculate!) { |paycheck| paycheck.save! }
       item = create(:payroll_item, company: company, employee: worker, pay_period: pay_period, pay_rate: 35, hours_worked: 5, import_source: "mosa_revel")
       item.wage_rate_hours = [
@@ -180,7 +176,10 @@ RSpec.describe PayrollImport::ImportService do
       added = { employee_id: worker.id, workbook_only: true, total_tips: 0,
         client_extra_hours: { hours: "68", regular_hours: "68", overtime_hours: "0", employee_wage_rate_id: maintenance.id, rate: "35" },
         client_change_evidence: { kind: "extra_hours", submission_id: 1 } }
-      expect(service.apply!(matched: [ added ])[:errors].sole[:error]).to include("already has a paycheck saved on this payroll")
+      expect(service.apply!(matched: [ added ])[:errors]).to be_empty
+      expect(item.reload.hours_worked).to eq(73)
+
+      expect(service.apply!(matched: [ { employee_id: worker.id, workbook_only: true, total_tips: 0 } ])[:errors]).to be_empty
       expect(item.reload.hours_worked).to eq(5)
       expect(item.wage_rate_hours.map { |entry| [ entry["employee_wage_rate_id"], entry["regular_hours"].to_d ] })
         .to contain_exactly([ maintenance.id, 2 ], [ kitchen.id, 3 ])
@@ -984,7 +983,7 @@ RSpec.describe PayrollImport::ImportService do
   end
 
   describe "workbook-only client extra hours with newly added second wage rate" do
-    it "refuses the row because the paycheck was saved before the client's hours, and saves nothing" do
+    it "refuses with 'Choose a saved job for the existing hours' and saves nothing when baseline restoration empties allocations" do
       employee = create(:employee, company: company, first_name: "Employee", last_name: "01", pay_rate: 35.00)
       rate_35 = employee.employee_wage_rates.find_by(is_primary: true) ||
         employee.employee_wage_rates.create!(label: "Primary", rate: 35.00, is_primary: true, active: true)
@@ -1046,9 +1045,7 @@ RSpec.describe PayrollImport::ImportService do
       )
 
       expect(result[:success]).to be_empty
-      # This used to stop with "Choose a saved job for the existing hours". The paycheck was saved before the
-      # client's first hours, so the row is now refused before any job is chosen.
-      expect(result[:errors].sole[:error]).to eq("Employee 01 already has a paycheck saved on this payroll. Add these hours there by hand, or decline with a reason.")
+      expect(result[:errors].sole[:error]).to eq("Choose a saved job for the existing hours for Employee 01.")
 
       item.reload
       expect(item.hours_worked).to eq(BigDecimal("44.50"))
