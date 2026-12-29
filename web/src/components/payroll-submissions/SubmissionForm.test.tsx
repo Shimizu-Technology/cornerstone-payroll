@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -589,7 +589,10 @@ describe('an every-period entry that can’t be used now', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
     expect(await findFieldError()).toHaveProperty('textContent', words);
     expect(mocks.submit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Take this entry off: Jordan Worker · Cook' }));
+    // Send stops at the entry itself, on the way out of it.
+    const off = screen.getByRole('button', { name: 'Take this entry off: Jordan Worker · Cook' });
+    await waitFor(() => expect(document.activeElement).toBe(off));
+    fireEvent.click(off);
     expect(screen.queryByText(words)).toBeNull();
     expect(notes()).toBe('Reed is on leave\nJordan Worker · Cook: 4 regular + 2 overtime hours');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)')));
@@ -597,6 +600,43 @@ describe('an every-period entry that can’t be used now', () => {
     await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
     expect(JSON.parse(sentForm().get('changes') as string)).toEqual([]);
     expect(sentForm().get('notes')).toContain('4 regular + 2 overtime hours');
+  });
+
+  it.each([
+    ['boxes cleared', { regular_hours: '', overtime_hours: '' }, ''],
+    ['no overtime', { regular_hours: '4', overtime_hours: '0' }, 'Jordan Worker · Cook: 4 regular hours'],
+  ])('writes only what is on screen in the notes (%s)', async (_name, typed, expected) => {
+    mocks.employees.mockResolvedValue(noCook);
+    const standing = { ...hoursEntry, required: false };
+    // The total from last time stays behind the two boxes.
+    render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} current={{ ...keptRevision, no_changes: true, changes: [{ ...standing, hours: '4', hours_mode: 'split', regular_hours: '4', overtime_hours: '0' }] }} onSent={vi.fn()} />);
+    const off = await screen.findByRole('button', { name: /Take this entry off/ });
+    fireEvent.change(screen.getByLabelText('Regular hours: Jordan Worker · Cook'), { target: { value: typed.regular_hours } });
+    fireEvent.change(screen.getByLabelText('Overtime hours: Jordan Worker · Cook'), { target: { value: typed.overtime_hours } });
+    fireEvent.click(off);
+    expect(notes()).toBe(expected);
+  });
+
+  it('writes the hours box for someone now on straight time, not the split from last time', async () => {
+    mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, contractor: true, wage_rates: [] }]);
+    const standing = { ...hoursEntry, required: false };
+    render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} current={{ ...keptRevision, no_changes: true, changes: [{ ...standing, hours: '4', hours_mode: 'split', regular_hours: '4', overtime_hours: '0' }] }} onSent={vi.fn()} />);
+    const off = await screen.findByRole('button', { name: /Take this entry off/ });
+    fireEvent.change(screen.getByLabelText('Hours: Jordan Worker · Cook'), { target: { value: '9' } });
+    fireEvent.click(off);
+    expect(notes()).toBe('Jordan Worker · Cook: 9 hours');
+  });
+
+  it('a slow earlier people list never replaces a newer one', async () => {
+    let early: (people: unknown[]) => void = () => undefined;
+    mocks.employees.mockReturnValueOnce(new Promise(resolve => { early = resolve; })).mockResolvedValue([]);
+    mocks.submit.mockRejectedValueOnce({ message: 'Check changes', data: { details: { 'changes.1': ['Morgan Owner is inactive.'] } } });
+    render(<SubmissionForm period={{ ...period, standing_changes: [{ ...payEntry, required: true, allow_none: false }] }} current={{ ...keptRevision, no_changes: true }} onSent={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Amount ($): Morgan pay'), { target: { value: '1400' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+    await screen.findByRole('button', { name: /Take this entry off/ });
+    await act(async () => early([{ id: 122, name: 'Morgan Owner', variable_salary: true }]));
+    expect(screen.getByRole('button', { name: /Take this entry off/ })).toBeTruthy();
   });
 
   it('says so, not "complete each required entry", when it was left blank or marked None', async () => {
@@ -621,6 +661,9 @@ describe('an every-period entry that can’t be used now', () => {
     render(<SubmissionForm period={{ ...period, standing_changes: [{ ...payEntry, required: true, allow_none: false }] }} current={{ ...keptRevision, no_changes: true }} onSent={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Amount ($): Morgan pay'), { target: { value: '1400' } });
     expect(await screen.findByText('Morgan Owner’s every-period pay can’t be used now. Take this entry off, and tell Tasa Bookkeeping about the pay in “Notes for Tasa Bookkeeping” below.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+    expect((await findFieldError()).textContent).toContain('Take this entry off');
+    expect(mocks.submit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Take this entry off: Morgan pay' }));
     expect(notes()).toBe('Morgan pay: $1400');
     fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
@@ -640,8 +683,9 @@ describe('an every-period entry that can’t be used now', () => {
   });
 
   it('keeps an entry that can be used on the form', async () => {
-    mocks.employees.mockResolvedValue([{ id: 122, name: 'Morgan Owner', variable_salary: true }, { id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
-    render(<SubmissionForm period={{ ...period, standing_changes: [{ ...payEntry, required: true }, { ...hoursEntry, required: true }] }} onSent={vi.fn()} />);
+    mocks.employees.mockResolvedValue([{ id: 122, name: 'Morgan Owner', variable_salary: true }, { id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }, { id: 174, name: 'Casey Contractor', hourly: true, contractor: true, wage_rates: [{ id: 9, label: 'Cleaning', rate: '20.0' }] }]);
+    const contractor = { ...hoursEntry, standing_change_id: 6, employee_id: 174, employee_name: 'Casey Contractor', employee_wage_rate_id: 9, wage_rate_label: 'Cleaning', label: 'Casey · Cleaning', required: false };
+    render(<SubmissionForm period={{ ...period, standing_changes: [{ ...payEntry, required: true }, { ...hoursEntry, required: true }, contractor] }} onSent={vi.fn()} />);
     expect(await screen.findByText('Cook · $17.50/hr')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Take this entry off/ })).toBeNull();
   });

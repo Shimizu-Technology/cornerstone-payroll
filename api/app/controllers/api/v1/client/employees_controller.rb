@@ -792,8 +792,9 @@ module Api
           end
         end
 
+        # The id settles people with the same name, so none is missed or repeated between pages.
         def employee_name_sort_clauses(direction)
-          { last_name: direction, first_name: direction }
+          { last_name: direction, first_name: direction, id: :asc }
         end
 
         def department_sort_clause(direction)
