@@ -720,7 +720,7 @@ describe('employee app shell', () => {
 
     // Employer picker shows latest pay date to tell jobs apart (E11).
     expect(await screen.findByRole('heading', { level: 1, name: 'Which job do you want to see?' })).toBeTruthy();
-    expect(screen.getByText('Current job · Last paid Nov 20')).toBeTruthy();
+    expect(screen.getByText(/^Current job · Last paid Nov 20(, 2026)?$/)).toBeTruthy();
     expect(screen.getByText('Former job · Last paid Dec 19, 2025 · view until Jun 30, 2027')).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: /Harbor Finch Kitchen/ }));

@@ -447,8 +447,8 @@ describe('employee phone clock UI', () => {
     signedIn();
     window.history.pushState({}, '', '/clock');
     vi.stubGlobal('fetch', respond({
-      '/employee/links': () => Response.json({ links: [{ id: 13, company_name: 'Harbor Test Co', status: 'former', former_access_until: '2027-01-01' }] }),
-      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'former', former_access_until: '2027-01-01', features: { stubs: false, phone_clock: true } }),
+      '/employee/links': () => Response.json({ links: [{ id: 13, company_name: 'Harbor Test Co', status: 'former', former_access_until: '2099-01-01' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'former', former_access_until: '2099-01-01', features: { stubs: false, phone_clock: true } }),
       'GET /employee/clock': () => Response.json({
         status: 'clocked_out',
         can_clock: false,

@@ -147,7 +147,8 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
         expect { item.reload.mark_printed!(user: check.admin) }.to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
         expect do
           item.reload.mark_delivered!(user: check.admin, delivered_on: today.iso8601, delivery_method: "hand_delivery", attestation: true,
-            expected_check_number: item.check_number, expected_net_pay: item.net_pay.to_s, expected_fingerprint: item.issue_fingerprint)
+            expected_check_number: item.check_number, expected_net_pay: item.net_pay.to_s, expected_fingerprint: item.issue_fingerprint,
+            year_change_confirmed: true)
         end.to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
         expect { PayrollItem.record_batch_download!(check.period, [ item.reload ], user: check.admin) }
           .to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
