@@ -2065,7 +2065,8 @@ export interface PayPeriod {
   intake_stale_reason?: string | null;
   intake_stale_session_id?: number | null;
   client_file_link_error?: string | null;
-  outstanding_file_requests?: { id: number; title: string; status: string; status_label: string }[];
+  /** lock_version: bumped on every change to the request, including a replaced file; finalize sends it back. */
+  outstanding_file_requests?: { id: number; title: string; status: string; status_label: string; lock_version?: number }[];
   client_payroll_approval_required?: boolean;
   can_record_client_approval?: boolean;
   can_override_client_approval?: boolean;

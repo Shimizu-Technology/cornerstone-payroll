@@ -1906,7 +1906,7 @@ module Api
             }
             json[:client_file_link_error] = pay_period.client_file_link_error if pay_period.approved?
             json[:outstanding_file_requests] = (pay_period.approved? ? pay_period.outstanding_client_file_requests : []).map do |request|
-              { id: request.id, title: request.title, status: request.status, status_label: request.status_label }
+              { id: request.id, title: request.title, status: request.status, status_label: request.status_label, lock_version: request.lock_version }
             end
             json[:client_payroll_approval_required] = pay_period.client_payroll_approval_required?
             json[:can_record_client_approval] = !impersonated_session? && StaffRolePolicy.allowed?(current_user, :override_client_approval)

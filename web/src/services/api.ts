@@ -747,7 +747,7 @@ export type AcknowledgedVerificationItem = {
 export type PayrollCommitSnapshot = {
   acknowledged_outstanding_file_request_ids: number[];
   /** The state each request was shown in: a file marked wrong keeps its ID but not its state. */
-  acknowledged_outstanding_file_request_states?: { id: number; status: string }[];
+  acknowledged_outstanding_file_request_states?: { id: number; status: string; version: number }[];
   expected_next_check_number?: number;
   acknowledged_verification_items?: AcknowledgedVerificationItem[];
 };

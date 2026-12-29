@@ -219,20 +219,40 @@ class PayPeriodLifecycleService
     raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
   end
 
-  # The state each request was shown in (File sent, Waiting for the file).
-  # A file the client marked wrong keeps its ID, so IDs alone miss it. An
+  # The state each request was shown in: its status and its version
+  # (lock_version, bumped on every change to the request, including a file
+  # replaced while it stays File sent, or marked wrong and sent again). An
   # older open tab sends no states and is checked by ID only, as before.
+  # Anything malformed gets the same refusal as a changed list, never a 500.
   def validate_file_request_states!(requests, acknowledged_states)
     return if acknowledged_states.nil?
 
-    shown = Array(acknowledged_states).each_with_object({}) do |entry, states|
-      entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
-      entry = entry.to_h.stringify_keys
-      states[entry["id"].to_s] = entry["status"].to_s
+    shown = parse_file_request_states(acknowledged_states)
+    unchanged = shown && shown.size == requests.size && requests.all? do |request|
+      state = shown[request.id]
+      state && state[:status] == request.status.to_s && state[:version] == request.lock_version
     end
-    return if requests.all? { |request| shown[request.id.to_s] == request.status.to_s }
+    return if unchanged
 
     raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
+  end
+
+  # { id => { status:, version: } }, or nil when any entry isn't an object
+  # with a positive id, a status and a whole-number version, or an id repeats.
+  def parse_file_request_states(raw)
+    return nil unless raw.is_a?(Array)
+
+    raw.each_with_object({}) do |entry, states|
+      entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+      return nil unless entry.is_a?(Hash)
+
+      entry = entry.stringify_keys
+      id, status, version = entry.values_at("id", "status", "version").map(&:to_s)
+      return nil unless id.match?(/\A[1-9]\d*\z/) && status.present? && version.match?(/\A\d+\z/)
+      return nil if states.key?(id.to_i)
+
+      states[id.to_i] = { status: status, version: version.to_i }
+    end
   end
 
   def validate_check_number_snapshot!(expected)

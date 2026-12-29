@@ -89,13 +89,14 @@ module PortalFileRequests
     # as when staff ask again, and the sent file stays in the conversation.
     def mark_wrong_file!(request, params)
       body = message_body(params[:body])
+      # Read once: the same file ID is checked on the first try and on a replay.
+      reviewed = reviewed_response_id!(params)
       # A retry must name the same file: the one current when the step was saved.
       same_file = lambda do |saved|
-        marked = request.messages.where(kind: "file_response").where("id < ?", saved.id).maximum(:id)
-        params[:response_message_id].to_s == marked.to_s
+        reviewed == request.messages.where(kind: "file_response").where("id < ?", saved.id).maximum(:id)
       end
       step!(request, params, kind: "file_request_asked_again", body: body, replay_matches: same_file) do |locked, _message|
-        require_current_response!(locked, params, newer: "A newer file was sent. Look at that one first.")
+        require_current_response!(locked, reviewed, newer: "A newer file was sent. Look at that one first.")
         locked.update!(status: "requested")
         [ "portal_file_requests#mark_wrong_file", "file_request_responded" ]
       end
@@ -172,17 +173,19 @@ module PortalFileRequests
     # Staff review a specific answer. If the client sent another file in
     # the meantime, they must look at that one first.
     def require_reviewed_response!(request, params)
-      require_current_response!(request, params, newer: "The client sent a newer file. Review it first.")
+      require_current_response!(request, reviewed_response_id!(params), newer: "The client sent a newer file. Review it first.")
     end
 
-    def require_current_response!(request, params, newer:)
+    def require_current_response!(request, reviewed, newer:)
       raise Conflict, "This request is already #{request.status_label.downcase}" unless request.outstanding?
       raise Conflict, "Nothing has been sent for this request yet" unless request.status == "responded"
-
-      reviewed = Integer(params[:response_message_id].to_s, 10)
       return if reviewed == request.last_response_message_id
 
       raise Conflict, newer
+    end
+
+    def reviewed_response_id!(params)
+      Integer(params[:response_message_id].to_s, 10)
     rescue ArgumentError
       raise Invalid, { "response_message_id" => [ "Choose the file you reviewed" ] }
     end

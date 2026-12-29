@@ -143,6 +143,12 @@ RSpec.describe "Portal file requests", type: :request do
     post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer + 1000, idempotency_key: "wrong-1" }
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to eq("This retry key was used for a different message")
+    # The ID is read once as a number, so the replay compares the same value the first try checked.
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: "0#{answer}", idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:ok)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: "not-a-file", idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.to_s).to include("Choose the file you reviewed")
 
     # Staff see the same state.
     as_staff
@@ -540,38 +546,103 @@ RSpec.describe "Portal file requests", type: :request do
     expect(response).to have_http_status(:ok), response.body
   end
 
-  def sent_then_marked_wrong
+  # What the finalize window shows: each outstanding request's state and version.
+  def shown_states
+    get "/api/v1/admin/pay_periods/#{pay_period.id}"
+    expect(response).to have_http_status(:ok)
+    response.parsed_body.dig("pay_period", "outstanding_file_requests").map do |shown|
+      { id: shown.fetch("id"), status: shown.fetch("status"), version: shown.fetch("lock_version") }
+    end
+  end
+
+  def commit_with(states, ids: states.map { |state| state[:id] })
+    post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
+      acknowledged_outstanding_file_request_ids: ids, acknowledged_outstanding_file_request_states: states,
+      expected_next_check_number: company.reload.next_check_number }
+  end
+
+  def expect_changed_list_refusal
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body["code"]).to eq("outstanding_file_requests_changed")
+    expect(response.parsed_body["error"]).to include("Review the updated list")
+    expect(pay_period.reload).to be_approved
+  end
+
+  # A sent file, and the finalize window staff opened while it read "File sent".
+  def sent_and_shown
     ready_for_commit
     request_file
     request = PortalFileRequest.find(data.fetch("id"))
     as_client
     respond_with(request.id, [ client_file ])
-    answer = response.parsed_body.dig("message", "id")
-    # Staff opened the finalize window here, while it read "File sent".
-    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-commit" }
     expect(response).to have_http_status(:created)
-    request
+    [ request, response.parsed_body.dig("message", "id"), shown_states ]
   end
 
   it "refuses a commit when a file shown as sent was since marked wrong, then commits from the state shown again" do
-    request = sent_then_marked_wrong
-    post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
-      acknowledged_outstanding_file_request_ids: [ request.id ],
-      acknowledged_outstanding_file_request_states: [ { id: request.id, status: "responded" } ],
-      expected_next_check_number: company.reload.next_check_number }
-    expect(response).to have_http_status(:conflict)
-    expect(response.parsed_body["code"]).to eq("outstanding_file_requests_changed")
-    expect(pay_period.reload).to be_approved
+    request, answer, shown = sent_and_shown
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-commit" }
+    expect(response).to have_http_status(:created)
+    commit_with(shown)
+    expect_changed_list_refusal
 
-    post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
-      acknowledged_outstanding_file_request_ids: [ request.id ],
-      acknowledged_outstanding_file_request_states: [ { id: request.id, status: "requested" } ],
-      expected_next_check_number: company.reload.next_check_number }
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses a commit when the sent file was replaced and the request still reads File sent" do
+    request, _answer, shown = sent_and_shown
+    respond_with(request.id, [ client_file(title: "Riley timesheet corrected.pdf") ])
+    expect(response).to have_http_status(:created)
+    expect(request.reload.status).to eq("responded")
+    expect(shown.first[:status]).to eq("responded")
+    commit_with(shown)
+    expect_changed_list_refusal
+
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses a commit when the file was marked wrong and a new one sent, back to File sent" do
+    request, answer, shown = sent_and_shown
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-resend" }
+    respond_with(request.id, [ client_file(title: "Riley timesheet right one.pdf") ])
+    expect(request.reload.status).to eq("responded")
+    commit_with(shown)
+    expect_changed_list_refusal
+
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses malformed states with the same plain refusal, never a 500" do
+    request, _answer, shown = sent_and_shown
+    state = shown.first
+    [
+      "responded",
+      { id: request.id, status: "responded", version: state[:version] },
+      [ "responded" ],
+      [ { id: request.id, status: "responded" } ],
+      [ state.merge(version: "one") ],
+      [ state.merge(id: "x") ],
+      [ state.merge(status: "") ],
+      [ state, state ],
+      [ state, state.merge(id: request.id + 1000) ],
+      []
+    ].each do |states|
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
+        acknowledged_outstanding_file_request_ids: [ request.id ], acknowledged_outstanding_file_request_states: states,
+        expected_next_check_number: company.reload.next_check_number }
+      expect_changed_list_refusal
+    end
+
+    commit_with(shown)
     expect(response).to have_http_status(:ok), response.body
   end
 
   it "checks an older open tab that sends no states by ID only, as before" do
-    request = sent_then_marked_wrong
+    request, _answer, _shown = sent_and_shown
+    respond_with(request.id, [ client_file(title: "Riley timesheet corrected.pdf") ])
     post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
       acknowledged_outstanding_file_request_ids: [ request.id ], expected_next_check_number: company.reload.next_check_number }
     expect(response).to have_http_status(:ok), response.body

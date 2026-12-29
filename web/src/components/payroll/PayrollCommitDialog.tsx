@@ -81,7 +81,8 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
     }
     return () => { generation.current += 1; };
   }, [open, initialPeriod.id, initialPeriod.company_id]);
-  const requestKey = `${payPeriod.id}:${open}:${requests.map(request => `${request.id}:${request.status}`).join(',')}`;
+  // A replaced file keeps the status (File sent) but bumps the version, so the box asks again.
+  const requestKey = `${payPeriod.id}:${open}:${requests.map(request => `${request.id}:${request.status}:${request.lock_version ?? ''}`).join(',')}`;
   const [acknowledgedKey, setAcknowledgedKey] = useState<string | null>(null);
   useEffect(() => { setAcknowledgedKey(null); setCheckedVerificationKeys(new Set()); }, [open, payPeriod.id]);
   const acknowledged = acknowledgedKey === requestKey;
@@ -105,7 +106,10 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
     try {
       await onConfirm(payPeriod.id, {
         acknowledged_outstanding_file_request_ids: requests.map(request => request.id),
-        acknowledged_outstanding_file_request_states: requests.map(request => ({ id: request.id, status: request.status })),
+        // Every state carries its version; without versions (an older server) only the IDs are checked.
+        ...(requests.every(request => typeof request.lock_version === 'number') ? {
+          acknowledged_outstanding_file_request_states: requests.map(request => ({ id: request.id, status: request.status, version: request.lock_version as number })),
+        } : {}),
         ...(hasPaperChecks && numbering ? { expected_next_check_number: numbering.next_check_number } : {}),
         ...(unverifiedChanges.length > 0 ? {
           acknowledged_verification_items: unverifiedChanges.map((item) => ({ id: item.id, updated_at: item.updated_at })),
@@ -144,7 +148,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
             } else if (code === 'outstanding_file_requests_changed') {
               const updated = pay_period.outstanding_file_requests ?? [];
               setConflict({ kind: 'requests', added: updated.filter(request => !requests.some(old => old.id === request.id)).map(request => request.id),
-                changed: updated.filter(request => requests.some(old => old.id === request.id && old.status !== request.status)).map(request => request.id),
+                changed: updated.filter(request => requests.some(old => old.id === request.id && (old.status !== request.status || old.lock_version !== request.lock_version))).map(request => request.id),
                 resolved: requests.filter(old => !updated.some(request => request.id === old.id)).map(request => request.title) });
             } else if (code === 'unverified_changes_changed') {
               const updated = pay_period.unverified_employee_changes ?? [];
