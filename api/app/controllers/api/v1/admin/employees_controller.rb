@@ -84,6 +84,7 @@ module Api
 
         # POST /api/v1/admin/employees
         def create
+          return if default_amount_text_refusal
           w4_intake = W4IntakeCoordinator.new(company: current_company, actor: current_user, attributes: employee_params.to_h)
           attributes = w4_intake.employee_attributes
           validate_legacy_recurring_components!(nil, attributes)
@@ -176,6 +177,7 @@ module Api
 
         # PATCH /api/v1/admin/employees/:id
         def update
+          return if default_amount_text_refusal(@employee)
           # The raw nested keys too: compensation_change_params reads pay fields
           # that employee_params leaves out.
           blocked = W9IntakeContractors.engage_only_fields(@employee,
@@ -985,6 +987,16 @@ module Api
             hire_date: employee.hire_date,
             termination_date: employee.termination_date
           }
+        end
+
+        # Usual-pay lines whose amount isn't a number ("500abc", "1,000") were
+        # dropped without a word: refuse them, naming the person and the text.
+        def default_amount_text_refusal(employee = nil)
+          typed = PayrollAmountText.plain(params[:employee])
+          person = employee&.full_name || typed.values_at("first_name", "last_name").compact.join(" ")
+          message = PayrollAmountText.first_message(typed, PayrollAmountText::DEFAULT_LISTS, person: person)
+          render json: { error: message, errors: [ message ] }, status: :unprocessable_entity if message
+          message
         end
 
         def normalize_custom_earnings(entries)

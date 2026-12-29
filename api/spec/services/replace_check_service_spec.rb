@@ -623,4 +623,24 @@ RSpec.describe ReplaceCheckService, :check_write_guard do
       expect { described_class.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 400, bonus: 10 }) }.not_to raise_error
     end
   end
+  # Issue #1407: "500abc" paid 500.00 as a custom earning (PayrollAmountText).
+  describe "custom amounts typed as text" do
+    it "refuses them in a preview and in a replacement, naming the person, and changes nothing" do
+      employee.update!(first_name: "Theo", last_name: "Sample")
+      message = "Theo Sample's Bonus: \u201C500abc\u201D isn't an amount of money. Type only the number, like 1000.00."
+      expect do
+        described_class.preview(payroll_item: original_item, corrected_inputs: { custom_earnings: [ { label: "Bonus", amount: "500abc" } ] })
+      end.to raise_error(described_class::InvalidInputError, message)
+      expect do
+        described_class.replace!(payroll_item: original_item, corrected_inputs: { custom_deductions: [ { "label" => "Uniform", "amount" => "1,000" } ] },
+          reason: "Typed the amount wrong first", actor: actor)
+      end.to raise_error(described_class::InvalidInputError, /Theo Sample's Uniform: \u201C1,000\u201D isn't an amount of money/)
+      expect(original_item.reload.custom_deductions).to eq([])
+    end
+
+    it "pays a plain custom earning exactly" do
+      result = described_class.preview(payroll_item: original_item, corrected_inputs: { custom_earnings: [ { label: "Bonus", amount: "500.00" } ] })
+      expect(result.dig(:corrected, :gross_pay).to_d).to eq(BigDecimal("1400.00"))
+    end
+  end
 end

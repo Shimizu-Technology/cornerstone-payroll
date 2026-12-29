@@ -33,6 +33,19 @@ class PayrollRetirementTotals
     group == expected_group
   end
 
+  # The match row this paycheck's own calculation wrote, proved by the type it
+  # recorded (built_in_employer_match_mirrors). A paycheck has one row per
+  # type, so when the person also has an assignment of that type (one that
+  # added no row of its own), this row is still the generated match: count it
+  # once, as the match. Posting and corrections already leave it out.
+  def self.recorded_employer_match_row?(item, deduction)
+    return false unless deduction.deduction_type&.company_id == item.company_id && built_in_employer_match_deduction?(item, deduction)
+
+    identity = item.calculation_context_snapshot.to_h["built_in_employer_match_mirrors"].to_h
+    field = BUILT_IN_EMPLOYER_MATCHES.fetch(deduction.label.to_s).first.to_s
+    identity["version"] == 1 && identity["sources"].to_h[field] == deduction.deduction_type_id
+  end
+
   def self.for_item(item, for_reporting: false)
     totals = {
       retirement: item.retirement_payment.to_d,

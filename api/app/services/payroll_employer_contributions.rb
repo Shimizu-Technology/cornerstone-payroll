@@ -25,8 +25,11 @@ class PayrollEmployerContributions
     item.payroll_item_deductions.each do |row|
       next unless row.employer_contribution? && row.amount.to_d.nonzero?
       # A saved independent assignment is authoritative even if report logic
-      # were to mistake its label/value for a built-in or field mirror.
-      unless independent.include?(row.deduction_type_id)
+      # were to mistake its label/value for a built-in or field mirror, unless
+      # the calculation recorded this row as the match it generated.
+      if independent.include?(row.deduction_type_id)
+        next if PayrollRetirementTotals.recorded_employer_match_row?(item, row)
+      else
         next if mirror_ids.include?(row.deduction_type_id)
         if PayrollRetirementTotals.built_in_employer_match_deduction?(item, row)
           identity = item.calculation_context_snapshot.to_h["built_in_employer_match_mirrors"].to_h

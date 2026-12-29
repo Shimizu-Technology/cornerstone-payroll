@@ -39,7 +39,8 @@ class PayrollLiabilityBackfillService
         posting_type: "historical_backfill",
         idempotency_key: "pay-period:#{period.id}:historical-backfill",
         reason: "Explicit Phase 1 payroll-liability backfill",
-        metadata: { "backfilled_at" => Time.current.iso8601 }
+        metadata: { "backfilled_at" => Time.current.iso8601 },
+        link_old_fit_check: true
       )
       posted_ids << period.id
     rescue StandardError => e
