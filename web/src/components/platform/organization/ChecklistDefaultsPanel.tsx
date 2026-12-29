@@ -127,15 +127,15 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
     );
   }
   if (loadError) return <div className="space-y-3"><Alert tone="error" role="alert">{loadError}</Alert><Button variant="outline" onClick={reload}>Try again</Button></div>;
-  if (!data) return <WorkspaceLoader label="Loading close-out checklist defaults" />;
+  if (!data) return <WorkspaceLoader label="Loading payday checklist" />;
 
   const { generation } = data;
   return (
     <div className="space-y-5">
       <div className="space-y-2 text-sm leading-6 text-neutral-700">
         <p>
-          Every committed pay run gets the four core steps and the firm’s custom items below. Clients inherit them and can turn an item off,
-          rename it, or add their own items on their close-out checklist page. Changes apply to pay runs committed afterwards.
+          This checklist includes the four core steps and the firm’s own steps. Clients can rename or turn off steps and add their own.
+          Once checklists are on, new or changed steps show up on pay runs you commit after you save. Earlier checklists keep their steps.
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           {companyLink}
@@ -146,15 +146,15 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         <Alert tone="info">Firm Operations isn’t in the organization’s package, so pay runs don’t get a close-out checklist yet. You can still prepare these defaults; a platform administrator can add Firm Operations under Organization package.</Alert>
       ) : !generation.firm_ops_switch_on ? (
         <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <span>New pay runs get this checklist once the Firm Operations switch is on.</span>
+          <span>Payday checklists are off. Turn on Firm Operations to add this checklist to the next pay run you commit.</span>
           <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to="?tab=switches">Open organization switches</Link>
         </Alert>
-      ) : <p className="text-sm font-medium text-success-800">On: new committed pay runs get this checklist.</p>}
+      ) : <p className="text-sm font-medium text-success-800">Payday checklists are on.</p>}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
       {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
       <ChecklistDefaultsEditor key={`${data.updated_at ?? 'new'}:${access.canManageFirmDefaults}:${saves}`} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
         organizationId={organizationId} lockedReason={access.lock?.kind === 'contained' ? 'To change these defaults, switch to a live client first.' : null}
-        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Close-out checklist defaults saved. Pay runs committed from now on use them; pay runs that already have a checklist keep theirs.'); }} />
+        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Pay runs committed from now on use them; pay runs that already have a checklist keep theirs.'); }} />
     </div>
   );
 }

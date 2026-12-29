@@ -11,7 +11,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
-import { FIRM_CLIENT_CONTACT_TAB } from '@/lib/routes';
+import { FIRM_CHECKLISTS_TAB, FIRM_CLIENT_CONTACT_TAB } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import type { CompanyListItem } from '@/services/api';
 
@@ -57,8 +57,8 @@ export function OrganizationPackage() {
     }, { replace: true });
   }, [companyLoading, organizationId, setParams]);
 
-  const header = <Header title="Firm plan & defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
-    description="The firm’s modules, limits, managed companies, organization switches, firm defaults and close-out checklists." />;
+  const header = <Header title={tab.id === FIRM_CHECKLISTS_TAB ? tab.label : "Firm plan & defaults"} organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
+    description={tab.id === FIRM_CHECKLISTS_TAB ? undefined : "The firm’s modules, limits, managed companies, switches and defaults."} />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
   if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;
