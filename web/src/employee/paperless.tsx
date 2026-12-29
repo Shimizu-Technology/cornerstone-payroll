@@ -17,7 +17,7 @@ import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { afterSignUpPath } from './signupState';
 import {
-  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, PAPERLESS_TODAY_AND_LATER, PAY_STUB_DELIVERY_ANCHOR, upcomingW2GuYear, type DeliveryCardKind,
+  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, paperlessLine, PAY_STUB_DELIVERY_ANCHOR, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
 import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
@@ -308,7 +308,7 @@ function PayStubDeliveryLine({ card, state }: { card: boolean; state: DeliveryCo
   const body = (
     <div className="space-y-3" data-testid="pay-stub-delivery">
       {!card && <h3 className="emp-label-quiet">How you get pay stubs</h3>}
-      <p className="text-neutral-700">{answer ? `${answer} ` : ''}{PAPERLESS_TODAY_AND_LATER}</p>
+      <p className="text-neutral-700">{answer ? `${answer} ` : ''}{paperlessLine(item)}</p>
       <EmpButtonLink
         to={unanswered ? PAPERLESS_PATH : `/my-info#${PAY_STUB_DELIVERY_ANCHOR}`}
         variant="secondary"

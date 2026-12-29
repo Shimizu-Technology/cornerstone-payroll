@@ -21,7 +21,7 @@ import { longDate } from './format';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, SkeletonRows } from './ui';
 import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { isSessionError } from './useEmployeeData';
-import { PAPERLESS_TODAY_AND_LATER, PAY_STUB_DELIVERY_ANCHOR } from './paperlessState';
+import { paperlessLine, PAY_STUB_DELIVERY_ANCHOR } from './paperlessState';
 
 const DISCLOSURE_CLASSES: LegalTextClasses = {
   root: 'emp-disclosure-box', section: 'emp-disclosure-section', heading: 'emp-disclosure-heading',
@@ -283,11 +283,9 @@ function ConsentCard({
       )}
     >
       <div className="space-y-4">
-        {item.paperContinues && (
-          <div className="emp-notice-inline" role="note">
-            <p className="text-neutral-700">{PAPERLESS_TODAY_AND_LATER}</p>
-          </div>
-        )}
+        <div className="emp-notice-inline" role="note">
+          <p className="text-neutral-700">{paperlessLine(item)}</p>
+        </div>
 
         {isConsented && item.activeConsent && (
           <div className="space-y-2">
