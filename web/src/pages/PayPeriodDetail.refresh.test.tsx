@@ -429,7 +429,7 @@ it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports wh
     const feedback = await screen.findByText(`New ${action} rejected`);
     expect(apiAction).toHaveBeenCalledTimes(attempt);
     if (action === 'commit') {
-      expect(apiAction).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [] });
+      expect(apiAction).toHaveBeenLastCalledWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
       expect(feedback.closest('[role="dialog"]')).toBeTruthy();
       continue;
     }
@@ -1133,7 +1133,7 @@ it('keeps the dialog open, blocks duplicate writes and leaves a failed commit vi
   await waitFor(() => expect(screen.queryByText(/Loading current requests/)).toBeNull());
   const confirm = await screen.findByRole('button', { name: 'Confirm commit' });
   fireEvent.click(confirm); fireEvent.click(confirm);
-  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [] });
+  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
   expect(screen.getByRole('dialog')).toBeTruthy();
   expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Committing…' })).toHaveProperty('disabled', true);
   await act(async () => rejectCommit(new Error('Commit rejected: stale approval')));
@@ -1177,7 +1177,7 @@ it('settles a commit after a same-run sibling refresh and reloads the committed 
   await act(async () => finishCommit({ pay_period: committed }));
   await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole('button', { name: 'Commit' })).toBeNull();
-  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [] });
+  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
 });
 it('preserves a commit rejection after a same-run sibling refresh', async () => {
   vi.clearAllMocks();
@@ -1192,7 +1192,7 @@ it('preserves a commit rejection after a same-run sibling refresh', async () => 
   await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(2));
   await act(async () => rejectCommit(new Error('Commit rejected after sibling refresh')));
   expect(await screen.findByText('Commit rejected after sibling refresh')).toBeTruthy();
-  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [] });
+  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
 });
 
 it.each(['success', 'error'])('ignores a previous-route commit %s after navigating to another run', async outcome => {
@@ -1393,7 +1393,7 @@ it('refreshes committed source receipt and history panels once after the canonic
       expect(screen.getByTestId(id).getAttribute('data-revision')).toBe('1');
     }
   });
-  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [] });
+  expect(apiMocks.commit).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [] });
   expect(apiMocks.get).toHaveBeenCalledWith(12, 7);
   expect(apiMocks.get).toHaveBeenLastCalledWith(12);
   expect(apiMocks.get).toHaveBeenCalledTimes(2);

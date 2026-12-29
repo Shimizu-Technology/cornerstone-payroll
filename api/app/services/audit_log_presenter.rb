@@ -65,6 +65,7 @@ class AuditLogPresenter
     "client_team_access#change_request" => "requested a team access change in",
     "portal_file_requests#create" => "requested a file in",
     "portal_file_requests#respond" => "sent a requested file in",
+    "portal_file_requests#mark_wrong_file" => "said the sent file was wrong in",
     "portal_file_requests#accept" => "accepted a requested file in",
     "portal_file_requests#ask_again" => "asked again for a file in",
     "portal_file_requests#withdraw" => "withdrew a file request in",

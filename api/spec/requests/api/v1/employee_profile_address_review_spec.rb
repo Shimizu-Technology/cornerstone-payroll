@@ -141,6 +141,18 @@ RSpec.describe "Employee profile address review", :portal_notifications, type: :
     end
   end
 
+  it "approves an address for someone whose retirement rate is blank on file, and leaves the rate blank" do
+    change_request = system_read do
+      @employee.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+      address_request_for(@employee)
+    end
+
+    patch "#{requests_path}/#{change_request.id}/approve", headers: headers(@reviewer)
+
+    expect(response).to have_http_status(:ok), response.body
+    system_read { expect(@employee.reload).to have_attributes(address_line1: new_address, retirement_rate: nil) }
+  end
+
   it "routes same-person confirmations through review and allows Cornerstone to reject" do
     patch_employee(@employee, @requester, email: @requester.email, confirm_same_person_email: true, address_line1: new_address)
     expect(response).to have_http_status(:ok), response.body

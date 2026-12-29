@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -314,4 +315,68 @@ it('lets a base description color replace the default grey while keeping default
   expect(screen.getByText('Non-color utilities').className).toBe('text-sm text-neutral-600 mt-1 text-opacity-50 text-left text-balance');
   expect(screen.getByText('Responsive only').className).toBe('text-sm text-neutral-600 mt-1 sm:text-neutral-300');
   expect(screen.getByText('Default').className).toBe('text-sm text-neutral-600 mt-1');
+});
+
+it('keeps a button with tabindex -1 out of the Tab cycle, as outside a dialog', async () => {
+  // jsdom has no layout; every control counts as shown.
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent>
+    <DialogTitle>Menu</DialogTitle>
+    <a href="/first">First</a>
+    <a href="/last">Last</a>
+    <button type="button" tabIndex={-1} aria-hidden="true">More below</button>
+  </DialogContent></Dialog>);
+  const user = userEvent.setup();
+  const last = screen.getByRole('link', { name: 'Last' });
+  last.focus();
+  await user.tab();
+  expect(document.activeElement?.textContent).not.toBe('More below');
+  expect(document.activeElement).not.toBe(last);
+});
+
+it('moves from a focused tabindex -1 heading to its neighbors, and starts on a control Tab reaches', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent>
+    <button type="button" tabIndex={-1}>Hidden tag</button>
+    <DialogTitle>Steps</DialogTitle>
+    <a href="/one">One</a>
+    <a href="/two">Two</a>
+    <h3 tabIndex={-1}>Step heading</h3>
+    <a href="/three">Three</a>
+    <a href="/four">Four</a>
+  </DialogContent></Dialog>);
+  const user = userEvent.setup();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'One' })));
+  const heading = screen.getByRole('heading', { name: 'Step heading' });
+  heading.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Three' }));
+  heading.focus();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Two' }));
+});
+
+it('reaches a notice’s controls after the dialog’s, even when the notice comes first in the page', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<>
+    {createPortal(<div data-feedback-portal=""><button type="button">Dismiss notice</button></div>, document.body)}
+    <Dialog open onOpenChange={vi.fn()}><DialogContent>
+      <DialogTitle>Steps</DialogTitle>
+      <a href="/only">Only</a>
+      <p tabIndex={-1}>Last note</p>
+    </DialogContent></Dialog>
+  </>);
+  const notice = screen.getByText('Dismiss notice').parentElement!;
+  const portal = screen.getByRole('dialog');
+  expect(notice.compareDocumentPosition(portal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const user = userEvent.setup();
+  // The dialog takes its starting focus on the next frame; without this wait it can land mid-test.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Only' })));
+  const note = screen.getByText('Last note');
+  note.focus();
+  await user.tab();
+  expect(document.activeElement?.textContent).toBe('Dismiss notice');
+  note.focus();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Only' }));
 });

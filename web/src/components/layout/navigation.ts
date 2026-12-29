@@ -96,8 +96,12 @@ import {
   WalletCards,
   FileCheck2,
   type LucideIcon,
+  UserPlus,
+  UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
+import type { CompanyListItem } from '@/services/api';
+import { coworkerAccessBlock } from '@/lib/coworker-access';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
@@ -180,6 +184,13 @@ export interface NavigationCompany {
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
   practice_portal?: boolean;
+  /** Read for "Give a coworker access" (coworkerAccessBlock): hidden during support, as a convenience. */
+  client_view_only?: boolean;
+  test_workspace_read_only?: boolean;
+  test_workspace_expired?: boolean;
+  test_workspace_archived_at?: string | null;
+  test_workspace_sealed_at?: string | null;
+  test_workspace_purpose?: CompanyListItem['test_workspace_purpose'];
   test_workspace?: boolean;
   payroll_environment?: string;
   form_941x_workspace_available?: boolean;
@@ -228,6 +239,8 @@ export interface NavigationContext {
   accountingHandoffAvailable: boolean;
   /** At least one eligible live payroll client has the withheld-money (remittance) queue turned on for this staff member. */
   remittanceQueueAvailable: boolean;
+  /** A Sign in as or View As session (useSupportSession): pages that only send for the client stay out. */
+  supportSession?: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -263,6 +276,14 @@ export interface NavigationEntry {
    * the other entry, so a firm-wide shortcut never relabels a client's page.
    */
   shortcutTo?: string;
+}
+
+/** Only the firm makes logins; a client manager asks for one (view-only people can't). */
+function canAskForCoworkerAccess(ctx: NavigationContext): boolean {
+  return ctx.isClient && ctx.user?.client_access_level === 'manager'
+    && coworkerAccessBlock(ctx.activeCompany, {
+      isClientViewer: false, supportSession: Boolean(ctx.supportSession), portalMessagesAllowed: permitsPortals(ctx),
+    }) === null;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
@@ -806,6 +827,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: showsEmployeeAppNav,
     icon: UserCheck,
     keywords: ['employee app', 'employee app status', 'status', 'activation', 'sign-ups', 'signed up', 'who has signed up'],
+  },
+  {
+    id: 'people-give-coworker-access',
+    label: 'Give a coworker access',
+    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
+    group: 'people',
+    scope: 'client',
+    href: () => '/give-coworker-access',
+    visible: canAskForCoworkerAccess,
+    icon: UserPlus,
+    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
   },
 
   // ── Time & shifts (selected client) ──────────────────────────────────
@@ -1365,6 +1397,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: ShieldCheck,
     keywords: ['support access', 'firm visits', 'who opened my portal', 'view as', 'audit', 'logs'],
   },
+  {
+    id: 'settings-give-coworker-access',
+    label: 'Give a coworker access',
+    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/give-coworker-access',
+    visible: canAskForCoworkerAccess,
+    icon: UserRoundPlus,
+    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
+  },
 
   // ── Your firm (all clients; folded) ──────────────────────────────────
   {
@@ -1707,6 +1750,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
 ];
 
 export interface BuildNavigationContextInput {
+  supportSession?: boolean;
   user?: NavigationUser | null;
   isAdmin?: boolean;
   isSuperAdmin?: boolean;
@@ -1774,6 +1818,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     w2cCorrectionsAvailable: input.w2cCorrectionsAvailable,
     accountingHandoffAvailable: input.accountingHandoffAvailable ?? false,
     remittanceQueueAvailable: input.remittanceQueueAvailable ?? false,
+    supportSession: input.supportSession ?? false,
     counts: input.counts,
   };
 }

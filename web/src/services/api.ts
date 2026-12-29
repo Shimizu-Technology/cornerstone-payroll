@@ -746,6 +746,8 @@ export type AcknowledgedVerificationItem = {
 
 export type PayrollCommitSnapshot = {
   acknowledged_outstanding_file_request_ids: number[];
+  /** The state each request was shown in: a file marked wrong keeps its ID but not its state. */
+  acknowledged_outstanding_file_request_states?: { id: number; status: string; version: number }[];
   expected_next_check_number?: number;
   acknowledged_verification_items?: AcknowledgedVerificationItem[];
 };
@@ -3909,6 +3911,8 @@ export interface AnnualPayrollSummaryRow {
   employee_count: number;
   cornerstone_payroll_count: number;
   cornerstone_paycheck_count: number;
+  /** The first payday counted that the firm ran here (YYYY-MM-DD). */
+  first_cornerstone_pay_date?: string | null;
   quickbooks_payroll_count: number;
   quickbooks_paycheck_count: number;
   quickbooks_record_count: number;
@@ -6047,6 +6051,8 @@ export interface PortalFileRequest {
   last_response_message_id?: number | null;
   responded_by_name?: string | null;
   responded_at?: string | null;
+  /** Who set the last sent file aside while the request waits for the right one. */
+  last_response_set_aside_by?: 'client' | 'staff' | 'unknown' | null;
   resolved_by_name?: string | null;
   resolved_at?: string | null;
   created_at: string;
@@ -6067,6 +6073,8 @@ export interface ClientPortalMessage {
   document?: ClientDocument | null;
   documents?: ClientDocument[];
   file_request?: PortalFileRequest | null;
+  /** This sent file is the one the client said was wrong; it stays marked after a newer file or a withdrawal. */
+  marked_wrong?: boolean;
 }
 
 export type PortalMessagePayload = { body?: string; document_ids?: number[]; idempotency_key: string };
@@ -6117,6 +6125,8 @@ export interface EmployeeChangeRequest {
   request_kind: 'create' | 'update' | 'w4' | 'termination' | 'rehire';
   /** Piece 2b: the client's raise, leaving or return, with the date they asked for. */
   people_request_kind?: 'raise' | 'termination' | 'rehire' | null;
+  /** The request carries a contractor's W-9 details, which the firm checks. */
+  carries_w9?: boolean;
   requested_effective_on?: string | null;
   /** A client's approved raise: the date staff put it on payroll from. */
   applied_effective_on?: string | null;
@@ -6476,6 +6486,8 @@ export const adminPortalThreadsApi = {
 export const clientPortalFileRequestsApi = {
   respond: (id: number, data: PortalMessagePayload): Promise<PortalFileRequestStep> =>
     api.post<PortalFileRequestStep>(`/client/portal_file_requests/${id}/respond`, data),
+  markWrongFile: (id: number, data: { response_message_id: number; idempotency_key: string }): Promise<PortalFileRequestStep> =>
+    api.post<PortalFileRequestStep>(`/client/portal_file_requests/${id}/mark_wrong_file`, data),
 };
 
 export type NewPortalFileRequest = {

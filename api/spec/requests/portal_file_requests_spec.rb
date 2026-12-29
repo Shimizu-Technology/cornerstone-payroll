@@ -119,6 +119,137 @@ RSpec.describe "Portal file requests", type: :request do
       .order(:id).pluck(:action)).to eq(%w[portal_file_requests#create portal_file_requests#respond portal_file_requests#ask_again portal_file_requests#respond portal_file_requests#accept])
   end
 
+  it "lets the client say the sent file was wrong, so the request waits for the right one" do
+    request_file
+    request = PortalFileRequest.find(data.fetch("id"))
+    as_client
+    respond_with(request.id, [ client_file ])
+    answer = response.parsed_body.dig("message", "id")
+
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:created)
+    expect(data).to include("status" => "requested", "last_response_message_id" => answer, "last_response_set_aside_by" => "client")
+    expect(response.parsed_body.fetch("message")).to include("kind" => "file_request_asked_again", "author_audience" => "client")
+    expect(request.reload.status).to eq("requested")
+    expect(PortalNotificationEvent.where(event_type: "file_request_responded").count).to eq(2)
+    expect(AuditLog.where(company_id: company.id, action: "portal_file_requests#mark_wrong_file").count).to eq(1)
+
+    # A retry replays; a second try on a request already waiting is refused.
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:ok)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-2" }
+    expect(response).to have_http_status(:conflict)
+    # The same key naming another file is refused, not answered with the first one's success.
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer + 1000, idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("This retry key was used for a different message")
+    # The ID is read once as a number, so the replay compares the same value the first try checked.
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: "0#{answer}", idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:ok)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: "not-a-file", idempotency_key: "wrong-1" }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.to_s).to include("Choose the file you reviewed")
+
+    # Staff see the same state.
+    as_staff
+    get "/api/v1/admin/portal_threads/#{request.client_portal_thread_id}"
+    expect(data.dig("messages", 0, "file_request")).to include("status" => "requested", "last_response_set_aside_by" => "client")
+
+    # The right file clears the mark.
+    as_client
+    respond_with(request.id, [ client_file(title: "Right one.pdf") ])
+    expect(data).to include("status" => "responded", "last_response_set_aside_by" => nil)
+  end
+
+  it "reads every reopened request's marks in one query, and keeps a file's Wrong file mark after a newer file" do
+    requests = %w[one two three].map do |key|
+      request_file(idempotency_key: "request-#{key}", title: "Timesheet #{key}")
+      PortalFileRequest.find(data.fetch("id"))
+    end
+    as_client
+    answers = requests.map do |request|
+      respond_with(request.id, [ client_file(title: "#{request.title}.pdf") ])
+      answer = response.parsed_body.dig("message", "id")
+      post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-#{request.id}" }
+      expect(response).to have_http_status(:created)
+      answer
+    end
+    thread_ids = requests.map(&:client_portal_thread_id).uniq
+
+    as_staff
+    marks_queries = []
+    # The marks read: messages filtered by request and kind (values are bound, so match the columns).
+    counter = lambda do |*, payload|
+      sql = payload[:sql]
+      marks_queries << sql if sql.include?('"client_portal_messages"."portal_file_request_id"') && sql.include?('"client_portal_messages"."kind"')
+    end
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+      thread_ids.each { |id| get "/api/v1/admin/portal_threads/#{id}" }
+    end
+    expect(response).to have_http_status(:ok)
+    expect(marks_queries.size).to eq(thread_ids.size)
+    rows = thread_ids.flat_map do |id|
+      get "/api/v1/admin/portal_threads/#{id}"
+      data.fetch("messages")
+    end
+    expect(rows.select { |row| row["marked_wrong"] }.map { |row| row["id"] }).to match_array(answers)
+    expect(rows.filter_map { |row| row.dig("file_request", "last_response_set_aside_by") }.uniq).to eq([ "client" ])
+
+    period = PayrollSubmissionPeriod.find(requests.first.payroll_submission_period_id)
+    marks_queries.clear
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { get "/api/v1/admin/payroll_submission_periods/#{period.id}" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(data.fetch("file_requests").size).to eq(3)
+    expect(marks_queries.size).to eq(1)
+
+    # A newer file for the first request: the old one keeps its mark, the new one has none.
+    as_client
+    respond_with(requests.first.id, [ client_file(title: "Right one.pdf") ])
+    newer = response.parsed_body.dig("message", "id")
+    as_staff
+    get "/api/v1/admin/portal_threads/#{requests.first.client_portal_thread_id}"
+    by_id = data.fetch("messages").index_by { |row| row["id"] }
+    expect(by_id.fetch(answers.first)["marked_wrong"]).to be(true)
+    expect(by_id.fetch(newer)["marked_wrong"]).to be(false)
+  end
+
+  it "refuses a wrong-file step for an older file, another company, a view-only client or an employee" do
+    request_file
+    request = PortalFileRequest.find(data.fetch("id"))
+    as_client
+    respond_with(request.id, [ client_file ])
+    first = response.parsed_body.dig("message", "id")
+    respond_with(request.id, [ client_file(title: "Second.pdf") ])
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: first }
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("A newer file was sent. Look at that one first.")
+    current = request.reload.last_response_message_id
+
+    other_client = create(:user, company: other_company, organization: org, role: "client")
+    create(:company_assignment, user: other_client, company: other_company)
+    viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+    create(:company_assignment, user: viewer, company: company)
+    employee_user = create(:user, company: company, organization: org, role: "employee")
+
+    as_client(other_client, other_company)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: current }
+    expect(response).to have_http_status(:not_found)
+    [ viewer, employee_user ].each do |user|
+      as_client(user, company)
+      post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: current }
+      expect(response).to have_http_status(:forbidden), user.role
+    end
+    expect(request.reload.status).to eq("responded")
+
+    # Someone helping under the client's sign-in can't say it either.
+    as_client
+    allow(Current).to receive(:impersonated_session?).and_return(true)
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: current }
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => "impersonated")
+    expect(request.reload.status).to eq("responded")
+  end
+
   it "keeps an unresolved request from marking the pay period complete" do
     company.update!(payroll_intake_source_types: [ "mosa_revel" ])
     period = PayrollSubmissions::Catalog.new(company: company).then { |catalog| catalog.materialize!(catalog.resolve(period_ref)) }
@@ -418,6 +549,110 @@ RSpec.describe "Portal file requests", type: :request do
       expect(pay_period.reload).to be_approved
     end
     post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", params: { acknowledged_outstanding_file_request_ids: [] }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  # What the finalize window shows: each outstanding request's state and version.
+  def shown_states
+    get "/api/v1/admin/pay_periods/#{pay_period.id}"
+    expect(response).to have_http_status(:ok)
+    response.parsed_body.dig("pay_period", "outstanding_file_requests").map do |shown|
+      { id: shown.fetch("id"), status: shown.fetch("status"), version: shown.fetch("lock_version") }
+    end
+  end
+
+  def commit_with(states, ids: states.map { |state| state[:id] })
+    post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
+      acknowledged_outstanding_file_request_ids: ids, acknowledged_outstanding_file_request_states: states,
+      expected_next_check_number: company.reload.next_check_number }
+  end
+
+  def expect_changed_list_refusal
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body["code"]).to eq("outstanding_file_requests_changed")
+    expect(response.parsed_body["error"]).to include("Review the updated list")
+    expect(pay_period.reload).to be_approved
+  end
+
+  # A sent file, and the finalize window staff opened while it read "File sent".
+  def sent_and_shown
+    ready_for_commit
+    request_file
+    request = PortalFileRequest.find(data.fetch("id"))
+    as_client
+    respond_with(request.id, [ client_file ])
+    expect(response).to have_http_status(:created)
+    [ request, response.parsed_body.dig("message", "id"), shown_states ]
+  end
+
+  it "refuses a commit when a file shown as sent was since marked wrong, then commits from the state shown again" do
+    request, answer, shown = sent_and_shown
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-commit" }
+    expect(response).to have_http_status(:created)
+    commit_with(shown)
+    expect_changed_list_refusal
+
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses a commit when the sent file was replaced and the request still reads File sent" do
+    request, _answer, shown = sent_and_shown
+    respond_with(request.id, [ client_file(title: "Riley timesheet corrected.pdf") ])
+    expect(response).to have_http_status(:created)
+    expect(request.reload.status).to eq("responded")
+    expect(shown.first[:status]).to eq("responded")
+    commit_with(shown)
+    expect_changed_list_refusal
+
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses a commit when the file was marked wrong and a new one sent, back to File sent" do
+    request, answer, shown = sent_and_shown
+    post "/api/v1/client/portal_file_requests/#{request.id}/mark_wrong_file", params: { response_message_id: answer, idempotency_key: "wrong-resend" }
+    respond_with(request.id, [ client_file(title: "Riley timesheet right one.pdf") ])
+    expect(request.reload.status).to eq("responded")
+    commit_with(shown)
+    expect_changed_list_refusal
+
+    commit_with(shown_states)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "refuses malformed states with the same plain refusal, never a 500" do
+    request, _answer, shown = sent_and_shown
+    state = shown.first
+    [
+      "responded",
+      { id: request.id, status: "responded", version: state[:version] },
+      [ "responded" ],
+      [ { id: request.id, status: "responded" } ],
+      [ state.merge(version: "one") ],
+      [ state.merge(id: "x") ],
+      [ state.merge(status: "") ],
+      [ state, state ],
+      [ state, state.merge(id: request.id + 1000) ],
+      [],
+      [ nil ],
+      nil
+    ].each do |states|
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
+        acknowledged_outstanding_file_request_ids: [ request.id ], acknowledged_outstanding_file_request_states: states,
+        expected_next_check_number: company.reload.next_check_number }
+      expect_changed_list_refusal
+    end
+
+    commit_with(shown)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "checks an older open tab that sends no states by ID only, as before" do
+    request, _answer, _shown = sent_and_shown
+    respond_with(request.id, [ client_file(title: "Riley timesheet corrected.pdf") ])
+    post "/api/v1/admin/pay_periods/#{pay_period.id}/commit", as: :json, params: {
+      acknowledged_outstanding_file_request_ids: [ request.id ], expected_next_check_number: company.reload.next_check_number }
     expect(response).to have_http_status(:ok), response.body
   end
 

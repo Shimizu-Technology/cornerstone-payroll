@@ -29,6 +29,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/app/w2c-corrections' },
   { path: '/app/sign-in-as' },
   { path: '/support-access' },
+  { path: '/give-coworker-access' },
   { path: '/team-access' },
   { path: '/client/team-access' },
   { path: '/messages' },

@@ -597,7 +597,7 @@ describe('PayPeriods check numbering', () => {
     expect(within(dialog).getByRole('alert').textContent).toMatch(/at or below the last one used \(5000\)/);
     expect(apiMocks.commit).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm commit' }));
-    await waitFor(() => expect(apiMocks.commit).toHaveBeenCalledWith(12, { acknowledged_outstanding_file_request_ids: [], expected_next_check_number: 1001 }));
+    await waitFor(() => expect(apiMocks.commit).toHaveBeenCalledWith(12, { acknowledged_outstanding_file_request_ids: [], acknowledged_outstanding_file_request_states: [], expected_next_check_number: 1001 }));
   });
 });
 

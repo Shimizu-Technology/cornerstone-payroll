@@ -3,6 +3,11 @@ import type { FormsAudience, FormsTrackerRow } from '@/services/onboarding-forms
 
 const W4_NEEDS_ACTION = new Set(['missing', 'missing_no_paper_found', 'missing_exempt_expired', 'exempt_renew', 'keyed_scan_missing', 'on_file_elsewhere']);
 
+/** The tracker's line for a signed W-4 or W-9 the firm is checking, for a client. */
+export function firmCheckingLine(firm: string): string {
+  return `${sentenceStart(firm)} is checking this. Nothing for you to do.`;
+}
+
 /**
  * Whose turn it is on a tracker row (a signed W-4 or W-9 waiting for review, or any W-4 row), from the row's real state and what the person
  * looking can do. In order: a signed form waiting for review, an IRS letter, where the latest W-4 request stands (the server's w4_turn:
@@ -18,9 +23,7 @@ export function w4TurnLine(row: FormsTrackerRow, { audience, firm, canReview, ca
   // A signed form waiting for review, W-4 or W-9: whoever can review has it.
   if (row.review_id) {
     if (canReview) return `Your turn: check the signed ${row.form === 'w4' ? 'W-4' : 'W-9'} and apply it.`;
-    return audience === 'client'
-      ? `${sentenceStart(firm)} is checking this. Nothing for you to do.`
-      : 'Waiting for a reviewer. Nothing for you to do.';
+    return audience === 'client' ? firmCheckingLine(firm) : 'Waiting for a reviewer. Nothing for you to do.';
   }
   if (row.form !== 'w4') return null;
   // An IRS letter wins over any older request still open.

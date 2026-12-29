@@ -1687,7 +1687,8 @@ export function EmployeeForm() {
 
       if (!isCurrentSubmission()) return;
       const createdDocumentsMessage = `Employee created. Before their first payroll is approved, upload and verify: ${createdMissingDocuments.join(', ')}.`;
-      if (isClient && paperEntryActive && paperScan && paperScanLegible && (w4ReviewRequestId || w4ElectionId)) {
+      // A W-4 kept as invalid gets no scan: nothing was submitted to attach it to.
+      if (isClient && paperEntryActive && paperScan && paperScanLegible && !paperW4Rejected && (w4ReviewRequestId || w4ElectionId)) {
         try {
           await signedFormUploadsApi.uploadW4({
             companyId: requestedCompanyId, employeeId: savedEmployeeId, audience: 'client', file: paperScan,
@@ -1700,7 +1701,8 @@ export function EmployeeForm() {
             : 'The W-4 was saved. Open employee documents to retry attaching the signed scan.'];
         }
       }
-      notify(!portalNotice && !isEditing && createdMissingDocuments.length
+      // A rejected paper W-4 says only that (below), never that the save succeeded.
+      if (!paperW4Rejected) notify(!portalNotice && !isEditing && createdMissingDocuments.length
         ? { tone: 'success', message: createdDocumentsMessage, children: <>
           {createdDocumentsMessage}{' '}
           <Link className="font-semibold text-primary-700" to={employeeDocumentsPath(companyId, savedEmployeeId, { returnTo })}>Open documents</Link>

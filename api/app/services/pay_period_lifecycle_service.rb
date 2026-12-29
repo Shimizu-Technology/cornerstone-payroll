@@ -103,9 +103,13 @@ class PayPeriodLifecycleService
     pay_period
   end
 
+  # The commit came without file request states (an older open tab), unlike a null value.
+  STATES_NOT_SENT = Object.new.freeze
+
   attr_reader :acknowledged_outstanding_file_requests, :acknowledged_verification_items
 
-  def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil)
+  def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil,
+              acknowledged_outstanding_file_request_states: STATES_NOT_SENT)
     acknowledgement_ids = { batch: [], entries: [] }
     created_receipt = nil
     with_financial_pay_period_lock do
@@ -143,6 +147,7 @@ class PayPeriodLifecycleService
 
         requests = pay_period.outstanding_client_file_requests.lock.to_a
         validate_file_request_snapshot!(requests, acknowledged_outstanding_file_request_ids)
+        validate_file_request_states!(requests, acknowledged_outstanding_file_request_states)
         validate_check_number_snapshot!(expected_next_check_number)
         required_verification_items = validate_verification_acknowledgements!(acknowledged_verification_items)
         PayrollSubmissions::LinkPayPeriod.for_commit!(pay_period)
@@ -215,6 +220,42 @@ class PayPeriodLifecycleService
     return if Array(acknowledged_ids).map(&:to_i).uniq.sort == requests.map(&:id).sort
 
     raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
+  end
+
+  # The state each request was shown in: its status and its version
+  # (lock_version, bumped on every change to the request, including a file
+  # replaced while it stays File sent, or marked wrong and sent again). An
+  # older open tab sends no states and is checked by ID only, as before.
+  # Anything malformed gets the same refusal as a changed list, never a 500.
+  def validate_file_request_states!(requests, acknowledged_states)
+    return if acknowledged_states.equal?(STATES_NOT_SENT)
+
+    shown = parse_file_request_states(acknowledged_states)
+    unchanged = shown && shown.size == requests.size && requests.all? do |request|
+      state = shown[request.id]
+      state && state[:status] == request.status.to_s && state[:version] == request.lock_version
+    end
+    return if unchanged
+
+    raise CommitConflict.new("outstanding_file_requests_changed", "The outstanding client file requests changed. Review the updated list and confirm again.")
+  end
+
+  # { id => { status:, version: } }, or nil when any entry isn't an object
+  # with a positive id, a status and a whole-number version, or an id repeats.
+  def parse_file_request_states(raw)
+    return nil unless raw.is_a?(Array)
+
+    raw.each_with_object({}) do |entry, states|
+      entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+      return nil unless entry.is_a?(Hash)
+
+      entry = entry.stringify_keys
+      id, status, version = entry.values_at("id", "status", "version").map(&:to_s)
+      return nil unless id.match?(/\A[1-9]\d*\z/) && status.present? && version.match?(/\A\d+\z/)
+      return nil if states.key?(id.to_i)
+
+      states[id.to_i] = { status: status, version: version.to_i }
+    end
   end
 
   def validate_check_number_snapshot!(expected)

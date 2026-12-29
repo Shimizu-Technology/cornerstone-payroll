@@ -67,10 +67,13 @@ export function ClientPeriodFilesLink({ startDate, endDate }: { startDate: strin
   return <PeriodFilesLink files={useClientPeriodFiles(startDate, endDate)} />;
 }
 
-/** Where a question about this payday goes: its conversation, else its files page, else Messages. */
+/**
+ * Where a question about this payday goes, with the cursor in the message
+ * box: its conversation, else a new message about this payday, else a new message.
+ */
 function questionHref(files: PeriodFiles | null): string {
-  if (files?.threadId) return `/messages?thread_id=${files.threadId}`;
-  return files ? `/payroll-files/${encodeURIComponent(files.ref)}` : '/messages';
+  if (files?.threadId) return `/messages?thread_id=${files.threadId}&compose=1`;
+  return files ? `/messages?period_ref=${encodeURIComponent(files.ref)}&compose=1` : '/messages?compose=1';
 }
 
 export function ClientPayPeriodDetail(): ReactElement {

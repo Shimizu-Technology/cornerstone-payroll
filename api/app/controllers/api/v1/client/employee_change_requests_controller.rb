@@ -203,7 +203,9 @@ module Api
             created_at: change_request.created_at,
             reviewed_at: change_request.reviewed_at,
             requested_effective_on: change_request.requested_effective_on,
-            people_request_kind: people_request_kind(change_request)
+            people_request_kind: people_request_kind(change_request),
+            # A contractor's W-9 details, which the firm checks like a W-4.
+            carries_w9: change_request.proposed_changes.to_h.keys.intersect?(%w[w9_on_file contractor_ein])
           }
 
           if include_payloads && change_request.profile_address?

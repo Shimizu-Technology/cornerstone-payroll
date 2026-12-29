@@ -23,10 +23,12 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSupportSession } from '@/lib/support-session';
 import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
+import { useMoreBelow } from './useMoreBelow';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { safeExternalUrl } from '@/lib/safe-url';
 import {
@@ -369,12 +371,17 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const expandButtonRef = useRef<HTMLButtonElement | null>(null);
   const commandButtonRef = useRef<HTMLButtonElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  // The tag is about 70px: a menu box under 240px gets none rather than one that covers what's focused.
+  const moreBelow = useMoreBelow(navRef, [collapsed], { minHeight: 240 });
   const [expandTooltipVisible, setExpandTooltipVisible] = useState(false);
   const [commandTooltipVisible, setCommandTooltipVisible] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
+  // Sign in as or View As: pages that only send for the client stay out of the menu and Find.
+  const supportSession = useSupportSession();
   const navContext = buildNavigationContext({
     user,
     isAccountant,
@@ -393,6 +400,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     w2cCorrectionsAvailable,
     accountingHandoffAvailable,
     remittanceQueueAvailable,
+    supportSession,
     counts,
   });
   const navigationGroups = getVisibleNavigationGroups(navContext, { includeAccountMenu: true });
@@ -536,7 +544,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
       </div>
 
       {/* Nav: all clients, then the selected client's frame, then the firm */}
-      <nav aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto pb-4', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
+      {/* While "More below" shows, scroll-padding keeps a link keyboard focus scrolls to clear of it. */}
+      <nav ref={navRef} aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto', moreBelow && 'scroll-pb-24', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
         {allClientsGroups.map((group) => renderGroup(group, 'section'))}
 
         {clientGroups.length > 0 && (
@@ -560,6 +569,23 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         {firmGroups.length > 0 && (
           <div className={cn(!collapsed && 'mt-3')}>
             {firmGroups.map((group) => renderGroup(group, 'section'))}
+          </div>
+        )}
+        {/* The menu's bottom space, as an element: padding on the box would hold the tag above its bottom edge. */}
+        <div aria-hidden="true" className="h-4" />
+        {moreBelow && (
+          // A sign the menu goes on. Keyboard and screen reader users already
+          // reach every link (focus scrolls it into view, clear of this tag),
+          // so this is for a mouse or finger and stays out of the tab order.
+          // It takes no height, so it never counts as more menu to scroll to.
+          <div className={cn('pointer-events-none sticky bottom-0 z-10 h-0', collapsed ? '-mx-2' : '-mx-3')}>
+            <div className="absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-white via-white/90 to-transparent pb-2 pt-6" data-menu-more-below>
+            <button type="button" tabIndex={-1} aria-hidden="true"
+              onClick={() => navRef.current?.scrollBy({ top: Math.round(navRef.current.clientHeight * 0.7), behavior: 'smooth' })}
+              className="pointer-events-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-800 shadow-sm hover:bg-neutral-50">
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />{!collapsed && 'More below'}
+            </button>
+            </div>
           </div>
         )}
       </nav>

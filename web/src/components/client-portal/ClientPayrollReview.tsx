@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { clientPayPeriodsApi } from '@/services/api';
-import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { formatDate, formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
@@ -15,6 +15,8 @@ import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { guamToday } from '@/lib/tax-practice';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 
@@ -49,12 +51,30 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [note, setNote] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  // Approve tapped before the box: say what to do and move to the box.
+  const [boxNeeded, setBoxNeeded] = useState(false);
+  const confirmBox = useRef<HTMLInputElement>(null);
   const [confirmTakeBack, setConfirmTakeBack] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<PdfArtifact | null>(null);
   const review = payPeriod.payroll_review;
   const canReview = payPeriod.status === 'approved' && !!review?.published_at;
+  const userId = useOptionalAuth()?.user?.id;
+  // Approved, not final yet: the firm is finishing it.
+  const approved = canReview && review?.status === 'approved';
+  const firmApproved = review?.approval_method === 'cornerstone_override';
+  // "You approved" only when it was this person, never for the firm's approval.
+  const youApproved = approved && !firmApproved && userId != null && review?.approved_by_id === userId;
+  const approvedLine = firmApproved
+    ? `${Firm} approved this payroll for you.`
+    : youApproved
+    ? 'You approved this payroll.'
+    : `${review?.approved_by_name || 'Someone at your company'} approved this payroll.`;
+  // No "before the payday" once the payday is here.
+  const paydayAhead = !!payPeriod.pay_date && payPeriod.pay_date > guamToday();
+  const finalCopyWhen = `The final copy shows on this page when ${firm} finishes it${paydayAhead ? `, before the ${formatDate(payPeriod.pay_date)} payday` : ''}.`;
+  const approvedCopy = youApproved ? 'the copy you approved' : 'the approved copy';
   // The server's flag is already false for a Client viewer; this keeps the
   // controls hidden even if a stale payload says otherwise.
   const decisionOpen = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
@@ -81,7 +101,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       try { await onDone(); } catch { /* Keep the recovery message if reload fails. */ }
     } else setError(cause instanceof Error ? cause.message : fallback);
   };
-  useEffect(() => { setConfirmed(false); setConfirmTakeBack(false); setArtifact(null); }, [review?.id]);
+  useEffect(() => { setConfirmed(false); setBoxNeeded(false); setConfirmTakeBack(false); setArtifact(null); }, [review?.id]);
 
   const preview = async (view: boolean, allStubs = false) => {
     if (!review) return;
@@ -91,7 +111,9 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         ? await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id, 'all_stubs')
         : await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id);
       const filename = file.filename || `Payroll_PREVIEW_rev${review.revision}.pdf`;
-      if (view) setArtifact({ blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
+      if (view) setArtifact(approved
+        ? { blob: file.blob, filename, title: youApproved ? 'The payroll you approved' : 'The approved payroll', note: `It says PREVIEW until ${firm} finishes it. ${finalCopyWhen}` }
+        : { blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
       else {
         const url = URL.createObjectURL(file.blob);
         const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename;
@@ -158,17 +180,21 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   return <Card className="border-primary-200">
     <CardContent className="space-y-4 pt-6 [&_button]:min-h-11">
       <div>
-        <h2 className="text-xl font-semibold text-neutral-950">Draft payroll</h2>
-        <p className="mt-1 text-sm text-neutral-700">{canReview
+        <h2 className="text-xl font-semibold text-neutral-950">{youApproved ? 'Payroll you approved' : approved ? 'Approved payroll' : 'Draft payroll'}</h2>
+        <p className="mt-1 text-sm text-neutral-700">{approved
+          ? `${approvedLine} ${Firm} is finishing it. ${finalCopyWhen}`
+          : canReview
           ? `${review?.published_at ? `Shared ${formatGuam(review.published_at)}. ` : ''}${canDecide ? 'Look it over, then approve it or ask for a change.' : 'Not final yet.'}`
           : 'This draft is closed. See what happened so far below.'}</p>
       </div>
       {canReview && <>
         <div className="flex flex-wrap gap-3">
-          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>View draft</Button>
-          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>Download draft</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>{approved ? `View ${approvedCopy}` : 'View draft'}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>{approved ? `Download ${approvedCopy}` : 'Download draft'}</Button>
         </div>
-        <p className="text-sm text-neutral-600">The draft shows the paper checks, plus pay stubs for people paid by bank deposit.</p>
+        <p className="text-sm text-neutral-600">{approved
+          ? `This copy says PREVIEW until ${firm} finishes the payroll. It shows the paper checks, plus pay stubs for people paid by bank deposit.`
+          : 'The draft shows the paper checks, plus pay stubs for people paid by bank deposit.'}</p>
         <Button variant="outline" className="h-auto whitespace-normal text-left" disabled={busy} onClick={() => void preview(false, true)}>All pay stubs (including paper-check employees)</Button>
       </>}
       {review?.approval_method === 'cornerstone_override' && <div role="status" className="text-success-800">
@@ -200,12 +226,24 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       {canDecide && <div className="max-w-3xl space-y-4">
         <label className="block text-sm font-medium" htmlFor="review-note">Note for {firm} (needed to request changes)</label>
         <Textarea id="review-note" value={note} onChange={event => setNote(event.target.value)} maxLength={2000} disabled={busy} />
-        <label className="flex items-start gap-3 text-sm leading-6">
-          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={busy} />
-          <span>I looked over this draft. {review.acknowledgement}</span>
+        {/* The server keeps its own fixed approval wording as the record; this is the plain sentence people agree to. */}
+        <label className={`flex items-start gap-3 rounded-lg text-sm leading-6${boxNeeded ? ' bg-warning-50 p-2 ring-2 ring-warning-400' : ''}`}>
+          <input ref={confirmBox} type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={confirmed}
+            aria-describedby={boxNeeded ? 'approve-box-needed' : undefined}
+            onChange={event => { setConfirmed(event.target.checked); if (event.target.checked) setBoxNeeded(false); }} disabled={busy} />
+          <span>I looked over this payroll and approve it.</span>
         </label>
+        {boxNeeded && <p id="approve-box-needed" role="alert" className="text-sm font-semibold text-warning-900">Check the box above first, then tap Approve this payroll.</p>}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <Button disabled={busy || !confirmed} onClick={() => void decide(true)}>Approve this payroll</Button>
+          <Button disabled={busy} onClick={() => {
+            if (!confirmed) {
+              setBoxNeeded(true);
+              confirmBox.current?.scrollIntoView?.({ block: 'center' });
+              confirmBox.current?.focus();
+              return;
+            }
+            void decide(true);
+          }}>Approve this payroll</Button>
           <Button variant="outline" disabled={busy || !note.trim()} onClick={() => void decide(false)}>Request changes</Button>
           <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
         </div>

@@ -18,6 +18,7 @@ module Api
         DEFAULT_PER_PAGE = 25
         MAX_PER_PAGE = 500
         AUDIT_FAILURE_MESSAGE = "This change was not saved because its activity record could not be written. Please try again."
+        PAPER_W4_KEPT_INVALID = "Paper W-4 kept as invalid. Ask the employee for a new W-4."
 
         class AuditWriteFailed < StandardError; end
 
@@ -204,7 +205,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: result.w4_request ? "Paper W-4 sent to #{payroll_firm_name} for review. #{update_message(result.change_request)}" : update_message(result.change_request)
+              message: result.w4_request ? paper_w4_message(result) : update_message(result.change_request)
             }
           end
         rescue ModuleSwitch::Off => e
@@ -953,7 +954,11 @@ module Api
         end
 
         def update_client_managed_message(result)
-          w4_note = "Your paper W-4 was sent to #{payroll_firm_name} for review." if result.w4_request
+          w4_note = if result.w4_request&.status == "rejected"
+            PAPER_W4_KEPT_INVALID
+          elsif result.w4_request
+            "Your paper W-4 was sent to #{payroll_firm_name} for review."
+          end
           if result.change_request
             message = if result.change_request.profile_address?
               "Your address request was sent for review. Your current address stays on file until it’s approved."
@@ -962,7 +967,7 @@ module Api
             end
             return [ w4_note, message ].compact.join(" ")
           end
-          return w4_note if w4_note
+          return [ w4_note, other_changes_saved(result) ].compact.join(" ") if w4_note
 
           "Saved. Payroll staff at #{payroll_firm_name} have been notified to verify this change."
         end
@@ -1035,6 +1040,23 @@ module Api
         rescue StandardError => e
           Rails.logger.error("[ClientEmployeesController] Audit log failed; rolling back #{action}: #{e.class}")
           raise AuditWriteFailed, e.message
+        end
+
+        # What happened to a paper W-4, then to any other change made with it.
+        def paper_w4_message(result)
+          # A W-4 kept as invalid is never said to be sent; the other changes still were.
+          rejected = result.w4_request.status == "rejected"
+          w4_note = rejected ? PAPER_W4_KEPT_INVALID : "Paper W-4 sent to #{payroll_firm_name}. They check it before it's used for pay."
+          others = if result.change_request
+            rejected ? "Your other changes went to #{payroll_firm_name} for approval." : "Your other changes went to them for approval too."
+          else
+            other_changes_saved(result)
+          end
+          [ w4_note, others ].compact.join(" ")
+        end
+
+        def other_changes_saved(result)
+          "Your other changes were saved." if result.applied_direct_fields.present?
         end
 
         def update_message(change_request)

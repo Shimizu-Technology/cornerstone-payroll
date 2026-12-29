@@ -226,8 +226,8 @@ it('a second Replace keeps the file already chosen for the first, and both go in
   fireEvent.click(within(current).getByRole('button', { name: 'Replace tips-2.xlsx' }));
   const both = await screen.findByRole('form', { name: 'Replace files' });
   expect(within(both).getByText('revel-new.pdf')).toBeTruthy();
-  await waitFor(() => expect(document.activeElement).toBe(within(both).getByLabelText('Tips & loans workbook (Excel)')));
-  fireEvent.change(within(both).getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  await waitFor(() => expect(document.activeElement).toBe(within(both).getByLabelText('Tips & loans Excel file')));
+  fireEvent.change(within(both).getByLabelText('Tips & loans Excel file'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
   fireEvent.click(within(both).getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const sent = mocks.submit.mock.calls[0][1] as FormData;

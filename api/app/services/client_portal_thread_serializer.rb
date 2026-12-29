@@ -23,10 +23,34 @@ class ClientPortalThreadSerializer
       .pluck(:client_portal_thread_id, :last_displayed_message_id).to_h
     @open_request_counts = PortalFileRequest.outstanding.where(client_portal_thread_id: threads.map(&:id))
       .group(:client_portal_thread_id).count
+    preload_file_request_marks(PortalFileRequest.where(client_portal_thread_id: threads.map(&:id)).pluck(:id))
+  end
+
+  # One query for every request about to be shown: which sent files the
+  # client said were wrong, and who last set a sent file aside.
+  def preload_file_request_marks(request_ids)
+    @file_request_marks ||= {}
+    ids = request_ids.compact.uniq - @file_request_marks.keys
+    return if ids.empty?
+
+    ids.each { |id| @file_request_marks[id] = { wrong_response_ids: [], set_asides: [] } }
+    latest_response = {}
+    ClientPortalMessage.where(portal_file_request_id: ids, kind: %w[file_response file_request_asked_again]).order(:id)
+      .pluck(:id, :portal_file_request_id, :kind, :author_audience).each do |id, request_id, kind, audience|
+      marks = @file_request_marks[request_id]
+      if kind == "file_response"
+        latest_response[request_id] = id
+      else
+        marks[:set_asides] << [ id, audience ]
+        # The client's step always names the file that was current then.
+        marks[:wrong_response_ids] << latest_response[request_id] if audience == "client" && latest_response[request_id]
+      end
+    end
   end
 
   def thread(thread, include_messages: false)
     thread_messages = include_messages ? messages_for_thread(thread) : nil
+    preload_file_request_marks(thread_messages.map(&:portal_file_request_id)) if thread_messages
 
     payload = {
       id: thread.id,
@@ -71,7 +95,11 @@ class ClientPortalThreadSerializer
       # The first file, for readers of the single-attachment shape.
       document: documents.first,
       documents: documents,
-      file_request: file_request(message.file_request)
+      file_request: file_request(message.file_request),
+      # This sent file is the one the client said was wrong. It stays marked
+      # after a newer file arrives or the request is withdrawn.
+      marked_wrong: message.kind == "file_response" && message.portal_file_request_id.present? &&
+        file_request_marks(message.portal_file_request_id)[:wrong_response_ids].include?(message.id)
     }
   end
 
@@ -95,6 +123,9 @@ class ClientPortalThreadSerializer
       last_response_message_id: request.last_response_message_id,
       responded_by_name: request.responded_by&.name,
       responded_at: request.responded_at,
+      # Who set the last sent file aside (the client saying it was wrong, or
+      # staff asking again) while the request waits for the right one.
+      last_response_set_aside_by: last_response_set_aside_by(request),
       resolved_by_name: request.resolved_by&.name,
       resolved_at: request.resolved_at,
       created_at: request.created_at,
@@ -133,6 +164,17 @@ class ClientPortalThreadSerializer
   end
 
   private
+
+  def last_response_set_aside_by(request)
+    return nil unless request.status == "requested" && request.last_response_message_id
+
+    file_request_marks(request.id)[:set_asides].select { |id, _audience| id > request.last_response_message_id }.last&.last
+  end
+
+  def file_request_marks(request_id)
+    preload_file_request_marks([ request_id ]) unless @file_request_marks&.key?(request_id)
+    @file_request_marks[request_id]
+  end
 
   MESSAGE_INCLUDES = [ :author, { client_document: [ :employee, :uploaded_by ] },
     { attachments: { client_document: [ :employee, :uploaded_by ] } },

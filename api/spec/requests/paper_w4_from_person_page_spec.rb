@@ -53,6 +53,23 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     }
   end
 
+  # A client login's paper W-4 scan needs these on besides the W-4 ones.
+  def enable_client_scans!
+    claims = { "sub" => admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 1 ], "two_factor_enabled" => true }
+    ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil)
+    ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: admin, expected_id: nil, checks: { "staff_script" => "Passed" })
+    ModuleSwitch.turn_on!(company, "hr.signed_form_uploads", actor: admin, expected_id: nil, session_claims: claims,
+      checks: { "upload_walkthrough" => "Passed", "r2_private_bucket" => "Verified", "r2_no_overwrite_412" => "Verified" })
+  end
+
+  def upload_scan(employee, **target)
+    scan = Rack::Test::UploadedFile.new(StringIO.new("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"),
+      "application/pdf", original_filename: "w4.pdf")
+    post "/api/v1/client/employees/#{employee.id}/signed_form_uploads", headers: headers(manager), params: {
+      form_kind: "w4", file: scan, legibility_confirmed: true, received_on: paper[:received_on], **target
+    }
+  end
+
   around { |example| travel_to(Time.utc(2026, 12, 21, 2)) { example.run } }
 
   before { enable_w4_review!(company, admin) }
@@ -68,6 +85,65 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
       expect(EmployeeChangeRequest.where(employee: worker).pluck(:request_kind)).to eq([ "w4" ])
       expect(worker.employee_w4_elections.where(employee_change_request_id: w4.id)).to be_empty
     end
+  end
+
+  it "makes no employee update when a rate is blank on file and the form sends 0, and says one plain thing" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    patch "/api/v1/client/employees/#{hourly.id}", params: { employee: form_payload(hourly) }, headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["change_request"]).to be_nil
+    expect(EmployeeChangeRequest.where(employee: hourly).pluck(:request_kind)).to eq([ "w4" ])
+    expect(response.parsed_body["message"]).to eq("Paper W-4 sent to Example Bookkeeping. They check it before it's used for pay.")
+    expect(hourly.reload.retirement_rate).to be_nil
+  end
+
+  it "with all four rates blank, sends a W-4 and a raise in one save, and staff approve both without touching the rates" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    create(:pay_period, company: company, start_date: Date.new(2026, 12, 14), end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31))
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    update = EmployeeChangeRequest.find(response.parsed_body.dig("change_request", "id"))
+    w4 = EmployeeChangeRequest.find(response.parsed_body.dig("w4_request", "id"))
+    # Only the raise goes for approval: the blank rates and the form's 0s are the same.
+    expect(update.proposed_changes.keys).to eq([ "pay_rate" ])
+    expect(update.original_values.keys).to eq([ "pay_rate" ])
+
+    patch "/api/v1/admin/employee_change_requests/#{update.id}/approve", headers: headers(admin), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    target = w4.reload.w4_timing.default_target
+    post "/api/v1/admin/w4_reviews/#{w4.id}/apply", headers: headers(admin), as: :json,
+      params: { effective_on: target.effective_on, target_pay_date: target.pay_date }
+    expect(response).to have_http_status(:ok), response.body
+
+    expect(update.reload.status).to eq("approved")
+    expect(w4.reload.status).to eq("approved")
+    expect(hourly.reload.pay_rate.to_f).to eq(16.5)
+    expect(hourly.slice(:retirement_rate, :roth_retirement_rate, :employer_retirement_match_rate, :employer_roth_match_rate).values).to all(be_nil)
+  end
+
+  it "saves a direct change beside blank rates without writing the rates" do
+    hourly.update_columns(retirement_rate: nil, roth_retirement_rate: nil, employer_retirement_match_rate: nil, employer_roth_match_rate: nil)
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).except(:w4_paper_entry, :received_on, :w4_paper_receipt).merge(job_title: "Line cook") },
+      headers: headers(manager), as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(hourly.reload.job_title).to eq("Line cook")
+    expect(hourly.retirement_rate).to be_nil
+    expect(EmployeeChangeRequest.where(employee: hourly)).to be_empty
+  end
+
+  it "still counts a blank against 0 as a change for fields outside the rates and extra withholding" do
+    service = ClientEmployeeUpdateService.new(employee: hourly, attrs: {}, requested_by: manager, company: company)
+    hourly.update_columns(department_id: nil)
+    expect(service.send(:attribute_changed?, :department_id, 0)).to be(true)
+    hourly.update_columns(additional_withholding: nil, retirement_rate: nil)
+    expect(service.send(:attribute_changed?, :additional_withholding, 0)).to be(false)
+    expect(service.send(:attribute_changed?, :retirement_rate, "")).to be(false)
+    expect(service.send(:attribute_changed?, :retirement_rate, 0.05)).to be(true)
   end
 
   it "sends an employee update too only when the form also changes something the firm approves" do
@@ -91,6 +167,63 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     expect(response.parsed_body.dig("data", "kind")).to eq("w4_election")
     expect(EmployeeChangeRequest.where(employee: salaried)).to be_empty
     expect(EmployeeVerificationItem.where(employee: salaried).pluck(:event_kind)).to eq([ "w4_change" ])
+  end
+
+  # A paper W-4 a tax agency's lock-in letter rules out is kept as invalid.
+  # Both client save paths say only that, never that it was sent, and its scan
+  # has nothing to attach to (scan uploads are on, and a W-4 that was kept takes one).
+  [ [ "approval", false ], [ "client-managed", true ] ].each do |label, client_managed|
+    it "says only kept as invalid when the lock-in guard rejects a paper W-4 (#{label}), and takes no scan for it" do
+      enable_client_scans!
+      allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(client_managed)
+      allow(W4LockInGuard).to receive(:check!).and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
+      patch "/api/v1/client/employees/#{salaried.id}", params: { employee: form_payload(salaried) }, headers: headers(manager), as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["message"]).to eq("Paper W-4 kept as invalid. Ask the employee for a new W-4.")
+      expect(response.parsed_body.to_json).not_to match(/sent to|submitted/i)
+      rejected = EmployeeChangeRequest.find(response.parsed_body.dig("w4_request", "id"))
+      expect(rejected).to have_attributes(request_kind: "w4", status: "rejected")
+      expect(salaried.employee_w4_elections).to be_empty
+
+      expect { upload_scan(salaried, employee_change_request_id: rejected.id) }.not_to change(EmployeeSignedFormUpload, :count)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("error" => "Paper W-4 request not found for this employee")
+
+      allow(W4LockInGuard).to receive(:check!).and_call_original
+      patch "/api/v1/client/employees/#{hourly.id}", params: { employee: form_payload(hourly) }, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      target = client_managed ? { employee_w4_election_id: hourly.employee_w4_elections.order(:id).last.id }
+        : { employee_change_request_id: response.parsed_body.dig("w4_request", "id") }
+      expect { upload_scan(hourly, **target) }.to change(EmployeeSignedFormUpload, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
+    end
+  end
+
+  # The other changes in the same save still went through, so the answer says so.
+  it "says what happened to the other changes when the paper W-4 is kept as invalid" do
+    allow(W4LockInGuard).to receive(:check!).and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
+    kept = "Paper W-4 kept as invalid. Ask the employee for a new W-4."
+
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("change_request", "status")).to eq("pending")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes went to Example Bookkeeping for approval.")
+
+    patch "/api/v1/client/employees/#{salaried.id}",
+      params: { employee: form_payload(salaried).merge(first_name: "Maya") }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["change_request"]).to be_nil
+    expect(salaried.reload.first_name).to eq("Maya")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes were saved.")
+
+    allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(true)
+    patch "/api/v1/client/employees/#{salaried.id}",
+      params: { employee: form_payload(salaried).merge(first_name: "Mara") }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(salaried.reload.first_name).to eq("Mara")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes were saved.")
   end
 
   it "lets firm staff enter the paper W-4 directly" do

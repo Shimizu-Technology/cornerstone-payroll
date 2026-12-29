@@ -279,18 +279,18 @@ module PayrollSubmissions
         workbook = roles.include?(workbook_role)
         link = answers[:changes_link_url].present?
         unless %w[attach link none].include?(choice)
-          errors["workbook_choice"] = [ "Choose a workbook, a link, or no tips or loans this period" ]
+          errors["workbook_choice"] = [ "Choose: attach the Excel file, send a link, or no tips or loans this period" ]
         end
-        errors[workbook_role] = [ workbook_role == "changes_workbook" ? "Attach the tips & loans workbook" : "Attach the #{linkable_slot.portal_label || linkable_slot.label}" ] if choice == "attach" && !workbook
+        errors[workbook_role] = [ workbook_role == "changes_workbook" ? "Attach the tips & loans Excel file" : "Attach the #{linkable_slot.portal_label || linkable_slot.label}" ] if choice == "attach" && !workbook
         errors["changes_link_url"] = [ "Enter a full https:// link" ] if choice == "link" && !link
         if (workbook && choice != "attach") || (link && choice != "link")
-          errors["workbook_choice"] = [ "Choose exactly one: attach the workbook, send a link, or no tips or loans" ]
+          errors["workbook_choice"] = [ "Choose exactly one: attach the Excel file, send a link, or no tips or loans" ]
         end
         new_excel = prepared.any? { |item| item.role == "attachment" && File.extname(item.file.original_filename).downcase.in?(%w[.xls .xlsx]) }
         new_workbook = prepared.any? { |item| item.role == workbook_role }
         supporting = ActiveModel::Type::Boolean.new.cast(@params[:excel_attachments_supporting])
         if new_excel && !new_workbook && !supporting
-          errors["attachment"] = [ "Is this the tips & loans workbook? Move the Excel file to the workbook slot or confirm it is supporting material." ]
+          errors["attachment"] = [ "Is this the tips & loans Excel file? Use it as the tips & loans Excel file, or confirm it is supporting material." ]
         end
       end
 

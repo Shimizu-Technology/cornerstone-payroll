@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientPayrollReview } from './ClientPayrollReview';
 import { clientPayPeriodsApi } from '@/services/api';
 import type { PayPeriod } from '@/types';
+import { guamToday } from '@/lib/tax-practice';
 import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MemoryRouter } from 'react-router';
@@ -12,14 +13,14 @@ const Wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter><Feedba
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: Wrapper, ...options });
 vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn(), requestChanges: vi.fn(), takeBackChangeRequest: vi.fn(), previewPdf: vi.fn() } }));
 vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }));
-const auth = vi.hoisted(() => ({ isClientViewer: false }));
+const auth = vi.hoisted(() => ({ isClientViewer: false, user: { id: 7 } as { id: number } | null }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
 const period = { id: 5, status: 'approved', can_decide_payroll_review: true, total_gross: 1200, total_net: 1100,
   payroll_review: { id: 11, revision: 2, status: 'pending', published_at: '2026-11-17T00:00:00Z', checksum_short: 'abc123', acknowledgement: 'I approve this exact payroll review revision for processing.' },
 } as PayPeriod;
 const onDone = vi.fn();
 beforeEach(() => { vi.resetAllMocks(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; setClerkImpersonating(false); });
+afterEach(() => { cleanup(); auth.isClientViewer = false; auth.user = { id: 7 }; setClerkImpersonating(false); });
 it('never offers the client’s decision during Sign in as, says why, and still shows the draft', () => {
   setClerkImpersonating(true);
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
@@ -56,8 +57,16 @@ it('says the firm is on it, with no Approve, when the firm must act before the c
 it('requires acknowledgement for approval and binds it to the displayed revision', async () => {
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
   const approve = screen.getByRole('button', { name: 'Approve this payroll' }) as HTMLButtonElement;
-  expect(approve.disabled).toBe(true);
-  fireEvent.click(screen.getByRole('checkbox'));
+  // Tapping before the box says what to do and moves to the box.
+  expect(approve.disabled).toBe(false);
+  fireEvent.click(approve);
+  expect(clientPayPeriodsApi.approveReview).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toBe('Check the box above first, then tap Approve this payroll.');
+  const box = screen.getByRole('checkbox', { name: 'I looked over this payroll and approve it.' });
+  expect(document.activeElement).toBe(box);
+  expect(box.getAttribute('aria-describedby')).toBe('approve-box-needed');
+  fireEvent.click(box);
+  expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.click(approve);
   await waitFor(() => expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledWith(5, 3, { revision_id: 11, acknowledgement: period.payroll_review!.acknowledgement, notes: undefined }));
   expect(onDone).toHaveBeenCalled();
@@ -301,8 +310,8 @@ it('offers a question next to Request changes and keeps approval open', () => {
 
 it('never says revision to the client', () => {
   const { container } = render(<ClientPayrollReview payPeriod={{ ...period, payroll_review_history: [{ ...period.payroll_review!, id: 10, revision: 1, status: 'superseded' }] }} companyId={3} onDone={onDone} />);
-  // The acknowledgement is the server's own wording; everything else is ours.
-  expect((container.textContent ?? '').replace(period.payroll_review!.acknowledgement!, '')).not.toMatch(/revision/i);
+  // The server's fixed approval wording is kept as the record but never shown.
+  expect(container.textContent ?? '').not.toMatch(/revision/i);
 });
 
 it('does not promise a newer draft when staff took one back', () => {
@@ -393,4 +402,44 @@ it('hides the take-back when the server says no, and shows each take-back in his
   expect(screen.getByText(/· Request taken back/)).toBeTruthy();
   expect(screen.getByText(/Taken back by Pat Manager/)).toBeTruthy();
   expect(screen.queryByText(/The change request was taken back\. The same payroll was shared again/)).toBeNull();
+});
+
+it('after approving, says who approved it, that the firm is finishing it, and when the final copy shows', () => {
+  const { container } = render(<ClientPayrollReview payPeriod={{ ...period, pay_date: '2099-12-31', payroll_review: {
+    ...period.payroll_review!, status: 'approved', approval_method: 'client_portal', approved_by_id: 7, approved_by_name: 'Example Manager',
+  } } as PayPeriod} companyId={3} onDone={onDone} />);
+  expect(screen.getByRole('heading', { name: 'Payroll you approved' })).toBeTruthy();
+  const text = container.textContent ?? '';
+  expect(text).toContain('You approved this payroll. Your payroll firm is finishing it. The final copy shows on this page when your payroll firm finishes it, before the Dec 31, 2099 payday.');
+  expect(text).not.toMatch(/draft|Not final yet/i);
+  expect(screen.getByRole('button', { name: 'Download the copy you approved' })).toBeTruthy();
+  expect(text).not.toMatch(/\bis final\b/i);
+});
+
+const approvedPeriod = (review: Partial<NonNullable<PayPeriod['payroll_review']>>, payDate = '2099-12-31') => ({
+  ...period, pay_date: payDate, payroll_review: { ...period.payroll_review!, status: 'approved', ...review },
+} as PayPeriod);
+
+it('names the coworker who approved it and never says “You approved” to someone else', () => {
+  const { container } = render(<ClientPayrollReview payPeriod={approvedPeriod({ approval_method: 'client_portal', approved_by_id: 8, approved_by_name: 'Casey Manager' })} companyId={3} onDone={onDone} />);
+  const text = container.textContent ?? '';
+  expect(screen.getByRole('heading', { name: 'Approved payroll' })).toBeTruthy();
+  expect(text).toContain('Casey Manager approved this payroll. Your payroll firm is finishing it.');
+  expect(text).not.toMatch(/you approved/i);
+  expect(screen.getByRole('button', { name: 'Download the approved copy' })).toBeTruthy();
+});
+
+it('says the firm approved it for the client, even when the approver is this person', () => {
+  const { container } = render(<ClientPayrollReview payPeriod={approvedPeriod({ approval_method: 'cornerstone_override', approved_by_id: 7, approved_by_name: 'Firm Staff', override_reason: 'Approved by phone.' })} companyId={3} onDone={onDone} />);
+  const text = container.textContent ?? '';
+  expect(screen.getByRole('heading', { name: 'Approved payroll' })).toBeTruthy();
+  expect(text).toContain('Your payroll firm approved this payroll for you. Your payroll firm is finishing it.');
+  expect(text).not.toMatch(/you approved/i);
+});
+
+it.each([['has already passed', '2020-01-03'], ['is today', guamToday()]])('makes no promise about a payday that %s', (_when, payDate) => {
+  const { container } = render(<ClientPayrollReview payPeriod={approvedPeriod({ approval_method: 'client_portal', approved_by_id: 7 }, payDate)} companyId={3} onDone={onDone} />);
+  const text = container.textContent ?? '';
+  expect(text).toContain('The final copy shows on this page when your payroll firm finishes it.');
+  expect(text).not.toMatch(/before the .* payday/);
 });

@@ -28,19 +28,21 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
 const uploadPdf = () => fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
 
-it('requires the workbook choice even with no structured changes', async () => {
+it('starts a first send on Attach with the file button showing, and still needs the tips sheet', async () => {
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  expect(screen.getByLabelText('Attach the Excel file')).toHaveProperty('checked', true);
+  expect(screen.getByLabelText('Tips & loans Excel file')).toBeTruthy();
   uploadPdf(); fireEvent.click(screen.getByLabelText('No, nothing else changed')); send();
-  expect(await findFieldError()).toHaveProperty('textContent', 'Choose a workbook, a link, or no tips or loans this period');
+  expect(await findFieldError()).toHaveProperty('textContent', 'Attach the tips & loans Excel file');
   expect(mocks.submit).not.toHaveBeenCalled();
 });
 
 it.each(['attach', 'link', 'none'] as const)('sends an explicit %s choice independently of no changes', async choice => {
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   uploadPdf(); fireEvent.click(screen.getByLabelText('No, nothing else changed'));
-  fireEvent.click(screen.getByLabelText({ attach: 'Attach the workbook', link: 'Send a link instead', none: 'No tips or loans this period' }[choice]));
-  if (choice === 'attach') fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [workbook()] } });
-  if (choice === 'link') fireEvent.change(screen.getByLabelText('Workbook link (https://)'), { target: { value: 'https://example.test/workbook' } });
+  fireEvent.click(screen.getByLabelText({ attach: 'Attach the Excel file', link: 'Send a link instead', none: 'No tips or loans this period' }[choice]));
+  if (choice === 'attach') fireEvent.change(screen.getByLabelText('Tips & loans Excel file'), { target: { files: [workbook()] } });
+  if (choice === 'link') fireEvent.change(screen.getByLabelText('Link to the Excel file (https://)'), { target: { value: 'https://example.test/workbook' } });
   send(); await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
   expect(form.get('intake_source_type')).toBe('mosa_revel');
@@ -56,10 +58,10 @@ it('asks about Excel in Other files and moves it into the visible workbook slot'
   const otherFiles = screen.getByLabelText('Other files') as HTMLInputElement;
   await userEvent.upload(otherFiles, workbook());
   expect(within(screen.getByRole('list', { name: 'Other files to send' })).getByText('tips.XLSX')).toBeTruthy();
-  expect(screen.getByText(/Is this the tips & loans workbook/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Yes, move to workbook slot' }));
-  expect(screen.getByLabelText('Attach the workbook')).toHaveProperty('checked', true);
-  expect(within(screen.getByRole('list', { name: 'Tips & loans workbook (Excel): chosen file' })).getByRole('button', { name: 'Remove tips.XLSX' })).toBeTruthy();
+  expect(screen.getByText(/Is this the tips & loans Excel file/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, use it as the tips & loans Excel file' }));
+  expect(screen.getByLabelText('Attach the Excel file')).toHaveProperty('checked', true);
+  expect(within(screen.getByRole('list', { name: 'Tips & loans Excel file: chosen file' })).getByRole('button', { name: 'Remove tips.XLSX' })).toBeTruthy();
   expect(screen.queryByRole('list', { name: 'Other files to send' })).toBeNull();
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
   send(); await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -87,8 +89,8 @@ it('reuses an interrupted submission key only for identical bytes', async () => 
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   uploadPdf();
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
-  fireEvent.click(screen.getByLabelText('Attach the workbook'));
-  const input = screen.getByLabelText('Tips & loans workbook (Excel)');
+  fireEvent.click(screen.getByLabelText('Attach the Excel file'));
+  const input = screen.getByLabelText('Tips & loans Excel file');
   fireEvent.change(input, { target: { files: [new File(['original'], 'tips.xlsx', { lastModified: 1 })] } });
   send(); await screen.findByText('Connection interrupted');
   const firstKey = (mocks.submit.mock.calls[0][1] as FormData).get('idempotency_key');
@@ -190,7 +192,7 @@ it('prompts for corrected Excel despite a kept workbook and replaces the kept so
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   expect(mocks.submit).not.toHaveBeenCalled();
   expect(fieldError().textContent).toContain('confirm it is supporting material');
-  fireEvent.click(screen.getByRole('button', { name: 'Use this as the tips & loans workbook (replaces the one you sent Nov 14, 10:00 AM ChST)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use this as the tips & loans Excel file (replaces the one you sent Nov 14, 10:00 AM ChST)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -202,7 +204,7 @@ it('prompts for corrected Excel despite a kept workbook and replaces the kept so
 it('retains new Excel with the old workbook only after explicit supporting-material confirmation', async () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
   await userEvent.upload(screen.getByLabelText('Other files'), workbook());
-  fireEvent.click(screen.getByLabelText('These Excel files are supporting material, not the tips & loans workbook'));
+  fireEvent.click(screen.getByLabelText('These Excel files are supporting material, not the tips & loans Excel file'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -281,10 +283,10 @@ it('a second Replace keeps the first: replace the hours report and the workbook,
   rerender(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'changes_workbook', documentId: 2, seq: 2 }} onSent={onSent} />);
   expect(screen.getByRole('heading', { name: 'Replace files' })).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Revel hours report (PDF): chosen file' })).getByText('revel-new.pdf')).toBeTruthy();
-  expect(screen.getByLabelText('Attach the workbook')).toHaveProperty('checked', true);
+  expect(screen.getByLabelText('Attach the Excel file')).toHaveProperty('checked', true);
   expect(screen.getByText('This replaces old.xlsx once you send it. Choose the new file.')).toBeTruthy();
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Tips & loans workbook (Excel)')));
-  fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Tips & loans Excel file')));
+  fireEvent.change(screen.getByLabelText('Tips & loans Excel file'), { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
   expect(screen.queryByText(/This replaces/)).toBeNull();
   send2();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -293,6 +295,22 @@ it('a second Replace keeps the first: replace the hours report and the workbook,
   expect((form.get('changes_workbook') as File).name).toBe('tips-new.xlsx');
   expect(form.get('workbook_choice')).toBe('attach');
   expect(form.getAll('keep_document_ids[]')).toEqual([]);
+});
+
+it('while one file is replaced, the kept one shows its own name, not an empty file picker', () => {
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
+  expect(screen.getByText('Kept: old.xlsx')).toBeTruthy();
+  expect(screen.getByLabelText('Tips & loans Excel file')).toBeTruthy();
+});
+
+it('keeps the same file picker, and focus, when a kept file is swapped for a new one', () => {
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
+  const input = screen.getByLabelText('Tips & loans Excel file');
+  input.focus();
+  fireEvent.change(input, { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  expect(screen.queryByText('Kept: old.xlsx')).toBeNull();
+  expect(screen.getByLabelText('Tips & loans Excel file')).toBe(input);
+  expect(document.activeElement).toBe(input);
 });
 
 it('Replace on the same file twice moves to it again', async () => {
@@ -309,7 +327,7 @@ it('Replace on the workbook keeps the hours report', async () => {
   render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'changes_workbook', documentId: 2, seq: 1 }} onSent={vi.fn()} />);
   expect(screen.getByRole('heading', { name: 'Replace old.xlsx' })).toBeTruthy();
   expect(screen.getByText(/Keeping revel.pdf from what you sent/)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('Tips & loans workbook (Excel)'), { target: { files: [workbook()] } });
+  fireEvent.change(screen.getByLabelText('Tips & loans Excel file'), { target: { files: [workbook()] } });
   send2();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -651,7 +669,7 @@ it('renders upload slots, labels, accept filters, and required checks from a cus
 
   render(<SubmissionForm period={customPeriod} onSent={vi.fn()} />);
   expect(screen.queryByLabelText('Revel hours report (PDF)')).toBeNull();
-  expect(screen.queryByLabelText('Attach the workbook')).toBeNull();
+  expect(screen.queryByLabelText('Attach the Excel file')).toBeNull();
   const input = screen.getByLabelText('Payroll hours & changes workbook') as HTMLInputElement;
   expect(input.accept).toBe('.xlsx,.csv');
 

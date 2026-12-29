@@ -18,6 +18,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSupportSession } from '@/lib/support-session';
 import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
@@ -152,6 +153,8 @@ export function CommandPalette({
   const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
   // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
+  // Sign in as or View As: pages that only send for the client stay out of the menu and Find.
+  const supportSession = useSupportSession();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -182,6 +185,7 @@ export function CommandPalette({
       w2cCorrectionsAvailable,
       accountingHandoffAvailable,
       remittanceQueueAvailable,
+      supportSession,
     });
 
     for (const { entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true, includeSearchOnly: true })) {
@@ -293,7 +297,7 @@ export function CommandPalette({
     }
 
     return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, supportSession, canSwitchCompany]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.id === 'add-client' || command.kind === 'company') : commands,
@@ -358,13 +362,21 @@ export function CommandPalette({
     commandButtonRefs.current[safeSelectedIndex]?.scrollIntoView({ block: 'nearest' });
   }, [open, safeSelectedIndex, filteredCommands]);
 
-  useEffect(() => {
-    if (!open) return;
-    const focusTimer = window.setTimeout(() => {
+  // A fresh search each time it opens or changes mode. Cleared while rendering,
+  // not in a timer: a timer wiped what someone typed right after Ctrl+K.
+  const resetKey = open ? mode : null;
+  const [lastResetKey, setLastResetKey] = useState(resetKey);
+  if (resetKey !== lastResetKey) {
+    setLastResetKey(resetKey);
+    if (open) {
       setQuery('');
       setSelectedIndex(0);
-      inputRef.current?.focus();
-    }, 0);
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [mode, open]);
 

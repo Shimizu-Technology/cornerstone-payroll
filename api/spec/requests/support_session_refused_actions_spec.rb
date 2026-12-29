@@ -94,6 +94,10 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       ModuleSwitch.turn_on!(source_company, ModuleSwitch::FIRM_OPS_KEY, actor: root, expected_id: nil, checks: {})
       @source = create(:time_tracking_source, company: source_company, source_type: "aire_services")
       @client_period = create(:pay_period, :committed, company: source_company)
+      thread = create(:client_portal_thread, company: source_company, created_by: root)
+      @file_request = PortalFileRequest.create!(company: source_company, client_portal_thread: thread, requested_by: root,
+        requested_by_name_snapshot: root.name, title: "Signed timesheet", category: "payroll_source", status: "responded",
+        request_fingerprint: "f" * 64)
     end
   end
 
@@ -241,6 +245,8 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
         { revision_id: 1, note: "Add two hours" } ],
       "api/v1/client/pay_periods#take_back_change_request" => [ :post,
         "/api/v1/client/pay_periods/#{@client_period.id}/take_back_change_request", :source_client, { revision_id: 1 } ],
+      "api/v1/client/portal_file_requests#mark_wrong_file" => [ :post,
+        "/api/v1/client/portal_file_requests/#{@file_request.id}/mark_wrong_file", :source_client, { response_message_id: 1 } ],
       "api/v1/admin/organizations/config_defaults#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/config_defaults",
         :source_staff, { effective_on: Date.current.iso8601, reason: "Example", options: { "client_portal.sensitive_documents_visible" => true } } ],
       "api/v1/admin/organizations/portal_host#update" => [ :patch, "/api/v1/admin/organizations/#{organization.id}/portal_host",

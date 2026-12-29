@@ -23,6 +23,10 @@ const thread = (companyId: number, subject: string) => ({ id: companyId, company
 type ThreadsApi = ComponentProps<typeof PortalMessagesPanel>['api'];
 let api: { [Key in keyof ThreadsApi]: Mock<ThreadsApi[Key]> };
 const routed = (node: ReactElement): ReactElement => <MemoryRouter>{node}</MemoryRouter>;
+// The first-message form's Send (a conversation's reply box has its own).
+const newSend = (): HTMLElement => within(document.getElementById('portal-new-conversation')!).getByRole('button', { name: 'Send' });
+// A conversation's reply Send, found from its reply box.
+const replySend = (): HTMLElement => within(screen.getByPlaceholderText(/^Reply /).closest('form')!).getByRole('button', { name: 'Send' });
 const view = (): ReactElement => routed(<PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" />);
 
 beforeEach(() => {
@@ -41,7 +45,7 @@ it('shows a client viewer conversations without starting or replying', async () 
   fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(screen.queryByText(/Your access is view-only/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Start Conversation' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
 });
@@ -54,13 +58,13 @@ it('clears revoked conversations, blocks sending, and lets the operator refresh 
   await act(async () => mocks.callbacks[0].onUnavailable());
   expect(screen.queryByText('Former client conversation')).toBeNull();
   expect(screen.getByText('Live updates unavailable')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' })); expect(api.create).not.toHaveBeenCalled();
+  expect((newSend() as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(newSend()); expect(api.create).not.toHaveBeenCalled();
   api.list.mockResolvedValue({ data: [] });
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledOnce());
   await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(2));
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((newSend() as HTMLButtonElement).disabled).toBe(true);
   await act(async () => mocks.callbacks[1].onConnected());
   expect(screen.getByText('Live updates on')).toBeTruthy();
 });
@@ -98,12 +102,12 @@ it('does not restore a newly created conversation when its response arrives afte
   api.create.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(view()); await waitFor(() => expect(mocks.callbacks).toHaveLength(1));
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Pending conversation' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(newSend());
   await waitFor(() => expect(api.create).toHaveBeenCalledOnce());
   await act(async () => mocks.callbacks[0].onUnavailable());
   await act(async () => finish({ data: thread(2, 'Late saved conversation') }));
   expect(screen.queryByText('Late saved conversation')).toBeNull();
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((newSend() as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('keeps sending blocked when refreshed client access is still denied', async () => {
@@ -112,7 +116,7 @@ it('keeps sending blocked when refreshed client access is still denied', async (
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await waitFor(() => expect(mocks.callbacks).toHaveLength(2));
   await act(async () => mocks.callbacks[1].onUnavailable());
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((newSend() as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText('Live updates unavailable')).toBeTruthy();
 });
 
@@ -122,7 +126,7 @@ it('keeps sending blocked when refreshing available clients fails', async () => 
   await act(async () => mocks.callbacks[0].onUnavailable());
   fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
   await screen.findByText('Client access refresh unavailable');
-  expect((screen.getByRole('button', { name: 'Start Conversation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((newSend() as HTMLButtonElement).disabled).toBe(true);
   expect(mocks.subscribe).toHaveBeenCalledOnce();
 });
 
@@ -189,7 +193,7 @@ it('reports send success distinctly when refreshing the saved reply fails', asyn
   render(view()); await waitFor(() => expect(api.get).toHaveBeenCalledOnce()); await screen.findByPlaceholderText('Reply client');
   api.get.mockRejectedValueOnce(new Error('refresh offline'));
   fireEvent.change(screen.getByPlaceholderText('Reply client'), { target: { value: 'Saved reply' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.click(replySend());
   const warning = await screen.findByText("Message sent. The page couldn't refresh; reload to see the latest.");
   expect(warning.closest('[data-feedback-tone="warning"]')).toBeTruthy();
   expect(screen.queryByText('Message sent.')).toBeNull();
@@ -257,9 +261,9 @@ it('reuses a conversation retry key after losing the create response', async () 
   api.create.mockRejectedValueOnce(new Error('response lost')).mockResolvedValueOnce({ data: thread(2, 'Retry topic') });
   render(view()); await waitFor(() => expect(api.list).toHaveBeenCalledOnce());
   fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Retry topic' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(newSend());
   await screen.findByText(/response lost/);
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(newSend());
   await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
   expect(api.create.mock.calls[0][0].idempotency_key).toBeTruthy();
   expect(api.create.mock.calls[1][0]).toEqual(api.create.mock.calls[0][0]);
@@ -338,7 +342,7 @@ it('uploads a device file once and reuses both retry keys when the send fails', 
   fireEvent.change(replyInput, { target: { files: [new File(['%PDF-1.4'], 'hours.pdf', { type: 'application/pdf' })] } });
   expect(await screen.findByText('Uploads when you send')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('Reply client'), { target: { value: 'Hours attached' } });
-  const sendButton = screen.getByRole('button', { name: 'Send' });
+  const sendButton = replySend();
   fireEvent.click(sendButton);
   expect(await screen.findByText(/Network unavailable.*Your text and files are kept/)).toBeTruthy();
   expect(files.upload).toHaveBeenCalledOnce();
@@ -366,10 +370,10 @@ it('keeps a failed upload visible with its key, so a retry cannot save the file 
   await screen.findByPlaceholderText('Reply client');
   const inputs = container.querySelectorAll('input[type="file"]');
   fireEvent.change(inputs[inputs.length - 1], { target: { files: [new File(['%PDF'], 'a-very-long-file-name-without-any-spaces-for-the-november-payroll-period.pdf', { type: 'application/pdf' })] } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.click(replySend());
   expect(await screen.findByText('Not uploaded: Connection lost')).toBeTruthy();
   expect(api.createMessage).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.click(replySend());
   await waitFor(() => expect(api.createMessage).toHaveBeenCalledOnce());
   const keys = files.upload.mock.calls.map(call => (call[0] as FormData).get('upload_key'));
   expect(keys[0]).toBe(keys[1]);
@@ -390,7 +394,7 @@ it('attaches several existing files found by server search', async () => {
   fireEvent.click(await screen.findByRole('checkbox', { name: /Riley timesheet/ }));
   fireEvent.click(screen.getByRole('checkbox', { name: /Sam timesheet/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Attach 2 files' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.click(replySend());
   await waitFor(() => expect(api.createMessage).toHaveBeenCalledWith(2, expect.objectContaining({ document_ids: [70, 71] })));
   expect(files.upload).not.toHaveBeenCalled();
 });
@@ -541,6 +545,25 @@ it('marks an earlier file for a request Replaced and keeps it in the conversatio
   expect(newer.textContent).not.toContain('Replaced');
 });
 
+it('keeps Wrong file on the file the client marked, after a newer file, with a note beside its Download that names the file owed', async () => {
+  const responded = { ...riley, status: 'responded' as const, status_label: 'File sent, waiting for Cornerstone', responded_at: '2026-11-12T01:00:00Z', last_response_message_id: 6 };
+  const conversation = requestThread(responded, [
+    { id: 5, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T00:33:00Z', file_request: responded, documents: [doc(80, 'wrong-week')], marked_wrong: true },
+    { id: 6, thread_id: 2, kind: 'file_response', author_name: 'Wren', author_audience: 'client', created_at: '2026-11-12T01:00:00Z', file_request: responded, documents: [doc(81, 'right-week')], marked_wrong: false },
+  ] as ClientPortalThread['messages']);
+  api.list.mockResolvedValue({ data: [conversation] }); api.get.mockResolvedValue({ data: conversation });
+  const { container } = render(routed(<PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audience="staff" audienceLabel="client" description="Staff messages" />));
+  await screen.findByText('The client sent a different file after this one.');
+  const older = container.querySelector('[data-message-id="5"]') as HTMLElement;
+  const newer = container.querySelector('[data-message-id="6"]') as HTMLElement;
+  expect(within(older).getByText('Wrong file')).toBeTruthy();
+  // Beside that file's own Download, naming the request it was sent for.
+  const row = within(older).getByRole('button', { name: /^Download / }).closest('li') as HTMLElement;
+  expect(within(row).getByText('Client says this is the wrong file for “Riley timesheet”.')).toBeTruthy();
+  expect(within(newer).queryByText('Wrong file')).toBeNull();
+  expect(newer.textContent).not.toMatch(/wrong file for/);
+});
+
 it('opens a linked request in view, and a view-only client sees it without a form', async () => {
   api.list.mockResolvedValue({ data: [requestThread(riley)] }); api.get.mockResolvedValue({ data: requestThread(riley) });
   const scroll = vi.fn();
@@ -584,7 +607,7 @@ it('opens a linked request in view, and a view-only client sees it without a for
   support.token = 'p'.repeat(43);
   render(<MemoryRouter initialEntries={['/messages?thread_id=2&request=3']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="your payroll firm" description="Client messages" /></MemoryRouter>);
   expect(await screen.findByRole('region', { name: 'File request: Riley timesheet' })).toBeTruthy();
-  for (const name of ['Choose the file', 'Upload and attach', 'Send', 'Start Conversation']) expect(screen.queryByRole('button', { name })).toBeNull();
+  for (const name of ['Choose the file', 'Upload and attach', 'Send']) expect(screen.queryByRole('button', { name })).toBeNull();
   expect(document.body.textContent).not.toContain('You send the file below the messages.');
 });
 
@@ -799,7 +822,7 @@ it('starts a period-linked conversation via the period message endpoint when ope
 
   expect(await screen.findByText(/Payroll Nov 2–15, 2026/)).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('Message Cornerstone'), { target: { value: 'Hours question' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start Conversation' }));
+  fireEvent.click(newSend());
 
   await waitFor(() => expect(periodApi.message).toHaveBeenCalledWith('9', expect.objectContaining({ body: 'Hours question' })));
   expect(api.create).not.toHaveBeenCalled();
@@ -807,7 +830,7 @@ it('starts a period-linked conversation via the period message endpoint when ope
   expect(await screen.findByPlaceholderText('Reply Cornerstone')).toBeTruthy();
 
   fireEvent.change(screen.getByPlaceholderText('Reply Cornerstone'), { target: { value: 'Follow-up' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.click(replySend());
   await waitFor(() => expect(api.createMessage).toHaveBeenCalledWith(88, expect.objectContaining({ body: 'Follow-up' })));
 });
 
@@ -830,4 +853,76 @@ it('opens the existing period thread directly when period_ref already has a thre
 
   await waitFor(() => expect(location).toBe('?thread_id=55'));
   expect(await screen.findByPlaceholderText('Reply Cornerstone')).toBeTruthy();
+});
+
+it('puts the cursor in the reply box when "Send a message" opens a payday conversation', async () => {
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll Dec 14–27, 2026')] });
+  api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll Dec 14–27, 2026'), messages: [] } });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+});
+
+it('opens the reply box with the cursor in it from "Send a message" even when a file request is waiting', async () => {
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  // The request still shows, closed, with its own way in.
+  expect(screen.getByRole('region', { name: /asked for: Riley timesheet/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+});
+
+it('keeps the cursor in the reply box from "Send a message" on a phone, also with a file request waiting', async () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2&compose=1']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  // Still there after the page settles: the conversation heading didn't take it.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(reply);
+});
+
+// Staff asked for a file after the payday page looked, so its link still names the pay period, not the conversation.
+it.each([['a computer', true], ['a phone', false]])('keeps "Send a message" when the pay period turns out to have a conversation with a file request waiting, on %s', async (_screen, desktop) => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: desktop, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  const periodApi = { get: vi.fn().mockResolvedValue({ data: { id: 9, ref: '9', label: 'Nov 2–15, 2026', thread_id: 2 } }), message: vi.fn() };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=9&compose=1']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(reply);
+  expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+});
+
+it('offers no message box until the pay period has loaded, so nothing typed goes to another draft', async () => {
+  let load: (value: unknown) => void = () => {};
+  const periodApi = { get: vi.fn().mockReturnValue(new Promise(resolve => { load = resolve; })), message: vi.fn() };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=9&compose=1']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByText('Loading pay period…')).toBeTruthy();
+  expect(screen.queryByLabelText('Message client')).toBeNull();
+  await act(async () => { load({ data: { id: 9, ref: '9', label: 'Nov 2–15, 2026', thread_id: null } }); });
+  const message = await screen.findByLabelText('Message client');
+  await waitFor(() => expect(document.activeElement).toBe(message));
+});
+
+it('without "Send a message", a phone conversation puts focus on its heading and opens the waiting request', async () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [requestThread(riley)] });
+  api.get.mockResolvedValue({ data: requestThread(riley) });
+  render(<MemoryRouter initialEntries={['/messages?thread_id=2']}><PortalMessagesPanel api={api} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByRole('button', { name: 'Choose the file' })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement?.textContent).toBe('Payroll Nov 2–15'));
+});
+
+it('sends a first message with a button named Send', async () => {
+  render(view());
+  await waitFor(() => expect(api.list).toHaveBeenCalled());
+  expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Start Conversation' })).toBeNull();
 });

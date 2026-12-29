@@ -3,7 +3,7 @@ import { useFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { MessageAttachments } from '@/components/client-portal/MessageAttachments';
-import { stepLabel } from '@/components/client-portal/portalFiles';
+import { stepLabel, wrongFileNote } from '@/components/client-portal/portalFiles';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
 import { useDisplayedMessages } from '@/components/client-portal/useDisplayedMessages';
 import type { ClientPortalThread } from '@/services/api';
@@ -103,7 +103,7 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated, 
               </p>
             )}
             {message.body && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-neutral-900">{message.body}</p>}
-            <MessageAttachments documents={message.documents ?? (message.document ? [message.document] : [])} api={api.documents} />
+            <MessageAttachments documents={message.documents ?? (message.document ? [message.document] : [])} api={api.documents} note={wrongFileNote(message, staff ? 'staff' : 'client')} />
           </article>
         ))}
       </div>

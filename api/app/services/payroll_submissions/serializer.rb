@@ -221,8 +221,10 @@ module PayrollSubmissions
 
     # Requests for this period, newest first. Both sides see their state.
     def file_requests(record)
-      record.file_requests.includes(:employee, :requested_by, :responded_by, :resolved_by, :payroll_submission_period)
-        .order(created_at: :desc, id: :desc).map { |request| @documents.file_request(request) }
+      requests = record.file_requests.includes(:employee, :requested_by, :responded_by, :resolved_by, :payroll_submission_period)
+        .order(created_at: :desc, id: :desc).to_a
+      @documents.preload_file_request_marks(requests.map(&:id))
+      requests.map { |request| @documents.file_request(request) }
     end
 
     def submission(submission, current:, employee_names:)

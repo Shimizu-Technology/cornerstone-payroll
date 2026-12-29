@@ -14,7 +14,7 @@ import { useDisplayedMessages } from './useDisplayedMessages';
 import { MessageComposer, type ComposerSend, type ComposerSent } from './MessageComposer';
 import { MessageAttachments } from './MessageAttachments';
 import { FileRequestAnswer, FileRequestCard } from './FileRequestCard';
-import { stepLabel, type PortalDocumentsApi } from './portalFiles';
+import { sentFileMarkedWrong, stepLabel, wrongFileNote, type PortalDocumentsApi } from './portalFiles';
 import { RequestFileDialog } from './RequestFileDialog';
 import { hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -119,6 +119,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // A link to one file request (from the home page or its email).
   const urlRequestId = Number(searchParams.get('request')) || null;
   const urlPeriodRef = (searchParams.get('period_ref') || searchParams.get('pay_period_id') || '').trim() || null;
+  // "Send a message" from a payday: the cursor goes in its message box, once.
+  const composeOnce = useRef(searchParams.get('compose') === '1');
+  // On a phone the conversation heading takes focus when it opens, except for
+  // that link's conversation: there the message box keeps it.
+  const composeHeadingSkip = useRef(composeOnce.current ? urlThreadId : null);
   // Only a deep link scrolls the panel into view, not later selections.
   const deepLinkThreadId = useRef(initialThreadId);
   useEffect(() => {
@@ -143,6 +148,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialThreadId || urlThreadId);
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
+  // Runs after the reply box's own first-show focus.
+  useEffect(() => { if (selectedThread && selectedThread.id === urlThreadId) composeOnce.current = false; }, [selectedThread, urlThreadId]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -153,7 +160,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const unavailableRef = useRef(false);
   const dataGeneration = useRef(0);
   const [mobileConversationOpen, setMobileConversationOpen] = useState(Boolean(initialThreadId || urlThreadId));
-  const [newFormOpen, setNewFormOpen] = useState(() => hasDraft(`${draftScope}:new`) || Boolean(urlPeriodRef && periodApi));
+  const [newFormOpen, setNewFormOpen] = useState(() => hasDraft(`${draftScope}:new`) || Boolean(urlPeriodRef && periodApi) || (composeOnce.current && !urlThreadId));
   const [linkedPeriod, setLinkedPeriod] = useState<PortalPeriodRefDetail | null>(null);
   const [loadingLinkedPeriod, setLoadingLinkedPeriod] = useState(Boolean(urlPeriodRef && periodApi));
   const [linkedPeriodError, setLinkedPeriodError] = useState<string | null>(null);
@@ -161,7 +168,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // The client's choice in a conversation: answer this request, or (null) write a message.
   const [answerChoice, setAnswerChoice] = useState<{ threadId: number; requestId: number | null } | null>(null);
   // The conversation that opened with a reply drafted (see keepReply).
-  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(null);
+  // "Send a message" opens the reply box even when a file request is waiting.
+  const [replyKeptFor, setReplyKeptFor] = useState<number | null>(() => (composeOnce.current ? urlThreadId : null));
   const [sendingRequestIds, setSendingRequestIds] = useState<number[]>([]);
   // Phone history: opening a conversation pushes an entry, so the browser's
   // Back and the in-page Back both return to the same filtered list.
@@ -233,6 +241,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
         if (!active || generation !== dataGeneration.current || unavailableRef.current) return;
         const period = response.data;
         if (period.thread_id) {
+          // "Send a message" keeps its reply box and cursor in the conversation it turned out to have.
+          if (composeOnce.current) {
+            composeHeadingSkip.current = period.thread_id;
+            setReplyKeptFor(period.thread_id);
+          }
           setLinkedPeriod(null);
           setNewFormOpen(false);
           openConversation(period.thread_id);
@@ -289,7 +302,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 
   const selectedThreadId = selectedThread?.id;
   useEffect(() => {
-    if (!desktop && mobileConversationOpen && selectedThreadId) conversationHeading.current?.focus({ preventScroll: true });
+    if (!desktop && mobileConversationOpen && selectedThreadId) {
+      if (composeHeadingSkip.current === selectedThreadId) { composeHeadingSkip.current = null; return; }
+      conversationHeading.current?.focus({ preventScroll: true });
+    }
   }, [desktop, mobileConversationOpen, selectedThreadId]);
 
   // A link to one request brings that request into view once, after the
@@ -738,17 +754,19 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   </button>
                 </div>
               )}
-              <MessageComposer
+              {/* Not while the pay period loads: what's typed would go to the general draft, then vanish from view. */}
+              {!(urlPeriodRef && periodApi && loadingLinkedPeriod) && <MessageComposer
                 draftKey={linkedPeriod ? `${draftScope}:period:${linkedPeriod.id ? String(linkedPeriod.id) : linkedPeriod.ref}` : `${draftScope}:new`}
                 documentsApi={documentsApi}
                 withSubject={!linkedPeriod}
                 label={`Message ${audienceLabel}`}
                 placeholder={`Message ${audienceLabel}`}
-                submitLabel="Start Conversation"
-                disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && (loadingLinkedPeriod || Boolean(linkedPeriodError)))}
+                submitLabel="Send"
+                autoFocus={composeOnce.current && !urlThreadId}
+                disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && Boolean(linkedPeriodError))}
                 onSend={createThread}
                 actions={staff ? <Button type="button" variant="ghost" className="hidden lg:inline-flex" disabled={unavailable} onClick={() => setRequestOpen({ threadId: null, subject: null })}><FileQuestion className="mr-2 h-4 w-4" aria-hidden />Request a file</Button> : undefined}
-              />
+              />}
             </div>
             </>}
             {viewOnly && <WhoToCall question="Questions about anything here?" />}
@@ -866,6 +884,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   ) : (
                     <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi}
                       label={`Reply ${audienceLabel}`} placeholder={`Reply ${audienceLabel}`} submitLabel="Send" disabled={unavailable}
+                      autoFocus={composeOnce.current && selectedThread.id === urlThreadId}
                       onSend={payload => sendReply(selectedThread, payload)} />
                   ))}
                 </div>
@@ -904,6 +923,10 @@ function MessageBubble({ message, documents, documentsApi, audience, onChanged }
   // A later file for the same request replaced this one; the file itself stays.
   const replaced = message.kind === 'file_response' && Boolean(message.file_request?.last_response_message_id)
     && message.file_request?.last_response_message_id !== message.id;
+  // The file the client said was the wrong one; it keeps the mark after a newer file or a withdrawal.
+  const wrongFile = message.kind === 'file_response' && Boolean(message.marked_wrong);
+  // Still the request's last file, and the request still waits for the right one.
+  const stillOwed = wrongFile && message.file_request?.last_response_message_id === message.id && sentFileMarkedWrong(message.file_request);
   return (
     <article data-message-id={message.id} className={`rounded-lg border px-4 py-3 shadow-sm ${fromStaff ? 'border-neutral-200 bg-white' : 'border-primary-100 bg-white'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -913,10 +936,13 @@ function MessageBubble({ message, documents, documentsApi, audience, onChanged }
         </p>
         <p className="text-xs text-neutral-500"><time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time></p>
       </div>
-      {step && <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-700">{step}{replaced && <Badge variant="default">Replaced</Badge>}</p>}
+      {step && <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-700">{step}{replaced && <Badge variant="default">Replaced</Badge>}{wrongFile && <Badge variant="warning">Wrong file</Badge>}</p>}
+      {stillOwed && <p className="mt-1 text-xs text-neutral-600">{audience === 'client'
+        ? 'The request is still open.'
+        : 'The right one is coming.'}</p>}
       {replaced && <p className="mt-1 text-xs text-neutral-600">{audience === 'client' ? 'You sent a different file after this one.' : 'The client sent a different file after this one.'}</p>}
       {message.body && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-neutral-700">{message.body}</p>}
-      <MessageAttachments documents={documents} api={documentsApi} />
+      <MessageAttachments documents={documents} api={documentsApi} note={wrongFileNote(message, audience)} />
       {message.kind === 'file_request' && message.file_request && (
         <FileRequestCard request={message.file_request} audience={audience} onChanged={onChanged} />
       )}

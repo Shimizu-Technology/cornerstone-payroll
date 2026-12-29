@@ -18,6 +18,14 @@ const mocks = vi.hoisted(() => ({
   timing: vi.fn(),
   verifyGet: vi.fn(),
   employeeForFix: vi.fn(),
+  notify: vi.fn(),
+  clientUpdate: vi.fn(),
+  uploadW4: vi.fn(),
+}));
+
+vi.mock('@/components/ui/action-feedback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/action-feedback')>()),
+  useFeedback: () => ({ notify: mocks.notify, dismiss: vi.fn() }),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
@@ -56,12 +64,16 @@ vi.mock('@/services/w4-paper-entry', async (importOriginal) => {
     },
   };
 });
+vi.mock('@/services/signed-form-uploads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/signed-form-uploads')>();
+  return { ...actual, signedFormUploadsApi: { ...actual.signedFormUploadsApi, uploadW4: mocks.uploadW4 } };
+});
 vi.mock('@/services/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/api')>();
   return {
     ...actual,
     employeesApi: { ...actual.employeesApi, get: mocks.get, update: mocks.update },
-    clientEmployeesApi: { ...actual.clientEmployeesApi, get: mocks.clientGet },
+    clientEmployeesApi: { ...actual.clientEmployeesApi, get: mocks.clientGet, update: mocks.clientUpdate },
     departmentsApi: { list: mocks.departments },
     clientDepartmentsApi: { list: mocks.departments },
     payrollFieldsApi: { list: mocks.fields },
@@ -277,6 +289,55 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
       w4_change_reason: 'Signed 2026 paper exempt W-4',
       filing_status: 'single',
     });
+  });
+
+  it('says only that a rejected paper W-4 was kept as invalid, never that the save succeeded', async () => {
+    mocks.update.mockResolvedValue({ data: baseEmployee, w4_paper_status: 'rejected' });
+    renderEdit();
+    await screen.findByTestId('staff-paper-w4-section');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    fireEvent.change(screen.getByLabelText(/Date signed/i), { target: { value: '2026-06-10' } });
+    fireEvent.change(screen.getByLabelText(/Date received/i), { target: { value: '2026-06-12' } });
+    await waitFor(() => expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Who keeps the signed paper/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), { target: { value: 'HR binder B' } });
+    fireEvent.change(document.querySelector('[name="w4_change_reason"]')!, { target: { value: 'Signed paper W-4' } });
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    await waitFor(() => expect(mocks.notify).toHaveBeenCalledWith({ tone: 'info', message: 'Paper W-4 kept as invalid. Ask the employee for a new W-4.' }));
+    expect(mocks.notify.mock.calls.filter(([notice]) => notice.tone === 'success')).toEqual([]);
+  });
+
+  it.each([
+    ['approval', undefined],
+    ['client-managed', 'client_managed'],
+  ])('sends no scan for a client paper W-4 kept as invalid (%s), and never says it was submitted', async (_label, mode) => {
+    mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+    mocks.activeCompany = { ...mocks.activeCompany, employee_lifecycle_mode: mode, w4_signed_form_uploads_enabled: true } as typeof mocks.activeCompany;
+    const kept = 'Paper W-4 kept as invalid. Ask the employee for a new W-4.';
+    // A client sees only the last four digits of the SSN.
+    const clientEmployee = { ...baseEmployee, ssn: null, ssn_last_four: '1234' };
+    mocks.clientGet.mockResolvedValue({ data: clientEmployee });
+    mocks.clientUpdate.mockResolvedValue({ data: clientEmployee, w4_request: { id: 91, status: 'rejected', request_kind: 'w4' }, message: kept });
+    renderEdit();
+    await screen.findByTestId('staff-paper-w4-section');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    fireEvent.change(screen.getByLabelText(/Date signed/i), { target: { value: '2026-06-10' } });
+    fireEvent.change(screen.getByLabelText(/Date received/i), { target: { value: '2026-06-12' } });
+    if (mode) await waitFor(() => expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Who keeps the signed paper/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Where it.s kept/i), { target: { value: 'HR binder B' } });
+    const scan = new File(['%PDF-1.4 fictional'], 'w4.pdf', { type: 'application/pdf' });
+    fireEvent.change(screen.getByLabelText(/Signed W-4 scan/i), { target: { files: [scan] } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /complete and legible/i }));
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    await waitFor(() => expect(mocks.clientUpdate).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.notify).toHaveBeenCalledWith({ tone: 'info', message: kept }));
+    expect(mocks.uploadW4).not.toHaveBeenCalled();
+    const said = mocks.notify.mock.calls.map(([notice]) => notice.message).join(' ');
+    expect(said).not.toMatch(/submitted|sent to/i);
+    expect(mocks.notify.mock.calls.filter(([notice]) => notice.tone === 'success')).toEqual([]);
   });
 
   it('starts the paper W-4 entry and brings it into view when opened from "They gave me a paper W-4"', async () => {

@@ -7,10 +7,13 @@ import {
   type AnswerFact, type AppAccount, type EmployeeAgreements, type TermsAcceptance,
 } from '@/services/employee-app-status-api';
 
-export function AccountCell({ account, showLastOpened = false }: {
+export function AccountCell({ account, showLastOpened = false, sending = false }: {
   account: Pick<AppAccount, 'status' | 'label' | 'invite_sent_at' | 'signed_up_at'> & Partial<AppAccount>;
   showLastOpened?: boolean;
+  /** Invite was just tapped on this row and its email isn't out yet. */
+  sending?: boolean;
 }) {
+  if (sending) return <div className="space-y-1"><Badge variant="info">Sending the invite</Badge></div>;
   const tone = accountTone(account.status);
   let detail: string | null = null;
   if (account.status === 'active' && account.signed_up_at) detail = `Signed up ${formatEmployeeAppDate(account.signed_up_at)}`;

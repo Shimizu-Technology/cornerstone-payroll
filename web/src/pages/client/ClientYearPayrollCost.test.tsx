@@ -75,3 +75,21 @@ it('"See every year" is a router link to the annual totals, a new history entry'
   expect(after.split(' ')[1]).not.toBe(before.split(' ')[1]);
   expect(router.state.historyAction).toBe('PUSH');
 });
+
+it('names the first payday counted in one sentence that is true whatever came before', () => {
+  renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 7, cornerstone_payroll_count: 7, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText('Counts paydays from Sep 17, 2026 on. Earlier paydays aren’t included.')).toBeTruthy();
+  cleanup();
+  // An early January start reads the same way: no cutoff, no guess.
+  renderCard(<ClientYearPayrollCost years={[row(2026, { cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-01-09' })]} currentYear={2026} failed={false} />);
+  expect(screen.getByText('Counts paydays from Jan 9, 2026 on. Earlier paydays aren’t included.')).toBeTruthy();
+  expect(screen.queryByText(/ran here|Earlier 2026 paydays/)).toBeNull();
+});
+
+it('leaves the sentence off with no counted payday, or when earlier records are already in the total', () => {
+  renderCard(<ClientYearPayrollCost years={[row(2026, { payroll_count: 0, cornerstone_payroll_count: 0, first_cornerstone_pay_date: null })]} currentYear={2026} failed={false} />);
+  expect(screen.queryByText(/Counts paydays from/)).toBeNull();
+  cleanup();
+  renderCard(<ClientYearPayrollCost years={[row(2026, { quickbooks_record_count: 4, cornerstone_payroll_count: 3, first_cornerstone_pay_date: '2026-09-17' })]} currentYear={2026} failed={false} />);
+  expect(screen.queryByText(/Counts paydays from/)).toBeNull();
+});

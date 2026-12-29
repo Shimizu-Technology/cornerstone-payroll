@@ -200,8 +200,8 @@ for (const width of [390, 1280]) {
       }
       await shot(page, '07-rollout-row-invite', width, true);
       await invite.dblclick();
-      await expect(page.getByText('Invite queued for Avery Synthetic. The email goes out in a minute or so.')).toBeVisible();
-      await page.getByText('Invite queued for Avery Synthetic').scrollIntoViewIfNeeded();
+      await expect(page.getByText('Sending the invite to Avery Synthetic. The email goes out in a minute or so.')).toBeVisible();
+      await page.getByText('Sending the invite to Avery Synthetic').scrollIntoViewIfNeeded();
       await shot(page, '08-rollout-row-invite-queued', width);
       expect(calls.invites).toHaveLength(1);
       expect(calls.invites[0].body).toMatchObject({ employee_ids: [1], delivery: 'email' });
@@ -223,7 +223,7 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: /^Invite (Casey|Emery)/ }).filter({ visible: true })).toHaveCount(0);
       await shot(page, '10-status-row-invite', width);
       await invite.click();
-      await expect(page.getByText('Invite queued for Avery Synthetic. The email goes out in a minute or so.').filter({ visible: true })).toBeVisible();
+      await expect(page.getByText('Sending the invite to Avery Synthetic. The email goes out in a minute or so.').filter({ visible: true })).toBeVisible();
       expect(calls.invites).toHaveLength(1);
     });
 
@@ -240,5 +240,39 @@ for (const width of [390, 1280]) {
       await expect(page.getByText(/Invites are going out now/)).toHaveCount(0);
       expect(calls.groupPolls).toBeGreaterThanOrEqual(1);
     });
+  });
+}
+
+// When the group can't be read for about 2 minutes, the row stops saying
+// "Sending" and offers a check (Date.now moves with the clock here).
+for (const width of [390, 1280]) {
+  test(`a row invite whose status can't be read says so after about 2 minutes, at ${width}px`, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-21T02:00:00Z') });
+    await page.setViewportSize({ width, height: 844 });
+    await mockPaperW4App(page, { role: 'client' });
+    let failing = true;
+    await page.route(`**/api/v1/client/employee_app_rollout/${companyId}/batches/70`, (route) => (failing
+      ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Unavailable' }) })
+      : route.fallback()));
+    await page.goto(`/companies/${companyId}/employee-app/rollout`);
+    await page.getByRole('button', { name: 'Invite Avery Synthetic' }).click();
+    const sending = page.getByText('Sending the invite to Avery Synthetic. The email goes out in a minute or so.');
+    await expect(sending).toBeVisible();
+    await page.clock.runFor(100_000);
+    await expect(sending).toBeVisible();
+    await page.clock.runFor(25_000);
+    await expect(sending).toHaveCount(0);
+    const unconfirmed = page.getByText('We couldn’t confirm this was sent. Refresh the page to check.');
+    await expect(unconfirmed).toBeVisible();
+    // Nothing else on the page still says the invites are going out.
+    await expect(page.getByText('These buttons stay off until we can confirm the invites above.')).toBeVisible();
+    await expect(page.getByText(/Invites are going out now/)).toHaveCount(0);
+    await shot(page, '14b-rollout-unconfirmed-page', width, true);
+    const check = page.getByRole('button', { name: 'Check again whether the invite to Avery Synthetic was sent' });
+    await check.scrollIntoViewIfNeeded();
+    await shot(page, '14-rollout-row-invite-unconfirmed', width);
+    failing = false;
+    await check.click();
+    await expect(page.getByRole('list', { name: 'Employees' }).getByRole('status')).toHaveText('Invite email sent.', { timeout: 10_000 });
   });
 }

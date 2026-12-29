@@ -565,12 +565,13 @@ interface ClientScenario {
   portals?: boolean;
   employeePortalEnabled?: boolean;
   company?: boolean;
+  coworkerAccess?: boolean;
   viewer?: boolean;
   teamAccess?: boolean;
 }
 
 /** A client portal login's sidebar: the same groups, in their own words, with nothing firm-wide. */
-function expectedClientSections({ portals = true, employeePortalEnabled = true, company = true, viewer = false, teamAccess = false }: ClientScenario = {}): RenderedSidebarSection[] {
+function expectedClientSections({ portals = true, employeePortalEnabled = true, company = true, viewer = false, teamAccess = false, coworkerAccess = !viewer && portals }: ClientScenario = {}): RenderedSidebarSection[] {
   const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
   const showEmployeeApp = company && portals && employeePortalEnabled;
   const sections: RenderedSidebarSection[] = [
@@ -603,6 +604,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
               item('App sign-ups', '/companies/7/employee-app/status', 'lucide-user-check'),
             ]
           : []),
+        ...(coworkerAccess ? [item('Give a coworker access', '/give-coworker-access', 'lucide-user-plus')] : []),
       ],
     },
     {
@@ -611,6 +613,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
         ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
         ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
         item('Visits from your payroll firm', '/support-access', 'lucide-shield-check'),
+        ...(coworkerAccess ? [item('Give a coworker access', '/give-coworker-access', 'lucide-user-round-plus')] : []),
       ],
     },
   ];
@@ -680,7 +683,9 @@ function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
 
 /** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
 function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
-  if (role === 'client') return [];
+  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People and Settings,
+  // only where the plan lets the client portal send messages (Portals & HR).
+  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access', '/give-coworker-access'];
   return [
     // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
@@ -1243,7 +1248,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedClientSections());
+    expect(readSidebarSections()).toEqual(expectedClientSections({ coworkerAccess: false }));
     practiceView.unmount();
 
     configureScenario('client', 'normal', { clientAccessLevel: 'viewer', clientFirmOpsEnabled: true, practicePortal: false });

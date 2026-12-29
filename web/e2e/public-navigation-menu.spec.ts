@@ -265,3 +265,98 @@ test.describe('Payroll menu on a 390px phone', () => {
     await expect(page).toHaveURL(/\/app\/client-inbox$/);
   });
 });
+
+// "More below" sits flush at the menu's bottom edge, and a link keyboard focus
+// moves to is never under it: the staff and client menus on a laptop, the
+// phone drawer, and 200% zoom on a laptop (a 640x400 window: the drawer).
+test.describe('More below on the menu', () => {
+  const tagBox = (nav: ReturnType<Page['getByRole']>) => nav.evaluate((box) => {
+    const tag = box.querySelector('[data-menu-more-below]');
+    const navRect = box.getBoundingClientRect();
+    return tag ? { navBottom: navRect.bottom, top: tag.getBoundingClientRect().top, bottom: tag.getBoundingClientRect().bottom } : null;
+  });
+
+  async function checkMenu(page: Page, nav: ReturnType<Page['getByRole']>, { tag = true }: { tag?: boolean } = {}) {
+    await expect(nav.getByRole('link').first()).toBeVisible();
+    if (tag) {
+      await expect(nav.locator('[data-menu-more-below]')).toBeVisible();
+      const start = await tagBox(nav);
+      expect(Math.abs(start!.bottom - start!.navBottom)).toBeLessThanOrEqual(1);
+    } else {
+      // Too short a box for a tag that wouldn't cover the focused link.
+      await expect(nav.locator('[data-menu-more-below]')).toHaveCount(0);
+    }
+
+    await nav.getByRole('link').first().focus();
+    let checked = 0;
+    for (let step = 0; step < 80; step += 1) {
+      const state = await nav.evaluate(async (box) => {
+        // Focus scrolls the menu; at its end the tag goes a frame later. Read what's left once that's drawn.
+        for (let frame = 0; frame < 3; frame += 1) await new Promise((resolve) => { requestAnimationFrame(resolve); });
+        const focused = document.activeElement;
+        if (!focused || !box.contains(focused)) return { inside: false } as const;
+        const tag = box.querySelector('[data-menu-more-below]');
+        const rect = focused.getBoundingClientRect();
+        const tagRect = tag?.getBoundingClientRect() ?? null;
+        const navRect = box.getBoundingClientRect();
+        return { inside: true, name: focused.textContent, top: rect.top, bottom: rect.bottom, tagTop: tagRect?.top ?? null,
+          tagBottom: tagRect?.bottom ?? null, navTop: navRect.top, navBottom: navRect.bottom } as const;
+      });
+      if (!state.inside) break;
+      // Focus always lands on something wholly in view (scrolling lands on whole pixels, so within 1px).
+      expect(state.top, `${state.name} is above the menu box`).toBeGreaterThanOrEqual(state.navTop - 1);
+      expect(state.bottom, `${state.name} is below the menu box`).toBeLessThanOrEqual(state.navBottom + 1);
+      if (state.tagTop !== null) {
+        expect(state.bottom, `${state.name} is under More below`).toBeLessThanOrEqual(state.tagTop + 0.5);
+        expect(Math.abs(state.tagBottom! - state.navBottom)).toBeLessThanOrEqual(1);
+        checked += 1;
+      }
+      await page.keyboard.press('Tab');
+    }
+    if (tag) expect(checked).toBeGreaterThan(3);
+  }
+
+  test('staff menu on a 1280x800 laptop', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockApi(page, 'org_admin');
+    await page.goto('/app');
+    await checkMenu(page, page.getByRole('navigation', { name: 'Main menu' }));
+  });
+
+  test('goes away when a taller window shows the whole menu', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockApi(page, 'client');
+    await page.goto('/app');
+    const nav = page.getByRole('navigation', { name: 'Main menu' });
+    const tag = nav.locator('[data-menu-more-below]');
+    await expect(tag).toBeVisible();
+    // The menu's real height, and a window with just 20px to spare.
+    const missing = await nav.evaluate((box) => {
+      box.querySelector('[data-menu-more-below]')!.parentElement!.style.display = 'none';
+      const extra = box.scrollHeight - box.clientHeight;
+      box.querySelector<HTMLElement>('[data-menu-more-below]')!.parentElement!.style.display = '';
+      return extra;
+    });
+    await page.setViewportSize({ width: 1280, height: 600 + missing + 20 });
+    await expect(tag).toHaveCount(0);
+    expect(await nav.evaluate((box) => box.scrollHeight <= box.clientHeight)).toBe(true);
+  });
+
+  test('client menu on a short laptop window', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockApi(page, 'client');
+    await page.goto('/app');
+    await checkMenu(page, page.getByRole('navigation', { name: 'Main menu' }));
+  });
+
+  for (const [label, width, height, tag] of [['phone drawer', 390, 600, true], ['200% zoom on a laptop', 640, 400, false], ['200% zoom on a 1920x1080 screen', 960, 540, true]] as const) {
+    test(`staff ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await mockApi(page, 'org_admin');
+      await page.goto('/app');
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+      const drawer = page.getByRole('dialog', { name: 'Navigation' });
+      await checkMenu(page, drawer.getByRole('navigation', { name: 'Main menu' }), { tag });
+    });
+  }
+});

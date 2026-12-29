@@ -62,6 +62,7 @@ RSpec.describe "Client viewer access", type: :request do
       "api/v1/client/employees#create", "api/v1/client/employees#update", "api/v1/client/departments#create",
       "api/v1/client/documents#create", "api/v1/client/documents#destroy", "api/v1/client/portal_threads#create",
       "api/v1/client/portal_messages#create", "api/v1/client/portal_file_requests#respond",
+      "api/v1/client/portal_file_requests#mark_wrong_file",
       "api/v1/client/employee_change_requests#approve", "api/v1/client/employee_change_requests#reject",
       "api/v1/client/employee_app_rollouts#bulk_invite", "api/v1/client/employee_app_rollouts#change",
       "api/v1/client/employee_app_settings#update_branding", "api/v1/client/employee_app_settings#upload_logo"

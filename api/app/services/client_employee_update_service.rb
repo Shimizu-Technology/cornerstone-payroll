@@ -62,6 +62,8 @@ class ClientEmployeeUpdateService
   LEGACY_RETIREMENT_FIELDS = %i[
     retirement_rate roth_retirement_rate employer_retirement_match_rate employer_roth_match_rate
   ].freeze
+  # A blank on file means 0 for these: the form sends 0, and that isn't a change.
+  BLANK_AS_ZERO_FIELDS = (LEGACY_RETIREMENT_FIELDS + %i[additional_withholding]).freeze
   PROTECTED_IDENTIFIER_FIELDS = %i[ssn_encrypted contractor_ein].freeze
   PAYMENT_METHOD_FIELD = :payment_delivery_method
   WRITABLE_FIELDS = (DIRECT_FIELDS + APPROVAL_FIELDS + [ PAYMENT_METHOD_FIELD ]).freeze
@@ -253,6 +255,7 @@ class ClientEmployeeUpdateService
       end
 
       employee.lock!
+      employee.blank_rates_read_as_zero = true
       configure_digital_w4_fields!(creation: false)
       configure_ssn_confirmation_for!(employee, creation: false)
       EmployeeContactRevisionGuard.check!(
@@ -419,6 +422,13 @@ class ClientEmployeeUpdateService
     return EmployeeContactChanges.email_changed?(employee, value) if key.to_sym == :email
     return EmployeeContactChanges.phone_changed?(employee, value) if key.to_sym == :phone
     type = employee.class.attribute_types[key.to_s]
+    # A blank rate on file and the form's 0 are the same rate: not a change
+    # for the firm to approve (a paper W-4 save once made an empty request).
+    # Only these fields; every other number compares strictly.
+    if BLANK_AS_ZERO_FIELDS.include?(key.to_sym)
+      current = 0 if current.blank?
+      value = 0 if value.blank?
+    end
     if type&.type == :date && value.present?
       cast_date = type.cast(value)
       return true if cast_date.nil? # Keep malformed raw input for model validation.
@@ -526,6 +536,7 @@ class ClientEmployeeUpdateService
     candidate = creation ? Employee.new : employee.dup
     candidate.intake_original_employee = employee unless creation
     candidate.assign_attributes(candidate_attrs.except(WAGE_RATES_KEY, :w4_election_received))
+    read_blank_as_zero!(candidate) unless creation
     candidate.company = company
     candidate.check_duplicate_contractor_tin = true
     candidate.status = "active" if creation || employee.portal_pending_approval?
@@ -541,6 +552,12 @@ class ClientEmployeeUpdateService
 
     candidate.errors.each { |error| employee.errors.add(error.attribute, error.message) }
     raise ActiveRecord::RecordInvalid, employee
+  end
+
+  # Checked as 0, never saved or sent for approval: a blank rate left
+  # untouched must not stop a save that changes something else.
+  def read_blank_as_zero!(candidate)
+    BLANK_AS_ZERO_FIELDS.each { |field| candidate[field] = 0 if candidate[field].nil? }
   end
 
   def validate_received_withholding!(candidate_attrs, candidate:, source: "client_approved")
@@ -773,6 +790,7 @@ class ClientEmployeeUpdateService
   def update_client_managed_in_lock!
     prelock_payment_method_periods! if attrs.key?(PAYMENT_METHOD_FIELD)
     employee.lock!
+    employee.blank_rates_read_as_zero = true
     configure_digital_w4_fields!(creation: false)
     configure_ssn_confirmation_for!(employee, creation: false)
     identity_name_before = { "first_name" => employee.first_name, "last_name" => employee.last_name }
@@ -1045,6 +1063,7 @@ class ClientEmployeeUpdateService
     candidate = employee.dup
     candidate.intake_original_employee = employee
     candidate.assign_attributes(candidate_attrs.except(WAGE_RATES_KEY, :w4_election_received))
+    read_blank_as_zero!(candidate)
     candidate.company = company
     candidate.check_duplicate_contractor_tin = true
     if candidate_attrs.key?(:ssn_encrypted)

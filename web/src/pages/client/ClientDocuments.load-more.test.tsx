@@ -163,7 +163,7 @@ it('focuses on files only without rendering a message composer', async () => {
   await screen.findAllByText('Onboarding 3');
   expect(screen.getByText(/Upload and store company or employee files/)).toBeTruthy();
   expect(screen.queryByText('Portal Messages')).toBeNull();
-  expect(screen.queryByRole('button', { name: /Start Conversation/i })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Send$/i })).toBeNull();
 });
 
 

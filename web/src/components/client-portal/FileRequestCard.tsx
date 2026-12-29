@@ -6,11 +6,12 @@ import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextare
 import { formatDate, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { adminPortalFileRequestsApi, clientPortalFileRequestsApi, type PortalFileRequest } from '@/services/api';
 import { MessageComposer } from './MessageComposer';
-import { CATEGORY_LABELS, type PortalDocumentsApi } from './portalFiles';
+import { CATEGORY_LABELS, sentFileMarkedWrong, type PortalDocumentsApi } from './portalFiles';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { supportToken } from '@/support/grant';
+import { useSupportSession } from '@/lib/support-session';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
@@ -26,6 +27,21 @@ function badgeVariant(status: PortalFileRequest['status']): 'warning' | 'info' |
 const CLIENT_BADGE: Record<PortalFileRequest['status'], string> = {
   requested: 'Waiting for your file', responded: 'Sent', accepted: 'Accepted', withdrawn: 'No longer needed',
 };
+
+function clientBadge(request: PortalFileRequest): string {
+  return sentFileMarkedWrong(request) ? 'Still needed' : CLIENT_BADGE[request.status];
+}
+
+// The client said the file they sent was wrong: each side's words for it.
+function setAsideText(request: PortalFileRequest, audience: 'client' | 'staff', firm: string): string | null {
+  if (!sentFileMarkedWrong(request) || !request.responded_at) return null;
+  const sent = formatGuam(request.responded_at);
+  // Names the file still owed (this request's title), so it can't be read as
+  // the payday's other files, which the staff board lists separately.
+  return audience === 'client'
+    ? `You said the file sent ${sent} for “${request.title}” was the wrong one. ${sentenceStart(firm)} still needs the right file.`
+    : `The client said the file sent ${sent} for “${request.title}” was the wrong one. The right one is coming.`;
+}
 
 function requestDetails(request: PortalFileRequest): string[] {
   return [
@@ -101,6 +117,7 @@ export function FileRequestCard({ request, audience, onChanged }: {
   };
 
   const details = requestDetails(request);
+  const setAside = setAsideText(request, audience, firm);
 
   return (
     <section data-file-request={request.id} tabIndex={-1} aria-label={`File request: ${request.title}`} className="mt-4 rounded-lg border border-warning-200 bg-warning-50/60 p-4 text-sm focus:outline-none">
@@ -109,10 +126,11 @@ export function FileRequestCard({ request, audience, onChanged }: {
           <FileQuestion className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           <span className="min-w-0 break-words [overflow-wrap:anywhere]">File requested: {request.title}</span>
         </p>
-        <Badge variant={badgeVariant(request.status)} wrap>{client ? CLIENT_BADGE[request.status] : request.status_label}</Badge>
+        <Badge variant={badgeVariant(request.status)} wrap>{client ? clientBadge(request) : request.status_label}</Badge>
       </div>
       {details.length > 0 && <p className="mt-2 break-words text-xs text-neutral-700">{details.join(' · ')}</p>}
-      {request.responded_at && (client
+      {setAside && <p className="mt-2 text-xs font-medium text-warning-800">{setAside}</p>}
+      {request.responded_at && !setAside && (client
         ? <p className="mt-2 text-xs text-neutral-700">Sent {formatGuam(request.responded_at)}{request.responded_by_name ? ` by ${request.responded_by_name}` : ''}</p>
         : <p className="mt-2 text-xs text-neutral-700">Last file sent by {request.responded_by_name || 'the client'} on {formatGuam(request.responded_at)}</p>)}
       {request.resolved_at && <p className="mt-2 text-xs text-neutral-700">{request.status === 'accepted' ? 'Accepted' : 'Closed'} by {request.resolved_by_name || (client ? firm : 'Cornerstone')} on {formatGuam(request.resolved_at)}</p>}
@@ -156,7 +174,8 @@ export function FileRequestCard({ request, audience, onChanged }: {
 
 // The client's answer to one request, kept outside the scrolling conversation
 // so its Send button is always in view. One upload button; after a file is
-// sent: "Sent <date, time>" and "Wrong file? Send a different one".
+// sent: "Sent <date, time>", "Wrong file? Send a different one", and, for
+// someone without the right file yet, "Wrong file, the right one is coming".
 export function FileRequestAnswer({ request, active, sending, draftScope, documentsApi, onOpen, onClose, onSendingChange, onSent, onChanged }: {
   request: PortalFileRequest;
   /** The form for this request is open. */
@@ -176,6 +195,33 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
   const { notify } = useFeedback();
   const headingId = `file-request-answer-${request.id}`;
   const sent = request.status === 'responded' && request.responded_at ? formatGuam(request.responded_at) : null;
+  const setAside = setAsideText(request, 'client', firm);
+  const supportSession = useSupportSession();
+  const [marking, setMarking] = useState(false);
+  const markKey = useRef<{ responseId: number; key: string } | null>(null);
+
+  // "That was the wrong file": the request waits for the right one again,
+  // for both sides, without needing the new file in hand.
+  const markWrong = async (): Promise<void> => {
+    const responseId = request.last_response_message_id;
+    if (!responseId) return;
+    if (markKey.current?.responseId !== responseId) markKey.current = { responseId, key: crypto.randomUUID() };
+    setMarking(true);
+    try {
+      await clientPortalFileRequestsApi.markWrongFile(request.id, { response_message_id: responseId, idempotency_key: markKey.current.key });
+      markKey.current = null;
+      window.dispatchEvent(new Event('portal-work-changed'));
+      try {
+        await onChanged();
+        notify({ tone: 'success', message: `${sentenceStart(firm)} can see the file was wrong and the right one is coming.` });
+      } catch {
+        notify({ tone: 'warning', message: `Saved. The conversation could not refresh. Reload to see the latest state.` });
+      }
+    } catch (err) {
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' });
+      await Promise.resolve(onChanged()).catch(() => undefined);
+    } finally { setMarking(false); }
+  };
   // An opened form comes fully into view, so Send is on screen with the file.
   const form = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -188,10 +234,11 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
         <h3 id={headingId} data-file-request-answer={request.id} tabIndex={-1} className="min-w-0 break-words font-semibold text-neutral-950 focus:outline-none [overflow-wrap:anywhere]">
           {sentenceStart(firm)} asked for: {request.title}
         </h3>
-        <Badge variant={badgeVariant(request.status)} wrap>{CLIENT_BADGE[request.status]}</Badge>
+        <Badge variant={badgeVariant(request.status)} wrap>{clientBadge(request)}</Badge>
       </div>
       <p className="mt-1 break-words text-xs text-neutral-700">{[...requestDetails(request).filter(detail => !detail.startsWith('Needed by')), request.due_on ? `Needed by ${formatDate(request.due_on)}` : 'No due date'].join(' · ')}</p>
       {sent && <p className="mt-2 font-medium text-neutral-900">Sent {sent}.</p>}
+      {setAside && <p className="mt-2 font-medium text-warning-800">{setAside}</p>}
       {active ? (
         <div ref={form} className="mt-3 scroll-mb-4 rounded-lg border border-neutral-200 bg-white p-3">
           {sent && <p className="mb-2 text-neutral-700">The file you send now replaces the one you sent {sent}.</p>}
@@ -217,9 +264,17 @@ export function FileRequestAnswer({ request, active, sending, draftScope, docume
             actions={<Button type="button" variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>} />
         </div>
       ) : (
-        <Button type="button" size="sm" variant={sent ? 'outline' : 'primary'} className="mt-3" disabled={sending} onClick={onOpen}>
-          <Upload className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : sent ? 'Wrong file? Send a different one' : 'Send the file'}
-        </Button>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={sent ? 'outline' : 'primary'} disabled={sending || marking} onClick={onOpen}>
+            <Upload className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : sent ? 'Wrong file? Send a different one' : 'Send the file'}
+          </Button>
+          {/* Only the client says their own file was wrong; the server refuses it in a support session too. */}
+          {sent && !supportSession && (
+            <Button type="button" size="sm" variant="outline" disabled={sending || marking} onClick={() => void markWrong()}>
+              <RotateCcw className="mr-2 h-4 w-4" aria-hidden />{marking ? 'Saving…' : 'Wrong file, the right one is coming'}
+            </Button>
+          )}
+        </div>
       )}
     </section>
   );

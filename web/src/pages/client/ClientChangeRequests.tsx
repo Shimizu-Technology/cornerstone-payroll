@@ -24,9 +24,17 @@ import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload'
 import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
+import { firmCheckingLine } from '@/pages/employees/w4-turn';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
+  // Where the client runs its own employees, most changes are used at once
+  // and the firm verifies them afterwards: never say the firm checks first.
+  const clientManaged = useCompany().activeCompany?.client_managed_employee_lifecycle === true;
+  const pageAbout = clientManaged
+    ? `Changes that wait for ${firm}, like changes to your own employee record, and where each one stands. Other changes you make are used right away, and ${firm} checks them after.`
+    : `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.`;
   const viewOnly = useClientViewOnly();
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
@@ -174,8 +182,8 @@ export function ClientChangeRequests() {
     <div>
       <Header title="Change requests"
         description={viewOnly
-          ? (profileRequestsEnabled ? 'See address requests and applied contact changes.' : 'See payroll-sensitive updates and where the payroll team’s approval stands.')
-          : (profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.')} />
+          ? pageAbout
+          : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
@@ -212,7 +220,9 @@ export function ClientChangeRequests() {
                   <div className="mx-auto max-w-xl space-y-2 px-4 py-10 text-sm text-neutral-700">
                     <p className="font-semibold text-neutral-900">No change requests yet.</p>
                     <p>
-                      {viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.
+                      {clientManaged
+                        ? <>A change that waits for {firm}, like a change to your own employee record, appears here with its status.</>
+                        : <>{viewOnly ? 'When a manager at your company adds an employee, or changes' : 'When you add an employee, or change'}{' '}an employee&apos;s pay, tax withholding, SSN or retirement details, {firm} reviews the change before payroll uses it. Each request appears here with its status.</>}
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
                     {!viewOnly && <p>
@@ -230,6 +240,7 @@ export function ClientChangeRequests() {
                         <StatusBadge status={request.status} />
                       </div>
                       <p className="mt-2 text-sm text-neutral-600">{requestLabel(request)} · {formatGuamDateTime(request.created_at)}</p>
+                      {whoseTurn(request, firm) && <p className="mt-1 text-sm text-neutral-700">{whoseTurn(request, firm)}</p>}
                       <p className="mt-1 text-xs text-neutral-500">Requested by {request.requested_by_name || '—'}</p>
                       <Button className="mt-4 w-full" variant="outline" onClick={() => void loadRequest(request.id)}>View request</Button>
                     </MobileRecordCard>
@@ -254,7 +265,10 @@ export function ClientChangeRequests() {
                             {request.requested_by_name && <p className="text-xs font-normal text-neutral-500">By {request.requested_by_name}</p>}
                           </div>
                         </TableCell>
-                        <TableCell><StatusBadge status={request.status} /></TableCell>
+                        <TableCell className="whitespace-normal">
+                          <StatusBadge status={request.status} />
+                          {whoseTurn(request, firm) && <p className="mt-1 text-xs text-neutral-700">{whoseTurn(request, firm)}</p>}
+                        </TableCell>
                         <TableCell className="whitespace-normal">{requestLabel(request)}</TableCell>
                         <TableCell className="whitespace-normal text-sm text-neutral-700">{formatGuamDateTime(request.created_at)}</TableCell>
                       </TableRow>
@@ -294,6 +308,7 @@ export function ClientChangeRequests() {
                     <p className="text-sm text-gray-600">{selected.employee_name}</p>
                   </div>
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
+                  {whoseTurn(selected, firm) && <DetailBlock title="Do I need to do anything?" value={whoseTurn(selected, firm)} />}
                   {selected.people_request_kind && selected.requested_effective_on && <DetailBlock
                     title={selected.people_request_kind === 'raise' ? 'Starts' : selected.people_request_kind === 'termination' ? 'Last day on payroll' : 'Back at work on'}
                     value={selected.applied_effective_on && selected.applied_effective_on !== selected.requested_effective_on
@@ -387,6 +402,12 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
       <p className="mt-1 text-sm text-gray-600">{value || '—'}</p>
     </div>
   );
+}
+
+/** A pending W-4 has no button for the client: say whose turn it is, as the W-4 tracker does. */
+// A W-4, or a contractor's W-9 details, waiting on the firm: nothing for the client to do.
+function whoseTurn(request: EmployeeChangeRequest, firm: string): string | null {
+  return (request.request_kind === 'w4' || request.carries_w9 === true) && request.status === 'pending' ? firmCheckingLine(firm) : null;
 }
 
 function requestLabel(request: EmployeeChangeRequest) {

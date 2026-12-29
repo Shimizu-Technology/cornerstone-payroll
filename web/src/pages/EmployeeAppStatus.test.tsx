@@ -247,7 +247,7 @@ describe('Employee app status report', () => {
     expect(within(table).queryByRole('button', { name: 'Invite Ana Sample' })).toBeNull();
     expect(within(table).queryByRole('button', { name: 'Invite Ben Example' })).toBeNull();
     await user.click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
-    expect(await within(table).findByText('Invite queued for Cy Placeholder. The email goes out in a minute or so.')).toBeTruthy();
+    expect(await within(table).findByText('Sending the invite to Cy Placeholder. The email goes out in a minute or so.')).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
       expect.objectContaining({ employee_ids: [3], delivery: 'email' }), { companyId: 7 });
   });
@@ -297,6 +297,32 @@ describe('Employee app status report', () => {
       expect(screen.queryByText(/Invites are going out now/)).toBeNull();
       expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7/batches/80', undefined, expect.objectContaining({ companyId: 7 }));
       expect(rolloutLoads()).toBe(2);
+    });
+
+    it('stops saying invites are going out when the group can’t be read for about 2 minutes, and recovers by itself', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let failing = true;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: group({ id: 80, total: 5 }),
+            people: [{ id: 3, name: 'Cy Placeholder', can_invite: true, state: 'not_invited' }] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/80') {
+          if (failing) throw Object.assign(new Error('Unavailable'), { status: 503 });
+          return { data: group({ id: 80, total: 5 }) };
+        }
+        return { data: report([ben, cy, ana]) };
+      });
+      openPage();
+      await screen.findByText('Invites are going out now. Invite comes back on each row when they finish.');
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+      expect(screen.queryByText(/Invites are going out now/)).toBeNull();
+      expect(screen.getByText('We couldn’t confirm these invites were sent. Refresh the page to check. Invite stays off on each row until we can.')).toBeTruthy();
+      expect(inviteButtons().every((button) => button.disabled)).toBe(true);
+
+      failing = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      await waitFor(() => expect(screen.getByText('Invites are going out now. Invite comes back on each row when they finish.')).toBeTruthy());
     });
 
     it('keeps Invite off after the group ends until who can be invited has loaded again', async () => {
@@ -353,6 +379,38 @@ describe('Employee app status report', () => {
       expect(screen.queryByText(/Invites are going out now/)).toBeNull();
     });
 
+    it('keeps Invite off on the other rows while one person’s invite can’t be confirmed', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let failing = true;
+      mocks.get.mockImplementation(async (path: string) => {
+        if (path === '/client/employee_app_rollout/7') {
+          return { data: { enabled: true, can_manage_invites: true, invite_batch: null, people: [
+            { id: 3, name: 'Cy Placeholder', can_invite: true, state: 'not_invited' }, { id: 1, name: 'Ana Sample', can_invite: true, state: 'not_invited' },
+          ] } };
+        }
+        if (path === '/client/employee_app_rollout/7/batches/90') {
+          if (failing) throw Object.assign(new Error('Unavailable'), { status: 503 });
+          return { data: group({ state: 'finished', done: 1, sent: 1, results: [{ id: 3, name: 'Cy Placeholder', outcome: 'sent' }] }) };
+        }
+        return { data: report([ana, cy]) };
+      });
+      mocks.post.mockResolvedValue({ data: group() });
+      openPage();
+      const table = await screen.findByRole('table');
+      const other = () => within(table).getByRole('button', { name: 'Invite Ana Sample' }) as HTMLButtonElement;
+      await waitFor(() => expect(other().disabled).toBe(false));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+      expect(within(table).getByText('We couldn’t confirm this was sent. Refresh the page to check.')).toBeTruthy();
+      expect(other().disabled).toBe(true);
+
+      failing = false;
+      await user.click(within(table).getByRole('button', { name: /Check again/ }));
+      expect(await within(table).findByText('Invite email sent.')).toBeTruthy();
+      await waitFor(() => expect(other().disabled).toBe(false));
+    });
+
     it('shows one result for a person on the phone and computer rows, and reloads who can be invited when it ends', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       let invited = false;
@@ -374,11 +432,15 @@ describe('Employee app status report', () => {
       await waitFor(() => expect(inviteButtons()).toHaveLength(2));
 
       await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(table).getByRole('button', { name: 'Invite Cy Placeholder' }));
-      const queued = 'Invite queued for Cy Placeholder. The email goes out in a minute or so.';
+      const queued = 'Sending the invite to Cy Placeholder. The email goes out in a minute or so.';
       expect(await within(table).findByText(queued)).toBeTruthy();
       // The phone copy says the same, with no second Invite left to tap.
       expect(within(list).getByText(queued)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Invite Cy Placeholder' })).toBeNull();
+      // The row reads as being invited straight away, never "Not invited" beside the sending line.
+      const cyRow = within(table).getByText(queued).closest('tr') as HTMLElement;
+      expect(within(cyRow).getByText('Sending the invite')).toBeTruthy();
+      expect(within(cyRow).queryByText('Not invited')).toBeNull();
 
       const loadsBefore = rolloutLoads();
       await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });

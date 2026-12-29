@@ -229,16 +229,19 @@ class Employee < ApplicationRecord
   # (QuickBooks bootstrap, go-live transfer, migration promotion) don't set
   # it; Apply and year-end still check those.
   attr_accessor :check_duplicate_contractor_tin
+  # A client save that leaves a blank retirement rate untouched: the blank
+  # reads as 0 (it isn't rewritten), so it doesn't fail "is not a number".
+  attr_accessor :blank_rates_read_as_zero
   validate :contractor_tin_not_duplicated, if: :check_duplicate_contractor_tin
 
   # W-2 employee validations (not applicable to contractors)
   with_options unless: :contractor? do
     validates :filing_status, inclusion: { in: %w[single married married_separate head_of_household] }
     validates :allowances, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
-    validates :retirement_rate, numericality: { greater_than_or_equal_to: 0, less_than_or_equal_to: 1 }
-    validates :roth_retirement_rate, numericality: { greater_than_or_equal_to: 0, less_than_or_equal_to: 1 }
-    validates :employer_retirement_match_rate, numericality: { greater_than_or_equal_to: 0, less_than_or_equal_to: 1 }
-    validates :employer_roth_match_rate, numericality: { greater_than_or_equal_to: 0, less_than_or_equal_to: 1 }
+    %i[retirement_rate roth_retirement_rate employer_retirement_match_rate employer_roth_match_rate].each do |rate|
+      validates rate, numericality: { greater_than_or_equal_to: 0, less_than_or_equal_to: 1 },
+        if: -> { !(blank_rates_read_as_zero && self[rate].nil?) }
+    end
     validates :w4_dependent_credit, numericality: { greater_than_or_equal_to: 0 }
     validates :w4_step4a_other_income, numericality: { greater_than_or_equal_to: 0 }
     validates :w4_step4b_deductions, numericality: { greater_than_or_equal_to: 0 }

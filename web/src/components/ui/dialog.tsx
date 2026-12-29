@@ -265,7 +265,9 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       const dialog = dialogElement();
       const withinDialog = dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) : [];
       const feedback = includeFeedback ? Array.from(document.querySelectorAll<HTMLElement>(`[data-feedback-portal] ${FOCUSABLE_SELECTOR.split(',').join(', [data-feedback-portal] ')}`)) : [];
-      return [...withinDialog, ...feedback].filter((element) => element.offsetParent !== null && !element.closest('[inert]'));
+      // An explicit tabindex="-1" (such as the menu's "More below" tag) stays out of the Tab cycle, as it does outside a dialog.
+      return [...withinDialog, ...feedback].filter((element) => element.offsetParent !== null && !element.closest('[inert]')
+        && element.getAttribute('tabindex') !== '-1');
     };
     const handleKeyDown = (event: KeyboardEvent): void => {
       const state = documentDialogStates.get(document);
@@ -292,8 +294,21 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
         dialogElement()?.focus();
         return;
       }
-      const index = focusable.indexOf(document.activeElement as HTMLElement);
-      const next = event.shiftKey ? (index <= 0 ? focusable.length - 1 : index - 1) : (index + 1) % focusable.length;
+      const current = document.activeElement;
+      const index = focusable.indexOf(current as HTMLElement);
+      // Focus on something outside the cycle (a tabindex="-1" heading) moves to its neighbor, not across the dialog.
+      // Feedback controls come after the dialog's, wherever their portal sits in the page.
+      const dialog = dialogElement();
+      const comesAfterCurrent = (element: HTMLElement): boolean => {
+        if (!current) return false;
+        if (dialog?.contains(current) && !dialog.contains(element)) return true;
+        if (current.closest('[data-feedback-portal]') && dialog?.contains(element)) return false;
+        return Boolean(current.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
+      };
+      const following = index >= 0 ? index + 1 : focusable.findIndex(comesAfterCurrent);
+      const after = following < 0 ? focusable.length : following;
+      const before = index >= 0 ? index - 1 : after - 1;
+      const next = event.shiftKey ? (before < 0 ? focusable.length - 1 : before) : after % focusable.length;
       event.preventDefault();
       focusable[next]?.focus();
     };
@@ -337,7 +352,7 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       if (isTargetInExternalOverlay(documentDialogStates.get(document), focused)) return;
       if (focused instanceof HTMLElement && focused !== dialog && dialog?.contains(focused)) return;
       const first = dialog && Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        .find((element) => element.offsetParent !== null && !element.closest('[inert]'));
+        .find((element) => element.offsetParent !== null && !element.closest('[inert]') && element.getAttribute('tabindex') !== '-1');
       (first || dialog)?.focus();
     });
     return () => window.cancelAnimationFrame(focusFrame);

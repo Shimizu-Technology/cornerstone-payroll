@@ -46,7 +46,7 @@ export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
       required_by_default: true,
       waivable: 'No tips or loans this period',
       portal_role: 'changes_workbook',
-      portal_label: 'Tips & loans workbook (Excel)',
+      portal_label: 'Tips & loans Excel file',
       portal_hint: 'Tips to report and loan deductions for this payroll.',
       template_formats: ['xlsx'],
       supports_link: true,
@@ -177,11 +177,11 @@ export function portalRoleLabel(role: string, descriptor?: PayrollIntakeDescript
   const slot = descriptor?.files?.find((candidate) => candidate.portal_role === role);
   if (slot) {
     if (role === 'revel_payroll') return 'Revel payroll PDF';
-    if (role === 'changes_workbook') return 'Changes workbook';
+    if (role === 'changes_workbook') return slot.portal_label || 'Changes Excel file';
     return slot.portal_label || slot.label;
   }
   if (role === 'revel_payroll') return 'Revel payroll PDF';
-  if (role === 'changes_workbook') return 'Changes workbook';
+  if (role === 'changes_workbook') return 'Changes Excel file';
   return role.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
