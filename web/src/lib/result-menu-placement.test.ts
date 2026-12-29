@@ -48,6 +48,16 @@ describe('placeResultMenu', () => {
     expect(Number.parseFloat(panel.style.left) + 192).toBeLessThanOrEqual(382);
   });
 
+  it('closes when the trigger scrolls out of the results table', () => {
+    const { details } = menuAt(100);
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    scroller.append(details);
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(rect(200, 0, 1280, 400));
+    placeResultMenu(details, scroller);
+    expect(details.open).toBe(false);
+  });
+
   it('clears its placement when closed', () => {
     const { details, panel } = menuAt(100);
     placeResultMenu(details);

@@ -53,15 +53,21 @@ export function PayRunResultsView(props: Props) {
   useEffect(() => {
     const openMenus = () => root.current?.querySelectorAll<HTMLDetailsElement>('details[data-result-menu][open]') ?? [];
     const closeOutside = (event: Event) => openMenus().forEach(menu => { if (!menu.contains(event.target as Node)) menu.open = false; });
-    // The menu is placed against the screen, so it can't follow its row when the list scrolls.
-    const closeOnScroll = (event: Event) => { if (!(event.target instanceof Node && [...openMenus()].some(menu => menu.contains(event.target as Node)))) openMenus().forEach(menu => { menu.open = false; }); };
-    const replace = () => openMenus().forEach(placeResultMenu);
+    // Focusing a trigger or an action with the keyboard can scroll its row after
+    // the menu opens. Keep the fixed panel aligned while its trigger is in view.
+    const repositionOnScroll = ({ target }: Event) => {
+      if (!(target instanceof Document || target instanceof Element)) return;
+      openMenus().forEach(menu => {
+        if (target.contains(menu)) placeResultMenu(menu, target);
+      });
+    };
+    const replace = () => openMenus().forEach(menu => placeResultMenu(menu));
     document.addEventListener('pointerdown', closeOutside);
-    document.addEventListener('scroll', closeOnScroll, true);
+    document.addEventListener('scroll', repositionOnScroll, true);
     window.addEventListener('resize', replace);
     return () => {
       document.removeEventListener('pointerdown', closeOutside);
-      document.removeEventListener('scroll', closeOnScroll, true);
+      document.removeEventListener('scroll', repositionOnScroll, true);
       window.removeEventListener('resize', replace);
     };
   }, []);
