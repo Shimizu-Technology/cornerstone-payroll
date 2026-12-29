@@ -182,7 +182,7 @@ describe('employee electronic-delivery consent screens', () => {
     const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
     expect(within(payCard).getByText('Paper delivery')).toBeTruthy();
     expect(payCard.textContent).not.toMatch(/\bpilot\b/i);
-    expect(within(payCard).getByText(/Paper copies continue for everyone for now\./)).toBeTruthy();
+    expect(within(payCard).getByText(/^Today, choosing only saves your answer, and paper copies still come\. When paperless delivery starts, saying yes means you get yours only in this app\.$/)).toBeTruthy();
     // Consent can't be given with the disclosure folded away.
     expect(within(payCard).queryByRole('button', { name: 'Read the disclosure' })).toBeNull();
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeNull();

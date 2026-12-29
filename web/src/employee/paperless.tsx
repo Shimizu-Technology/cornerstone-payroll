@@ -17,10 +17,10 @@ import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { afterSignUpPath } from './signupState';
 import {
-  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
+  deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, PAPERLESS_TODAY_AND_LATER, PAY_STUB_DELIVERY_ANCHOR, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
-import { useDeliveryConsents } from './deliveryConsents';
+import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { isSessionError } from './useEmployeeData';
 
 function itemFor(state: DeliveryConsentsState, kind: DeliveryConsentKind): DeliveryConsentItem | undefined {
@@ -275,6 +275,52 @@ function PaperlessQuestion(): ReactElement {
       </Card>
     </Page>
   );
+}
+
+// ---------- Pay and Tax forms ----------
+
+/**
+ * "How you get pay stubs", on Pay and Tax forms, where people looked for the
+ * choice: the answer so far, what choosing does, and the way in. Unanswered
+ * opens the "Go paperless?" step; answered opens My info's card to change it.
+ */
+export function PayStubDeliveryChoice({ card = false, loaded }: {
+  card?: boolean;
+  /** The answers, when the page already loaded them (Tax forms): the server logs each read. */
+  loaded?: DeliveryConsents;
+}): ReactElement | null {
+  if (!useCanAsk()) return null;
+  return loaded ? <PayStubDeliveryLine card={card} state={loaded.state} /> : <OwnPayStubDeliveryLine card={card} />;
+}
+
+function OwnPayStubDeliveryLine({ card }: { card: boolean }): ReactElement | null {
+  return <PayStubDeliveryLine card={card} state={useDeliveryConsents().state} />;
+}
+
+function PayStubDeliveryLine({ card, state }: { card: boolean; state: DeliveryConsents['state'] }): ReactElement | null {
+  // Quiet: a load problem here never gets in the way of pay or tax forms.
+  if (state.status !== 'ready') return null;
+  const item = itemFor(state.data, 'pay_statements');
+  if (!item?.disclosure) return null;
+  const unanswered = item.answer === 'not_answered';
+  const answer = item.status === 'consented' ? 'You chose paperless.'
+    : item.status === 'withdrawn' || item.answer === 'keep_paper' ? 'You chose paper.' : null;
+  const body = (
+    <div className="space-y-3" data-testid="pay-stub-delivery">
+      {!card && <h3 className="emp-label-quiet">How you get pay stubs</h3>}
+      <p className="text-neutral-700">{answer ? `${answer} ` : ''}{PAPERLESS_TODAY_AND_LATER}</p>
+      <EmpButtonLink
+        to={unanswered ? PAPERLESS_PATH : `/my-info#${PAY_STUB_DELIVERY_ANCHOR}`}
+        variant="secondary"
+        className="emp-btn-small"
+        // My info brings focus to its pay stub card instead of its heading.
+        onClick={unanswered ? focusHeadingOnNextScreen : undefined}
+      >
+        {unanswered ? 'Choose paper or paperless' : 'Change how you get pay stubs'}
+      </EmpButtonLink>
+    </div>
+  );
+  return card ? <Card title="How you get pay stubs">{body}</Card> : <div className="emp-pay-delivery">{body}</div>;
 }
 
 // ---------- Home ----------

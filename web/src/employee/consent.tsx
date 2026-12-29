@@ -2,7 +2,8 @@
 // Hidden unless the company's employee_portal.features.delivery_consent switch is on.
 // Regular employees see disclosure text plainly; staff and dev see a small "Draft wording" marker
 // while a disclosure is in draft status. Paper delivery continues during the pilot (D5).
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useLocation } from 'react-router';
 import { CheckCircle2, FileText, Mail, Printer, ShieldCheck } from 'lucide-react';
 import { LegalText, type LegalTextClasses } from '@/lib/legalText';
 import { EmployeeApiError } from './api';
@@ -20,6 +21,7 @@ import { longDate } from './format';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, SkeletonRows } from './ui';
 import { useDeliveryConsents, type DeliveryConsents } from './deliveryConsents';
 import { isSessionError } from './useEmployeeData';
+import { PAPERLESS_TODAY_AND_LATER, PAY_STUB_DELIVERY_ANCHOR } from './paperlessState';
 
 const DISCLOSURE_CLASSES: LegalTextClasses = {
   root: 'emp-disclosure-box', section: 'emp-disclosure-section', heading: 'emp-disclosure-heading',
@@ -253,8 +255,21 @@ function ConsentCard({
   const showDisclosure = showConsentForm || disclosureOpen || isPrintTarget;
   const disclosureId = `emp-disclosure-${item.kind}`;
 
+  // Pay and Tax forms link here to change how pay stubs come.
+  const anchor = item.kind === 'pay_statements' ? PAY_STUB_DELIVERY_ANCHOR : undefined;
+  const cardRef = useRef<HTMLElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!anchor || hash !== `#${anchor}`) return;
+    cardRef.current?.scrollIntoView?.({ block: 'start' });
+    cardRef.current?.focus({ preventScroll: true });
+  }, [anchor, hash]);
+
   return (
     <Card
+      ref={cardRef}
+      id={anchor}
+      tabIndex={anchor ? -1 : undefined}
       title={copy.heading}
       className="emp-consent-card"
       data-print-target={isPrintTarget ? 'true' : undefined}
@@ -270,9 +285,7 @@ function ConsentCard({
       <div className="space-y-4">
         {item.paperContinues && (
           <div className="emp-notice-inline" role="note">
-            <p className="text-neutral-700">
-              Paper copies continue for everyone for now. Your choice here records your preference for future electronic delivery.
-            </p>
+            <p className="text-neutral-700">{PAPERLESS_TODAY_AND_LATER}</p>
           </div>
         )}
 

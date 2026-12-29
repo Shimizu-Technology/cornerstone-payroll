@@ -133,6 +133,9 @@ export function Card({
   className?: string;
   children: ReactNode;
   id?: string;
+  /** -1 with ref: a link can bring focus to this card (My info's delivery cards). */
+  tabIndex?: number;
+  ref?: Ref<HTMLElement>;
   'data-print-target'?: 'true';
 }): ReactElement {
   return (

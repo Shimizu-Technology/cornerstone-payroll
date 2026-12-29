@@ -2311,3 +2311,10 @@ select.emp-input {
 .emp-nowrap {
   white-space: nowrap;
 }
+
+/* "How you get pay stubs" under the pay list (Pay). */
+.emp-pay-delivery {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
+}

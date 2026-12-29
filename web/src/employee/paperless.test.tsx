@@ -591,3 +591,47 @@ describe('Keep paper on the consent cards', () => {
     expect(within(card).getByRole('button', { name: 'Consent to electronic pay statements' })).toBeTruthy();
   });
 });
+
+describe('Pay and Tax forms', () => {
+  const withStubs = () => ({
+    ...session(),
+    '/employee/context': () => Response.json({
+      first_name: 'Jordan', status: 'active',
+      features: { stubs: true, tax_forms: true, profile_requests: false, delivery_consent: true },
+    }),
+    'GET /employee/statements': () => Response.json({ statements: [], years: [], next_page: null }),
+  });
+
+  it('Pay shows how pay stubs come, what choosing does today and later, and opens the step', async () => {
+    openAt('/pay');
+    vi.stubGlobal('fetch', respond({ ...withStubs(), 'GET /employee/delivery_consents': () => Response.json(consents()) }));
+    render(<EmployeeApp />);
+
+    const choice = await screen.findByTestId('pay-stub-delivery');
+    expect(within(choice).getByRole('heading', { name: 'How you get pay stubs' })).toBeTruthy();
+    expect(choice.textContent).toContain('Today, choosing only saves your answer, and paper copies still come. When paperless delivery starts, saying yes means you get yours only in this app.');
+    await userEvent.click(within(choice).getByRole('link', { name: 'Choose paper or paperless' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Go paperless?' })).toBeTruthy();
+  });
+
+  it('Tax forms names the answer so far and links to My info to change it', async () => {
+    openAt('/taxes');
+    vi.stubGlobal('fetch', respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents({ pay: 'keep_paper' })) }));
+    render(<EmployeeApp />);
+
+    const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    expect(card.textContent).toContain('You chose paper. Today, choosing only saves your answer');
+    await userEvent.click(within(card).getByRole('link', { name: 'Change how you get pay stubs' }));
+    const payStubs = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    expect(window.location.pathname).toBe('/my-info');
+    expect(document.activeElement).toBe(payStubs);
+  });
+
+  it('stays away when electronic delivery is off for the employer', async () => {
+    openAt('/taxes');
+    vi.stubGlobal('fetch', respond({ ...session({ deliveryConsent: false }), 'GET /employee/delivery_consents': () => Response.json(consents()) }));
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'How you get pay stubs' })).toBeNull();
+  });
+});

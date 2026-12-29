@@ -3,6 +3,7 @@ import { Download, FileText, TriangleAlert } from 'lucide-react';
 import type { TaxForm } from './contracts';
 import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
+import { PayStubDeliveryChoice } from './paperless';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
@@ -222,6 +223,8 @@ export function TaxesTab(): ReactElement {
         {features.deliveryConsent && (
           <DeliveryConsentSection kinds={['w2gu']} loaded={consents} />
         )}
+        {/* People looked here for the pay stub choice too. */}
+        <PayStubDeliveryChoice card loaded={consents} />
       </div>
     </Page>
   );
