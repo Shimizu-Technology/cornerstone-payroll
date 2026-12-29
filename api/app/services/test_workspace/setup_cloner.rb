@@ -170,8 +170,14 @@ module TestWorkspace
     end
 
     def copy_loans!(employee_map, deduction_type_map)
-      source_company.employee_loans.order(:id).each_with_object({}) do |loan, result|
-        cutoff_attributes = loan_attributes_at_cutoff(loan)
+      loans = source_company.employee_loans.order(:id).to_a
+      zero_payoff_dates = if loan_balance_on
+        EmployeeLoan.undone_zero_payoff_dates(company: source_company, loan_ids: loans.map(&:id), as_of_date: loan_balance_on - 1)
+      else
+        {}
+      end
+      loans.each_with_object({}) do |loan, result|
+        cutoff_attributes = loan_attributes_at_cutoff(loan, zero_payoff_dates[loan.id])
         result[loan.id] = copy_record!(
           loan,
           cutoff_attributes.merge(practice_schedule_attributes(loan)).merge(
@@ -200,8 +206,9 @@ module TestWorkspace
       { deduction_schedule: LoanSchedules::EVERY_PAYDAY, notes: [ loan.notes.presence, PRACTICE_SCHEDULE_NOTE ].compact.join("\n\n") }
     end
 
-    def loan_attributes_at_cutoff(loan)
+    def loan_attributes_at_cutoff(loan, zero_payoff_date)
       return {} if loan_balance_on.blank?
+      return { current_balance: 0, status: "paid_off", paid_off_date: zero_payoff_date } if zero_payoff_date
 
       stopped_after_cutoff = loan.stopped_at.present? && loan.stopped_at.to_date > loan_balance_on
       if loan.recurring_no_balance?
@@ -212,18 +219,22 @@ module TestWorkspace
 
       transaction = loan.loan_transactions
         .where("transaction_date < ?", loan_balance_on)
-        .order(transaction_date: :desc, id: :desc)
+        .chronological.reverse_order
         .first
       balance = transaction&.balance_after || loan.opening_balance
       status = balance.to_d.zero? ? "paid_off" : loan.status
       status = "active" if status == "paid_off" && balance.to_d.positive?
       status = "active" if stopped_after_cutoff
+      payoff_date = transaction.transaction_date if transaction&.balance_after&.zero?
+      payoff_date ||= loan.paid_off_date if loan.paid_off_date && loan.paid_off_date < loan_balance_on
+      balance_date = transaction&.transaction_date || loan.balance_as_of
 
       {
         current_balance: balance,
-        balance_as_of: transaction&.transaction_date || loan.balance_as_of,
+        balance_as_of: balance_date,
+        first_deduction_date: loan.first_deduction_date && [ loan.first_deduction_date, balance_date ].compact.max,
         status: status,
-        paid_off_date: status == "paid_off" ? [ loan.paid_off_date, loan_balance_on ].compact.min : nil,
+        paid_off_date: status == "paid_off" ? payoff_date : nil,
         stopped_at: stopped_after_cutoff ? nil : loan.stopped_at,
         stopped_by_id: stopped_after_cutoff ? nil : loan.stopped_by_id
       }

@@ -4,7 +4,7 @@ module Api
   module V1
     module Admin
       class EmployeeLoansController < BaseController
-        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :suspend, :reactivate, :stop,
+        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :undo_paid_off, :suspend, :reactivate, :stop,
           :loan_schedule, :waive_scheduled_carry ]
 
         # GET /api/v1/admin/employee_loans
@@ -153,6 +153,18 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/employee_loans/:id/undo_paid_off
+        def undo_paid_off
+          skip_default_audit_log!
+          input = params.permit(:status, :reason, :expected_version)
+          @loan.undo_paid_off!(status: input[:status], reason: input[:reason], actor: current_user, expected_version: input[:expected_version])
+          render json: restarted_loan_payload
+        rescue EmployeeLoan::NoLongerPaidOff => e
+          render json: { error: e.message, code: "loan_no_longer_paid_off" }, status: :unprocessable_entity
+        rescue ArgumentError, LoanSchedules::Ledger::InvariantViolation => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
         # POST /api/v1/admin/employee_loans/:id/suspend
         def suspend
           @loan.suspend!(notes: params[:notes])
@@ -164,7 +176,7 @@ module Api
         # POST /api/v1/admin/employee_loans/:id/reactivate
         def reactivate
           @loan.reactivate!(notes: params[:notes])
-          render json: { loan: loan_payload(@loan.reload, include_transactions: true) }
+          render json: restarted_loan_payload
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -200,6 +212,23 @@ module Api
         end
 
         private
+
+        def restarted_loan_payload
+          @loan.reload
+          {
+            loan: loan_payload(@loan, include_transactions: true),
+            affected_payrolls: affected_payrolls
+          }
+        end
+
+        # The loan is already saved. If this lookup fails, say the payrolls
+        # couldn't be checked (nil), never that the undo or resume failed.
+        def affected_payrolls
+          LoanPayrollRecalculation.new(@loan).affected_payrolls
+        rescue StandardError => e
+          Rails.error.report(e, handled: true, severity: :error, context: { event: "loan_payroll_check_failed", employee_loan_id: @loan.id })
+          nil
+        end
 
         def set_loan
           @loan = EmployeeLoan.find_by(id: params[:id], company_id: current_company_id)
@@ -391,6 +420,7 @@ module Api
           }
 
           if include_transactions
+            payload[:payoff_undo] = loan.payoff_undo_preview if loan.paid_off?
             payload[:transactions] = loan.loan_transactions.chronological.map do |txn|
               {
                 id: txn.id,
@@ -403,6 +433,7 @@ module Api
                 source: txn.source,
                 recorded_by_name: txn.recorded_by&.name,
                 pay_period_id: txn.pay_period_id,
+                reverses_transaction_id: txn.reverses_transaction_id,
                 created_at: txn.created_at
               }
             end

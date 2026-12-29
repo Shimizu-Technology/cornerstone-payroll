@@ -5118,7 +5118,8 @@ module Api
                 rows << [
                   employee.last_name, employee.first_name, employee.full_name, loan.name,
                   snapshot[:status_as_of], loan.original_amount, snapshot[:balance_as_of], as_of, txn.transaction_date,
-                  txn.transaction_type, txn.amount, txn.balance_before, txn.balance_after
+                  txn.manual_payoff_reversal? ? LoanTransaction::PAYOFF_UNDONE_LABEL : txn.transaction_type,
+                  txn.amount, txn.balance_before, txn.balance_after
                 ]
               end
             end

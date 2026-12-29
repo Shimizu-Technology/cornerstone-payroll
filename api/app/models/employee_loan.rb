@@ -4,6 +4,10 @@ class EmployeeLoan < ApplicationRecord
   TRACKING_MODES = %w[balance_tracked recurring_no_balance].freeze
   STATUSES = %w[active paid_off suspended stopped].freeze
   BALANCE_SOURCES = %w[new_loan quickbooks statement employee_confirmation other_verified].freeze
+  PAYOFF_UNDO_STATUSES = %w[active suspended].freeze
+  PAYOFF_CHANGED_MESSAGE = "This loan changed after the payoff. Reload the loan to see its history."
+
+  class NoLongerPaidOff < ArgumentError; end
 
   belongs_to :employee
   belongs_to :company
@@ -40,6 +44,17 @@ class EmployeeLoan < ApplicationRecord
   scope :active, -> { where(status: "active") }
   scope :paid_off, -> { where(status: "paid_off") }
   scope :for_employee, ->(employee_id) { where(employee_id: employee_id) }
+
+  # A zero-dollar payoff and its undo have no ledger rows. The undo's
+  # audit event preserves the dates of that status-only change.
+  def self.undone_zero_payoff_dates(company:, loan_ids:, as_of_date:)
+    AuditLog.where(company_id: company.id, record_type: "employee_loans", record_id: loan_ids, action: "employee_loans#undo_paid_off")
+      .where("metadata ->> 'reversal_transaction_id' IS NULL")
+      .where("metadata ->> 'paid_off_date' <= ? AND metadata ->> 'undo_date' > ?", as_of_date.iso8601, as_of_date.iso8601)
+      .newest_first.each_with_object({}) do |event, dates|
+        dates[event.record_id.to_i] ||= Date.iso8601(event.metadata.fetch("paid_off_date"))
+      end
+  end
 
   def active?
     status == "active"
@@ -113,11 +128,64 @@ class EmployeeLoan < ApplicationRecord
       end
 
       update!(current_balance: 0, status: "paid_off", paid_off_date: transaction_date)
+      # Link Mark Paid Off to its payment without relying on free-text notes.
+      # A zero-dollar payoff has no payment, so capture the ledger state it closed.
+      AuditLog.record!(user: recorded_by, actor: (AuditActor.system_job("Loan payoff") unless recorded_by),
+        company_id: company_id, action: "employee_loans#mark_paid_off", record_type: "employee_loans",
+        record_id: id, subject_name: name,
+        metadata: { zero_balance: transaction.nil?, paid_off_date: paid_off_date,
+          latest_transaction_id: transaction&.id || loan_transactions.maximum(:id) })
       # Paying off clears the carry with the balance, whatever the loan's
       # schedule is now (§6.4, R2-S2). owed ≤ balance, so a carry means a
       # positive balance and a transaction to link.
       if owed.positive?
         LoanSchedules::Ledger.append!(self, entry_type: "payment", amount: owed, loan_transaction: transaction)
+      end
+    end
+  end
+
+  def payoff_undo_preview
+    payment, carry = payoff_to_undo
+    {
+      allowed: true,
+      kind: payoff_undo_kind(payment),
+      payoff_date: paid_off_date,
+      balance_to_restore: format("%.2f", payment&.amount || 0),
+      carry_to_restore: format("%.2f", carry&.amount || 0),
+      version: updated_at.iso8601(6)
+    }
+  rescue ArgumentError => e
+    { allowed: false, reason: e.message }
+  end
+
+  def undo_paid_off!(status:, reason:, actor:, expected_version: nil)
+    reason = reason.to_s.strip
+    raise ArgumentError, "Enter a reason for undoing this payoff." if reason.blank?
+    raise ArgumentError, "Choose whether to start taking deductions again or keep them paused." unless PAYOFF_UNDO_STATUSES.include?(status)
+
+    with_carry_locks do
+      with_lock do
+        payment, carry = payoff_to_undo
+        raise ArgumentError, PAYOFF_CHANGED_MESSAGE if expected_version && expected_version != updated_at.iso8601(6)
+
+        payoff_date = paid_off_date
+        undo_date = PayrollBusinessClock.today
+        balance = payment&.amount || current_balance
+        if payment
+          reversal = loan_transactions.create!(
+            transaction_type: "adjustment", source: "manual", amount: payment.amount,
+            balance_before: current_balance, balance_after: balance,
+            transaction_date: undo_date, reverses_transaction: payment,
+            recorded_by: actor, notes: "Payoff undone: #{reason}"
+          )
+        end
+        update!(current_balance: balance, status: status, paid_off_date: nil)
+        reverse_schedule_payment!(carry, reversal) if carry
+        AuditLog.record!(user: actor, company_id: company_id, action: "employee_loans#undo_paid_off",
+          record_type: "employee_loans", record_id: id, subject_name: name,
+          metadata: { reason: reason, payoff_transaction_id: payment&.id, reversal_transaction_id: reversal&.id,
+            balance_restored: balance, carry_restored: carry&.amount || 0.to_d,
+            paid_off_date: payoff_date, undo_date: undo_date, status: status })
       end
     end
   end
@@ -234,10 +302,8 @@ class EmployeeLoan < ApplicationRecord
       end
       # The money goes back on the books as owed, whatever the loan's
       # schedule is now (§3.3, S1). The month's due stays.
-      if (entry = EmployeeLoanScheduleEntry.find_by(loan_transaction_id: payment.id, entry_type: "payment"))
-        LoanSchedules::Ledger.append!(self, entry_type: "payment_reversal", amount: entry.amount, reverses_entry: entry,
-          loan_transaction: reversal, pay_period_id: payment.pay_period_id, payroll_item_id: payment.payroll_item_id)
-      end
+      entry = schedule_entries.find_by(loan_transaction_id: payment.id, entry_type: "payment")
+      reverse_schedule_payment!(entry, reversal) if entry
     end
   end
 
@@ -259,6 +325,62 @@ class EmployeeLoan < ApplicationRecord
   end
 
   private
+
+  def payoff_to_undo
+    raise ArgumentError, "A recurring deduction without a balance cannot be marked paid off." unless balance_tracked?
+    raise NoLongerPaidOff, "This loan is no longer paid off." unless paid_off?
+    raise ArgumentError, PAYOFF_CHANGED_MESSAGE unless paid_off_date && current_balance.zero?
+    raise ArgumentError, "This payoff is dated in the future. Try again on or after the payoff date." if paid_off_date > PayrollBusinessClock.today
+
+    # Check write order as well as effective date. A later entry can be
+    # backdated, and a backdated payoff must still be the latest dated entry.
+    payment = loan_transactions.order(id: :desc).first
+    return [ nil, nil ] if zero_balance_payoff?(payment)
+    raise ArgumentError, "This loan has no recorded manual payoff to undo." unless payment
+
+    unless payment.transaction_type == "payment" && payment.transaction_date == paid_off_date &&
+        payment.balance_after&.zero? && payment.balance_before == payment.amount
+      raise ArgumentError, PAYOFF_CHANGED_MESSAGE
+    end
+    if payment.source == "payroll"
+      raise ArgumentError, "Payroll paid off this loan. Void or correct that payroll to restore the balance."
+    end
+    if payment.source != "manual" || payment.reversal ||
+        loan_transactions.where("transaction_date > ?", paid_off_date).exists?
+      raise ArgumentError, PAYOFF_CHANGED_MESSAGE
+    end
+
+    [ payment, schedule_entries.find_by(loan_transaction_id: payment.id, entry_type: "payment") ]
+  end
+
+  def zero_balance_payoff?(latest_transaction)
+    entry = mark_paid_off_audits.where("created_at >= ?", updated_at).newest_first.first
+    return false unless entry
+    # Older Marks used the default audit event without payoff metadata. With
+    # no ledger history, a contemporaneous Mark is enough to identify it.
+    return latest_transaction.nil? unless entry.metadata.key?("zero_balance")
+
+    entry.metadata["zero_balance"] && entry.metadata["paid_off_date"] == paid_off_date.iso8601 &&
+      entry.metadata["latest_transaction_id"] == latest_transaction&.id
+  end
+
+  def payoff_undo_kind(payment)
+    return "marked_paid_off" unless payment
+
+    # Older manual ledger rows establish a payment, even when the audit log
+    # doesn't link that payment to the specific staff action that wrote it.
+    marked = mark_paid_off_audits.where("metadata @> ?", { zero_balance: false, latest_transaction_id: payment.id }.to_json).exists?
+    marked ? "marked_paid_off" : "recorded_payment"
+  end
+
+  def mark_paid_off_audits
+    AuditLog.where(company_id: company_id, record_type: "employee_loans", record_id: id, action: "employee_loans#mark_paid_off")
+  end
+
+  def reverse_schedule_payment!(entry, reversal)
+    LoanSchedules::Ledger.append!(self, entry_type: "payment_reversal", amount: entry.amount, reverses_entry: entry,
+      loan_transaction: reversal, pay_period_id: reversal.pay_period_id, payroll_item_id: reversal.payroll_item_id)
+  end
 
   # The payment itself, under the loan lock (and, for a manual payment on a
   # loan without ledger entries, the schedule locks record_payment! took).

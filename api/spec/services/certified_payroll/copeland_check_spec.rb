@@ -222,6 +222,16 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
       expect_blocked(/Pay advance's balance was raised by an adjustment/)
     end
 
+    it "allows the original loan deduction after undoing a manual payoff" do
+      loan = loan!
+      loan.mark_paid_off!(date: Date.new(2026, 6, 2))
+      loan.undo_paid_off!(status: "active", actor: admin, reason: "Wrong loan selected")
+      item = calculate_and_approve!
+
+      expect(item.payroll_item_deductions.find_by!(deduction_type: loan_type).amount.to_d).to eq(50.to_d)
+      expect(run.reload).to be_approved
+    end
+
     it "blocks a loan deduction with no tracked balance" do
       expect_blocked(/Pay advance is a loan repayment without a tracked balance.*\(29 CFR 3\.5\(b\)\)/)
     end

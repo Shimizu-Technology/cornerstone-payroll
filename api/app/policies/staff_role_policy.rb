@@ -328,6 +328,7 @@ class StaffRolePolicy
     # Scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.1).
     "api/v1/admin/pay_periods/loan_schedules#create_decision" => :manage_loan_schedule_exceptions,
     "api/v1/admin/pay_periods/loan_schedules#revoke_decision" => :manage_loan_schedule_exceptions,
+    "api/v1/admin/employee_loans#undo_paid_off" => :payroll_operations,
     "api/v1/admin/employee_loans#waive_scheduled_carry" => :manage_loan_schedule_exceptions,
     "api/v1/admin/pay_periods#complete_rollback_review" => :payroll_operations,
     "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
