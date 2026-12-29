@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotificationSettings } from './NotificationSettings';
 import type { NotificationSettings as Settings } from '@/services/portal-notifications-api';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), navigate: vi.fn(), switchCompany: vi.fn(), isClient: false }));
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isClient: mocks.isClient, isClientViewer: false, user: { id: 5 } }) }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), navigate: vi.fn(), switchCompany: vi.fn(), isClient: false, isClientViewer: false }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isClient: mocks.isClient, isClientViewer: mocks.isClientViewer, user: { id: 5 } }) }));
 vi.mock('@/services/portal-notifications-api', () => ({ notificationSettingsApi: { get: mocks.get, update: mocks.update } }));
-vi.mock('react-router', () => ({ useNavigate: () => mocks.navigate }));
+vi.mock('react-router', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router')>()), useNavigate: () => mocks.navigate }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ switchCompany: mocks.switchCompany, activeCompany: null, activeCompanyId: 7, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
 const settings: Settings = {
@@ -31,6 +31,7 @@ describe('NotificationSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isClient = false;
+    mocks.isClientViewer = false;
     mocks.get.mockResolvedValue({ data: settings });
     mocks.update.mockImplementation(async (modes: Record<string, string>) => ({
       data: { ...settings, categories: settings.categories.map((category) => ({ ...category, delivery_mode: modes[category.key] })) },
@@ -57,6 +58,14 @@ describe('NotificationSettings', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/messages?compose=1');
     cleanup();
     mocks.isClient = false;
+    render(<NotificationSettings />);
+    await screen.findByText('Email alerts');
+    expect(screen.queryByText('Reminder before files are due')).toBeNull();
+  });
+
+  it('shows a view-only client no reminder advice', async () => {
+    mocks.isClient = true;
+    mocks.isClientViewer = true;
     render(<NotificationSettings />);
     await screen.findByText('Email alerts');
     expect(screen.queryByText('Reminder before files are due')).toBeNull();

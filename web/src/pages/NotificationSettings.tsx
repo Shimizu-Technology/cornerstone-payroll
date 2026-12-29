@@ -9,6 +9,7 @@ import { ActionFeedback } from '@/components/ui/action-feedback';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { AskFirm } from '@/components/client-portal/AskFirm';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useFirmName } from '@/hooks/useFirmName';
 import { formatGuamDateTime } from '@/lib/utils';
 import {
@@ -41,7 +42,10 @@ const SKIP_REASONS: Record<string, string> = {
 export function NotificationSettings(): ReactElement {
   const navigate = useNavigate();
   const { switchCompany } = useCompany();
-  const isClient = useOptionalAuth()?.isClient === true;
+  const auth = useOptionalAuth();
+  const isClient = auth?.isClient === true;
+  // A view-only login can't ask for a reminder for anyone.
+  const showReminder = isClient && auth?.isClientViewer !== true;
   const firm = useFirmName();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [modes, setModes] = useState<Record<string, NotificationDeliveryMode>>({});
@@ -106,6 +110,8 @@ export function NotificationSettings(): ReactElement {
 
   return (
     <div>
+      {/* "Ask" and any other way out ask first when choices aren't saved. */}
+      <UnsavedPayrollChangesGuard dirty={dirty} message="You haven’t saved your notification choices. Leave without saving them?" />
       <Header organizationWide title="Notifications" description="Choose when you get emails about portal activity." mobileSticky={false} />
       <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
         {loadError && (
@@ -124,7 +130,7 @@ export function NotificationSettings(): ReactElement {
               </p>
             )}
 
-            {isClient && (
+            {showReminder && (
               // Payroll reminders are the firm's setting, and this page can't read who is on them.
               <Card>
                 <CardHeader>

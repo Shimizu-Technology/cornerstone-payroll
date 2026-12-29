@@ -63,3 +63,9 @@ export function clientPeriodState(period: ClientPeriodFacts, firm = UNNAMED_FIRM
   const sentence = key === 'not_open' && period.opens_on ? `This period opens for files on ${formatDate(period.opens_on)}.` : known.sentence;
   return { key, badge: known.badge, sentence, payDateLabel: label };
 }
+
+/** A payday that is already paid, finalized or no longer active: nothing is left to send or approve. */
+export function paydayIsFinished(period: { status?: string; client_state?: string | null; client_payroll_status?: string | null }): boolean {
+  const finished = ['paid', 'committed', 'voided'];
+  return period.status === 'paid' || finished.includes(period.client_state ?? '') || finished.includes(period.client_payroll_status ?? '');
+}

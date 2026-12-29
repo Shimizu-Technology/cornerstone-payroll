@@ -1,4 +1,4 @@
-import { clientPeriodState } from '@/lib/clientPeriodState';
+import { clientPeriodState, paydayIsFinished } from '@/lib/clientPeriodState';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
@@ -205,7 +205,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
         </section>
 
-        {audience === 'client' && !period.firm_schedule && <NoSendByDaysNote />}
+        {audience === 'client' && !period.firm_schedule && !paydayIsFinished(period) && <NoSendByDaysNote />}
         {period.firm_schedule && <section aria-labelledby="firm-schedule" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Dates for this payday</h2>
           <FirmScheduleDatesList dates={period.firm_schedule} payDateExpected={period.pay_date_expected} />
