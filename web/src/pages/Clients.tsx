@@ -709,10 +709,11 @@ export function Clients() {
     if (handledEditNavigationRef.current === locationKey || loading) return;
     const movedHere = handledEditNavigationRef.current !== null;
     handledEditNavigationRef.current = locationKey;
-    if (showForm) return;
-    // Going anywhere else drops an edit that is still loading, so it can't open late. The first
-    // look, right after the list shows, drops nothing: only a very quick Edit click can be loading.
+    // Going anywhere else drops an edit that is still loading, so it can't open late, even over
+    // an open form. The first look, right after the list shows, drops nothing: only a very quick
+    // Edit click can be loading.
     if (movedHere) cancelPendingEdit();
+    if (showForm) return;
     if (!editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
     if (match) void handleEditRef.current(match.id, hash === '#payroll-file-formats' ? locationKey : null);
