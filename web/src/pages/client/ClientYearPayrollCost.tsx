@@ -30,17 +30,10 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
   const { search } = useLocation();
   // No earlier records for the year: a part-year total says where it starts.
   const onlyHere = Boolean(row && row.cornerstone_payroll_count > 0 && !earlierRecords);
-  // Where the total starts: when the pay schedule tells the client's first
-  // payday of the year, say so only if the first one counted came later;
-  // without that, always name the first payday counted.
+  // Where the total starts, from the first payday actually counted: true
+  // whether or not earlier paydays happened somewhere else.
   const firstCounted = onlyHere ? row?.first_cornerstone_pay_date ?? null : null;
-  const firstScheduled = row?.first_scheduled_pay_date ?? null;
-  const startNote = !firstCounted ? null
-    : firstScheduled
-      ? firstCounted > firstScheduled
-        ? `This counts only payroll ${firm} ran here, starting with the ${formatDate(firstCounted)} payday. Earlier ${currentYear} paydays aren’t included.`
-        : null
-      : `Counts paydays from ${formatDate(firstCounted)}.`;
+  const startNote = firstCounted ? `Counts paydays from ${formatDate(firstCounted)}. Anything paid before that isn’t included.` : null;
   const paydays = !row ? 'No finished paydays yet this year'
     : row.payroll_count > 0 ? `${row.payroll_count} ${row.payroll_count === 1 ? 'payday' : 'paydays'}`
       : earlierRecords ? 'From earlier payroll records' : 'No finished paydays yet this year';

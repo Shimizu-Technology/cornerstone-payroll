@@ -105,25 +105,6 @@ RSpec.describe "Client year payroll cost", type: :request do
     expect(row).to include("cornerstone_payroll_count" => 2, "first_cornerstone_pay_date" => "2026-09-18")
   end
 
-  it "says the client's first payday of the year by its pay schedule, so the page can tell whether earlier paydays are missing" do
-    create(:company_pay_schedule, company: company)
-    paycheck(committed_run(pay_date: Date.new(2026, 1, 20)))
-    body = reports
-    row = body.dig("report", "years").find { |year| year["year"] == body.fetch("current_year") }
-    # Twice a month, paid 5 days after the period ends: Dec 16-31 is paid Jan 5.
-    expect(row).to include("first_cornerstone_pay_date" => "2026-01-20", "first_scheduled_pay_date" => "2026-01-05")
-  end
-
-  it "leaves the first scheduled payday out when there's no schedule, or its dates are set by hand" do
-    paycheck(committed_run(pay_date: Date.new(2026, 1, 20)))
-    row = reports.dig("report", "years").find { |year| year["year"] == 2026 }
-    expect(row["first_scheduled_pay_date"]).to be_nil
-
-    create(:company_pay_schedule, company: company, period_rule: "manual", pay_date_rule: "manual", pay_date_offset_days: nil)
-    row = reports.dig("report", "years").find { |year| year["year"] == 2026 }
-    expect(row["first_scheduled_pay_date"]).to be_nil
-  end
-
   it "leaves out a voided run and counts its correction" do
     voided = create(:pay_period, :voided, company: company, start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14), pay_date: Date.new(2026, 4, 18))
     paycheck(voided)
