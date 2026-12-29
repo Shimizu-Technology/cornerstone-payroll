@@ -128,21 +128,20 @@ function ChosenFile({ file, problems, onRemove, disabled }: { file: File; proble
  * One file slot's picker. While a file from the last send is kept, the
  * browser's own "No file chosen" would say the opposite, so the button
  * and the kept file's name are ours; the native input stays for keyboard,
- * screen readers and tests.
+ * screen readers and tests. It's the same input before and after a file is
+ * chosen, so it keeps its focus and shows the new file's name.
  */
 function SlotFileInput({ label, describedBy, accept, keptName, onFile }: {
   label: string; describedBy?: string; accept: string; keptName: string | null; onFile: (file: File | null) => void;
 }): ReactElement {
   const id = useId();
-  if (!keptName) {
-    return <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />;
-  }
-  return <div className="flex flex-wrap items-center gap-3">
-    <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)} className="peer sr-only" />
-    <label htmlFor={id} aria-hidden="true" className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300">
+  return <div className={keptName ? 'relative flex flex-wrap items-center gap-3' : undefined}>
+    <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)}
+      className={keptName ? 'peer sr-only' : 'block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium'} />
+    {keptName && <><label htmlFor={id} aria-hidden="true" className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300">
       Choose a different file
     </label>
-    <span className="min-w-0 break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">Kept: {keptName}</span>
+    <span className="min-w-0 break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">Kept: {keptName}</span></>}
   </div>;
 }
 

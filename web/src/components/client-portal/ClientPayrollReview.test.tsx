@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientPayrollReview } from './ClientPayrollReview';
 import { clientPayPeriodsApi } from '@/services/api';
 import type { PayPeriod } from '@/types';
+import { guamToday } from '@/lib/tax-practice';
 import { SUPPORT_SESSION_ACCESS_NOTE, setClerkImpersonating } from '@/lib/support-session';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MemoryRouter } from 'react-router';
@@ -436,8 +437,8 @@ it('says the firm approved it for the client, even when the approver is this per
   expect(text).not.toMatch(/you approved/i);
 });
 
-it('makes no promise about a payday that has already passed', () => {
-  const { container } = render(<ClientPayrollReview payPeriod={approvedPeriod({ approval_method: 'client_portal', approved_by_id: 7 }, '2020-01-03')} companyId={3} onDone={onDone} />);
+it.each([['has already passed', '2020-01-03'], ['is today', guamToday()]])('makes no promise about a payday that %s', (_when, payDate) => {
+  const { container } = render(<ClientPayrollReview payPeriod={approvedPeriod({ approval_method: 'client_portal', approved_by_id: 7 }, payDate)} companyId={3} onDone={onDone} />);
   const text = container.textContent ?? '';
   expect(text).toContain('The final copy shows on this page when your payroll firm finishes it.');
   expect(text).not.toMatch(/before the .* payday/);

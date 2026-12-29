@@ -290,7 +290,9 @@ test.describe('More below on the menu', () => {
     await nav.getByRole('link').first().focus();
     let checked = 0;
     for (let step = 0; step < 80; step += 1) {
-      const state = await nav.evaluate((box) => {
+      const state = await nav.evaluate(async (box) => {
+        // Focus scrolls the menu; at its end the tag goes a frame later. Read what's left once that's drawn.
+        for (let frame = 0; frame < 3; frame += 1) await new Promise((resolve) => { requestAnimationFrame(resolve); });
         const focused = document.activeElement;
         if (!focused || !box.contains(focused)) return { inside: false } as const;
         const tag = box.querySelector('[data-menu-more-below]');
@@ -301,9 +303,9 @@ test.describe('More below on the menu', () => {
           tagBottom: tagRect?.bottom ?? null, navTop: navRect.top, navBottom: navRect.bottom } as const;
       });
       if (!state.inside) break;
-      // Focus always lands on something wholly in view.
-      expect(state.top, `${state.name} is above the menu box`).toBeGreaterThanOrEqual(state.navTop - 0.5);
-      expect(state.bottom, `${state.name} is below the menu box`).toBeLessThanOrEqual(state.navBottom + 0.5);
+      // Focus always lands on something wholly in view (scrolling lands on whole pixels, so within 1px).
+      expect(state.top, `${state.name} is above the menu box`).toBeGreaterThanOrEqual(state.navTop - 1);
+      expect(state.bottom, `${state.name} is below the menu box`).toBeLessThanOrEqual(state.navBottom + 1);
       if (state.tagTop !== null) {
         expect(state.bottom, `${state.name} is under More below`).toBeLessThanOrEqual(state.tagTop + 0.5);
         expect(Math.abs(state.tagBottom! - state.navBottom)).toBeLessThanOrEqual(1);
@@ -319,6 +321,25 @@ test.describe('More below on the menu', () => {
     await mockApi(page, 'org_admin');
     await page.goto('/app');
     await checkMenu(page, page.getByRole('navigation', { name: 'Main menu' }));
+  });
+
+  test('goes away when a taller window shows the whole menu', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockApi(page, 'client');
+    await page.goto('/app');
+    const nav = page.getByRole('navigation', { name: 'Main menu' });
+    const tag = nav.locator('[data-menu-more-below]');
+    await expect(tag).toBeVisible();
+    // The menu's real height, and a window with just 20px to spare.
+    const missing = await nav.evaluate((box) => {
+      box.querySelector('[data-menu-more-below]')!.parentElement!.style.display = 'none';
+      const extra = box.scrollHeight - box.clientHeight;
+      box.querySelector<HTMLElement>('[data-menu-more-below]')!.parentElement!.style.display = '';
+      return extra;
+    });
+    await page.setViewportSize({ width: 1280, height: 600 + missing + 20 });
+    await expect(tag).toHaveCount(0);
+    expect(await nav.evaluate((box) => box.scrollHeight <= box.clientHeight)).toBe(true);
   });
 
   test('client menu on a short laptop window', async ({ page }) => {

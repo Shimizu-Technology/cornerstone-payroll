@@ -303,6 +303,16 @@ it('while one file is replaced, the kept one shows its own name, not an empty fi
   expect(screen.getByLabelText('Tips & loans Excel file')).toBeTruthy();
 });
 
+it('keeps the same file picker, and focus, when a kept file is swapped for a new one', () => {
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
+  const input = screen.getByLabelText('Tips & loans Excel file');
+  input.focus();
+  fireEvent.change(input, { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
+  expect(screen.queryByText('Kept: old.xlsx')).toBeNull();
+  expect(screen.getByLabelText('Tips & loans Excel file')).toBe(input);
+  expect(document.activeElement).toBe(input);
+});
+
 it('Replace on the same file twice moves to it again', async () => {
   const { rerender } = render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
   const input = screen.getByLabelText('Revel hours report (PDF)');

@@ -200,6 +200,32 @@ RSpec.describe "Paper W-4 from the person page and the W-4 list", type: :request
     end
   end
 
+  # The other changes in the same save still went through, so the answer says so.
+  it "says what happened to the other changes when the paper W-4 is kept as invalid" do
+    allow(W4LockInGuard).to receive(:check!).and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
+    kept = "Paper W-4 kept as invalid. Ask the employee for a new W-4."
+
+    patch "/api/v1/client/employees/#{hourly.id}",
+      params: { employee: form_payload(hourly).merge(pay_rate: 16.5) }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("change_request", "status")).to eq("pending")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes went to Example Bookkeeping for approval.")
+
+    patch "/api/v1/client/employees/#{salaried.id}",
+      params: { employee: form_payload(salaried).merge(first_name: "Maya") }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["change_request"]).to be_nil
+    expect(salaried.reload.first_name).to eq("Maya")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes were saved.")
+
+    allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(true)
+    patch "/api/v1/client/employees/#{salaried.id}",
+      params: { employee: form_payload(salaried).merge(first_name: "Mara") }, headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(salaried.reload.first_name).to eq("Mara")
+    expect(response.parsed_body["message"]).to eq("#{kept} Your other changes were saved.")
+  end
+
   it "lets firm staff enter the paper W-4 directly" do
     patch "/api/v1/admin/employees/#{salaried.id}", headers: headers(admin), as: :json, params: { employee: {
       w4_paper_entry: true, received_on: "2026-12-20", w4_signed_on: "2026-12-19", w4_form_version: 2026,

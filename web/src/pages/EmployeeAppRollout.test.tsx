@@ -277,6 +277,21 @@ describe('Employee app rollout', () => {
     await waitFor(() => expect(mocks.get.mock.calls.filter(([path]) => path === '/client/employee_app_rollout/7')).toHaveLength(2));
   });
 
+  it('shows a stopped group sending again when its job picks up where it left off', async () => {
+    let loads = 0;
+    const again = batch({ done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
+    mocks.get.mockImplementation((path: string) => {
+      if (path.includes('/batches/')) return Promise.resolve({ data: loads > 1 ? again : batch({ state: 'stopped' }) });
+      loads += 1;
+      return Promise.resolve({ data: { ...rollout, people, invite_batch: loads > 1 ? again : batch() } });
+    });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+    const progress = within(await screen.findByRole('region', { name: 'Invite progress' }));
+    await waitFor(() => expect(progress.getByRole('status').textContent).toBe('1 of 2 done · 1 sent'), { timeout: 5000 });
+    expect(progress.getByRole('heading', { name: 'Sending invites' })).toBeTruthy();
+    expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
+  });
+
   it('resends to everyone still pending, and lets people pick a few to invite', async () => {
     mocks.get.mockResolvedValue({ data: { ...rollout, people } });
     mocks.post.mockResolvedValue({ data: batch({ operation: 'resend', total: 1 }) });

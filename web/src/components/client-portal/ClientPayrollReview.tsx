@@ -71,8 +71,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
     : youApproved
     ? 'You approved this payroll.'
     : `${review?.approved_by_name || 'Someone at your company'} approved this payroll.`;
-  // No promise about a payday that has already passed.
-  const paydayAhead = !!payPeriod.pay_date && payPeriod.pay_date >= guamToday();
+  // No "before the payday" once the payday is here.
+  const paydayAhead = !!payPeriod.pay_date && payPeriod.pay_date > guamToday();
   const finalCopyWhen = `The final copy shows on this page when ${firm} finishes it${paydayAhead ? `, before the ${formatDate(payPeriod.pay_date)} payday` : ''}.`;
   const approvedCopy = youApproved ? 'the copy you approved' : 'the approved copy';
   // The server's flag is already false for a Client viewer; this keeps the

@@ -241,6 +241,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
         if (!active || generation !== dataGeneration.current || unavailableRef.current) return;
         const period = response.data;
         if (period.thread_id) {
+          // "Send a message" keeps its reply box and cursor in the conversation it turned out to have.
+          if (composeOnce.current) {
+            composeHeadingSkip.current = period.thread_id;
+            setReplyKeptFor(period.thread_id);
+          }
           setLinkedPeriod(null);
           setNewFormOpen(false);
           openConversation(period.thread_id);
@@ -749,7 +754,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   </button>
                 </div>
               )}
-              <MessageComposer
+              {/* Not while the pay period loads: what's typed would go to the general draft, then vanish from view. */}
+              {!(urlPeriodRef && periodApi && loadingLinkedPeriod) && <MessageComposer
                 draftKey={linkedPeriod ? `${draftScope}:period:${linkedPeriod.id ? String(linkedPeriod.id) : linkedPeriod.ref}` : `${draftScope}:new`}
                 documentsApi={documentsApi}
                 withSubject={!linkedPeriod}
@@ -757,10 +763,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 placeholder={`Message ${audienceLabel}`}
                 submitLabel="Send"
                 autoFocus={composeOnce.current && !urlThreadId}
-                disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && (loadingLinkedPeriod || Boolean(linkedPeriodError)))}
+                disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && Boolean(linkedPeriodError))}
                 onSend={createThread}
                 actions={staff ? <Button type="button" variant="ghost" className="hidden lg:inline-flex" disabled={unavailable} onClick={() => setRequestOpen({ threadId: null, subject: null })}><FileQuestion className="mr-2 h-4 w-4" aria-hidden />Request a file</Button> : undefined}
-              />
+              />}
             </div>
             </>}
             {viewOnly && <WhoToCall question="Questions about anything here?" />}

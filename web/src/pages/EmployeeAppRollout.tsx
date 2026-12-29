@@ -34,7 +34,9 @@ export function EmployeeAppRollout({ audience }: { audience: 'admin' | 'client' 
 function newestRead(previous: InviteBatch | null, next: InviteBatch): InviteBatch {
   if (!previous || next.id > previous.id) return next;
   if (next.id < previous.id || next.done < previous.done) return previous;
-  return previous.state !== 'running' && next.state === 'running' ? previous : next;
+  if (previous.state === 'finished') return next.state === 'finished' ? next : previous;
+  // A stopped group whose job starts again has done more; with the same count, "running" is an old answer.
+  return previous.state === 'stopped' && next.state === 'running' && next.done === previous.done ? previous : next;
 }
 
 function CompanyRollout({ companyId, companyName, audience, showSettings }: {
