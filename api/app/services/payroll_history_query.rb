@@ -303,9 +303,20 @@ class PayrollHistoryQuery
     open_runs = periods.select do |period|
       period.status.in?(%w[draft calculated approved]) && period.portal_submission_run? && period.company.portal_payroll_files_enabled?
     end
-    portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id, pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
-    statuses = PayrollSubmissions::FileStatus.new(portal_periods.values)
-    open_runs.to_h { |period| [ period.id, statuses.for(portal_periods[period.id], pay_period_id: period.id) ] }
+    portal_periods = PayrollSubmissionPeriod.where(company_id: @company_id)
+    linked = portal_periods.where(pay_period_id: open_runs.map(&:id)).index_by(&:pay_period_id)
+    unlinked_runs = open_runs.reject { |period| linked.key?(period.id) }
+    matched = {}
+    if unlinked_runs.any?
+      dates = unlinked_runs.map { |period| [ period.start_date, period.end_date ] }.uniq
+      matched = portal_periods.where(pay_period_id: nil, [ :start_date, :end_date ] => dates)
+        .index_by { |period| [ period.start_date, period.end_date ] }
+    end
+    statuses = PayrollSubmissions::FileStatus.new(linked.values + matched.values)
+    open_runs.to_h do |period|
+      files = linked[period.id] || matched[[ period.start_date, period.end_date ]]
+      [ period.id, statuses.for(files, pay_period_id: period.id) ]
+    end
   end
 
   def serialize(row, native_period, current_package, warnings)

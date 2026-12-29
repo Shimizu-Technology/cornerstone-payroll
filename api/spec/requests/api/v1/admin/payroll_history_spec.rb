@@ -327,6 +327,28 @@ RSpec.describe "Api::V1::Admin::PayrollHistory", type: :request do
       expect(response).to have_http_status(:ok)
     end
   end
+  it "finds same-date unlinked files for two drafts and excludes a period linked to another run" do
+    company.update!(payroll_intake_source_types: %w[cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+    dates = { start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-18" }
+    first = create(:pay_period, company:, **dates)
+    second = create(:pay_period, company:, **dates)
+    files = PayrollSubmissionPeriod.create!(company:, source: "pay_period", **dates)
+    expect(files.reload.pay_period_id).to be_nil
+    files.submissions.create!(company:, revision: 1, submitted_at: Time.current,
+      content_fingerprint: "synthetic-content", request_fingerprint: "synthetic-request")
+
+    get "/api/v1/admin/payroll_history"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").to_h { |row| row.values_at("id", "client_files_status") })
+      .to eq(first.id => "waiting", second.id => "waiting")
+
+    files.update!(pay_period: first)
+    get "/api/v1/admin/payroll_history"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").to_h { |row| row.values_at("id", "client_files_status") })
+      .to eq(first.id => "waiting", second.id => "not_sent")
+  end
+
 
   context "when the current user is a client" do
     let(:current_actor) { create(:user, company: company, organization: company.organization, role: "client", client_access_level: "viewer") }
