@@ -82,17 +82,19 @@ function rateText(rate: number | string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
 }
 
-// An extra-hours row whose saved job isn't in the employee list now: why it
-// can't be sent, and what to do instead. Never "reload": that brings the same
-// job back.
+// An extra-hours row whose saved job isn't in the employee list now, or has no
+// pay rate: why it can't be sent, and what to do instead. Never "reload": that
+// brings the same job back.
 function missingJobText(row: ChangeRow, employees: PickerEmployee[], firm: string): string {
   const person = employees.find(employee => employee.id === row.employee_id);
   const name = person?.name || row.employee_name || 'This person';
   const job = row.wage_rate_label ? `The ${row.wage_rate_label} job` : 'The job chosen before';
   const notes = `write the hours in “Notes for ${firm}” below`;
-  if (row.standing_change_id) return `${job} for ${name}’s every-period hours is no longer there. Choose Not this period and ${notes}.`;
+  if (row.standing_change_id) return `${job} for ${name}’s every-period hours is no longer there, so this entry isn’t sent. Clear any hours in it and write them in “Notes for ${firm}” below.`;
   if (!person) return `${name} isn’t on the employee list now. Remove this row and ${notes}.`;
   if (!person.wage_rates?.length) return `${name} has no saved job to add hours to. Remove this row and ${notes}; if nothing else changed, answer No above.`;
+  const noRate = person.wage_rates.find(rate => rate.id === row.employee_wage_rate_id);
+  if (noRate) return `The ${noRate.label} job has no pay rate saved for ${name}. Choose another job, or remove this row and ${notes}.`;
   return `${job} is no longer one of ${name}’s jobs. Choose one of their current jobs, or remove this row and ${notes}.`;
 }
 
@@ -560,8 +562,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       return true;
     });
     const hasExtraHoursInput = (row: ChangeRow): boolean => Boolean(row.hours || row.regular_hours || row.overtime_hours);
-    const activeRows = rows.filter(row => (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
-    if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
+    // An every-period row whose job is gone is left out (the server drops such a
+    // default too), but never with hours still typed in it.
+    const goneStanding = (row: ChangeRow): boolean => Boolean(row.standing_change_id) && row.kind === 'extra_hours' && employeeState === 'ready' && !shownRate({ ...row, skipped: false }, employees);
+    const goneWithHours = rows.find(row => goneStanding(row) && !row.skipped && hasExtraHoursInput(row));
+    if (goneWithHours) { block({ changes: [missingJobText(goneWithHours, employees, firm)] }); return; }
+    const activeRows = rows.filter(row => !goneStanding(row) && (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
+    if (rows.some(row => row.standing_change_id && !goneStanding(row) && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
     const changes = activeRows.map((row) => {
       const fields = rowFields(row, row.kind === 'extra_hours' ? extraHoursModeForRow(row) : undefined, singleWorkweek);
       const shown = shownRate(row, employees);
@@ -873,13 +880,15 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                   {row.kind === 'extra_hours' && (() => {
                     const chosen = employees.find(employee => employee.id === row.employee_id);
                     const jobs = chosen?.wage_rates || [];
-                    // Extra hours go on a saved job only. Someone with none, or a job that is
-                    // gone while they have others, is said in words.
-                    const noJob = Boolean(chosen && !jobs.length);
-                    const gone = Boolean(chosen && jobs.length && row.employee_wage_rate_id && !jobs.some(job => job.id === row.employee_wage_rate_id));
+                    // Extra hours go on a saved job with a pay rate only. Someone who left the
+                    // list, has no job, or whose job is gone or has no rate is said in words,
+                    // once the list shown is the current one.
+                    const gone = employeeState === 'ready' && Boolean(row.employee_wage_rate_id) && !jobs.some(job => job.id === row.employee_wage_rate_id);
+                    const problem = employeeState === 'ready' && Boolean(row.employee_id)
+                      && (!chosen || !jobs.length || (Boolean(row.employee_wage_rate_id) && !shownRate(row, employees)));
                     return <div className="min-w-0 space-y-1">
                       <Select label="Which job (and pay rate)" value={gone ? '' : row.employee_wage_rate_id || ''} disabled={!!row.standing_change_id}
-                        aria-describedby={noJob ? `no-job-${row.key}` : gone ? `gone-job-${row.key}` : undefined}
+                        aria-describedby={problem ? `job-problem-${row.key}` : undefined}
                         onChange={e => update(row.key, { employee_wage_rate_id: Number(e.target.value) || undefined })}>
                         <option value="">Choose a job</option>
                         {jobs.map(rate => {
@@ -887,7 +896,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                           return <option key={rate.id} value={rate.id}>{formattedRate ? `${rate.label} · ${formattedRate}` : rate.label}</option>;
                         })}
                       </Select>
-                      {(noJob || gone) && <p id={`${noJob ? 'no' : 'gone'}-job-${row.key}`} className="text-sm text-warning-800">{missingJobText(row, employees, firm)}</p>}
+                      {problem && <p id={`job-problem-${row.key}`} className="text-sm text-warning-800">{missingJobText(row, employees, firm)}</p>}
                     </div>;
                   })()}
                   {row.kind === 'extra_hours' && (() => {
@@ -972,7 +981,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       {takenBack.length > 0 && <div role="status" aria-labelledby="taken-back-title" className="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-950">
         <p id="taken-back-title" className="font-semibold">You answered No, so {takenBack.length === 1 ? 'this change you sent last time is' : `these ${takenBack.length} changes you sent last time are`} taken back:</p>
         <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Changes taken back">
-          {takenBack.map(row => <li key={row.key} className="break-words"><span className="font-medium">{row.label || CHANGE_KINDS.find(kind => kind.kind === row.kind)?.label}:</span> {changeSummary(row)}</li>)}
+          {takenBack.map(row => <li key={row.key} className="break-words"><span className="font-medium">{row.label || CHANGE_KINDS.find(kind => kind.kind === row.kind)?.label}:</span> {changeSummary(row)}{row.kind === 'extra_hours' && row.wage_rate_label ? ` · ${row.wage_rate_label}` : ''}</li>)}
         </ul>
         <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
       </div>}

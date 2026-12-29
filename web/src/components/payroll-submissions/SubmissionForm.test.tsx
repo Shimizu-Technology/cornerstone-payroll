@@ -569,13 +569,66 @@ it('says a saved job is no longer there and to choose a current one or use the n
   expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([expect.objectContaining({ employee_wage_rate_id: 8, shown_rate: '18.0' })]);
 });
 
-it('says an every-period row’s saved job is no longer there and to choose Not this period, never to reload', async () => {
+it.each([false, true])('leaves out an every-period row whose saved job is gone, once no hours are typed in it (required: %s)', async required => {
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]);
-  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', label: 'Jordan Worker · Cook', required: false };
+  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', label: 'Jordan Worker · Cook', required, allow_none: !required };
   render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} onSent={vi.fn()} />);
-  const words = 'The Cook job for Jordan Worker’s every-period hours is no longer there. Choose Not this period and write the hours in “Notes for Tasa Bookkeeping” below.';
+  const words = 'The Cook job for Jordan Worker’s every-period hours is no longer there, so this entry isn’t sent. Clear any hours in it and write them in “Notes for Tasa Bookkeeping” below.';
   expect(await screen.findByText(words)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/reload/i);
+  const hours = screen.getByLabelText('Regular hours: Jordan Worker · Cook');
+  fireEvent.change(hours, { target: { value: '4' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  send();
+  expect(await findFieldError()).toHaveProperty('textContent', words);
+  expect(mocks.submit).not.toHaveBeenCalled();
+  fireEvent.change(hours, { target: { value: '' } });
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([]);
+});
+
+it('a skipped every-period row the server refuses can still be sent past, once the people list is read again', async () => {
+  mocks.employees
+    .mockResolvedValueOnce([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }])
+    .mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]);
+  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': ['Saved job and rate are missing or inactive for Jordan Worker.'] } } }));
+  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', label: 'Jordan Worker · Cook', required: false };
+  render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} onSent={vi.fn()} />);
+  await screen.findByText('Cook · $17.50/hr');
+  fireEvent.click(screen.getByLabelText('None this period: Jordan Worker · Cook'));
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  send();
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' })).toHaveProperty('disabled', false));
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(2));
+  expect(JSON.parse((mocks.submit.mock.calls[1][1] as FormData).get('changes') as string)).toEqual([]);
+});
+
+it('says a job has no pay rate, or a person left the list, beside the row before Send', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: null }] }]);
+  const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
+  const left = { ...carried, employee_id: 999, employee_name: 'Casey Gone' };
+  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried, left] }} onSent={vi.fn()} />);
+  expect(await screen.findByText('Casey Gone isn’t on the employee list now. Remove this row and write the hours in “Notes for Tasa Bookkeeping” below.')).toBeTruthy();
+  fireEvent.change(screen.getAllByLabelText('Which job (and pay rate)')[0], { target: { value: '8' } });
+  expect(screen.getByText('The Prep job has no pay rate saved for Jordan Worker. Choose another job, or remove this row and write the hours in “Notes for Tasa Bookkeeping” below.')).toBeTruthy();
+});
+
+it('says nothing about a job being gone from a list that failed to load again', async () => {
+  mocks.employees.mockResolvedValueOnce([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]).mockRejectedValue(new Error('offline'));
+  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { changes: ['Something else is wrong.'] } } }));
+  const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
+  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={vi.fn()} />);
+  expect(await screen.findByText(/The Cook job is no longer one of/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  expect(screen.getByRole('list', { name: 'Changes taken back' }).textContent).toContain('4 regular hours · Cook');
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  await waitFor(() => expect(screen.getByText('The employee list did not load, so employees cannot be chosen yet.')).toBeTruthy());
+  expect(screen.queryByText(/The Cook job is no longer one of/)).toBeNull();
 });
 
 it('when a pay rate moved before Send, loads the people again and keeps every row, note and file', async () => {
@@ -693,7 +746,7 @@ it('still lets No take back a carried change left as it was', async () => {
   // Before Send, the form says plainly which changes No takes back.
   expect(screen.getByText('You answered No, so this change you sent last time is taken back:')).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Changes taken back' })).getAllByRole('listitem').map(item => item.textContent))
-    .toEqual([`Extra or manual hours: ${changeSummary(carried)}`]);
+    .toEqual([`Extra or manual hours: ${changeSummary(carried)} · ${carried.wage_rate_label}`]);
   expect(screen.getByText(/Anything you don’t change is sent again as it was, except the changes listed above Send: answering No takes them back\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
