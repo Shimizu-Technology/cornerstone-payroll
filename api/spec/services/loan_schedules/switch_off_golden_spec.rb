@@ -148,7 +148,7 @@ RSpec.describe "Loan schedules switch-off golden output" do
   end
 
   def stub_text(item)
-    PDF::Reader.new(StringIO.new(PayStubGenerator.new(item).generate)).pages.map(&:text).join("\n")
+    PDF::Reader.new(StringIO.new(PayStubGenerator.new(item).generate)).pages.map { |page| PdfText.text(page) }.join("\n")
   end
 
   def snapshot(period = @period, stubs: true)

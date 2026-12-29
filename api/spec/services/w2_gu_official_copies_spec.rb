@@ -54,7 +54,7 @@ RSpec.describe W2GuOfficialCopies do
   # labels legible, and glyph rows (PdfBoxText) keep values a watermark would
   # make Page#text overwrite.
   def text(reader)
-    reader.pages.map { |page| [ page.text, *pdf_rows(page) ].join("\n") }
+    reader.pages.map { |page| [ PdfText.text(page), *pdf_rows(page) ].join("\n") }
   end
 
   describe "employee copies (B and C)" do

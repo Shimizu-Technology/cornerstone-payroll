@@ -64,7 +64,7 @@ module EmployeeDocuments
     end
 
     def self.scan_text(page)
-      page.text.unicode_normalize(:nfkc)
+      PdfText.text(page).unicode_normalize(:nfkc)
     end
     private_class_method :scan_text
 

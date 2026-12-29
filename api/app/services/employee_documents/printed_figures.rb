@@ -106,8 +106,9 @@ module EmployeeDocuments
 
     def rows(page)
       # Group glyphs by baseline, excluding oversized watermarks. Page#text
-      # uses a grid whose spacing can collapse adjacent table rows.
-      page.runs(merge: false).select { |run| run.font_size < 20 }
+      # uses a grid whose spacing can collapse adjacent table rows. The glyphs
+      # are 2.15.1's (no space glyphs), which stored digests were taken from.
+      PdfText.glyphs(page).select { |run| run.font_size < 20 }
         .group_by { |run| run.y.round }.sort_by { |y, _| -y }.map do |_, row|
         line = +""
         previous = nil

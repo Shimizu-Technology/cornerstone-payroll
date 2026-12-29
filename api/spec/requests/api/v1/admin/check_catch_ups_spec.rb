@@ -671,7 +671,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
   end
 
   def pdf_text(bytes)
-    PDF::Reader.new(StringIO.new(bytes)).pages.map(&:text).join.squish
+    PDF::Reader.new(StringIO.new(bytes)).pages.map { |page| PdfText.text(page) }.join.squish
   end
 
   def package(check)

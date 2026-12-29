@@ -18,19 +18,19 @@ RSpec.describe W4FormEdition do
     expect(Digest::SHA256.file(edition.template_path).hexdigest).to eq(edition.template_sha256)
     expect(edition.employee_text).to be_frozen
 
-    pdf_form = pages.first.text.sub(/^Exempt from +/, "").sub(/^withholding$\n/, "").sub(/^Claim +/, "").squish
+    pdf_form = PdfText.text(pages.first).sub(/^Exempt from +/, "").sub(/^withholding$\n/, "").sub(/^Claim +/, "").squish
     pdf_form = pdf_form.sub("Step 3: married filing jointly", "married filing jointly")
     copy = edition.employee_text
     expect(pdf_form).to include(*copy.fetch("filing").fetch("options").values, edition.jurat, copy.fetch("exempt"))
     expect(pdf_form).to include(copy.fetch("jobs").fetch("b"), copy.fetch("credits").fetch("intro"))
-    expect(pages[2].text.squish).to include(copy.fetch("jobs_worksheet").fetch("title"))
-    expect(pages[3].text.squish).to include(copy.fetch("deductions_worksheet").fetch("title"))
+    expect(PdfText.text(pages[2]).squish).to include(copy.fetch("jobs_worksheet").fetch("title"))
+    expect(PdfText.text(pages[3]).squish).to include(copy.fetch("deductions_worksheet").fetch("title"))
     expect(copy.fetch("tables").map { |table| table.fetch("rows").length }).to eq([ 15, 14, 14 ])
   end
 
   it "matches every Deductions Worksheet line to the PDF without amount-column markers or leaders" do
     edition = described_class.fetch(2026)
-    pdf = PDF::Reader.new(edition.template_path.to_s).pages[3].text.split("Privacy Act and Paperwork Reduction Act Notice.").first
+    pdf = PdfText.text(PDF::Reader.new(edition.template_path.to_s).pages[3]).split("Privacy Act and Paperwork Reduction Act Notice.").first
     prose = pdf.gsub(/(?: +\.)+ +(?=\d+[a-e]? +\$)/, " ").gsub(/\b\d+[a-e]? +\$(?!\d)/, "").squish
     expected_lines = %w[1 1a 1b 1c 2 3 3a 3b 4 5 6 6a 6b 6c 6d 6e 7 8 8a 8b 9 10 11 12 13 14 15]
     lines = edition.employee_text.fetch("deductions_worksheet").fetch("lines")
@@ -92,14 +92,14 @@ RSpec.describe W4FormEdition do
       pdf = PDF::Reader.new(edition.template_path.to_s)
       pdf.pages.each do |page|
         # Final IRS forms also carry a "Created" date stamp, so it doesn't mark a draft.
-        expect(page.text).not_to match(/USE ONLY DRAFT|DO NOT FILE/)
-        expect(page.text).not_to match(/\$X[X,]*/)
+        expect(PdfText.text(page)).not_to match(/USE ONLY DRAFT|DO NOT FILE/)
+        expect(PdfText.text(page)).not_to match(/\$X[X,]*/)
       end
       expect(edition.employee_text.to_json).not_to match(/\$X[X,]*/)
       # Step 3(a) in the form's own text must match the amount the app validates against.
       child_amount = "$#{edition.step3_child_amount.to_i.to_fs(:delimited)}"
       expect(edition.employee_text.dig("credits", "step3_children_credit")).to end_with(child_amount)
-      expect(pdf.pages.first.text.squish).to include(child_amount)
+      expect(PdfText.text(pdf.pages.first).squish).to include(child_amount)
       expect(edition.employee_text.fetch("tables").flat_map { |table| table.fetch("rows") }
         .flat_map { |row| row.fetch("values") }).to all(be_a(Integer))
     end
@@ -114,7 +114,7 @@ RSpec.describe W4FormEdition do
     # "1a $", "16 $") are print-only and are dropped, as in the electronic copy,
     # as are the caution glyphs and page 1's short left-margin step labels.
     def reading_text(page, columns: [ 0..612 ], above: nil, below: nil, margin_labels: false)
-      runs = page.runs(merge: true).select { |run| (above.nil? || run.y > above) && (below.nil? || run.y < below) }
+      runs = PdfText.runs(page).select { |run| (above.nil? || run.y > above) && (below.nil? || run.y < below) }
         .reject { |run| run.text.in?(%w[! ▲ CAUTION]) || (margin_labels && run.x < 90 && run.text.length < 20) }
       lines = columns.flat_map do |range|
         runs.select { |run| range.cover?(run.x) }.group_by { |run| run.y.round }.sort_by { |y, _| -y }
@@ -128,7 +128,7 @@ RSpec.describe W4FormEdition do
     end
 
     def y_of(page, text)
-      page.runs(merge: true).find { |run| run.text.include?(text) }.y
+      PdfText.runs(page).find { |run| run.text.include?(text) }.y
     end
 
     it "records the final form: Feb 15, 2028 exempt renewal, $2,300 per child, eight pages" do
@@ -145,11 +145,11 @@ RSpec.describe W4FormEdition do
     it "is the registered final PDF, not a draft" do
       expect(Digest::SHA256.file(edition.template_path).hexdigest).to eq(edition.template_sha256)
       expect(pages.size).to eq(edition.page_count)
-      first = pages.first.text.squish
+      first = PdfText.text(pages.first).squish
       expect(first).to include("Form W-4 (2027) Created 12/17/26", "Cat. No. 10220Q", "OMB No. 1545-0074")
       expect(first).not_to match(/draft/i)
-      expect(pages[1].text.squish).to eq("This page has been intentionally left blank.")
-      expect(pages[2].text).to include("You will need to\nsubmit a new Form W-4 by February 15, 2028.").or include("submit a new Form W-4 by February 15, 2028.")
+      expect(PdfText.text(pages[1]).squish).to eq("This page has been intentionally left blank.")
+      expect(PdfText.text(pages[2])).to include("You will need to\nsubmit a new Form W-4 by February 15, 2028.").or include("submit a new Form W-4 by February 15, 2028.")
     end
 
     it "matches the field map to the form's own widget rectangles" do
@@ -245,7 +245,7 @@ RSpec.describe W4FormEdition do
 
     expect(pdf.page_count).to eq(8)
     expect(pdf.pages.map { |page| page.attributes[:Annots] }).to all(be_nil)
-    expect(pdf.pages.first.text).to match(/Form\s*W-4\s+\(2027\)/)
+    expect(PdfText.text(pdf.pages.first)).to match(/Form\s*W-4\s+\(2027\)/)
     expect(pdf.pages.drop(1).map(&:text)).to eq(source.pages.drop(1).map(&:text))
     {
       first_names: "Avery J", last_name: "Sample", address: "46 Example Lane", locality: "Dededo, GU 96929",

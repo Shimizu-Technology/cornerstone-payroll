@@ -398,7 +398,7 @@ module Api
 
           period_label = DateRangeLabel.join(item.pay_period.start_date.strftime("%m/%d/%Y"), item.pay_period.end_date.strftime("%m/%d/%Y"))
           reader = PDF::Reader.new(StringIO.new(pdf_data))
-          lines = reader.page(1).text.to_s.lines.map(&:rstrip).reject(&:empty?)
+          lines = PdfText.text(reader.page(1)).lines.map(&:rstrip).reject(&:empty?)
           header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }
           body_lines = lines[(header_start ? header_start + 1 : 0)..]
           header_end = body_lines.index("EARNINGS") || body_lines.length

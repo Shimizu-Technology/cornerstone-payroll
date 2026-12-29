@@ -42,7 +42,7 @@ module PayrollSubmissions
     # none of them may stop the client.
     def first_pages_text
       reader = PDF::Reader.new(@file.path)
-      (1..[ reader.page_count, PAGES ].min).map { |number| reader.page(number).text }.join("\n")
+      (1..[ reader.page_count, PAGES ].min).map { |number| PdfText.text(reader.page(number)) }.join("\n")
     rescue StandardError => e
       Rails.logger.warn("Hours report dates unreadable: #{e.class}")
       nil

@@ -1,0 +1,82 @@
+{
+  "fixed_width_table": {
+    "text": "6c1980a6057291f70cea65dd089aa48007c180b9a3a2603a8914fbca3055400f",
+    "runs": "011bbb03fee850ce4673e56ad0e1f980f9f210a049f982bb3637630558318f44",
+    "glyphs": "5d2e185d34732805740cc7dca40c732910072ece4f2848506d8bb51214db94a0"
+  },
+  "statement_columns": {
+    "text": "4fde888f170f0255bf9cd132edbd49fe47374ed3e3992e9bdb0473774bacf72f",
+    "runs": "6aac1849b8d4c750d9c64f436154e4ae0a3f07ffcc07a192db7833e0ca2988fd",
+    "glyphs": "984b73c05938feb736f61fbefb9b119011508a06d811df2314c98b3aff99f7d3"
+  },
+  "spacing_and_scaling": {
+    "text": "968bd9c5f22ab95a7c3b3e2d660d6c140b4603645a275b25efabab8ef6df7a68",
+    "runs": "1c7a8e476a0267f9e65a2a547b4a8d587244e5fa75b225c0b7a25b5492609493",
+    "glyphs": "b4884cd70c6679677af9ad5bde6b71d85859df89be7d4103d1c9cdc40743a94d"
+  },
+  "fake_bold_and_watermark": {
+    "text": "6018f9b770d70bd4e8323f37e195f134fd50b10b1d3fec1c8d95c517bd1a45d5",
+    "runs": "319271590dd62f57d0760afe1ff37ad461bf78ad9979f3b99a60ac5ab5c5df54",
+    "glyphs": "500a819ca4575a0f0740988aa31e8434fc08d9323c4855a039717988db408938"
+  },
+  "rotated_page": {
+    "text": "841146b47866572dd1f9d732513aa96d828201a3c60a77265a4f739a364f3ed1",
+    "runs": "be23ce22cecbd8ef8d53e03072b5e9393ac53256db385c44f12a443e75a0753c",
+    "glyphs": "7482cddc10d8f2a5c0c3e0ce7ccaef49eb67c3da44085c191fe397ed2935ca84"
+  },
+  "actual_text": {
+    "text": "289da65fc2e33fc9de649fe0518029829454c636b1d02dcabbf22e5620b66332",
+    "runs": "6fe2c359b887dee9569621e9a2e064e7a807ffa2c6f269edc1c5c24c21bacc35",
+    "glyphs": "2358546926606eae734d1f1b88219bc9d838c9d8f3c9954d52b8b9b3e2704b18"
+  },
+  "lib/assets/dol_wh347_2025_01.pdf": {
+    "text": "1bc3bd2a1aa3f8331a966da172c9f9b72fcf86affaffce888541d431969a921a",
+    "runs": "4611851fbfba8cc7cedb98d5ada7af0e01524ef65d97ac2b107a62de3aaaddcb",
+    "glyphs": "663f6be9e090fc52418204e4f6cc090d0f848a5dea0c4c6c7a3c33280dac6581"
+  },
+  "lib/assets/form500_template.pdf": {
+    "text": "5057e9ee5f0720b78aaf79ec8a7eea4fb7f707129e1aa6ca5501f39dd43b53cf",
+    "runs": "966189730fc0be25b421581fe333d71c2efbd1aedd3027711e4d98f7d2dedec9",
+    "glyphs": "fb6ea98699cda8194fc5134a6db2f1de87eafd77f69b373e9b8523c391f1be25"
+  },
+  "lib/assets/fw3ss.pdf": {
+    "text": "63a982f763ecef899281ca525e79bddca6fa235a80f04ed3954854caa6e33cf3",
+    "runs": "34808d46fd431180cf52649de54d860c28e58564d01eb73d9351e8432bceb0a2",
+    "glyphs": "55e8fe3f586350758d96c0010dc6663e53618847df36c31b188a6680386b613b"
+  },
+  "lib/assets/irs_form_1099nec_2026.pdf": {
+    "text": "f72a8efc701fb6d66e6815ca9e4e796698341519b2c576468214ee4ce75a3676",
+    "runs": "0fee6f46dfe934a5cbab1ef111af4a77249098d319ec04e4175b58c78e0f0b79",
+    "glyphs": "9a8f423ec2f7eefc516e5538d618189b207dd933e544beb843569d8c9b16bb7f"
+  },
+  "lib/assets/irs_form_941_2026.pdf": {
+    "text": "c7e9c634a60038bc4d0f2541ec828e8509d3dbb1012ac56029c46a058b8f4857",
+    "runs": "5f8e151a0f088922c3f5d58366b5d0b241d4e302bdf3c363034c63ce51748409",
+    "glyphs": "16e4e49d24b20a9e15ef04ef7e70e2b2f40418aa93c57db507708e45530d11ec"
+  },
+  "lib/assets/irs_form_941_schedule_b.pdf": {
+    "text": "dd105a0dfb670e90b88cf4a88b4af077dda1c559f545c393c2e38241f5eb8200",
+    "runs": "9bf9d2f1abefd5c7cf25ca1f46e81343fecb6a9bf220abf0de94aa740a38a803",
+    "glyphs": "dc7dadfb8958c97494c9024987cf3ad9b73ed2c6f4d9edbb59cba3bd77dceb65"
+  },
+  "lib/assets/irs_form_w2gu_2026.pdf": {
+    "text": "98ea111385272056f547cb9286dd437c601b7ff4e0092ef7cfd2c229a072e4ab",
+    "runs": "d7cc0b034de9bac8f99a78ebc64313faff3acb8b23eb9c8b1c8a392ded4d4b0d",
+    "glyphs": "c333fd1471bbca636c99b7457aadc8634c713986b3aeda96588139aaf7b2431f"
+  },
+  "lib/assets/irs_form_w4_2026.pdf": {
+    "text": "6c51cae82a90454c408b6b62736f8e467867e80b358bd644f6282def91674192",
+    "runs": "06ed4ccabf0dd440f374cab83f3965f1d109d7f2d8f76651f2f231940e718beb",
+    "glyphs": "11ee1911b2f64251df6eac720cf5a81fccde0d96884359fac9920c475c1a0db6"
+  },
+  "lib/assets/irs_form_w4_2027.pdf": {
+    "text": "b3efa7227d10eb1ee93d1d1f90641c84cb5af5262f58ddffd468eb0ebf82489b",
+    "runs": "2ff2d134d31fe91b7c9277d382f62e906049e80907ffcb7c83cc346515f5201e",
+    "glyphs": "74a9513ad11adde19a8616d2e8340a889d9ebf506664da0c147bddbfedae876b"
+  },
+  "lib/assets/irs_form_w9_2024_03.pdf": {
+    "text": "9ec446ecf77fb219e0d25afd1b4ee27e05730ce602379bbea0b748bf39de3625",
+    "runs": "3eda9665330d367da2186e981abbb08fda4339b07f3e7dd4064a8378f69fb19a",
+    "glyphs": "280c0e23c9fa161ce747325340a7545a5cd8728283dc33a489aa362ab02643e9"
+  }
+}
