@@ -137,12 +137,21 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await page.getByRole('button', { name: /^Lost check #8101/ }).filter({ visible: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await dialog.getByRole('radio', { name: 'Yes' }).check();
+      // Every element that takes focus from here on, so a moment in an old row is caught too.
+      await page.evaluate(() => {
+        const seen: Array<string | null> = [];
+        (window as unknown as { __focusedRows: Array<string | null> }).__focusedRows = seen;
+        document.addEventListener('focusin', (event) => {
+          seen.push((event.target as Element | null)?.closest('[data-check-row]')?.getAttribute('data-check-row') ?? null);
+        }, true);
+      });
       await dialog.getByRole('button', { name: 'Make the new check' }).click();
       await expect(dialog).toBeHidden();
 
-      // The reload is still out: nothing in the old list has taken focus.
+      // The reload is still out: nothing in the old list has taken focus, even for a moment.
       await page.waitForTimeout(300);
       expect(await page.evaluate(() => document.activeElement?.closest('[data-check-row]')?.getAttribute('data-check-row') ?? null)).toBeNull();
+      expect(await page.evaluate(() => (window as unknown as { __focusedRows: Array<string | null> }).__focusedRows.filter(Boolean))).toEqual([]);
 
       await page.evaluate(() => window.__releaseChecksReload?.());
       const row = page.locator('[data-check-row="41"]').filter({ visible: true });
