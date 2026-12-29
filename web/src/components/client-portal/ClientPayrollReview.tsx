@@ -15,6 +15,8 @@ import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { guamToday } from '@/lib/tax-practice';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { WhoToCall } from './WhoToCall';
 
@@ -58,9 +60,21 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   const [artifact, setArtifact] = useState<PdfArtifact | null>(null);
   const review = payPeriod.payroll_review;
   const canReview = payPeriod.status === 'approved' && !!review?.published_at;
-  // Approved by the client, not final yet: the firm is finishing it.
-  const youApproved = canReview && review?.status === 'approved';
-  const finalCopyWhen = `The final copy shows on this page when ${firm} finishes it${payPeriod.pay_date ? `, before the ${formatDate(payPeriod.pay_date)} payday` : ''}.`;
+  const userId = useOptionalAuth()?.user?.id;
+  // Approved, not final yet: the firm is finishing it.
+  const approved = canReview && review?.status === 'approved';
+  const firmApproved = review?.approval_method === 'cornerstone_override';
+  // "You approved" only when it was this person, never for the firm's approval.
+  const youApproved = approved && !firmApproved && userId != null && review?.approved_by_id === userId;
+  const approvedLine = firmApproved
+    ? `${Firm} approved this payroll for you.`
+    : youApproved
+    ? 'You approved this payroll.'
+    : `${review?.approved_by_name || 'Someone at your company'} approved this payroll.`;
+  // No promise about a payday that has already passed.
+  const paydayAhead = !!payPeriod.pay_date && payPeriod.pay_date >= guamToday();
+  const finalCopyWhen = `The final copy shows on this page when ${firm} finishes it${paydayAhead ? `, before the ${formatDate(payPeriod.pay_date)} payday` : ''}.`;
+  const approvedCopy = youApproved ? 'the copy you approved' : 'the approved copy';
   // The server's flag is already false for a Client viewer; this keeps the
   // controls hidden even if a stale payload says otherwise.
   const decisionOpen = !viewOnly && canReview && review?.status === 'pending' && payPeriod.can_decide_payroll_review === true;
@@ -97,8 +111,8 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
         ? await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id, 'all_stubs')
         : await clientPayPeriodsApi.previewPdf(payPeriod.id, companyId, review.id);
       const filename = file.filename || `Payroll_PREVIEW_rev${review.revision}.pdf`;
-      if (view) setArtifact(youApproved
-        ? { blob: file.blob, filename, title: 'The payroll you approved', note: `It says PREVIEW until ${firm} finishes it. ${finalCopyWhen}` }
+      if (view) setArtifact(approved
+        ? { blob: file.blob, filename, title: youApproved ? 'The payroll you approved' : 'The approved payroll', note: `It says PREVIEW until ${firm} finishes it. ${finalCopyWhen}` }
         : { blob: file.blob, filename, title: 'Draft payroll', note: review.published_at ? `Shared ${formatGuam(review.published_at)}. Not final yet.` : 'Not final yet.' });
       else {
         const url = URL.createObjectURL(file.blob);
@@ -166,19 +180,19 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   return <Card className="border-primary-200">
     <CardContent className="space-y-4 pt-6 [&_button]:min-h-11">
       <div>
-        <h2 className="text-xl font-semibold text-neutral-950">{youApproved ? 'Payroll you approved' : 'Draft payroll'}</h2>
-        <p className="mt-1 text-sm text-neutral-700">{youApproved
-          ? `${review?.approval_method === 'cornerstone_override' ? `Approved for you by ${firm}` : 'You approved this payroll'}. ${Firm} is finishing it. ${finalCopyWhen}`
+        <h2 className="text-xl font-semibold text-neutral-950">{youApproved ? 'Payroll you approved' : approved ? 'Approved payroll' : 'Draft payroll'}</h2>
+        <p className="mt-1 text-sm text-neutral-700">{approved
+          ? `${approvedLine} ${Firm} is finishing it. ${finalCopyWhen}`
           : canReview
           ? `${review?.published_at ? `Shared ${formatGuam(review.published_at)}. ` : ''}${canDecide ? 'Look it over, then approve it or ask for a change.' : 'Not final yet.'}`
           : 'This draft is closed. See what happened so far below.'}</p>
       </div>
       {canReview && <>
         <div className="flex flex-wrap gap-3">
-          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>{youApproved ? 'View the copy you approved' : 'View draft'}</Button>
-          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>{youApproved ? 'Download the copy you approved' : 'Download draft'}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(true)}>{approved ? `View ${approvedCopy}` : 'View draft'}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => void preview(false)}>{approved ? `Download ${approvedCopy}` : 'Download draft'}</Button>
         </div>
-        <p className="text-sm text-neutral-600">{youApproved
+        <p className="text-sm text-neutral-600">{approved
           ? `This copy says PREVIEW until ${firm} finishes the payroll. It shows the paper checks, plus pay stubs for people paid by bank deposit.`
           : 'The draft shows the paper checks, plus pay stubs for people paid by bank deposit.'}</p>
         <Button variant="outline" className="h-auto whitespace-normal text-left" disabled={busy} onClick={() => void preview(false, true)}>All pay stubs (including paper-check employees)</Button>
