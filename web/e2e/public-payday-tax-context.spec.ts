@@ -23,10 +23,10 @@ for (const width of [390, 1280]) {
       const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
       if (path === '/auth/me') return route.fulfill({ json: { user: {
         id: 1, role: 'admin', email: 'review@example.test', company_id: 1, organization_id: 1,
-        name: 'Review Admin', capabilities: ['payroll_operations'], assigned_company_ids: [1],
+        name: 'Review Admin', organization_name: 'Tasa Bookkeeping', capabilities: ['payroll_operations'], assigned_company_ids: [1],
       } } });
       if (path === '/companies') return route.fulfill({ json: {
-        companies: [{ id: 1, name: 'Coral Kitchen', active: true, payroll_environment: 'live' }],
+        companies: [{ id: 1, name: 'Coral Kitchen', organization_name: 'Tasa Bookkeeping', active: true, payroll_environment: 'live' }],
         current_company_id: 1, can_switch_company: false,
       } });
       if (path === '/admin/payroll_liability_center') return route.fulfill({ json: { payroll_liability_center: {
@@ -58,6 +58,9 @@ for (const width of [390, 1280]) {
     const payday = page.getByRole('region', { name: 'This payday · Dec 18, 2026' });
     await expect(payday).toBeVisible();
     if (!before) {
+      await expect(payday.getByText('Taxes for this payday')).toHaveCount(2);
+      await expect(payday).toContainText('Still owed $250.00');
+      await expect(payday).toContainText('Overpaid by $25.00');
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     }
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${before ? 'before' : 'after'}-${width}-taxes-owed.png` });

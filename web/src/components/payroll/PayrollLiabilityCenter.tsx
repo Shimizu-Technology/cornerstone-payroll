@@ -134,14 +134,14 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
           {paydayObligations.length ? (
             <div className="grid gap-2 @min-[36rem]:grid-cols-2">
               {paydayObligations.map(row => <Summary key={row.key} label={row.authority} value={row.calculated_amount}
-                detail={`${formatCurrency(row.outstanding_amount)} still owed for this payday`} />)}
+                valueLabel="Taxes for this payday" detail={balanceText(row.outstanding_amount)} />)}
             </div>
           ) : <p className="text-sm text-neutral-600">No tax or withholding amounts are recorded for this payday.</p>}
         </section>
       )}
       <div className="space-y-4 border-b border-neutral-200 p-4 sm:p-6">
         <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-3">
-          <Summary label="Still owed" detail="All unpaid paydays" value={unpaidOwed} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
+          <Summary label={unpaidOwed < 0 ? 'Overpaid' : 'Still owed'} detail="All unpaid paydays" value={Math.abs(unpaidOwed)} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
           <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
           <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
         </div>
@@ -170,7 +170,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across all unpaid paydays.</p></div>
+                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{balanceText(outstanding)} across all unpaid paydays.</p></div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
@@ -182,7 +182,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                         <div className="col-span-full @min-[64rem]:col-span-1"><p className="text-xs font-semibold text-neutral-600">What this includes</p><div className="mt-2 flex flex-wrap gap-2">{obligation.categories.map((category) => <span key={category.category} className="rounded-lg bg-neutral-100 px-2 py-1 text-xs text-neutral-700">{CATEGORY_LABELS[category.category] || category.category.replaceAll('_', ' ')} · {formatCurrency(category.amount)}</span>)}</div></div>
                         <Amount label="Calculated" value={obligation.calculated_amount} />
                         <Amount label="Paid" value={obligation.paid_amount} tone="success" />
-                        <Amount label="Still owed" value={obligation.outstanding_amount} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
+                        <Amount label={obligation.outstanding_amount < 0 ? 'Overpaid by' : 'Still owed'} value={Math.abs(obligation.outstanding_amount)} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
                         <div className="col-span-full @min-[64rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
                             obligation={obligation} displayEstimate={estimateByObligation.get(`${obligation.pay_period_id}:${obligation.authority}`)}
@@ -243,9 +243,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   );
 }
 
-function Summary({ label, detail, value, tone = 'default' }: { label: string; detail: string; value: number; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
+function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label: string; detail: string; value: number; valueLabel?: string; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
   const valueClass = { default: 'text-neutral-950', success: 'text-success-700', warning: 'text-warning-800', danger: 'text-danger-700' }[tone];
-  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p><p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-500">{detail}</p></div>;
+  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p>{valueLabel && <p className="mt-2 text-xs text-neutral-600">{valueLabel}</p>}<p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-600">{detail}</p></div>;
+}
+
+function balanceText(amount: number) {
+  return amount < 0 ? `Overpaid by ${formatCurrency(-amount)}` : `Still owed ${formatCurrency(amount)}`;
 }
 
 /** Each agency's unpaid payrolls, newest payday first. */

@@ -306,11 +306,16 @@ export function ChecksPayments() {
   const tab = pageTab(searchParams.get('tab'));
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const setTab = useCallback((next: PageTab) => {
+  const setTab = useCallback((next: PageTab, paymentId?: number) => {
     setSearchParams(previous => {
       const params = new URLSearchParams(previous);
       params.set('tab', next);
       if (next !== 'payments') params.delete('payment');
+      else if (paymentId !== undefined) params.set('payment', String(paymentId));
+      if (next !== pageTab(previous.get('tab'))) {
+        params.delete('payday');
+        params.delete('company');
+      }
       return params;
     });
   }, [setSearchParams]);
@@ -896,12 +901,7 @@ export function ChecksPayments() {
       if (response.replacement_check) {
         const replacement = response.replacement_check;
         setCreatedPaymentId(replacement.id);
-        setSearchParams(previous => {
-          const next = new URLSearchParams(previous);
-          next.set('tab', 'payments');
-          next.set('payment', String(replacement.id));
-          return next;
-        });
+        setTab('payments', replacement.id);
       } else if (lost && isPayrollTaxCheck(check)) {
         setTab('taxes-owed');
       } else if (lost) {

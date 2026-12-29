@@ -113,11 +113,19 @@ it('lists unpaid taxes newest payday first and says who sets each due date', () 
   expect(unpaidPaydays).toEqual(['Payday Dec 20, 2026', 'Payday Oct 20, 2026']);
 });
 
-it('shows the chosen payday by agency before the totals for all unpaid paydays', () => {
-  render(<MemoryRouter><PayrollLiabilityCenter center={center} selectedCompanyId={7} paydayId={29} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
-  const payday = screen.getByRole('region', { name: 'This payday · Nov 20, 2026' });
+it('labels the chosen payday totals and distinguishes a partly paid balance from an overpayment', () => {
+  const withBalances = { ...center, obligations: [
+    obligation({ pay_period_id: 29, paid_amount: 50, outstanding_amount: 150, status: 'partially_paid' }),
+    obligation({ pay_period_id: 29, authority: 'United States Treasury', paid_amount: 220, outstanding_amount: -20, status: 'credit' }),
+    ...center.obligations.filter(row => row.pay_period_id !== 29),
+  ] };
+  render(<MemoryRouter><PayrollLiabilityCenter center={withBalances} selectedCompanyId={7} paydayId={29} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
+  const payday = screen.getByRole('region', { name: 'This payday · Dec 20, 2026' });
   expect(within(payday).getByText(DRT)).toBeTruthy();
-  expect(within(payday).getByText('$200.00')).toBeTruthy();
-  expect(within(payday).getByText('$0.00 still owed for this payday')).toBeTruthy();
+  expect(within(payday).getAllByText('Taxes for this payday')).toHaveLength(2);
+  expect(within(payday).getAllByText('$200.00')).toHaveLength(2);
+  expect(within(payday).getByText('Still owed $150.00')).toBeTruthy();
+  expect(within(payday).getByText('Overpaid by $20.00')).toBeTruthy();
+  expect(screen.queryByText(/-\$20\.00/)).toBeNull();
   expect(payday.compareDocumentPosition(screen.getByText('All unpaid paydays')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
