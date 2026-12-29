@@ -265,7 +265,9 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
       const dialog = dialogElement();
       const withinDialog = dialog ? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) : [];
       const feedback = includeFeedback ? Array.from(document.querySelectorAll<HTMLElement>(`[data-feedback-portal] ${FOCUSABLE_SELECTOR.split(',').join(', [data-feedback-portal] ')}`)) : [];
-      return [...withinDialog, ...feedback].filter((element) => element.offsetParent !== null && !element.closest('[inert]'));
+      // An explicit tabindex="-1" (such as the menu's "More below" tag) stays out of the Tab cycle, as it does outside a dialog.
+      return [...withinDialog, ...feedback].filter((element) => element.offsetParent !== null && !element.closest('[inert]')
+        && element.getAttribute('tabindex') !== '-1');
     };
     const handleKeyDown = (event: KeyboardEvent): void => {
       const state = documentDialogStates.get(document);

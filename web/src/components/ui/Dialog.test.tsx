@@ -315,3 +315,20 @@ it('lets a base description color replace the default grey while keeping default
   expect(screen.getByText('Responsive only').className).toBe('text-sm text-neutral-600 mt-1 sm:text-neutral-300');
   expect(screen.getByText('Default').className).toBe('text-sm text-neutral-600 mt-1');
 });
+
+it('keeps a button with tabindex -1 out of the Tab cycle, as outside a dialog', async () => {
+  // jsdom has no layout; every control counts as shown.
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body);
+  render(<Dialog open onOpenChange={vi.fn()}><DialogContent>
+    <DialogTitle>Menu</DialogTitle>
+    <a href="/first">First</a>
+    <a href="/last">Last</a>
+    <button type="button" tabIndex={-1} aria-hidden="true">More below</button>
+  </DialogContent></Dialog>);
+  const user = userEvent.setup();
+  const last = screen.getByRole('link', { name: 'Last' });
+  last.focus();
+  await user.tab();
+  expect(document.activeElement?.textContent).not.toBe('More below');
+  expect(document.activeElement).not.toBe(last);
+});
