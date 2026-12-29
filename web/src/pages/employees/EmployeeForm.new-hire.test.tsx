@@ -105,6 +105,35 @@ describe('Adding a new hire', () => {
     expect(link.parentElement?.textContent).toContain('upload and verify: Identity and work authorization, Signed withholding election.');
   });
 
+  it('keeps the hire date year to 4 digits and refuses a half-typed date in words beside the box', async () => {
+    view('/companies/1/employees/new');
+    await screen.findByText('W-4 Tax Withholding');
+    expect(hireDate().max).toBe('9999-12-31');
+    expect(hireDate().min).toBe('1900-01-01');
+
+    // The browser reports a half-typed or impossible date as blank with badInput set.
+    let badInput = true;
+    Object.defineProperty(hireDate(), 'validity', { configurable: true, get: () => ({ badInput, valid: !badInput }) });
+    fireEvent.blur(hireDate());
+    const message = 'This isn’t a full, real date. Enter the month, day and a 4-digit year.';
+    expect(screen.getByText(message).id).toBe(hireDate().getAttribute('aria-describedby'));
+    expect(hireDate().getAttribute('aria-invalid')).toBe('true');
+
+    fireEvent.submit(document.getElementById('employee-form')!);
+    await waitFor(() => expect(screen.getAllByText(message).length).toBeGreaterThan(0));
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    // Emptying the box clears the message on leaving it; finishing the date clears it too.
+    badInput = false;
+    fireEvent.blur(hireDate());
+    expect(screen.queryByText(message)).toBeNull();
+    badInput = true;
+    fireEvent.blur(hireDate());
+    badInput = false;
+    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
   it('explains why date of birth matters without requiring it', async () => {
     view('/companies/1/employees/new');
     const dob = await screen.findByLabelText('Date of Birth');

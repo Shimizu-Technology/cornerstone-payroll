@@ -80,6 +80,8 @@ const isContactField = (field: string): field is ContactField =>
   (CONTACT_FIELDS as readonly string[]).includes(field);
 
 // Both the staff and client update endpoints accept baselines for these fields.
+const INCOMPLETE_HIRE_DATE = 'This isn’t a full, real date. Enter the month, day and a 4-digit year.';
+
 const PROFILE_BASELINE_FIELDS = ['first_name', 'middle_name', 'name_suffix', 'last_name', 'job_title'] as const;
 
 function unsubmittedContactDrafts(drafts: RowFieldDrafts | undefined, conflict: RowConflictState): RowFieldDrafts {
@@ -364,6 +366,7 @@ export function EmployeeForm() {
   const [paperScan, setPaperScan] = useState<File | null>(null);
   const [paperScanLegible, setPaperScanLegible] = useState(false);
   const w4DatePrefilled = useRef(false);
+  const hireDateInput = useRef<HTMLInputElement>(null);
   // A new person's W-4 effective date follows the hire date until it's changed by hand.
   const w4EffectiveChosen = useRef(false);
   const [employeeStatus, setEmployeeStatus] = useState<string>('active');
@@ -1126,6 +1129,8 @@ export function EmployeeForm() {
     }
     const hireDateError = (!clientManaged || form.hire_date) && (!isEditing || form.hire_date !== (loadedEmployee?.hire_date || '')) ? validateHireDate(form.hire_date) : null;
     if (hireDateError) newErrors.hire_date = [hireDateError];
+    // A half-typed or impossible date reads as blank; never save it as "no hire date".
+    if (hireDateInput.current?.validity.badInput) newErrors.hire_date = [INCOMPLETE_HIRE_DATE];
     if (form.employment_type === 'contractor' && form.contractor_type === 'business') {
       if (businessNameRequired && !form.business_name?.trim()) newErrors.business_name = ['Legal business name is required'];
       const storedEinCanRemain = maskTaxIds && isEditing && Boolean(storedEinLastFour);
@@ -2154,11 +2159,23 @@ export function EmployeeForm() {
                   Hire Date {!allowsUnverifiedBlank('hire_date') && <span className="text-danger-600">*</span>}
                 </label>
                 <Input id="employee-field-7"
+                  ref={hireDateInput}
                   name="hire_date"
                   required={!allowsUnverifiedBlank('hire_date')}
                   type="date"
+                  min="1900-01-01"
                   value={form.hire_date}
                   onChange={(e) => handleChange('hire_date', e.target.value)}
+                  onBlur={(e) => {
+                    const incomplete = e.currentTarget.validity.badInput;
+                    setErrors((prev) => {
+                      if (incomplete) return { ...prev, hire_date: [INCOMPLETE_HIRE_DATE] };
+                      if (prev.hire_date?.[0] !== INCOMPLETE_HIRE_DATE) return prev;
+                      const rest = { ...prev };
+                      delete rest.hire_date;
+                      return rest;
+                    });
+                  }}
                   error={getFieldError('hire_date')}
                 />
               </div>
