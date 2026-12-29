@@ -16,6 +16,15 @@ export function hasOpenChangeRequest(review?: PayrollReviewPackage | null): bool
 // (Dec 29 blind test: "Approve" also sends to the client).
 export const FIRM_APPROVED_TEXT = 'Approved by your firm';
 export const WAITING_FOR_CLIENT_TEXT = 'Waiting for the client to approve';
+export function staffClientApprovalStatus(period: Pick<PayPeriod, 'status' | 'client_payroll_approval_required' | 'payroll_review'>): string | undefined {
+  if (period.status !== 'approved' || !period.client_payroll_approval_required) return;
+  const review = period.payroll_review;
+  if (hasOpenChangeRequest(review)) return 'Client asked for changes';
+  if (!review?.published_at) return 'Payroll hasn’t been sent to the client';
+  if (review.status !== 'approved') return WAITING_FOR_CLIENT_TEXT;
+  return review.approval_method === 'cornerstone_override' ? 'Your firm approved for the client' : 'Client approved';
+}
+
 export function clientApprovalRecordingGuidance(period: PayPeriod, supportSession: boolean): string | undefined {
   if (period.status !== 'approved' || !period.client_payroll_approval_required || hasOpenChangeRequest(period.payroll_review)) return;
   if (period.payroll_review?.status === 'approved' && period.payroll_review.published_at) return;
@@ -33,7 +42,7 @@ export function payrollClientCommitReason(period: Pick<PayPeriod, 'payroll_revie
     return `${review.changes_requested_by_name || 'Client'} requested changes: ${(review.change_request_note ?? '').trim().replace(/\.+$/, '')}. Unapprove to make changes.`;
   }
   if (period.client_payroll_approval_required && (review?.status !== 'approved' || !review.published_at)) {
-    if (period.status === 'approved' && review?.published_at) return `${FIRM_APPROVED_TEXT}. ${WAITING_FOR_CLIENT_TEXT} before you can commit.`;
+    if (period.status === 'approved' && review?.published_at) return `${WAITING_FOR_CLIENT_TEXT} before you can commit. ${FIRM_APPROVED_TEXT}.`;
     return 'Client approval is required for this revision before commit.';
   }
 }

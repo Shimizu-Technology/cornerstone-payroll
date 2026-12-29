@@ -9,7 +9,7 @@ import { Alert } from '@/components/ui/alert';
 
 import type { PayPeriod, PayrollItem } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
-import { clientApprovalRecordingGuidance, FIRM_APPROVED_TEXT, WAITING_FOR_CLIENT_TEXT, hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
+import { clientApprovalRecordingGuidance, FIRM_APPROVED_TEXT, hasOpenChangeRequest, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { useSupportSession } from '@/lib/support-session';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
@@ -81,6 +81,7 @@ export function PayRunBlockers({
   const recordingGuidance = clientApprovalRecordingGuidance(payPeriod, supportSession);
   const published = Boolean(payPeriod.payroll_review?.published_at);
   const clientApproved = published && payPeriod.payroll_review?.status === 'approved';
+  const clientApproval = staffClientApprovalStatus(payPeriod);
   const ficaNote = payPeriod.annual_fica_review_note;
   const staleEmployees = payPeriod.stale_calculation_employees ?? [];
   const laterPayChanges = payPeriod.pay_changes_after_period ?? [];
@@ -193,7 +194,7 @@ export function PayRunBlockers({
                 </div>
                 <div>
                   <p className="font-semibold text-neutral-950">
-                    Client review revision {payPeriod.payroll_review.revision} · {clientApproved ? 'Approved' : payPeriod.payroll_review.status === 'changes_requested' ? 'Changes requested' : payPeriod.status === 'committed' ? 'Payroll finalized' : payPeriod.client_payroll_approval_required && !published ? 'Not sent to the client yet' : payPeriod.status === 'approved' ? (payPeriod.client_payroll_approval_required === false ? 'Client review disabled' : `${FIRM_APPROVED_TEXT} · ${WAITING_FOR_CLIENT_TEXT}`) : 'Approve payroll to publish preview'}
+                    {clientApproval ? `${clientApproval} · ${FIRM_APPROVED_TEXT}` : <>Client review revision {payPeriod.payroll_review.revision} · {clientApproved ? 'Approved' : payPeriod.payroll_review.status === 'changes_requested' ? 'Changes requested' : payPeriod.status === 'committed' ? 'Payroll finalized' : payPeriod.client_payroll_approval_required && !published ? 'Not sent to the client yet' : payPeriod.status === 'approved' ? 'Client review disabled' : 'Approve payroll to publish preview'}</>}
                   </p>
                   <p className="mt-1 text-sm leading-6 text-neutral-700">
                     Review ID <span className="font-mono font-semibold">{payPeriod.payroll_review.checksum_short}</span>. This ID changes whenever payroll inputs, source evidence, or calculation results change.

@@ -22,6 +22,7 @@ const apiMocks = vi.hoisted(() => ({
   runPayroll: vi.fn(),
   payPeriodGet: vi.fn(),
   approve: vi.fn(),
+  clientReview: vi.fn().mockResolvedValue({ client_approval_required: false }),
   commit: vi.fn(),
 }));
 
@@ -50,6 +51,7 @@ vi.mock('@/services/api', () => ({
     runPayroll: apiMocks.runPayroll,
     get: apiMocks.payPeriodGet,
     approve: apiMocks.approve,
+    clientReview: apiMocks.clientReview,
     commit: apiMocks.commit,
   },
 }));
@@ -1199,4 +1201,19 @@ describe('PayPeriods usability 4a-ii', () => {
       expect.objectContaining({ run_purpose: 'bonus', start_date: '2026-12-24', end_date: '2026-12-24' }), false,
     ));
   });
+});
+
+it('lists the client decision before the firm status in both layouts', async () => {
+  apiMocks.activeCompany = { id: 11 };
+  apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([{ ...editablePeriod, status: 'approved' }]));
+  apiMocks.clientReview.mockResolvedValueOnce({
+    client_approval_required: true,
+    payroll_review: { status: 'changes_requested', change_request_open: true },
+  });
+  render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+  expect(await screen.findAllByText('Client asked for changes')).toHaveLength(2);
+  for (const label of screen.getAllByText('Client asked for changes')) {
+    expect(label.nextElementSibling?.textContent).toBe('Approved by your firm');
+  }
+  expect(apiMocks.clientReview).toHaveBeenCalledWith(12, 11);
 });

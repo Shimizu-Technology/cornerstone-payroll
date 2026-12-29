@@ -1,5 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { FIRM_APPROVED_TEXT, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { formatGuamDateTime } from '@/lib/utils';
 import type { PayRunSections } from './usePayRunController';
 import { payRunSteps } from './payRunWorkflow';
@@ -47,6 +48,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
   const hours = sections.results.payrollItems.reduce((sum, item) => sum + sections.results.payrollItemDisplayedHours(item), 0);
   const committedAt = payPeriod.committed_at || payPeriod.lifecycle?.committed?.timestamp;
   const hasFeedback = Boolean((sections.feedback.error && payRunErrorHasDetail(sections.feedback)) || sections.feedback.calendarRefreshError || sections.feedback.worksheetRefreshWarning || sections.feedback.savedImportReloadRequired || sections.feedback.calculationFailures.length);
+  const clientApproval = staffClientApprovalStatus(payPeriod);
   const committedSummary = state.committed ? `Committed${committedAt ? ` ${formatGuamDateTime(committedAt)}` : ''}${sections.metadata.processedBy ? ` by ${sections.metadata.processedBy}` : ''}` : state.commitReason || 'Ready to commit the approved payroll';
   return <div className="space-y-3" aria-label="Payroll steps">
     {!!payPeriod.ineligible_workers?.length && <div id="payroll-ineligible-workers" tabIndex={-1} role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">
@@ -102,7 +104,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       <PayRunEmployeeResults {...sections.results} action={<PayRunStepAction {...sections.processing} step="results" />} />
       {payPeriod.status !== 'draft' && <details className="rounded-lg border border-neutral-200 p-3"><summary className="cursor-pointer text-sm font-semibold text-neutral-700">Employer taxes and DRT deposit</summary><div className="pt-3"><PayRunEmployerTaxes {...sections.employerTaxes} /></div></details>}
     </Step>
-    <Step id="payroll-commit" title="Approve & commit" number={3} current={state.current === 'commit'} summary={committedSummary} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
+    <Step id="payroll-commit" title="Approve & commit" number={3} current={state.current === 'commit'} summary={clientApproval ? `${clientApproval} · ${FIRM_APPROVED_TEXT}` : committedSummary} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'commit' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
       {!state.committed && <PayRunStepAction {...sections.processing} step="commit" />}
       <PayRunBlockers {...sections.blockers} part="approval" />

@@ -48,6 +48,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { canWriteCompany } from '@/lib/company-write-access';
+import { FIRM_APPROVED_TEXT, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 import { parsePayRunYear } from '@/lib/pay-run-filters';
 import { correctionRunPath, currentAppPath, importedPayRunPath, payRunPath, type PayRunWorkspaceTab } from '@/lib/routes';
@@ -71,7 +72,13 @@ const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   adjustment: 'Adjustment',
 };
 
-type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus };
+type PayRunListRecord = PayrollHistoryRecord & { client_files_status?: ClientFilesStatus; clientApproval?: string };
+
+function payPeriodListStatus(period: PayRunListRecord) {
+  if (period.correction_status === 'voided') return 'Voided';
+  if (period.clientApproval) return period.clientApproval;
+  return period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
+}
 
 interface PayPeriodMobileCardProps {
   period: PayRunListRecord;
@@ -106,7 +113,7 @@ function PayPeriodMobileCard({
   onCommit,
   onEnterHours,
 }: PayPeriodMobileCardProps): ReactElement {
-  const statusLabel = period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
+
 
   return (
     <div role="group" aria-label={`Pay period ${formatDateRange(period.start_date, period.end_date)}`}>
@@ -118,16 +125,19 @@ function PayPeriodMobileCard({
             Pay date {formatDate(period.pay_date, { includeWeekday: true })}
           </p>
         </div>
-        <Badge
-          variant={
-            period.correction_status === 'voided' ? 'danger' :
-              period.status === 'committed' || period.status === 'locked' ? 'success' :
-                period.status === 'approved' ? 'info' :
-                  period.status === 'calculated' ? 'warning' : 'default'
-          }
-        >
-          {period.correction_status === 'voided' ? 'Voided' : statusLabel}
-        </Badge>
+        <div className="flex min-w-0 flex-col items-end gap-1 text-right">
+          <Badge className="whitespace-normal"
+            variant={
+              period.correction_status === 'voided' ? 'danger' :
+                period.status === 'committed' || period.status === 'locked' ? 'success' :
+                  period.status === 'approved' ? 'info' :
+                    period.status === 'calculated' ? 'warning' : 'default'
+            }
+          >
+            {payPeriodListStatus(period)}
+          </Badge>
+          {period.clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
+        </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <Badge variant={period.run_purpose === 'regular' ? 'default' : 'warning'}>
@@ -397,6 +407,25 @@ export function PayPeriods() {
       setRecordedHistoryCount(response.meta.prior_provider_history_recorded?.period_count ?? null);
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
+
+      // The list omits client decisions. Read the existing review for approved
+      // rows on this page, using the company captured by the list request.
+      const approved = response.data.filter(period => period.record_type === 'native' &&
+        period.status === 'approved' && period.correction_status !== 'voided');
+      if (approved.length) {
+        const reviews = await Promise.allSettled(approved.map(period => payPeriodsApi.clientReview(period.id, requestedCompanyId)));
+        if (options?.signal?.aborted || !isCurrentRequest()) return;
+        const labels = new Map(approved.map((period, index) => {
+          const review = reviews[index];
+          return [period.id, review.status === 'fulfilled' ? staffClientApprovalStatus({
+            status: 'approved',
+            client_payroll_approval_required: review.value.client_approval_required,
+            payroll_review: review.value.payroll_review,
+          }) : undefined] as const;
+        }));
+        setPayPeriods(current => current.map(period => period.record_type === 'native' && labels.has(period.id)
+          ? { ...period, clientApproval: labels.get(period.id) } : period));
+      }
     } catch (err) {
       if (options?.signal?.aborted || !isCurrentRequest()) return;
       if (background) {
@@ -1260,7 +1289,6 @@ export function PayPeriods() {
               </TableHeader>
               <TableBody>
                 {visiblePayPeriods.map((period, index) => {
-                  const statusLabel = period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
                   const rowTone = index % 2 === 0 ? 'bg-white' : 'bg-neutral-100';
                   const periodReadOnly = readOnlyWorkspace || period.test_workspace_role === 'baseline';
                   const commitBlocked = trainingReplayWorkspace || Boolean(period.parallel_run);
@@ -1314,8 +1342,9 @@ export function PayPeriods() {
                               'default'
                             }
                           >
-                            {period.correction_status === 'voided' ? 'Voided' : statusLabel}
+                            {payPeriodListStatus(period)}
                           </Badge>
+                          {period.clientApproval && <span className="text-xs text-neutral-600">{FIRM_APPROVED_TEXT}</span>}
                           {period.correction_status === 'correction' && (
                             <Badge variant="warning">Correction</Badge>
                           )}

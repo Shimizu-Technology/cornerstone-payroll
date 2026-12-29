@@ -40,7 +40,7 @@ it('the next step says approve and send only when the client must approve', () =
 it('says whose approval is done beside Commit, and tells a non-admin a firm admin can record a yes', () => {
   const props = actions({ status: 'approved', client_payroll_approval_required: true, payroll_review: sent, can_override_client_approval: false }, { isApproved: true });
   render(<MemoryRouter><PayRunStepAction {...props} step="commit" /></MemoryRouter>);
-  const reason = screen.getByText(/Approved by your firm\. Waiting for the client to approve before you can commit\./);
+  const reason = screen.getByText(/Waiting for the client to approve before you can commit\. Approved by your firm\./);
   expect(reason.textContent).toContain('If the client said yes by phone or email, a firm admin can record it on this page.');
   // The link only shows where things stand; it isn't an action.
   expect(screen.getByRole('link', { name: 'See the client approval status' }).getAttribute('href')).toContain('#payroll-client-review');
@@ -49,7 +49,7 @@ it('says whose approval is done beside Commit, and tells a non-admin a firm admi
 it('does not tell a firm admin to ask a firm admin', () => {
   const props = actions({ status: 'approved', client_payroll_approval_required: true, payroll_review: sent, can_override_client_approval: true }, { isApproved: true });
   render(<MemoryRouter><PayRunStepAction {...props} step="commit" /></MemoryRouter>);
-  expect(screen.getByText(/Approved by your firm\. Waiting for the client to approve/)).toBeTruthy();
+  expect(screen.getByText(/Waiting for the client to approve.*Approved by your firm/)).toBeTruthy();
   expect(screen.queryByText(/a firm admin can record it/)).toBeNull();
 });
 
@@ -62,7 +62,7 @@ function banner(extra: Record<string, unknown>) {
 
 it('the client review card says the firm approved and the client is awaited', () => {
   banner({});
-  expect(screen.getByText(/Client review revision 2 · Approved by your firm · Waiting for the client to approve/)).toBeTruthy();
+  expect(screen.getByText(/Waiting for the client to approve · Approved by your firm/)).toBeTruthy();
   expect(screen.getByText('Your firm approved this payroll and sent it to the client. The client approves it in their portal, then you can commit.')).toBeTruthy();
 });
 
@@ -104,4 +104,12 @@ it('keeps the old wording when client approval is off', () => {
   expect(screen.getByText(/Client review revision 2 · Client review disabled/)).toBeTruthy();
   expect(screen.queryByText(/Approved by your firm/)).toBeNull();
   expect(screen.queryByText(/a firm admin can record it/)).toBeNull();
+});
+
+it.each([
+  ['changes_requested', 'Client asked for changes'],
+  ['approved', 'Client approved'],
+])('shows the client answer for %s before the firm status', (status, label) => {
+  banner({ payroll_review: { ...sent, status } });
+  expect(screen.getByText(`${label} · Approved by your firm`)).toBeTruthy();
 });
