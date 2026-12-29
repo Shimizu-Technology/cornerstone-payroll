@@ -301,10 +301,7 @@ RSpec.describe "Contractor 1099-NEC copies in the employee app", type: :request 
       mine = copy_of(contractor)
       expect(forms(casey_headers)).to eq([ {
         "id" => mine.id.to_s, "tax_year" => 2026, "kind" => "form_1099_nec", "status" => "posted", "corrected" => false,
-        "posted_at" => mine.posted_at.iso8601, "pdf_available" => true,
-        # Read from the posted copy: Box 1 only, since nothing was withheld (Box 4 stays empty).
-        "amounts" => { "box1" => "3000.00" },
-        "available_through" => "2027-10-15"
+        "posted_at" => mine.posted_at.iso8601, "pdf_available" => true, "available_through" => "2027-10-15"
       } ])
 
       get "/api/v1/employee/tax_forms/#{mine.id}/pdf", headers: casey_headers

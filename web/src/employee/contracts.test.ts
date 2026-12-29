@@ -127,19 +127,17 @@ describe('employee API contracts', () => {
 
   it('reads tax forms, Help contacts and the profile defensively', () => {
     expect(parseTaxForms({ tax_forms: [
-      { id: '5', tax_year: 2027, kind: 'w2gu', status: 'posted', corrected: true, posted_at: '2028-01-20T00:00:00Z', pdf_available: true, available_through: '2028-10-15',
-        amounts: { box1: '48024.00', box2: '3582.78', box4: 'n/a', box9: '1.00', ssn: '123-45-6789' } },
-      { id: 3, tax_year: 2026, kind: 'w2gu', status: 'withdrawn', pdf_available: false, amounts: { box1: '1.00' } },
+      { id: '5', tax_year: 2027, kind: 'w2gu', status: 'posted', corrected: true, posted_at: '2028-01-20T00:00:00Z', pdf_available: true, available_through: '2028-10-15' },
+      { id: 3, tax_year: 2026, kind: 'w2gu', status: 'withdrawn', pdf_available: false },
       { id: 4, tax_year: 2026, kind: '1099', status: 'posted' },
       { id: 6, tax_year: 2026, kind: 'w2gu', status: 'replaced' },
       { id: 7, tax_year: 2026, status: 'posted' },
-      { id: 8, tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, amounts: { box4: '10.00' } },
+      { id: 8, tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false },
     ] }))
       .toEqual([
-        // Only money boxes the app knows; never any other field, and none without Box 1 or on a withdrawn copy.
-        { id: '5', taxYear: 2027, kind: 'w2gu', status: 'posted', corrected: true, amounts: { box1: '48024.00', box2: '3582.78' } },
-        { id: '3', taxYear: 2026, kind: 'w2gu', status: 'withdrawn', corrected: false, amounts: null },
-        { id: '8', taxYear: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, amounts: null },
+        { id: '5', taxYear: 2027, kind: 'w2gu', status: 'posted', corrected: true },
+        { id: '3', taxYear: 2026, kind: 'w2gu', status: 'withdrawn', corrected: false },
+        { id: '8', taxYear: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false },
       ]);
     expect(parseHelpContacts({ help_contacts: [{ name: 'Rina Calvo', role: 'Manager', phone: '671-555-0100', email: null, text_ok: true }, { name: 'No way to reach', phone: null, email: null }] }))
       .toEqual([{ name: 'Rina Calvo', role: 'Manager', phone: '671-555-0100', email: null, textOk: true }]);

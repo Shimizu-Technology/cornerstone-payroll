@@ -164,16 +164,12 @@ describe('a contractor in the employee app', () => {
     window.history.pushState({}, '', '/taxes');
     vi.stubGlobal('fetch', routes('1099', {
       '/employee/tax_forms': () => Response.json({ tax_forms: [
-        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, pdf_available: true, amounts: { box1: '3000.00' } },
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, pdf_available: true },
         { id: '90', tax_year: 2025, kind: 'form_1099_nec', status: 'withdrawn', corrected: false, pdf_available: false },
       ] }),
     }));
     render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { name: '2026 1099-NEC' })).toBeTruthy();
-    // The posted copy's Box 1, beside Download; nothing withheld, so no Box 4.
-    const amounts = screen.getByLabelText('Amounts on your 2026 1099-NEC');
-    expect([...amounts.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['What you were paid (Box 1)']);
-    expect(screen.queryByLabelText('Amounts on your 2025 1099-NEC')).toBeNull();
     expect(screen.getByRole('button', { name: /Download 1099-NEC/ })).toBeTruthy();
     expect(screen.getByText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: '2025 1099-NEC' })).toBeTruthy();

@@ -9,9 +9,7 @@ module Api
       # employee_portal.features.tax_forms switch. A copy staff withdrew is
       # listed without a PDF, so the app can say a corrected form is being
       # prepared. A former link sees every copy posted for that employee, so
-      # its read-only access covers each year they were paid. Each posted copy
-      # lists its main amounts, read from that copy's PDF (TaxFormAmounts),
-      # never its SSN. Every failure,
+      # its read-only access covers each year they were paid. Every failure,
       # including a switch that is off, is the same empty 404.
       class TaxFormsController < BaseController
         include EmployeePortalFrozenDocuments
@@ -84,9 +82,6 @@ module Api
             corrected: document.corrected,
             posted_at: document.posted_at.iso8601,
             pdf_available: document.posted?,
-            # The main money boxes, read from this posted copy's own PDF; nil
-            # when withdrawn or unreadable.
-            amounts: (EmployeeDocuments::TaxFormAmounts.for_document(document) if document.posted?),
             available_through: EmployeeDocuments::TaxFormRetention.available_through(document.tax_year).to_date.iso8601
           }
         end

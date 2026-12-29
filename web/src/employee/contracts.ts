@@ -557,31 +557,12 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
 
 export type TaxFormKind = 'w2gu' | 'form_1099_nec';
 
-// amounts: the main money boxes printed on a posted copy, read by the server
-// from that copy's own PDF ({ box1: "48024.00", ... }; a 1099-NEC has box1
-// and box4, a box left empty on the form is left out), or null.
-export type TaxFormBox = 'box1' | 'box2' | 'box3' | 'box4' | 'box5' | 'box6';
-const TAX_FORM_BOXES: TaxFormBox[] = ['box1', 'box2', 'box3', 'box4', 'box5', 'box6'];
-
 export interface TaxForm {
   id: string;
   taxYear: number;
   kind: TaxFormKind;
   status: 'posted' | 'withdrawn';
   corrected: boolean;
-  /** The posted copy's own printed amounts, never worked out again; null when there are none to show. */
-  amounts: Partial<Record<TaxFormBox, Money>> | null;
-}
-
-function taxFormAmounts(value: unknown): TaxForm['amounts'] {
-  const boxes = record(value);
-  if (!boxes) return null;
-  const amounts: Partial<Record<TaxFormBox, Money>> = {};
-  for (const box of TAX_FORM_BOXES) {
-    const amount = money(boxes[box]);
-    if (amount) amounts[box] = amount;
-  }
-  return amounts.box1 ? amounts : null;
 }
 
 export function parseTaxForms(data: unknown): TaxForm[] {
@@ -591,10 +572,7 @@ export function parseTaxForms(data: unknown): TaxForm[] {
     const year = form?.tax_year;
     if (!form || !formId || !Number.isInteger(year)) return [];
     if ((form.kind !== 'w2gu' && form.kind !== 'form_1099_nec') || (form.status !== 'posted' && form.status !== 'withdrawn')) return [];
-    return [{
-      id: formId, taxYear: year as number, kind: form.kind, status: form.status, corrected: bool(form.corrected),
-      amounts: form.status === 'posted' ? taxFormAmounts(form.amounts) : null,
-    }];
+    return [{ id: formId, taxYear: year as number, kind: form.kind, status: form.status, corrected: bool(form.corrected) }];
   });
 }
 

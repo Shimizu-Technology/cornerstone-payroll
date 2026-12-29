@@ -334,18 +334,14 @@ RSpec.describe "View-only support sessions", type: :request do
 
   it "lists, shows and downloads only the selected employee's frozen W-2GU copy" do
     enable_employee_surface!
-    # A copy with Box 1 printed where the W-2GU prints it, so the view-only
-    # look reads the same amounts the employee does.
-    box1 = W2GuOfficialCopies::FIELDS.fetch(:box1)
-    bytes = Prawn::Document.new(page_size: "LETTER", margin: 0) { |pdf| pdf.draw_text "1234.56", at: [ box1[0] + 40, box1[1] + 3 ], size: 10 }.render
+    bytes = "%PDF-1.4 fixture"
     form = posted_tax_copy(bytes: bytes)
     other = posted_tax_copy(create(:employee, company: company))
     token = token_for(employee, type: "employee")
     headers = viewing(token, azp: employee_origin)
     storage = instance_double(R2StorageService)
     allow(R2StorageService).to receive(:new).and_return(storage)
-    # Once each for the list's and the copy's amounts, and once for the PDF.
-    expect(storage).to receive(:download).with(form.storage_key).exactly(3).times.and_return(bytes)
+    expect(storage).to receive(:download).with(form.storage_key).once.and_return(bytes)
 
     expect do
       get "/api/v1/employee/tax_forms", headers: headers
@@ -354,8 +350,7 @@ RSpec.describe "View-only support sessions", type: :request do
 
       get "/api/v1/employee/tax_forms/#{form.id}", headers: headers
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body).to include("tax_year" => 2026, "pdf_available" => true, "available_through" => "2027-10-15",
-        "amounts" => { "box1" => "1234.56" })
+      expect(response.parsed_body).to include("tax_year" => 2026, "pdf_available" => true, "available_through" => "2027-10-15")
 
       get "/api/v1/employee/tax_forms/#{form.id}/pdf", headers: headers
       expect(response).to have_http_status(:ok)
