@@ -4131,11 +4131,13 @@ export function ClockScreen(): ReactElement {
     </li>
   );
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
-  const changeDecisions = Object.values(entryChangesByShift).flatMap(({ changeRequest, effective }) =>
-    changeRequest?.status === 'approved' || changeRequest?.status === 'rejected'
-      ? [{ request: changeRequest, shiftDate: effective.clockedInAt }]
-      : [],
-  ).sort((a, b) => Date.parse(b.request.decidedAt ?? b.request.requestedAt) - Date.parse(a.request.decidedAt ?? a.request.requestedAt));
+  const changeDecisions = recentShifts.flatMap((shift) => {
+    const change = entryChangesByShift[shift.id];
+    const request = change?.changeRequest;
+    return change && (request?.status === 'approved' || request?.status === 'rejected')
+      ? [{ request, shiftDate: change.effective.clockedInAt }]
+      : [];
+  }).sort((a, b) => Date.parse(b.request.decidedAt ?? b.request.requestedAt) - Date.parse(a.request.decidedAt ?? a.request.requestedAt));
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
   // once a record saves it is spent and the card does not pop back open.
@@ -4192,7 +4194,7 @@ export function ClockScreen(): ReactElement {
       {changeDecisions.length > 0 && (
         <Card title="Time change answers">
           <ul className="space-y-2">
-            {changeDecisions.map(({ request, shiftDate }) => {
+            {changeDecisions.slice(0, 3).map(({ request, shiftDate }) => {
               const chip = changeRequestChip(request);
               return (
                 <li key={request.id} className="space-y-1 break-words text-sm text-neutral-700">
@@ -4205,6 +4207,9 @@ export function ClockScreen(): ReactElement {
               );
             })}
           </ul>
+          {changeDecisions.length > 3 && (
+            <p className="mt-3 text-sm text-neutral-700">Find older answers on each shift’s card under Recent shifts.</p>
+          )}
         </Card>
       )}
 

@@ -311,6 +311,73 @@ describe('the waiting-for-approval count', () => {
   });
 });
 
+describe('recent time change answers', () => {
+  const shiftIds = ['801', '802', '803', '804'];
+  const requests = shiftIds.map((id, index) => ({
+    id: String(900 + index), shift_id: id, kind: 'change', status: index === 2 ? 'rejected' : 'approved',
+    reason: 'Fix my start time', requested_clocked_in_at: null, requested_clocked_out_at: null, requested_unpaid_break_seconds: null,
+    requested_at: '2026-12-06T00:00:00Z', decided_at: `2026-12-06T0${index + 1}:00:00Z`,
+    decision_reason: `Checked shift ${id}.`,
+  }));
+  const entryShifts = requests.map((request) => ({
+    shift_id: request.shift_id, can_withdraw: false, can_request_change: true,
+    effective: { clocked_in_at: '2026-12-04T22:05:00.000Z', clocked_out_at: '2026-12-05T02:05:00.000Z', unpaid_break_seconds: 0 },
+    change_request: request,
+  }));
+
+  it('shows only the three newest answers and points to the shift with the older answer', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(shiftIds.map(id => shift({ id })))),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts: entryShifts, withdrawn_entries: [] }),
+    }));
+    render(<EmployeeApp />);
+    const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
+    expect(answers.getAllByRole('listitem').map(item => within(item).getByText(/Reviewer note:/).textContent))
+      .toEqual(['Reviewer note: Checked shift 804.', 'Reviewer note: Checked shift 803.', 'Reviewer note: Checked shift 802.']);
+    expect(answers.getByText('Find older answers on each shift’s card under Recent shifts.')).toBeTruthy();
+    const older = within(await screen.findByTestId('entry-changes-801'));
+    expect(older.getByText('Reviewer note: Checked shift 801.')).toBeTruthy();
+  });
+
+  it('drops a refusal when the same shift gets a new request waiting for review', async () => {
+    const rejected = entryShifts[2];
+    const latest = {
+      ...rejected.change_request, id: '920', status: 'pending', requested_at: '2026-12-06T04:00:00Z',
+      decided_at: null, decision_reason: null, reason: 'Found the opening time', requested_clocked_in_at: '2026-12-04T22:10:00Z',
+      requested_clocked_out_at: '2026-12-05T02:05:00Z',
+    };
+    let requestedAgain = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([shift({ id: '803', review_status: 'pending' })])),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [{ ...rejected, can_request_change: !requestedAgain, change_request: requestedAgain ? latest : rejected.change_request }],
+        withdrawn_entries: [],
+      }),
+      'POST /employee/clock/entry_changes/change_requests': () => {
+        requestedAgain = true;
+        return Response.json({ change_request: latest }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const answers = await screen.findByRole('region', { name: 'Time change answers' });
+    expect(within(answers).getByText('Change not approved')).toBeTruthy();
+    const row = within(await screen.findByTestId('entry-changes-803'));
+    await user.click(row.getByRole('button', { name: 'Request change' }));
+    const form = within(row.getByRole('form', { name: 'Request a change' }));
+    await user.clear(form.getByLabelText('Start time'));
+    await user.type(form.getByLabelText('Start time'), '08:10');
+    await user.type(form.getByLabelText('Reason'), latest.reason);
+    await user.click(form.getByRole('button', { name: 'Send for approval' }));
+    expect(await row.findByText('Sent for approval')).toBeTruthy();
+    expect(row.queryByText('Change not approved')).toBeNull();
+    expect(row.queryByText('Reviewer note: Checked shift 803.')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Time change answers' })).toBeNull();
+  });
+});
+
 describe('asking again after an approved change', () => {
   it.each([['approved', 'Change approved'], ['rejected', 'Change not approved']])(
     'shows the %s answer and reason in the time clock summary', async (status, label) => {
