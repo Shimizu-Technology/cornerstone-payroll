@@ -449,6 +449,24 @@ describe('every extra-hours row goes with the rate the client saw', () => {
     expect(await findFieldError()).toHaveProperty('textContent', message);
   });
 
+  it('offers Try again beside an every-period row when the list failed and the client answered No, then sends', async () => {
+    mocks.employees.mockRejectedValueOnce(new Error('offline')).mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '19.25' }] }]);
+    render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} current={{ ...lastSend, changes: [lastSend.changes[0]] } as SubmissionRevision} onSent={vi.fn()} />);
+    expect(await screen.findByText('The employee list did not load, so this pay rate can’t be shown.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Regular hours: Jordan Worker · Cook'), { target: { value: '5' } });
+    fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+    fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+    expect(await findFieldError()).toHaveProperty('textContent', 'The employee list did not load, so the pay rates can’t be shown. Press Try again, then send');
+    // The Yes section, with its own Try again, is closed: the one beside the row is there.
+    expect(screen.queryByText(/so employees cannot be chosen/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Cook · $19.25/hr')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+    await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+    const sent = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+    expect(sent).toEqual([expect.objectContaining({ standing_change_id: 5, regular_hours: '5', shown_rate: '19.25' })]);
+  });
+
   it('shows the standing row’s rate now, says it moved since the last send, and sends the shown rate on every row', async () => {
     mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '19.25' }] }]);
     render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} current={lastSend} onSent={vi.fn()} />);
@@ -491,41 +509,43 @@ it('adds per-person owner pay and extra hours split on an explicitly selected sa
   ]);
 });
 
-it('offers the regular pay rate for an hourly person with no saved job, and sends only the rate it showed', async () => {
+it('says in words when a person has no saved job, and sends a saved job’s rate as shown', async () => {
   mocks.employees.mockResolvedValue([
-    { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '18.0' },
-    { id: 181, name: 'Noa Norate', hourly: true, wage_rates: [] },
+    { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] },
+    { id: 181, name: 'Noa Nojob', hourly: true, wage_rates: [] },
   ]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.getByText(/Only people paid by the hour are listed/)).toBeTruthy();
+  expect(screen.getByText(/Only people paid by the hour are listed/).textContent).toContain('remove this row and write what to pay in “Notes for Tasa Bookkeeping” below; if nothing else changed, answer No above.');
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
-  expect(screen.getByText('Noa Norate has no hourly rate on file for this payday. Remove this row, write the hours in “Notes for Tasa Bookkeeping” below, and ask Tasa Bookkeeping to add the rate.')).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
-  expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Regular pay rate · $18.00/hr']);
-  fireEvent.change(job, { target: { value: 'regular' } });
+  expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job']);
+  const words = screen.getByText('Noa Nojob has no saved job to add hours to. Remove this row and write the hours in “Notes for Tasa Bookkeeping” below; if nothing else changed, answer No above.');
+  expect(job.getAttribute('aria-describedby')).toBe(words.id);
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Prep · $18.00/hr']);
+  fireEvent.change(job, { target: { value: '9' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
-  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, rate_source: 'regular', regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
+  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, employee_wage_rate_id: 9, regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
 });
 
 it('when a pay rate moved before Send, loads the people again and keeps every row, note and file', async () => {
   mocks.employees
-    .mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '18.0' }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }])
-    .mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [], regular_rate: '20.0' }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '19.25' }] }]);
-  const moved = 'Ken Sample’s regular pay rate is now $20.00, not $18.00. Check it and send again.';
+    .mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }])
+    .mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '20.0' }] }, { id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '19.25' }] }]);
+  const moved = 'Ken Sample’s Prep rate is now $20.00, not $18.00. Check it and send again.';
   mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': [moved] } } }));
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
-  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: 'regular' } });
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '9' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '6.5' } });
   fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Covered Saturday' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
@@ -539,7 +559,7 @@ it('when a pay rate moved before Send, loads the people again and keeps every ro
   expect(first.map((row: { shown_rate?: string }) => row.shown_rate)).toEqual(['18.0', '17.5']);
   expect(await screen.findByText(moved)).toBeTruthy();
   await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(Array.from((screen.getAllByLabelText('Which job (and pay rate)')[0] as HTMLSelectElement).options).map(option => option.text)).toContain('Regular pay rate · $20.00/hr'));
+  await waitFor(() => expect(Array.from((screen.getAllByLabelText('Which job (and pay rate)')[0] as HTMLSelectElement).options).map(option => option.text)).toContain('Prep · $20.00/hr'));
   expect((screen.getAllByLabelText('Regular hours')[0] as HTMLInputElement).value).toBe('6.5');
   expect((screen.getAllByLabelText('Regular hours')[1] as HTMLInputElement).value).toBe('2');
   expect((screen.getAllByLabelText('Which job (and pay rate)')[1] as HTMLSelectElement).value).toBe('7');
@@ -608,19 +628,6 @@ it.each([
   render(<SubmissionForm period={biweekly} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={onSent} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   edit();
-  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
-  expect(mocks.submit).not.toHaveBeenCalled();
-  expect(fieldError().textContent).toBe('You answered No to “Anything else changed?”, but change 1 is filled in. Answer Yes to send it, or remove it');
-});
-
-it('never drops a carried regular-rate change switched to a saved job when the client answers No', async () => {
-  mocks.employees.mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
-  const carried = { kind: 'extra_hours' as const, employee_id: 180, employee_name: 'Ken Sample', rate_source: 'regular' as const, wage_rate_label: 'Regular pay rate', wage_rate: '18.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
-  render(<SubmissionForm period={period} current={{ ...keptRevision, no_changes: false, changes: [carried] }} onSent={vi.fn()} />);
-  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
-  await waitFor(() => expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).options.length).toBe(2));
-  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '9' } });
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   expect(mocks.submit).not.toHaveBeenCalled();

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
-// Extra hours at the regular pay rate, hours on a New hire row, who has a loan
+// Extra hours for someone with no saved job, hours on a New hire row, who has a loan
 // taken out of pay, and the new-hire form's hire date and W-4 dates, in a real
 // browser against made-up records. With EXTRA_HOURS_SCREENSHOTS=<folder>, each
 // step also saves a picture there.
@@ -35,10 +35,10 @@ const period = {
   allowed_actions: ['submit', 'message'], submissions: [], drafts: [], history: [], standing_changes: [],
 };
 
-// Ken is hourly with no saved job; Mara is hourly with none and no rate on file.
+// Ken is hourly with no saved job; Mara is hourly with a saved job.
 const people = [
   { id: 11, first_name: 'Ken', last_name: 'Sample', employment_type: 'hourly', pay_rate: '18.0', wage_rates: [], status: 'active' },
-  { id: 12, first_name: 'Mara', last_name: 'Example', employment_type: 'hourly', pay_rate: null, wage_rates: [], status: 'active' },
+  { id: 12, first_name: 'Mara', last_name: 'Example', employment_type: 'hourly', pay_rate: '16.0', wage_rates: [{ id: 31, label: 'Prep', rate: '16.0' }], status: 'active' },
 ];
 
 const loans = [
@@ -81,27 +81,27 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
   test.describe(`at ${size.width} wide`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize(size); });
 
-    test('Add a change: regular pay rate, hours on a new hire, and who has a loan', async ({ page }) => {
+    test('Add a change: someone with no saved job, hours on a new hire, and who has a loan', async ({ page }) => {
       await mockClient(page);
       await page.goto('/payroll-files/9');
       await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
       await page.getByLabel('Yes, add what changed').check();
 
-      // Extra hours for Ken, by keyboard: his own rate is offered as the job.
+      // Ken has no saved job: no job to choose, and the form says where his hours go instead.
       await page.getByRole('combobox', { name: 'Add a change' }).selectOption('extra_hours');
       await page.getByRole('button', { name: 'Add change' }).click();
       await page.getByRole('combobox', { name: 'Employee', exact: true }).first().selectOption({ label: 'Ken Sample' });
       const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' }).first();
-      await expect(job.locator('option')).toHaveText(['Choose a job', 'Regular pay rate · $18.00/hr']);
-      await job.focus();
-      await job.selectOption('regular');
-      await expect(job).toHaveValue('regular');
+      await expect(job.locator('option')).toHaveText(['Choose a job']);
+      await expect(page.getByText('Ken Sample has no saved job to add hours to. Remove this row and write the hours in “Notes for Cornerstone” below; if nothing else changed, answer No above.')).toBeVisible();
+      await picture(page, job, 'extra-hours-no-saved-job', { view: true });
 
-      // Mara has no rate on file: the reason is said beside the box.
-      await page.getByRole('button', { name: 'Add change' }).click();
-      await page.getByRole('combobox', { name: 'Employee', exact: true }).nth(1).selectOption({ label: 'Mara Example' });
-      await expect(page.getByText('Mara Example has no hourly rate on file for this payday.', { exact: false })).toBeVisible();
-      await picture(page, job, 'extra-hours-regular-rate', { view: true });
+      // Mara's saved job is offered with its rate, by keyboard.
+      await page.getByRole('combobox', { name: 'Employee', exact: true }).first().selectOption({ label: 'Mara Example' });
+      await expect(job.locator('option')).toHaveText(['Choose a job', 'Prep · $16.00/hr']);
+      await job.focus();
+      await job.selectOption('31');
+      await expect(job).toHaveValue('31');
 
       // Someone added today goes on a New hire row with this payday's hours.
       await page.getByRole('combobox', { name: 'Add a change' }).selectOption('new_hire');
