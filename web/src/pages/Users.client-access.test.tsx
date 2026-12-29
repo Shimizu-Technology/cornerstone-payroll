@@ -94,7 +94,7 @@ describe('Client access level', () => {
     expect(screen.getAllByText('Client Portal User · Client manager').length).toBeGreaterThan(0);
 
     // The desktop table row (the mobile cards render alongside it in tests).
-    const findRow = () => screen.getAllByRole('row').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
+    const findRow = () => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
     await user.click(within(findRow()).getByRole('button', { name: 'Edit' }));
     const access = within(findRow()).getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
     expect(access.value).toBe('viewer');
@@ -112,7 +112,7 @@ describe('Client access level', () => {
     render(<Users />);
 
     await screen.findAllByText('Client Portal User · Client viewer');
-    const findRow = () => screen.getAllByRole('row').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
+    const findRow = () => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
     await user.click(within(findRow()).getByRole('button', { name: 'Edit' }));
     const name = within(findRow()).getByRole('textbox', { name: 'Name' });
     await user.clear(name);
@@ -137,7 +137,7 @@ describe('Client access level', () => {
     render(<Users />);
 
     await screen.findAllByText('Client Portal User · Client viewer');
-    const rowFor = (email: string) => screen.getAllByRole('row').find((candidate) => within(candidate).queryByText(email)) as HTMLElement;
+    const rowFor = (email: string) => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText(email)) as HTMLElement;
     await user.click(within(rowFor('viewer@example.test')).getByRole('button', { name: 'Edit' }));
     expect((within(rowFor('viewer@example.test')).getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement).value).toBe('viewer');
 

@@ -39,11 +39,30 @@ export type InboxRow = {
   due_bucket?: HrTaskDueBucket;
   state?: string;
   state_label?: string;
+  /** When a handled change request was handled (the payroll was sent again, or taken back). */
+  handled_at?: string;
+};
+
+/** Work sent to a client that they haven't answered yet. */
+export type WaitingOnClientItem = {
+  id: string;
+  kind: 'payroll_review' | 'file_request';
+  company_id: number;
+  company_name: string;
+  demo?: boolean;
+  practice_copy?: boolean;
+  title: string;
+  detail: string;
+  since: string;
+  pay_period_id?: number;
+  thread_id?: number;
 };
 
 export type InboxFilters = { company_id?: number; kind?: string; status?: string; owner_party?: string };
 export type InboxCounts = {
   unread_count: number;
+  /** Unread items that aren't waiting on staff, so the "Waiting on staff" list leaves them out. */
+  unread_not_waiting?: number;
   waiting_count: number;
   unread_messages: number;
   unread_documents: number;
@@ -57,6 +76,7 @@ export type InboxCounts = {
   /** W-4 forms waiting for staff review (listed on each client's W-4 reviews page, not as rows). */
   w4_forms_waiting?: number;
   w4_forms_waiting_by_company?: { company_id: number; company_name: string; count: number }[];
+  waiting_on_client?: WaitingOnClientItem[];
 };
 
 export type HrTaskQueueItem = {
@@ -266,8 +286,8 @@ export const clientInboxApi = {
     api.get<PayPeriodReadinessResponse>('/admin/client_inbox/pay_period_readiness', params, { companyId: null }),
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),
-  counts: (params: InboxFilters = {}) =>
-    api.get<{ data: InboxCounts; w4_forms_waiting_by_company?: InboxCounts['w4_forms_waiting_by_company'] }>('/admin/client_inbox/counts', params, { companyId: null }),
+  counts: (params: InboxFilters & { include_waiting_on_client?: boolean } = {}) =>
+    api.get<{ data: InboxCounts; w4_forms_waiting_by_company?: InboxCounts['w4_forms_waiting_by_company']; waiting_on_client?: WaitingOnClientItem[] }>('/admin/client_inbox/counts', params, { companyId: null }),
   hrTasks: (params: HrTaskQueueFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<HrTaskQueueResponse>('/admin/client_inbox/hr_tasks', params, { companyId: null }),
   runBoard: () =>

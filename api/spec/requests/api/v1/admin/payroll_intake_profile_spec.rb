@@ -122,6 +122,8 @@ RSpec.describe "Payroll intake profile", type: :request do
     organization = create(:organization)
     c1 = create(:company, organization: organization, payroll_intake_source_types: [ "mosa_revel" ])
     c2 = create(:company, organization: organization, payroll_intake_source_types: [ "spike_email" ])
+    ClientOperatingProfile.create!(company: c1, version: 1, effective_on: PayrollBusinessClock.today,
+      offering: "payroll_service", hours_source: "manual", client_portal_enabled: false, employee_portal_enabled: false)
     client = create(:user, organization: organization, company: c1, role: "client")
     CompanyAssignment.create!(user: client, company: c1)
     CompanyAssignment.create!(user: client, company: c2)
@@ -138,7 +140,10 @@ RSpec.describe "Payroll intake profile", type: :request do
 
     expect(response).to have_http_status(:ok)
     expect(profile_queries).to be <= 1
-    adapters = response.parsed_body.fetch("companies").flat_map { |row| row.fetch("payroll_intake_adapters") }
+    companies = response.parsed_body.fetch("companies").index_by { |row| row.fetch("id") }
+    expect(companies.fetch(c1.id)).to include("client_portal_enabled" => false)
+    expect(companies.fetch(c2.id)).to include("client_portal_enabled" => nil)
+    adapters = companies.values.flat_map { |row| row.fetch("payroll_intake_adapters") }
     expect(adapters).not_to be_empty
     adapters.each do |adapter|
       expect(adapter).not_to have_key("parser_version")

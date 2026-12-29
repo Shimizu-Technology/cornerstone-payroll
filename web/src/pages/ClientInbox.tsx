@@ -11,7 +11,7 @@ import { Select } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
+import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow, type RunBoardRow, type WaitingOnClientItem } from '@/services/clientInbox';
 import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
 import type { PayPeriodReadinessAlert } from '@/services/clientInbox';
@@ -100,7 +100,11 @@ export function ClientInbox(): ReactElement {
         incoming = mergeInboxRows(incoming, response.data);
         pages += 1;
       }
-      const summary = await clientInboxApi.counts({ ...filters, status: 'all' });
+      const summary = await clientInboxApi.counts({
+        ...filters,
+        status: 'all',
+        include_waiting_on_client: !filters.kind && filters.status === 'waiting' && !incoming.length ? true : undefined,
+      });
       if (version.current !== request) return;
       if (preserveWindow) {
         scrollPositions.set(scrollKey, getScroll().scrollTop);
@@ -109,7 +113,7 @@ export function ClientInbox(): ReactElement {
       setRows(current => mergeInboxRows(next ? current : [], incoming));
       loadedPages.current = next ? loadedPages.current + 1 : pages;
       setCursor(response.meta.next_cursor);
-      setCounts(summary.w4_forms_waiting_by_company ? { ...summary.data, w4_forms_waiting_by_company: summary.w4_forms_waiting_by_company } : summary.data);
+      setCounts({ ...summary.data, w4_forms_waiting_by_company: summary.w4_forms_waiting_by_company, waiting_on_client: summary.waiting_on_client });
       setCountsFor(filterKey);
     } catch (err) {
       if (version.current === request) {
@@ -305,6 +309,24 @@ export function ClientInbox(): ReactElement {
     navigate(`/companies/${row.company_id}/${row.kind === 'employee_change' ? 'client-change-requests' : 'client-documents'}?${target}`);
   };
 
+  const openWaitingOnClient = (item: WaitingOnClientItem): void => {
+    if (!switchCompany(item.company_id)) return;
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
+    if (item.kind === 'payroll_review') {
+      const returnTarget = new URLSearchParams({ return_to: location.pathname + location.search });
+      navigate(`/companies/${item.company_id}/pay-runs/${item.pay_period_id}/work?${returnTarget}#payroll-client-review`);
+      return;
+    }
+    const target = new URLSearchParams({ inbox: location.pathname + location.search, thread_id: String(item.thread_id ?? '') });
+    navigate(`/companies/${item.company_id}/client-messages?${target}`);
+  };
+  // Unread items the chosen Status leaves out, so the page can say where they are.
+  const statusView = params.get('status') || 'waiting';
+  const unreadNotWaiting = shownCounts?.unread_not_waiting ?? 0;
+  const hiddenUnread = !shownCounts ? 0 : statusView === 'waiting' ? unreadNotWaiting : statusView === 'handled' ? Math.max(0, shownCounts.unread_count - unreadNotWaiting) : 0;
+  const defaultWaitingView = !params.get('kind') && statusView === 'waiting';
+  const waitingOnClient = defaultWaitingView ? shownCounts?.waiting_on_client ?? [] : [];
+
   return <div ref={container}>
     <Header contextLabel="Workspace" contextValue="All accessible clients" title="Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
@@ -384,8 +406,23 @@ export function ClientInbox(): ReactElement {
           </div>
           <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => { setRefreshToken(token => token + 1); void load(undefined, true); }}>Refresh</Button></div>
           {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
-          {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'No messages, files or requests are waiting on staff.' : 'No portal work matches these filters.'}</p>}
-          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
+          {!busy && !error && hiddenUnread > 0 && <div role="status" className="flex flex-col gap-3 rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-neutral-900 sm:flex-row sm:items-center sm:justify-between">
+            <p>{hiddenUnread === 1 ? '1 unread item is' : `${hiddenUnread} unread items are`} {statusView === 'waiting' ? 'already handled, so “Waiting on staff” doesn’t list' : 'still waiting on staff, so “Handled” doesn’t list'} {hiddenUnread === 1 ? 'it' : 'them'}.</p>
+            <Button variant="outline" className="shrink-0 bg-white" onClick={() => filter({ status: 'unread' })}>Show unread</Button>
+          </div>}
+          {!busy && !error && !rows.length && <div className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">
+            <p>{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'No messages, files or requests are waiting on staff.' : defaultWaitingView ? 'Nothing for this client is waiting on staff.' : 'No portal work matches these filters.'}</p>
+            {waitingOnClient.length > 0 && <div className="mt-4">
+              <h2 className="text-sm font-semibold text-neutral-950">Waiting on a client</h2>
+              <ul className="mt-2 divide-y divide-neutral-200">{waitingOnClient.map(item => <li key={item.id}>
+                <button type="button" onClick={() => openWaitingOnClient(item)} className="flex min-h-11 w-full flex-col gap-1 py-2 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between">
+                  <span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{item.demo ? <><span>{item.company_name}</span><DemoBadge /></> : `${item.company_name}${item.practice_copy ? ' · Practice copy' : ''}`}</span><span className="block break-words font-medium text-neutral-950">{item.title}</span><span className="block text-sm text-neutral-600">{item.detail}</span></span>
+                  <time className="shrink-0 text-xs text-neutral-600" dateTime={item.since}>Since {formatGuamDateTime(item.since)}</time>
+                </button>
+              </li>)}</ul>
+            </div>}
+          </div>}
+          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.handled_at ? ` · ${formatGuamDateTime(row.handled_at)}` : ''}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
           {busy && <p role="status">Loading portal work…</p>}
           {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}
         </>

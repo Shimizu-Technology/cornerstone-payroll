@@ -58,6 +58,7 @@ module PayrollReview
 
     TAKE_BACK_VIEWER = "Only a client manager can take back a change request."
     CLIENT_DECIDER_REQUIRED = "Select an active client portal user assigned to this client."
+    STAFF_UNAPPROVED_REASON = "Staff unapproved payroll; client review and any approval were withdrawn."
     TAKE_BACK_ANSWERS = {
       already_taken_back: [ "This request was already taken back.", "change_request_taken_back" ],
       approved: [ "This payroll is already approved, so there's no request to take back.", "payroll_already_approved" ],
@@ -172,7 +173,7 @@ module PayrollReview
       return unless package
 
       package.update!(status: "superseded", superseded_at: Time.current,
-        supersession_reason: "Staff unapproved payroll; client review and any approval were withdrawn.")
+        supersession_reason: STAFF_UNAPPROVED_REASON)
       audit!(package, "withdrawn")
     end
 

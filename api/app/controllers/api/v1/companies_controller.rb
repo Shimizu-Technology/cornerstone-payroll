@@ -93,6 +93,7 @@ module Api
           payroll_intake_source_types: company.payroll_intake_source_types,
           payroll_intake_primary_portal_source: company.payroll_intake_primary_portal_source,
           portal_payroll_files_enabled: company.portal_payroll_files_enabled?,
+          client_portal_enabled: preloaded_profile&.client_portal_enabled,
           payroll_intake_adapters: company.payroll_intake_descriptors.map do |descriptor|
             effective = PayrollIntake::EffectiveSettings.for(
               company: company,

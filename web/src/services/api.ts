@@ -5326,6 +5326,8 @@ export interface CompanyListItem {
   payroll_intake_source_types?: string[];
   payroll_intake_primary_portal_source?: string | null;
   portal_payroll_files_enabled?: boolean;
+  /** The current client portal switch, when an operating profile is saved. */
+  client_portal_enabled?: boolean | null;
   payroll_intake_adapters?: PayrollIntakeDescriptor[];
   client_capabilities?: string[];
   client_management?: boolean;
