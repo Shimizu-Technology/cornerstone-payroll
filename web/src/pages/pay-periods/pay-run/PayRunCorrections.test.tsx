@@ -66,6 +66,14 @@ describe('PayRunCorrections', () => {
     expect(screen.queryByText(/Replace check/)).toBeNull();
   });
 
+  it.each([
+    ['voided', { voided: true }],
+    ['reversed', { payroll_included: false }],
+  ] as const)('leaves the one-person steps out when every paycheck is %s, as Results does', (_label, state) => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'hourly', check_number: '1001', ...state }] as PayPeriod['payroll_items'] }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+  });
+
   it('leaves the one-person steps out where a corrective paycheck is not offered', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ correction_status: 'voided' }))} /></MemoryRouter>);
     expect(screen.queryByText('Fix one person’s pay')).toBeNull();

@@ -296,8 +296,7 @@ class Form941GuAggregator
                .where(company_id: company.id, pay_period_id: @pay_period_scope.where(company_id: company.id).select(:id))
                .financially_reportable.reportable
                .where.not(employment_type: "contractor")
-               .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) >= ?", range.begin)
-               .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) #{range.exclude_end? ? '<' : '<='} ?", range.end)
+               .paid_in(range)
   end
 
   def sum(items, column)

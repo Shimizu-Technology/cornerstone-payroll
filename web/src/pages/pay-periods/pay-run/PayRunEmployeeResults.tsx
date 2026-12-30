@@ -1,6 +1,7 @@
 
 
 import { Fragment, type ReactNode } from 'react';
+import { canCorrectPaycheck } from '@/lib/correctablePaycheck';
 
 import { Link } from 'react-router';
 import { ArrowRight } from 'lucide-react';
@@ -21,6 +22,7 @@ import { employeePath } from '@/lib/routes';
 import { TABLE_STICKY_TOP_CLASS, adjustmentTreatmentLabels, toNumber, effectiveLoanDeduction, isFlatFeeContractor } from './payRunSupport';
 
 import type { PayRunSectionProps } from './usePayRunController';
+import { retirementLimitCuts } from '@/lib/retirementLimitCut';
 
 export function PayRunEmployeeResults({
   action,
@@ -134,7 +136,7 @@ export function PayRunEmployeeResults({
               </div>
               {sortPayrollItems.map((item) => {
                 const employeePayType = employeeLookup.get(item.employee_id)?.contractor_pay_type;
-                const canCorrect = isCommitted && item.employment_type !== 'contractor' && Boolean(payPeriod?.can_issue_corrective_paycheck);
+                const canCorrect = isCommitted && canCorrectPaycheck(payPeriod, item);
                 const canReplace = isCommitted && item.employment_type !== 'contractor' && payPeriod?.cycle !== 'supplemental' && !item.voided && Boolean(item.check_number);
                 return <section key={item.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label={`Payroll result for ${item.employee_name}`}>
                   <div className="flex items-start justify-between gap-3"><div className="min-w-0"><Link className="font-semibold text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>{item.employee_name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{item.employment_type}{item.department_name ? ` · ${item.department_name}` : ''}{item.import_source ? ` · ${item.import_source.replaceAll('_', ' ')}` : ''}</p></div><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(toNumber(item.net_pay))}</p>{item.voided && <Badge variant="danger">Voided</Badge>}</div></div>
@@ -163,6 +165,9 @@ export function PayRunEmployeeResults({
                       {rate.label} · {formatCurrency(toNumber(rate.rate))}/hr · {hours}{context ? ` · ${context}` : ''}
                     </p>;
                   })}
+                  {!isCommitted && retirementLimitCuts(item).map(cut => <p key={cut.label} className="text-xs font-medium text-warning-800">
+                    {cut.label} cut to {formatCurrency(cut.applied)} by the yearly limit (asked {formatCurrency(cut.requested)})
+                  </p>)}
                   {item.correction_pay_basis_hold && <p className="text-xs text-warning-800">Retained saved amounts · {item.correction_pay_basis_hold.reason}</p>}
                   {item.check_number && <p className="text-xs text-neutral-600">Check #{item.check_number}</p>}
                   <div className="grid grid-cols-2 gap-2">
@@ -293,6 +298,11 @@ export function PayRunEmployeeResults({
                                       Manual
                                     </span>
                                   )}
+                                  {!isCommitted && retirementLimitCuts(item).map(cut => (
+                                    <span key={cut.label} className="inline-flex items-center rounded-full bg-warning-100 px-1.5 py-0.5 text-xs font-medium text-warning-800">
+                                      {cut.label} cut to {formatCurrency(cut.applied)} by the yearly limit
+                                    </span>
+                                  ))}
                                   {item.withholding_tax_adjustment != null && toNumber(item.withholding_tax_adjustment) !== 0 && (
                                     <span className="inline-flex items-center rounded-full bg-orange-100 px-1.5 py-0.5 text-xs font-medium text-orange-700" title={`Guam income tax adjusted by ${formatCurrency(toNumber(item.withholding_tax_adjustment))} for this pay period`}>
                                       Guam income tax adjustment
@@ -510,7 +520,7 @@ export function PayRunEmployeeResults({
                             </TableCell>
                           )}
                           {isCommitted && !isContractor && (() => {
-                            const canCorrect = !!payPeriod?.can_issue_corrective_paycheck;
+                            const canCorrect = isCommitted && canCorrectPaycheck(payPeriod, item);
                             // Replace (uncashed) is offered when we can cleanly
                             // void+reissue or in-place edit a single check on
                             // this period: must be a regular (non-supplemental)

@@ -1,4 +1,5 @@
 import { clientApprovalRecordingGuidance, payrollClientCommitReason } from '@/lib/payrollClientCommitReason';
+import { anyCorrectablePaycheck } from '@/lib/correctablePaycheck';
 
 import { PayrollPreviewCard } from '@/components/payroll/PayrollPreviewCard';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
@@ -115,6 +116,13 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
   const recalculating = processing && processingAction === 'calculate';
   const openHours = () => { setTimeTrackingAutoPreview(false); setTimeTrackingImportOpen(true); };
   const route = (tab: 'work' | 'checks' | 'activity', hash = '') => `${payRunPath(companyId, payRunId, tab, { returnTo })}${hash}`;
+  // Same conditions as "Fix one person’s pay" in PayRunCorrections: Correct is on employees' rows in Results.
+  const fixesOnePerson = isCommitted && !isVoided && !!companyId && anyCorrectablePaycheck(payPeriod, payrollItems);
+  const goToResults = () => {
+    const target = document.getElementById('payroll-results');
+    for (let parent = target; parent; parent = parent.parentElement) if (parent instanceof HTMLDetailsElement) parent.open = true;
+    target?.scrollIntoView?.({ block: 'start' }); target?.focus({ preventScroll: true });
+  };
   return <section title={connectedPaused ? 'Connected payroll is paused' : undefined} className="flex w-full max-w-full flex-wrap items-start gap-2 sm:w-auto sm:max-w-md" aria-label="Payroll processing actions">
     <div className={recalculationIsNext ? 'contents' : 'contents [&_button]:min-w-0 [&_button]:flex-1 max-sm:[&_button]:min-w-fit'}>{isVoided
       ? <Link className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={route('activity', '#payroll-corrections')}>Review corrections</Link>
@@ -122,6 +130,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
         {recalculationIsNext && <PayrollCalculateAction props={props} primary compact describedBy="payroll-header-recalculate-reason" />}
         <PayRunStepAction {...props} step={isDraft ? 'hours' : isCalculated || isCommitted ? 'results' : 'commit'} header secondary={recalculationIsNext} />
       </>}</div>
+    {fixesOnePerson && <Link className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-primary-800 underline" to={route('work', '#payroll-results')} onClick={goToResults}>Fix one person’s pay</Link>}
     {isCalculated && <BusyStatus className={recalculating ? 'order-last w-full' : 'sr-only'} busy={recalculating}>Recalculating payroll… This can take a few seconds.</BusyStatus>}
     {isApproved && payPeriod.payroll_review?.status === 'changes_requested' && <Button variant="outline" disabled={processing || savedImportReloadRequired} loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void handleUnapprove(payPeriod.payroll_review?.id)}>Unapprove to make changes</Button>}
     {isApproved && <BusyStatus className="order-last w-full" busy={processing && processingAction === 'unapprove'}>Unapproving payroll…</BusyStatus>}

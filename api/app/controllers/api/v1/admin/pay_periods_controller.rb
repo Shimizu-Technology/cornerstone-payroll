@@ -1189,6 +1189,8 @@ module Api
           )
 
           render json: preview
+        rescue IssueCorrectivePaycheckService::PayDateQuarterError => e
+          render json: { error: e.message, **e.details }, status: :unprocessable_entity
         rescue IssueCorrectivePaycheckService::CorrectionError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -1223,8 +1225,13 @@ module Api
           render json: {
             supplemental_pay_period: pay_period_json(supplemental, include_items: true),
             corrective_payroll_item: payroll_item_summary_json(corrective_item),
-            original_pay_period_id:  @pay_period.id
+            original_pay_period_id:  @pay_period.id,
+            # The payroll's Guam income tax as it stands now that this
+            # correction is in, counting anyone else's issued meanwhile.
+            income_tax: IssueCorrectivePaycheckService.income_tax_deposit_figures(@pay_period.reload)
           }, status: :created
+        rescue IssueCorrectivePaycheckService::PayDateQuarterError => e
+          render json: { error: e.message, **e.details }, status: :unprocessable_entity
         rescue IssueCorrectivePaycheckService::CorrectionError, PayrollLiabilityPostingService::Error, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -1543,6 +1550,14 @@ module Api
             nested = raw[:custom_columns_data]
             permitted["custom_columns_data"] = nested.is_a?(ActionController::Parameters) ?
               nested.to_unsafe_h : nested
+          end
+
+          # Saved pay line amounts by key. Passed whole so the service refuses
+          # anything else in a line (a new name or tax treatment) out loud.
+          if raw.key?(:pay_lines)
+            lines = raw[:pay_lines]
+            permitted["pay_lines"] = lines.is_a?(Array) ?
+              lines.map { |line| line.is_a?(ActionController::Parameters) ? line.to_unsafe_h : line } : lines
           end
 
           permitted

@@ -259,3 +259,32 @@ it('closes the menu and focuses its summary before opening the approval dialog',
   expect(summary.closest('details')).toHaveProperty('open', false);
   expect(unapprove).toHaveBeenCalledOnce();
 });
+
+function finishedHeader(overrides: Partial<ComponentProps<typeof PayRunProcessingActions>> = {}) {
+  return calculatedHeader({
+    isCalculated: false, isCommitted: true, canEditPayPeriod: false, returnTo: '/companies/1/pay-runs',
+    payPeriod: { id: 2, status: 'committed', run_purpose: 'regular', cycle: 'regular', can_issue_corrective_paycheck: true } as ComponentProps<typeof PayRunProcessingActions>['payPeriod'],
+    payrollItems: [{ id: 1, employment_type: 'hourly' }] as ComponentProps<typeof PayRunProcessingActions>['payrollItems'],
+    ...overrides,
+  });
+}
+
+it('points a finished regular payroll to Results to fix one person’s pay', () => {
+  render(<MemoryRouter><PayRunProcessingActions {...finishedHeader()} /></MemoryRouter>);
+  const link = screen.getByRole('link', { name: 'Fix one person’s pay' });
+  expect(link.getAttribute('href')).toMatch(/^\/companies\/1\/pay-runs\/2\/work\?.*#payroll-results$/);
+  expect(screen.getByRole('link', { name: 'Paychecks' })).toBeTruthy();
+});
+
+it.each([
+  ['a voided payroll', { isVoided: true }],
+  ['a payroll that isn’t finished', { isCommitted: false, isCalculated: true }],
+  ['a user who can’t correct paychecks', { payPeriod: { id: 2, status: 'committed', run_purpose: 'regular', cycle: 'regular', can_issue_corrective_paycheck: false } }],
+  ['a bonus-only run', { payPeriod: { id: 2, status: 'committed', run_purpose: 'bonus', cycle: 'supplemental', can_issue_corrective_paycheck: true } }],
+  ['contractors only', { payrollItems: [{ id: 1, employment_type: 'contractor' }] }],
+  ['only voided paychecks', { payrollItems: [{ id: 1, employment_type: 'hourly', voided: true }] }],
+  ['only reversed paychecks', { payrollItems: [{ id: 1, employment_type: 'hourly', payroll_included: false }] }],
+] as const)('leaves out Fix one person’s pay for %s', (_label, overrides) => {
+  render(<MemoryRouter><PayRunProcessingActions {...finishedHeader(overrides as Partial<ComponentProps<typeof PayRunProcessingActions>>)} /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Fix one person’s pay' })).toBeNull();
+});

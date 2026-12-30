@@ -22,6 +22,11 @@ class PayrollItemFieldEntry < ApplicationRecord
   validate :kind_matches_tax_treatment
   validate :supported_pretax_configuration
 
+  # Set only on the in-memory copy a corrective paycheck recalculates, when
+  # staff changed this line's amount; the saved field assignment must not
+  # reset it (IssueCorrectivePaycheckService#clone_original_payroll_field_entries!).
+  attr_accessor :correction_amount_locked
+
   scope :active, -> { where(active: true) }
   scope :employee_paid, -> { where(employee_paid: true) }
   scope :employer_paid, -> { where(employer_paid: true) }

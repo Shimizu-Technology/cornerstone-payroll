@@ -27,8 +27,10 @@ RSpec.describe "Employee-year FICA context" do
       end_date: "2024-01-14", pay_date: pay_date)
   end
 
+  # The review covers the pay date, so the preview uses the date it issues on.
   def preview(bonus)
-    IssueCorrectivePaycheckService.preview(original_pay_period: original, employee: employee, corrected_inputs: { bonus: bonus })
+    IssueCorrectivePaycheckService.preview(original_pay_period: original, employee: employee, corrected_inputs: { bonus: bonus },
+      pay_date: Date.new(2024, 2, 9))
   end
 
   [
@@ -43,6 +45,12 @@ RSpec.describe "Employee-year FICA context" do
       post(base)
       later = calculate(later_period, wages - 900)
       post(later)
+      if delta.negative? && wages > base.tax_rule_snapshot.fetch("social_security_wage_base").to_d
+        # A pay cut for someone over the Social Security limit is refused now;
+        # the ledger still has to reconcile one already on record from before.
+        expect { preview(900 + delta) }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, /over the Social Security limit/)
+        allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
+      end
       before = preview(900 + delta)
       expect(before[:deltas]).to include(social_security_taxable_wages: ss_base.to_d,
         additional_medicare_taxable_wages: additional_base.to_d,

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CorrectivePaycheckModal } from './CorrectivePaycheckModal';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-import type { CorrectivePaycheckPreview, CorrectivePaycheckSnapshot, PayPeriod, PayrollItem } from '@/types';
+import type { CorrectionIncomeTaxFigures, CorrectivePayLine, CorrectivePaycheckPreview, CorrectivePaycheckSnapshot, PayPeriod, PayrollItem } from '@/types';
 
 const api = vi.hoisted(() => ({ preview: vi.fn(), issue: vi.fn() }));
 vi.mock('@/services/api', () => ({ payPeriodsApi: { correctivePaycheckPreview: api.preview, issueCorrectivePaycheck: api.issue } }));
@@ -24,11 +25,11 @@ const preview = (hours = 80): CorrectivePaycheckPreview => ({
 });
 const period = { id: 12, company_id: 6, start_date: '2024-01-01', end_date: '2024-01-14', pay_date: '2024-01-19', status: 'committed' } as PayPeriod;
 const item = { id: 31, employee_id: 19, employee_name: 'Casey', employment_type: 'hourly', company_id: 6, pay_period_id: 12, ...snapshot(60, 900) } as PayrollItem;
-function setup(originalItem = item) {
+function setup(originalItem = item, originalPeriod = period) {
   const onIssued = vi.fn();
   const onOpenChange = vi.fn();
-  const view = render(<FeedbackProvider><CorrectivePaycheckModal open originalPayPeriod={period} originalItem={originalItem}
-    onIssued={onIssued} onOpenChange={onOpenChange} /></FeedbackProvider>);
+  const view = render(<FeedbackProvider><CorrectivePaycheckModal open originalPayPeriod={originalPeriod} originalItem={originalItem}
+    onIssued={onIssued} onOpenChange={onOpenChange} /></FeedbackProvider>, { wrapper: MemoryRouter });
   return { user: userEvent.setup(), onIssued, onOpenChange, view };
 }
 beforeEach(() => {
@@ -160,7 +161,7 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     expect(gross.textContent).toContain('$1,200.00');
     expect(gross.textContent).toContain('$975.00');
     expect(gross.textContent).toContain('Difference -$225.00');
-    expect(screen.getByText(/No payment will be issued/).textContent).toContain('-$180.00');
+    expect(screen.getByText(/No payment will be issued/).textContent).toContain('Take-home pay goes down by $180.00');
     await user.type(screen.getByLabelText(/Reason/), 'Verified target is 65 hours');
     await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
     expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ employee_id: 19, expected_review_digest: preview(65).meta.review_digest, corrected_inputs: expect.objectContaining({ hours_worked: 65 }) }), expect.any(Function));
@@ -268,48 +269,51 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     expect(api.preview).toHaveBeenCalledTimes(5);
   });
 
-  it.each([[80, 350, false], [350, 80, true]])('checks too many hours against %s recorded hours refreshed to %s', async (initial, refreshed, refused) => {
+  // Staff type hours; the refresh brings in someone else's correction of them.
+  it.each([[80, 350, 350, false], [350, 80, 340, true]])('checks too many hours against %s recorded hours refreshed to %s', async (initial, refreshed, typed, refused) => {
     vi.useFakeTimers();
     let recorded = initial;
     api.preview.mockImplementation(async (_period, request) => {
       const hours = request.corrected_inputs.hours_worked ?? recorded;
-      if (hours > 336 && hours > recorded) throw new Error('350 hours is too many for one paycheck.');
+      if (hours > 336 && hours > recorded) throw new Error(`${hours} hours is too many for one paycheck.`);
       const result = preview(hours);
       return { ...result, recorded: snapshot(recorded, recorded * 15),
         meta: { ...result.meta, is_zero_change: hours === recorded } };
     });
     await act(async () => { setup(); });
     const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
-    if (initial !== 350) fireEvent.change(hours, { target: { value: '350' } });
+    fireEvent.change(hours, { target: { value: String(typed) } });
     recorded = refreshed;
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh correction preview' })));
-    expect(hours.value).toBe('350');
+    expect(hours.value).toBe(String(typed));
     await act(() => vi.advanceTimersByTimeAsync(1_500));
-    expect(Boolean(screen.queryByText(/350 hours is too many for one paycheck/))).toBe(refused);
+    expect(Boolean(screen.queryByText(new RegExp(`${typed} hours is too many for one paycheck`)))).toBe(refused);
     expect(api.preview).toHaveBeenCalledTimes(refused ? 3 : 2);
     expect(screen.getByText(`Recorded ${refreshed}.00`)).toBeTruthy();
     if (!refused) expect(screen.getByText(/nothing to issue/)).toBeTruthy();
   });
 
-  it.each([[350, 80, true], [350, 350, false]])('after a too-many-hours refusal, updates %s recorded hours to %s without repeating itself', async (initial, latest, changed) => {
+  // Hours this window didn't change are never sent, so a stale 350 can't be
+  // refused or undo a later correction; the box follows what is recorded.
+  it.each([[350, 80, true], [350, 350, false]])('changing only the bonus with %s recorded hours, later %s, never resends the hours or repeats itself', async (initial, latest, changed) => {
     vi.useFakeTimers();
     let recorded = initial;
-    let refuse = false;
     api.preview.mockImplementation(async (_period, request) => {
       const hours = request.corrected_inputs.hours_worked;
-      if (refuse && hours === 350) throw new Error('350 hours is too many for one paycheck.');
+      if (hours !== undefined && hours > 336) throw new Error(`${hours} hours is too many for one paycheck.`);
       return { ...preview(hours ?? recorded), recorded: snapshot(recorded, recorded * 15) };
     });
     await act(async () => { setup(); });
     recorded = latest;
-    refuse = true;
     fireEvent.change(screen.getByLabelText('Bonus'), { target: { value: '50' } });
     await act(() => vi.advanceTimersByTimeAsync(1_500));
     const calls = api.preview.mock.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(api.preview).toHaveBeenCalledTimes(calls);
-    expect(screen.getByText(/350 hours is too many for one paycheck/)).toBeTruthy();
+    expect(api.preview.mock.calls.slice(1).every(([, request]) => !('hours_worked' in request.corrected_inputs))).toBe(true);
+    expect(screen.queryByText(/hours is too many for one paycheck/)).toBeNull();
     expect(screen.getByText(`Recorded ${changed ? 80 : 350}.00`)).toBeTruthy();
+    expect((screen.getByLabelText('Regular hours') as HTMLInputElement).value).toBe(String(latest));
   });
 
   it('does not issue from a preview without a verified digest', async () => {
@@ -436,4 +440,456 @@ it('keeps the corrective preview and reason when the high hours question is canc
   await user.click(issue);
   await user.click(await screen.findByRole('button', { name: 'These hours are right' }));
   expect(onIssued).toHaveBeenCalledOnce();
+});
+
+describe('CorrectivePaycheckModal saved pay lines', () => {
+  const bonusLine = (recorded: number, corrected = recorded) => ({ key: 'adjustment:0', label: 'Bonus', kind: 'taxable_addition' as const,
+    source: 'payroll_adjustment' as const, recorded, corrected });
+  const allowanceLine = { key: 'field:44', label: 'Car allowance', kind: 'non_taxable_addition' as const, source: 'payroll_field' as const,
+    recorded: 300, corrected: 300 };
+  const owner = (net: number, gross: number): CorrectivePaycheckSnapshot => ({ ...snapshot(0, gross), net_pay: net, retirement_payment: 500 });
+  // What is recorded now: another person's correction can change it after
+  // this window opened.
+  const recordedNow = { allowance: 300, hours: 0, tips: 0 };
+  const figures = (onRecord: number, after: number): CorrectionIncomeTaxFigures => ({
+    auto_income_tax_deposits: true, income_tax_checks_on_record: onRecord, income_tax_after_correction: after,
+    income_tax_deposit_difference: Math.round((onRecord - after) * 100) / 100 });
+  const noFigures = (auto = true): CorrectionIncomeTaxFigures => ({ auto_income_tax_deposits: auto, income_tax_checks_on_record: null,
+    income_tax_after_correction: null, income_tax_deposit_difference: null });
+  function mockLines({ tax = figures(1000, 900), genericBonus = 0, recordedNet = 4000, extraLines = () => [], bonusOrigin }: {
+    tax?: CorrectionIncomeTaxFigures; genericBonus?: number; recordedNet?: number; extraLines?: (lowered: boolean) => CorrectivePayLine[];
+    bonusOrigin?: string;
+  } = {}) {
+    recordedNow.allowance = 300; recordedNow.hours = 0; recordedNow.tips = 0;
+    api.preview.mockImplementation((_period, request) => {
+      const sent = request.corrected_inputs.pay_lines?.find((line: { key: string }) => line.key === 'adjustment:0')?.amount;
+      const amount = sent === undefined ? 1000 : Number(sent);
+      const lowered = amount < 1000;
+      const original = { ...owner(4000, 6000), bonus: genericBonus };
+      const recorded = { ...owner(recordedNet, 6000), bonus: genericBonus, hours_worked: recordedNow.hours, reported_tips: recordedNow.tips };
+      const allowance = { ...allowanceLine, recorded: recordedNow.allowance, corrected: recordedNow.allowance };
+      return Promise.resolve({
+        original, recorded,
+        corrected: lowered ? { ...owner(3650, 5500), bonus: genericBonus, withholding_tax: 900, hours_worked: recordedNow.hours, reported_tips: recordedNow.tips } : recorded,
+        deltas: lowered ? { gross_pay: -500, net_pay: -350, withholding_tax: -100, retirement_payment: 0 } : { gross_pay: 0, net_pay: 0 },
+        meta: { ...preview(80).meta, review_digest: (lowered ? 'b' : 'a').repeat(64), will_generate_check: false, is_zero_change: !lowered,
+          pay_lines: [{ ...bonusLine(1000, amount), ...(bonusOrigin ? { origin: bonusOrigin } : {}) }, allowance, ...extraLines(lowered)],
+          income_tax_change: lowered ? -100 : 0, ...tax },
+      } as CorrectivePaycheckPreview);
+    });
+  }
+  async function lowerBonus(user: ReturnType<typeof userEvent.setup>) {
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    await user.clear(bonus); await user.type(bonus, '500');
+    return bonus;
+  }
+  const ownerItem = { ...item, employee_name: 'Avery', employment_type: 'salary', effective_payment_delivery_method: 'direct_deposit' } as PayrollItem;
+
+  it('lists the saved lines by name with their recorded amounts and hides an empty generic Bonus box', async () => {
+    mockLines();
+    setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    expect(screen.getByText('Extra pay on this paycheck')).toBeTruthy();
+    expect((screen.getByLabelText('Car allowance') as HTMLInputElement).value).toBe('300');
+    expect(screen.getByText('Not taxed')).toBeTruthy();
+    expect(screen.getByText('Recorded $1,000.00')).toBeTruthy();
+    expect(screen.queryByLabelText(/Other bonus/)).toBeNull();
+    expect(screen.getAllByLabelText('Bonus')).toHaveLength(1);
+  });
+
+  it('keeps a generic bonus that has money in it and names it apart from the saved line', async () => {
+    mockLines({ genericBonus: 50 });
+    setup(ownerItem);
+    await waitFor(() => expect((screen.getByLabelText('Other bonus (not a saved line)') as HTMLInputElement).value).toBe('50'));
+    expect((screen.getByLabelText('Bonus') as HTMLInputElement).value).toBe('1000');
+  });
+
+  it('sends only the changed line and says what to do when take-home pay goes down', async () => {
+    mockLines({ recordedNet: 3800 });
+    const { user } = setup(ownerItem, { ...period, can_void: true });
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    await user.clear(bonus); await user.type(bonus, '500');
+    const heading = await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+    const box = heading.parentElement!;
+    expect(box.textContent).toContain('If nobody has been paid yet, close this and check whether you can reopen it with Reopen unpaid payroll in Payroll corrections instead. Reopening redoes the checks, deposits and tax deposit at the right amounts.');
+    // The original payment, not the amount after an earlier correction ($3,800.00).
+    expect(box.textContent).toContain('Already paid? The original deposit stays at $4,000.00 in the app. Correct pay is $3,650.00. Compare that with what was actually paid and arrange any difference.');
+    expect(screen.getByRole('link', { name: 'Payroll corrections' }).getAttribute('href')).toBe('/companies/6/pay-runs/12/activity#payroll-corrections');
+    expect(box.textContent).not.toMatch(/overpaid|get it back/);
+    expect(screen.getByText('401(k)').parentElement!.textContent).toContain('Difference $0.00');
+    expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '500' }] } }));
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+    await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ expected_review_digest: 'b'.repeat(64),
+      corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '500' }] } }), expect.any(Function));
+  });
+
+  it('gives three plain tax figures for the whole payroll, as an estimate, and asks to compare them with what was really deposited', async () => {
+    mockLines({ tax: figures(2000, 1800) });
+    const { user } = setup(ownerItem);
+    await lowerBonus(user);
+    const note = (await screen.findByText('Guam income tax goes down by $100.00.')).parentElement!;
+    expect(note.textContent).toContain('estimate until you issue');
+    expect(note.textContent).toContain('Tax checks on record$2,000.00');
+    expect(note.textContent).toContain('Tax after this correction$1,800.00');
+    expect(note.textContent).toContain('Difference$200.00');
+    expect(note.textContent).toContain('Before changing or sending any tax check, compare these figures with what has really been deposited and any credit already taken.');
+    expect(note.textContent).not.toMatch(/should be|next .*deposit|change (it|them) so|Void/);
+  });
+
+  // The app can't see what was really deposited or credited, so the same
+  // sentence goes with the figures whatever the checks' state, even when the
+  // payroll's tax comes to $0.
+  it('never tells staff to change or void a tax check, even when the payroll’s tax comes to $0', async () => {
+    mockLines({ tax: figures(100, 0) });
+    const { user } = setup(ownerItem);
+    await lowerBonus(user);
+    const note = (await screen.findByText('Guam income tax goes down by $100.00.')).parentElement!;
+    expect(note.textContent).toContain('Difference$100.00');
+    expect(note.textContent).toContain('Before changing or sending any tax check, compare these figures with what has really been deposited and any credit already taken.');
+    expect(note.textContent).not.toMatch(/Void|change (it|them) so|printed or marked paid|a check can’t be/);
+  });
+
+  // A raise that makes its own tax check: the figures count that check, so
+  // the preview and the result agree ($500 on record, $400 withheld, +$20).
+  it('shows the figures when a correction raises tax and counts the tax check it adds', async () => {
+    mockLines({ tax: figures(520, 420) });
+    const base = api.preview.getMockImplementation()!;
+    api.preview.mockImplementation((periodId, request) => (base(periodId, request) as Promise<CorrectivePaycheckPreview>).then(result => {
+      const raised = Number(request.corrected_inputs.pay_lines?.[0]?.amount ?? 0) > 1000;
+      return raised ? { ...result, corrected: { ...result.recorded!, withholding_tax: 320 }, deltas: { gross_pay: 100, net_pay: 70, withholding_tax: 20 },
+        meta: { ...result.meta, review_digest: 'f'.repeat(64), will_generate_check: true, is_zero_change: false, income_tax_change: 20, income_tax_new_check: 20 } } : result;
+    }));
+    api.issue.mockResolvedValue({ supplemental_pay_period: { id: 50 }, corrective_payroll_item: { id: 71 }, income_tax: figures(520, 420) });
+    const { user, onIssued } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    await user.clear(bonus); await user.type(bonus, '1100');
+    const note = (await screen.findByText('Guam income tax goes up by $20.00.')).parentElement!;
+    expect(note.textContent).toContain('Issuing this adds a Guam income tax check of $20.00, counted below.');
+    expect(note.textContent).toContain('Tax checks on record$520.00');
+    expect(note.textContent).toContain('Tax after this correction$420.00');
+    expect(note.textContent).toContain('Difference$100.00');
+    expect(note.textContent).toContain('Before changing or sending any tax check, compare these figures with what has really been deposited and any credit already taken.');
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus was short');
+    await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+    const result = (await screen.findByText('Tax for this payroll now')).parentElement!;
+    expect(result.textContent).toContain('Tax checks on record$520.00Tax for this payroll now$420.00Difference$100.00');
+    expect(onIssued).not.toHaveBeenCalled();
+  });
+
+  it('shows the figures when tax doesn’t change but the checks on record don’t match it', async () => {
+    mockLines({ tax: figures(500, 400) });
+    const base = api.preview.getMockImplementation()!;
+    api.preview.mockImplementation((periodId, request) => (base(periodId, request) as Promise<CorrectivePaycheckPreview>)
+      .then(result => ({ ...result, meta: { ...result.meta, income_tax_change: 0 } })));
+    const { user } = setup(ownerItem);
+    await lowerBonus(user);
+    const note = (await screen.findByText('Tax checks on record')).closest('[role="note"]')!;
+    expect(note.textContent).toContain('Difference$100.00');
+    expect(note.textContent).not.toMatch(/goes (down|up) by/);
+    expect(note.textContent).toContain('Before changing or sending any tax check, compare these figures with what has really been deposited and any credit already taken.');
+  });
+
+  it('uses check wording, no tax figures and no reopen line when the app made no tax check and the person can’t reopen', async () => {
+    mockLines({ tax: noFigures(false) });
+    const { user } = setup({ ...ownerItem, effective_payment_delivery_method: 'paper_check' } as PayrollItem);
+    await lowerBonus(user);
+    expect(await screen.findByText(/Already paid\? The original check stays at \$4,000\.00 in the app\./)).toBeTruthy();
+    expect(screen.getByText('Guam income tax for this payroll goes down by $100.00.')).toBeTruthy();
+    expect(screen.queryByText(/Tax checks on record|too high/)).toBeNull();
+    expect(screen.queryByText(/Reopen unpaid payroll/)).toBeNull();
+  });
+
+  it('leaves out the tax deposit promise when automatic tax checks are off', async () => {
+    mockLines({ tax: noFigures(false) });
+    const { user } = setup(ownerItem, { ...period, can_void: true });
+    await lowerBonus(user);
+    expect(await screen.findByText(/Reopening redoes the checks and deposits at the right amounts\./)).toBeTruthy();
+    expect(screen.queryByText(/tax deposit at the right amounts/)).toBeNull();
+  });
+
+  it('shows the tax figures the server counted once the correction is issued', async () => {
+    mockLines({ tax: figures(2000, 1900) });
+    api.issue.mockResolvedValue({ supplemental_pay_period: { id: 50 }, corrective_payroll_item: { id: 71 }, income_tax: figures(2000, 1800) });
+    const { user, onIssued } = setup(ownerItem);
+    await lowerBonus(user);
+    await screen.findByText('Guam income tax goes down by $100.00.');
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+    await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+    // Someone else's correction landed first: the result counts it.
+    const result = (await screen.findByText('Tax for this payroll now')).parentElement!;
+    expect(result.textContent).toContain('Tax checks on record$2,000.00Tax for this payroll now$1,800.00Difference$200.00');
+    expect(onIssued).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onIssued).toHaveBeenCalledWith({ supplemental: { id: 50 }, correctiveItem: { id: 71 } });
+  });
+
+  it('shows a percentage line’s calculated amount, says why it changes, and doesn’t let it be typed over', async () => {
+    const phone = (lowered: boolean): CorrectivePayLine[] => [{ key: 'field:45', label: 'Phone reimbursement', kind: 'non_taxable_addition',
+      source: 'payroll_field', recorded: 110, corrected: lowered ? 105 : 110, follows_pay: true }];
+    mockLines({ extraLines: phone });
+    const { user } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    expect((screen.getByLabelText('Phone reimbursement') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText('Not taxed · a percentage of pay')).toBeTruthy();
+    await lowerBonus(user);
+    expect(await screen.findByText('Phone reimbursement changes too, because it’s a percentage of pay.')).toBeTruthy();
+    expect(screen.getByText('Phone reimbursement', { selector: 'span' }).parentElement!.textContent).toContain('$105');
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+    await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '500' }] } }), expect.any(Function));
+  });
+
+  it('a box put back to what it showed is no longer an edit, so someone else’s correction of it stays', async () => {
+    mockLines();
+    const { user } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const allowance = screen.getByLabelText('Car allowance') as HTMLInputElement;
+    await waitFor(() => expect(allowance.value).toBe('300'));
+    await user.clear(allowance); await user.type(allowance, '320');
+    await user.clear(allowance); await user.type(allowance, '300');
+    // Someone else lowers the allowance to $600 meanwhile.
+    recordedNow.allowance = 600;
+    await lowerBonus(user);
+    await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+    await waitFor(() => expect(allowance.value).toBe('600'));
+    expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '500' }] } }));
+  });
+
+  it('leaves tips nobody touched here to what is recorded when someone else corrects them', async () => {
+    mockLines();
+    const { user } = setup(ownerItem);
+    const tips = screen.getByLabelText('Reported tips') as HTMLInputElement;
+    await waitFor(() => expect(tips.value).toBe('0'));
+    recordedNow.tips = 20;
+    await lowerBonus(user);
+    await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+    await waitFor(() => expect(tips.value).toBe('20'));
+    for (const [, request] of api.preview.mock.calls.slice(1)) expect(request.corrected_inputs).not.toHaveProperty('reported_tips');
+  });
+
+  it('refuses a minus sign in a line instead of turning -100 into 100', async () => {
+    mockLines();
+    setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    api.preview.mockClear();
+    fireEvent.focus(bonus);
+    fireEvent.change(bonus, { target: { value: '-100' } });
+    expect(await screen.findByText('Bonus can’t be less than zero.')).toBeTruthy();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+    expect(api.preview.mock.calls.some(([, request]) => request.corrected_inputs.pay_lines?.length)).toBe(false);
+    expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says what kind each line is when two lines have the same name, and the note when the kind is the same too', async () => {
+    const twins = (): CorrectivePayLine[] => [
+      { key: 'adjustment:1', label: 'Bonus', kind: 'non_taxable_addition', source: 'payroll_adjustment', recorded: 50, corrected: 50 },
+      { key: 'adjustment:2', label: 'Car allowance', kind: 'non_taxable_addition', source: 'payroll_adjustment', recorded: 20, corrected: 20, note: 'Parking' },
+    ];
+    mockLines({ extraLines: twins });
+    setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    expect(screen.getByLabelText('Bonus (taxed)')).toBeTruthy();
+    expect(screen.getByLabelText('Bonus (not taxed)')).toBeTruthy();
+    expect(screen.getByLabelText('Car allowance (not taxed, Parking)')).toBeTruthy();
+    // On screen too, not only for screen readers.
+    expect(screen.getByText('Bonus (taxed)')).toBeTruthy();
+    expect(screen.getByText('Bonus (not taxed)')).toBeTruthy();
+    expect(screen.getByText('Car allowance (not taxed, Parking)')).toBeTruthy();
+    expect(screen.queryByText('Bonus')).toBeNull();
+  });
+
+  it('names the recurring field and the pay-period adjustment when two lines have the same name', async () => {
+    const field = (): CorrectivePayLine[] => [{ key: 'field:46', label: 'Bonus', kind: 'taxable_addition', source: 'payroll_field',
+      recorded: 120, corrected: 120, origin: 'recurring field' }];
+    mockLines({ extraLines: field, bonusOrigin: 'pay-period adjustment' });
+    setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    expect((screen.getByLabelText('Bonus (pay-period adjustment)') as HTMLInputElement).value).toBe('1000');
+    expect((screen.getByLabelText('Bonus (recurring field)') as HTMLInputElement).value).toBe('120');
+    expect(screen.getByText('Bonus (pay-period adjustment)')).toBeTruthy();
+    expect(screen.getByText('Bonus (recurring field)')).toBeTruthy();
+  });
+
+  // $100 recorded; this person types $150 while someone else corrects it to
+  // $150; then that person raises it to $200. The box must follow to $200,
+  // never send $150 again, and only review what the server really previewed.
+  it('stops counting a box as edited once what it asks for is recorded, and keeps a later correction of it ($100, $150, $200)', async () => {
+    let recordedBonus = 100;
+    api.preview.mockImplementation((_period, request) => {
+      const sent = request.corrected_inputs.pay_lines?.[0]?.amount;
+      const amount = sent === undefined ? recordedBonus : Number(sent);
+      const changed = Math.abs(amount - recordedBonus) > 0.005;
+      const recorded = owner(4000, 6000);
+      return Promise.resolve({ original: owner(4000, 6000), recorded, corrected: recorded,
+        deltas: changed ? { gross_pay: amount - recordedBonus, net_pay: (amount - recordedBonus) * 0.7 } : { gross_pay: 0, net_pay: 0 },
+        meta: { ...preview(80).meta, review_digest: 'c'.repeat(64), will_generate_check: changed && amount > recordedBonus, is_zero_change: !changed,
+          pay_lines: [bonusLine(recordedBonus, amount)] } } as CorrectivePaycheckPreview);
+    });
+    const { user } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('100'));
+    recordedBonus = 150;
+    await user.clear(bonus); await user.type(bonus, '150');
+    await waitFor(() => expect(api.preview).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '150' }] } })));
+    // The server previewed the $150 request, but $150 is now recorded, so the
+    // window sends nothing for the line and previews that before showing it.
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: {} })));
+    await screen.findByText('The corrected inputs match the recorded amounts — nothing to issue.');
+
+    recordedBonus = 200;
+    const before = api.preview.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Refresh correction preview' }));
+    await waitFor(() => expect(bonus.value).toBe('200'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+    for (const [, request] of api.preview.mock.calls.slice(before)) expect(request.corrected_inputs).toEqual({});
+    expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps another person’s later correction of a different line, and of hours, when this window changes one line', async () => {
+    mockLines();
+    const { user } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    expect((screen.getByLabelText('Car allowance') as HTMLInputElement).value).toBe('300');
+    // Someone else corrects the allowance and the hours while this window is open.
+    recordedNow.allowance = 600; recordedNow.hours = 4;
+    await user.clear(bonus); await user.type(bonus, '500');
+    await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+    for (const [, request] of api.preview.mock.calls.slice(1)) {
+      expect(request.corrected_inputs).toEqual({ pay_lines: [{ key: 'adjustment:0', amount: '500' }] });
+    }
+    // Boxes nobody touched here follow what is recorded now.
+    await waitFor(() => expect((screen.getByLabelText('Car allowance') as HTMLInputElement).value).toBe('600'));
+    expect((screen.getByLabelText('Regular hours') as HTMLInputElement).value).toBe('4');
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+    await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: { pay_lines: [{ key: 'adjustment:0', amount: '500' }] } }), expect.any(Function));
+  });
+
+  it('says take-home pay doesn’t change without any word about getting money back', async () => {
+    api.preview.mockImplementation((_period, request) => {
+      const base = preview(80);
+      const changed = request.corrected_inputs.hours_worked === 81;
+      return Promise.resolve({ ...base, corrected: changed ? { ...base.recorded!, hours_worked: 81 } : base.recorded!,
+        deltas: { gross_pay: 0, net_pay: 0 }, meta: { ...base.meta, review_digest: 'e'.repeat(64), will_generate_check: false, is_zero_change: !changed } });
+    });
+    const { user } = setup();
+    const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('80'));
+    await user.clear(input); await user.type(input, '81');
+    const heading = await screen.findByText('Take-home pay doesn’t change. No payment will be issued.');
+    expect(heading.parentElement!.textContent).not.toMatch(/overpa|recover|get it back/i);
+  });
+
+  describe('a pay cut dated in a later quarter', () => {
+    const marchPeriod = { ...period, start_date: '2024-03-10', end_date: '2024-03-23', pay_date: '2024-03-28' } as PayPeriod;
+    const amendment = { quarter: 'Q1 2024', path: '/app/form-941x?company_id=6' };
+    const refusal = 'This correction lowers taxable wages, so its pay date must be in the same quarter as the paycheck it corrects ' +
+      '(Jan 1, 2024 to Mar 31, 2024), because Form 941 counts wages by the date they\'re paid. Use a pay date from Mar 28, 2024 to Mar 31, 2024.';
+    function mockQuarter(filed: boolean) {
+      mockLines();
+      const base = api.preview.getMockImplementation()!;
+      api.preview.mockImplementation((periodId, request) => {
+        const lowering = !!request.corrected_inputs.pay_lines?.length;
+        if (lowering && request.pay_date > '2024-03-31') {
+          return Promise.reject(Object.assign(new Error(refusal), { data: { error: refusal, code: 'pay_date_outside_quarter',
+            suggested_pay_date: '2024-03-31', form_941_amendment: filed ? amendment : null } }));
+        }
+        return (base(periodId, request) as Promise<CorrectivePaycheckPreview>).then(result => lowering && filed
+          ? { ...result, meta: { ...result.meta, form_941_amendment: amendment } } : result);
+      });
+    }
+    beforeEach(() => { vi.setSystemTime(new Date('2024-04-05T02:00:00Z')); });
+
+    it('moves the default pay date into the paycheck’s quarter and says why', async () => {
+      mockQuarter(false);
+      const { user } = setup(ownerItem, marchPeriod);
+      const payDate = screen.getByLabelText(/Corrective check pay date/) as HTMLInputElement;
+      expect(payDate.value).toBe('2024-04-05');
+      await lowerBonus(user);
+      await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+      expect(payDate.value).toBe('2024-03-31');
+      expect(screen.getByText('Set to Mar 31, 2024: a correction that lowers taxable wages is dated in the same quarter as the paycheck it corrects.')).toBeTruthy();
+      expect(screen.queryByText(refusal)).toBeNull();
+      await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+      await user.click(screen.getByRole('button', { name: 'Issue corrective paycheck' }));
+      expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ pay_date: '2024-03-31' }), expect.any(Function));
+    });
+
+    it('refuses a date staff picked in another quarter, offers the date that works, and links to Form 941-X when that 941 is filed', async () => {
+      mockQuarter(true);
+      const { user, onOpenChange } = setup(ownerItem, marchPeriod);
+      const payDate = screen.getByLabelText(/Corrective check pay date/) as HTMLInputElement;
+      fireEvent.change(payDate, { target: { value: '2024-04-10' } });
+      await lowerBonus(user);
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      expect(payDate.value).toBe('2024-04-10');
+      const link = screen.getByRole('link', { name: 'Open Form 941-X corrections' });
+      expect(link.getAttribute('href')).toBe('/app/form-941x?company_id=6');
+      // A new tab, so the correction being typed isn't lost.
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(link.parentElement!.textContent).toContain('(opens in a new tab)');
+      await user.click(link);
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
+
+      await user.click(screen.getByRole('button', { name: 'Use Mar 31, 2024' }));
+      await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+      expect(payDate.value).toBe('2024-03-31');
+      const note = screen.getByText(/The app shows the Q1 2024 Form 941 as filed\./);
+      expect(note.textContent).toContain('so that 941 must be amended with a Form 941-X too.');
+      expect(screen.getByRole('link', { name: 'Open Form 941-X corrections' }).getAttribute('href')).toBe('/app/form-941x?company_id=6');
+    });
+  });
+
+  // The server's review covers the pay date: Issue waits for a preview of
+  // the date on screen and sends that same date.
+  it('enables Issue only for a preview of the pay date on screen', async () => {
+    mockLines();
+    const { user } = setup(ownerItem);
+    await lowerBonus(user);
+    await screen.findByText('Take-home pay goes down by $350.00. No payment will be issued.');
+    await user.type(screen.getByLabelText(/Reason/), 'Bonus should match the capped 401(k)');
+    const issue = screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement;
+    await waitFor(() => expect(issue.disabled).toBe(false));
+    const base = api.preview.getMockImplementation()!;
+    let release: () => void = () => {};
+    api.preview.mockImplementation((periodId, request) => new Promise(resolve => { release = () => resolve(base(periodId, request)); }));
+    fireEvent.change(screen.getByLabelText(/Corrective check pay date/), { target: { value: '2024-01-26' } });
+    expect(issue.disabled).toBe(true);
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ pay_date: '2024-01-26' })));
+    expect(issue.disabled).toBe(true);
+    await act(async () => { release(); });
+    await waitFor(() => expect(issue.disabled).toBe(false));
+    await user.click(issue);
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ pay_date: '2024-01-26' }), expect.any(Function));
+  });
+
+  it('refuses a third decimal place before asking the server', async () => {
+    mockLines();
+    const { user } = setup(ownerItem);
+    await screen.findByText('Extra pay on this paycheck');
+    const bonus = screen.getByLabelText('Bonus') as HTMLInputElement;
+    await waitFor(() => expect(bonus.value).toBe('1000'));
+    api.preview.mockClear();
+    fireEvent.change(bonus, { target: { value: '500.005' } });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+    expect(api.preview.mock.calls.some(([, request]) => request.corrected_inputs.pay_lines?.[0]?.amount === '500.005')).toBe(false);
+    expect((screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement).disabled).toBe(true);
+    void user;
+  });
 });

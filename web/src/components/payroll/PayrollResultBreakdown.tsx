@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { formatCurrency, formatDate } from '../../lib/utils';
 import { payrollComponentSource, type PayrollComponentDisclosure, type PayrollComponentLine, type PayrollW4Provenance } from '../../lib/payroll-tax-summary';
 import type { PayrollItem } from '../../types';
+import { retirementLimitCuts } from '@/lib/retirementLimitCut';
 
 export function PayrollResultBreakdown({ disclosure }: { disclosure: PayrollComponentDisclosure }): ReactElement {
   const totals = disclosure.reconciliation;
@@ -55,7 +56,10 @@ export function PaycheckWithholdingContext({ item, provenance }: { item: Payroll
   </Card>;
 }
 
-export function PaycheckRetirementContext({ item }: { item: PayrollItem }): ReactElement {
+// isCorrection: this is a corrective paycheck. Its saved snapshot describes
+// the whole recalculated paycheck, not the correction's own change, so the
+// yearly-limit sentence about "this paycheck" is left off.
+export function PaycheckRetirementContext({ item, isCorrection = false }: { item: PayrollItem; isCorrection?: boolean }): ReactElement {
   const value = item.retirement_rule_snapshot;
   const snapshot = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const election = snapshot?.election && typeof snapshot.election === 'object' && !Array.isArray(snapshot.election) ? snapshot.election as Record<string, unknown> : null;
@@ -68,6 +72,7 @@ export function PaycheckRetirementContext({ item }: { item: PayrollItem }): Reac
   const explanations = Array.isArray(snapshot?.explanations) ? snapshot.explanations.map(String) : [];
   if (!snapshot || !election) return <Card><CardHeader><CardTitle>Retirement rules used</CardTitle></CardHeader><CardContent><p className="text-sm leading-6 text-neutral-600">No retirement-rule snapshot was retained for this paycheck. The saved deduction amounts remain authoritative, but today’s plan settings may differ.</p></CardContent></Card>;
 
+  const limitCuts = isCorrection || item.correction_for_payroll_item_id ? [] : retirementLimitCuts(item);
   const requestedTotal = Number(requested.traditional || 0) + Number(requested.roth || 0);
   const appliedTotal = Number(applied.traditional || 0) + Number(applied.roth || 0);
   const employerMatchTotal = Number(employerMatch.traditional || 0) + Number(employerMatch.roth || 0);
@@ -75,6 +80,9 @@ export function PaycheckRetirementContext({ item }: { item: PayrollItem }): Reac
   return <Card>
     <CardHeader><CardTitle>Retirement rules used</CardTitle><p className="mt-2 text-sm text-neutral-500">The exact election, YTD baseline, and annual limit retained with this paycheck.</p></CardHeader>
     <CardContent className="space-y-4 text-sm leading-6 text-neutral-700">
+      {limitCuts.map(cut => <p key={cut.label} className="rounded-xl bg-warning-50 p-4 font-medium text-warning-900">
+        The yearly limit cut this paycheck’s {cut.label} from {formatCurrency(cut.requested)} to {formatCurrency(cut.applied)}.
+      </p>)}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <RuleValue label="Plan" value={String(election.plan_name || 'Not recorded')} />
         <RuleValue label="Eligible pay" value={formatCurrency(Number(snapshot.eligible_compensation || 0))} />

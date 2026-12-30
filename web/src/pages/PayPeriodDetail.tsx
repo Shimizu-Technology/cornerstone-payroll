@@ -209,7 +209,10 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     <div className="min-h-[24rem] space-y-4 p-4 sm:p-6 lg:px-8">
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
-        <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
+        <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
+          onEditPaycheck={sections.results.isCalculated && auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)
+            ? (itemId) => { const item = sections.results.payrollItems.find((candidate) => candidate.id === itemId); if (item) sections.results.setEditingItem(item); }
+            : undefined} />
         {payPeriod.status !== 'draft' && <PayRunSourceFreshness key={`${payPeriod.id}:${payPeriod.status}`} payPeriod={payPeriod} placement="work"
           onFreshness={sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection} canConfirmTime={canConfirmTime}
           refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}

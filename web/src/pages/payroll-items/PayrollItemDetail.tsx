@@ -282,7 +282,7 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
         {disclosure && <PayrollResultBreakdown disclosure={disclosure} />}
         {payrollItem.employment_type !== 'contractor' && <details open={!embedded}>
           <summary className="cursor-pointer py-2 font-semibold text-primary-800">Withholding and retirement setup</summary>
-          <div className="mt-4 space-y-4"><PaycheckWithholdingContext item={payrollItem} provenance={disclosure?.w4_provenance} /><PaycheckRetirementContext item={payrollItem} /></div>
+          <div className="mt-4 space-y-4"><PaycheckWithholdingContext item={payrollItem} provenance={disclosure?.w4_provenance} /><PaycheckRetirementContext item={payrollItem} isCorrection={!!payrollItem.correction_for_payroll_item_id || (payRun.cycle === 'supplemental' && !!payRun.corrects_pay_period_id)} /></div>
         </details>}
 
         <p className="text-xs leading-5 text-neutral-400">Canonical record: {payrollItemPath(companyId, payRun.id, payrollItem.id)}</p>

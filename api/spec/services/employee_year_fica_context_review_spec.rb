@@ -43,8 +43,12 @@ RSpec.describe "PR376 independent review edges" do
     original.update_columns(social_security_taxable_wages: nil, social_security_taxable_tips: nil)
     last = calc(period("2024-02-02"), 167650)
     expect(last.social_security_taxable_wages).to eq(167600)
-    c = IssueCorrectivePaycheckService.preview(original_pay_period: original.pay_period, employee: employee,
-      corrected_inputs: { bonus: 925 })
+    cut = -> { IssueCorrectivePaycheckService.preview(original_pay_period: original.pay_period, employee: employee, corrected_inputs: { bonus: 925 }) }
+    # A pay cut over the Social Security limit is refused now; the ledger
+    # still has to reconcile one already on record from before.
+    expect { cut.call }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, /over the Social Security limit/)
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
+    c = cut.call
     expect(c[:deltas][:social_security_taxable_wages]).to eq(-25)
   end
   it "reconciles remaining signed bases after void even with one legacy row" do
@@ -55,6 +59,9 @@ RSpec.describe "PR376 independent review edges" do
       employee.ytd_totals_for(2024).add_payroll_item!(item)
       CompanyYtdTotal.find_or_create_by!(company: company, year: 2024).add_payroll_item!(item)
     end
+    # These pay cuts are refused now (pay over the Social Security limit);
+    # the ledger still has to handle ones already on record from before.
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
     first_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "First negative correction", actor: actor)
     IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
@@ -91,6 +98,9 @@ RSpec.describe "PR376 independent review edges" do
       employee.ytd_totals_for(2024).add_payroll_item!(item)
       CompanyYtdTotal.find_or_create_by!(company: company, year: 2024).add_payroll_item!(item)
     end
+    # These pay cuts are refused now (pay over the Social Security limit);
+    # the ledger still has to handle ones already on record from before.
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
     first_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "First negative correction", actor: actor)
     IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,

@@ -21,6 +21,22 @@ class PayrollLiabilityOldFitCheckLink
     new(posting).call!
   end
 
+  # A payroll's Guam income tax checks that aren't voided or replaced: the
+  # one the app made with it (or a lost-check replacement, which keeps its
+  # type), and any tax deposit check made out to the Treasurer of Guam that
+  # staff recorded by hand.
+  def self.fit_checks(company_id:, pay_period_ids:)
+    guam_income_tax_checks(company_id: company_id).where(pay_period_id: pay_period_ids)
+  end
+
+  # The same checks for any payroll.
+  def self.guam_income_tax_checks(company_id:)
+    scope = NonEmployeeCheck.active.where(company_id: company_id)
+    scope.where(auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
+      .or(scope.where(check_type: "tax_deposit")
+        .where("BTRIM(REGEXP_REPLACE(LOWER(payable_to), '[[:space:]]+', ' ', 'g')) = ?", PAYEE.downcase))
+  end
+
   def self.old_payroll?(period)
     period.end_date < CheckCatchUps::FitLinks::START_PPE
   end
@@ -60,14 +76,10 @@ class PayrollLiabilityOldFitCheckLink
 
   attr_reader :posting, :period
 
-  # The payroll's own federal income tax checks (the one made with it, or a
-  # lost-check replacement, which keeps its type) that aren't voided,
-  # replaced or linked to any tax.
+  # The payroll's own federal income tax checks (.fit_checks) that aren't
+  # linked to any tax.
   def unlinked_checks
-    scope = NonEmployeeCheck.active.where(company_id: period.company_id, pay_period_id: period.id)
-    scope.where(auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
-      .or(scope.where(check_type: "tax_deposit")
-        .where("BTRIM(REGEXP_REPLACE(LOWER(payable_to), '[[:space:]]+', ' ', 'g')) = ?", PAYEE.downcase))
+    self.class.fit_checks(company_id: period.company_id, pay_period_ids: period.id)
       .where.not(id: PayrollLiabilityCheckAllocation.where(company_id: period.company_id).select(:non_employee_check_id))
       .order(:id).to_a
   end

@@ -17,7 +17,7 @@ RSpec.describe "Redoing a direct-deposit payroll before it is sent", type: :requ
   # Paid by deposit, with the bonus saved as a default adjustment.
   let!(:adjustment_person) do
     worker(payment_delivery_method: "direct_deposit",
-      default_payroll_adjustments: [ { "label" => "Bonus", "amount" => 927.91, "treatment" => "taxable_addition", "active" => true } ])
+      default_payroll_adjustments: [ { "label" => "Bonus", "amount" => 1000, "treatment" => "taxable_addition", "active" => true } ])
   end
   # Paid by deposit, with the bonus saved as a payroll field.
   let!(:field_person) { worker(payment_delivery_method: "direct_deposit") }
@@ -33,7 +33,7 @@ RSpec.describe "Redoing a direct-deposit payroll before it is sent", type: :requ
     data.fetch(:standard).each_with_index do |(minimum, maximum, rate), index|
       create(:tax_bracket, filing_status_config: status, bracket_order: index + 1, min_income: minimum, max_income: maximum, rate: rate)
     end
-    EmployeePayrollField.create!(employee: field_person, payroll_field_definition: field, amount: 1216.35, active: true)
+    EmployeePayrollField.create!(employee: field_person, payroll_field_definition: field, amount: 1500, active: true)
     allow(MfaPolicy).to receive(:recently_step_up_verified?).and_return(true)
     allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:require_recent_verification!)
     [ Api::V1::Admin::PayPeriodsController, Api::V1::Admin::PayrollItemsController ].each do |controller|
@@ -82,8 +82,8 @@ RSpec.describe "Redoing a direct-deposit payroll before it is sent", type: :requ
     act(period, "commit")
     original = people.to_h { |person| [ person, paycheck(period, person).attributes ] }
     expect(original.values.map { |row| row["payment_delivery_method"] }).to eq(%w[direct_deposit direct_deposit paper_check])
-    expect(original[adjustment_person]["gross_pay"]).to eq(2527.91.to_d)
-    expect(original[field_person]["gross_pay"]).to eq(2816.35.to_d)
+    expect(original[adjustment_person]["gross_pay"]).to eq(2600.to_d)
+    expect(original[field_person]["gross_pay"]).to eq(3100.to_d)
 
     reopened = act(period, "reopen_unpaid", confirmation: AdminOverrideService.payroll_confirmation(period),
       reason: "Two bonuses were wrong", unpaid_acknowledgement: true)
@@ -93,17 +93,17 @@ RSpec.describe "Redoing a direct-deposit payroll before it is sent", type: :requ
       expect(paycheck(redo_run, person)).to have_attributes(original[person].slice("gross_pay", "net_pay", "withholding_tax", "hours_worked", "payment_delivery_method"))
     end
 
-    edit(redo_run, adjustment_person, payroll_adjustments: [ { label: "Bonus", amount: 374.34, treatment: "taxable_addition", active: true } ])
+    edit(redo_run, adjustment_person, payroll_adjustments: [ { label: "Bonus", amount: 500, treatment: "taxable_addition", active: true } ])
     entry = paycheck(redo_run, field_person).payroll_item_field_entries.sole
     edit(redo_run, field_person, payroll_field_entries: [ { id: entry.id, payroll_field_definition_id: field.id, label: "Bonus",
-      kind: "addition", tax_treatment: "taxable_addition", category: entry.category, amount: 874.90, source: "manual", active: true } ])
+      kind: "addition", tax_treatment: "taxable_addition", category: entry.category, amount: 600, source: "manual", active: true } ])
     # Calculating again must not bring the saved bonuses back.
     calculate(redo_run)
     act(redo_run, "approve")
     act(redo_run, "commit")
 
-    expect(paycheck(redo_run, adjustment_person)).to have_attributes(gross_pay: 1974.34.to_d, payment_delivery_method: "direct_deposit", check_number: nil)
-    expect(paycheck(redo_run, field_person)).to have_attributes(gross_pay: 2474.90.to_d, payment_delivery_method: "direct_deposit", check_number: nil)
+    expect(paycheck(redo_run, adjustment_person)).to have_attributes(gross_pay: 2100.to_d, payment_delivery_method: "direct_deposit", check_number: nil)
+    expect(paycheck(redo_run, field_person)).to have_attributes(gross_pay: 2200.to_d, payment_delivery_method: "direct_deposit", check_number: nil)
     unchanged = paycheck(redo_run, switched_person)
     expect(unchanged).to have_attributes(original[switched_person].slice("gross_pay", "net_pay", "payment_delivery_method"))
     expect(unchanged.check_number).to be_present

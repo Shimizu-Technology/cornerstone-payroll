@@ -198,12 +198,24 @@ class PayrollItem < ApplicationRecord
   scope :voided_checks,      -> { where(voided: true) }
   scope :reportable,         -> { where.not(id: PayrollItemLegacyDisposition.select(:payroll_item_id)) }
   scope :printed,            -> { where.not(check_printed_at: nil) }
+  # The date a paycheck counts as paid, the date Form 941 counts its wages
+  # by: its check date when saved, else its payroll's pay date. #paid_on is
+  # the same for one paycheck.
+  PAID_ON_SQL = "COALESCE(payroll_items.check_date, pay_periods.pay_date)"
+  scope :paid_in, ->(range) {
+    joins(:pay_period).where("#{PAID_ON_SQL} >= ?", range.begin)
+      .where("#{PAID_ON_SQL} #{range.exclude_end? ? '<' : '<='} ?", range.end)
+  }
   # Newest first by the date the stub prints: the check's own date, else the
   # run's pay date.
   scope :newest_printed_first, -> {
-    joins(:pay_period).order(Arel.sql("COALESCE(payroll_items.check_date, pay_periods.pay_date) DESC"), id: :desc)
+    joins(:pay_period).order(Arel.sql("#{PAID_ON_SQL} DESC"), id: :desc)
   }
   scope :unprinted,          -> { where(check_printed_at: nil, voided: false) }
+
+  def paid_on
+    check_date || pay_period&.pay_date
+  end
 
   def payroll_included?
     payroll_reversed_at.nil? && !pay_period.voided?
@@ -874,7 +886,7 @@ class PayrollItem < ApplicationRecord
       }
 
       if existing
-        next if existing.source.in?(%w[manual import])
+        next if existing.source.in?(%w[manual import]) || existing.correction_amount_locked
 
         existing.assign_attributes(attributes.merge(source: "employee_default", metadata: existing.metadata.except("uncapped_amount")))
       else
@@ -893,7 +905,7 @@ class PayrollItem < ApplicationRecord
 
       entry = payroll_item_field_entries.detect { |candidate| candidate.payroll_field_definition_id == field.id }
       next unless entry&.active?
-      next if entry.source.in?(%w[manual import])
+      next if entry.source.in?(%w[manual import]) || entry.correction_amount_locked
 
       entry.amount = assignment.effective_amount_for(gross_pay.to_d)
       entry.metadata = (entry.metadata || {}).except("uncapped_amount")

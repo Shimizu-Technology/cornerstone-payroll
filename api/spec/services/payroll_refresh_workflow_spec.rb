@@ -299,7 +299,7 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
 
     def commit_direct_deposit
       item.update!(payment_delivery_method: "direct_deposit",
-        payroll_adjustments: [ { "label" => "Bonus", "amount" => 927.91, "treatment" => "taxable_addition" } ])
+        payroll_adjustments: [ { "label" => "Bonus", "amount" => 1000, "treatment" => "taxable_addition" } ])
       item.mark_payroll_adjustments_overridden!
       item.save!
       item.payroll_item_field_entries.create!(payroll_field_definition: field, label: field.name,
@@ -341,9 +341,9 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
 
       revised.calculate!
       expect(revised.net_pay).to eq(original_net)
-      revised.update!(payroll_adjustments: [ { "label" => "Bonus", "amount" => 374.34, "treatment" => "taxable_addition" } ])
+      revised.update!(payroll_adjustments: [ { "label" => "Bonus", "amount" => 500, "treatment" => "taxable_addition" } ])
       revised.calculate!
-      expect(item.gross_pay - revised.gross_pay).to eq(553.57.to_d)
+      expect(item.gross_pay - revised.gross_pay).to eq(500.to_d)
       expect(revised.net_pay).to be < original_net
 
       revision.update!(status: "approved")

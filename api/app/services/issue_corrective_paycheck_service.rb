@@ -61,6 +61,16 @@ class IssueCorrectivePaycheckService
   class MissingHistoricalContextError < CorrectionError; end
   class StalePreviewError < CorrectionError; end
   class InvalidInputError < CorrectionError; end
+  # A pay cut dated outside the corrected paycheck's quarter. Carries the
+  # date that works and, when that quarter's 941 is on file, the 941-X page.
+  class PayDateQuarterError < InvalidInputError
+    attr_reader :details
+
+    def initialize(message, details)
+      super(message)
+      @details = details
+    end
+  end
 
   # Fields the operator can override when issuing a correction. Anything
   # not provided falls back to the original item's value.
@@ -89,6 +99,11 @@ class IssueCorrectivePaycheckService
   ZERO_BASELINE_INPUT_FIELDS = %i[service_charge_wages qualified_overtime_compensation].freeze
   SINGLE_RATE_HOUR_FIELDS = { "regular_hours" => :hours_worked, "overtime_hours" => :overtime_hours,
     "holiday_hours" => :holiday_hours, "pto_hours" => :pto_hours }.freeze
+  # Extra pay the original paycheck saved as its own lines (a payroll
+  # adjustment or a payroll field entry). Only their amounts can change, by
+  # the key the preview lists; see #original_pay_lines.
+  PAY_LINE_INPUT = "pay_lines"
+  PAY_LINE_TREATMENTS = CorrectivePayLines::TREATMENTS
 
   # Fields whose deltas we transcribe onto the supplemental row. These
   # are the calculator's outputs; storing the deltas here is what makes
@@ -163,8 +178,11 @@ class IssueCorrectivePaycheckService
                  defer_receipt_notification: false, high_hours_confirmation: nil)
     @original_pay_period = original_pay_period
     @employee            = employee
-    @corrected_inputs    = (corrected_inputs || {}).symbolize_keys
-                                                  .slice(*CORRECTABLE_INPUT_FIELDS)
+    raw_inputs           = (corrected_inputs || {}).to_h.symbolize_keys
+    @corrected_inputs    = raw_inputs.slice(*CORRECTABLE_INPUT_FIELDS)
+    @pay_line_input_given = raw_inputs.key?(PAY_LINE_INPUT.to_sym)
+    @pay_line_input      = raw_inputs[PAY_LINE_INPUT.to_sym]
+    @adjustment_list_input = raw_inputs.key?(:payroll_adjustments)
     @pay_date            = pay_date
     @reason              = reason
     @actor               = actor
@@ -183,9 +201,11 @@ class IssueCorrectivePaycheckService
     result = nil
     PayrollItem.transaction(requires_new: true) do
       validate_for_preview!
+      validate_not_before_original!
       hours_for_limit unless @source_accounting_target
       assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
+      validate_pay_cut_quarter!
       result = {
         original:  snapshot(original_item),
         recorded: recorded_snapshot,
@@ -201,7 +221,11 @@ class IssueCorrectivePaycheckService
           legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
           review_digest: review_digest,
           will_generate_check: net_delta.positive?,
-          is_zero_change: zero_change?
+          is_zero_change: zero_change?,
+          pay_lines: pay_lines_meta,
+          income_tax_change: income_tax_change.to_f,
+          form_941_amendment: (form_941_amendment if lowers_941_wages?),
+          **income_tax_deposit_meta
         }
       }
       raise ActiveRecord::Rollback
@@ -260,6 +284,7 @@ class IssueCorrectivePaycheckService
       @recalculated_original_item = nil
       @active_correctives = nil
       @effective_inputs = nil
+      @original_pay_lines = @recorded_pay_line_amounts = @pay_line_targets = @saved_pay_line_amounts = nil
 
       assert_correctable!(locked_original)
       validate_for_issue!
@@ -270,6 +295,7 @@ class IssueCorrectivePaycheckService
       end
       assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
+      validate_pay_cut_quarter!
       validate_review_digest!
       raise InvalidStateError, "The corrected target is already recorded; inputs do not change the remaining financial balance" if zero_change?
 
@@ -365,6 +391,7 @@ class IssueCorrectivePaycheckService
       raise MissingHistoricalContextError,
             "This payroll item predates immutable calculation snapshots and cannot be safely recomputed automatically"
     end
+    pay_line_targets # Refuses an unknown, repeated or invalid pay line amount.
   end
 
   def hours_for_limit
@@ -381,9 +408,145 @@ class IssueCorrectivePaycheckService
     [ entered, saved ]
   end
 
+  # Wages Form 941 counts by pay date (lines 2, 5a, 5b, 5c and 5d).
+  WAGES_ON_941 = %i[fit_taxable_wages social_security_taxable_wages social_security_taxable_tips medicare_taxable_wages
+    additional_medicare_taxable_wages].freeze
+
+  def lowers_941_wages?
+    deltas = delta_hash
+    WAGES_ON_941.any? { |field| deltas.fetch(field).to_d < -0.005 }
+  end
+
+  # Form 941 counts wages by the date they're paid (PayrollItem#paid_on: the
+  # check date when saved, else the pay date), so a correction that lowers
+  # them is dated in the quarter the corrected paycheck was paid in, where
+  # the wages were reported. Cases that would need the cut split between
+  # quarters, which the app can't do yet, are refused: an earlier correction
+  # to the paycheck paid in another quarter, a year whose Social Security
+  # wages are over the wage base (the capped wages, and Additional Medicare
+  # wages above a higher threshold, follow the year's running total, not one
+  # quarter's), and, whatever the cause, a quarter where one of the person's
+  # 941 wage figures would end below zero. A raise keeps the usual rule (same
+  # year, on or after the original).
+  SPLIT_QUARTERS_MESSAGE = "The app can't split this between quarters yet. Nothing was changed. Contact support before correcting this pay."
+
+  WAGE_NAMES_ON_941 = {
+    fit_taxable_wages: "wages subject to income tax",
+    social_security_taxable_wages: "Social Security wages",
+    social_security_taxable_tips: "Social Security tips",
+    medicare_taxable_wages: "Medicare wages and tips",
+    additional_medicare_taxable_wages: "wages subject to Additional Medicare"
+  }.freeze
+
+  def validate_pay_cut_quarter!
+    return unless lowers_941_wages?
+
+    paid = original_paid_on
+    quarter = paid.beginning_of_quarter..paid.end_of_quarter
+    elsewhere = active_correctives.map(&:paid_on).reject { |date| quarter.cover?(date) }.min
+    if elsewhere
+      raise InvalidInputError, "This correction lowers taxable wages, but an earlier correction to this paycheck is dated " \
+        "#{correction_date_text(elsewhere)}, in another quarter. #{SPLIT_QUARTERS_MESSAGE}"
+    end
+    base = social_security_wage_base
+    if base.nil?
+      raise InvalidInputError, "The app can't find #{paid.year}'s Social Security limit in the tax settings. #{SPLIT_QUARTERS_MESSAGE}"
+    end
+    if over_wage_base_in_year?(base)
+      raise InvalidInputError, "#{@employee.full_name}'s pay this year is over the Social Security limit (#{money_text(base)}), " \
+        "so this change would move wages between quarters. #{SPLIT_QUARTERS_MESSAGE}"
+    end
+
+    # On or after both the date the paycheck was paid and its payroll's pay
+    # date (the usual rule), whichever is later.
+    first = [ paid, @original_pay_period.pay_date ].max
+    if first > quarter.end
+      raise InvalidInputError, "This correction lowers taxable wages, but the paycheck it corrects was paid on " \
+        "#{correction_date_text(paid)}, before its payroll's pay date in the next quarter. #{SPLIT_QUARTERS_MESSAGE}"
+    end
+    date = parsed_pay_date_for_validation
+    refuse_pay_date_outside!(quarter, first) unless date.nil? || date.between?(first, quarter.end)
+    refuse_941_wages_below_zero!(date || paid)
+  end
+
+  def refuse_pay_date_outside!(quarter, first)
+    today = PayrollBusinessClock.today
+    works = today.between?(first, quarter.end) ? today : quarter.end
+    message = "This correction lowers taxable wages, so its pay date must be in the same quarter as the paycheck it corrects " \
+      "(#{correction_date_text(quarter.begin)} to #{correction_date_text(quarter.end)}), because Form 941 counts wages by the date " \
+      "they're paid. Use a pay date from #{correction_date_text(first)} to #{correction_date_text(quarter.end)}."
+    amendment = form_941_amendment
+    message += " The app shows the #{amendment[:quarter]} Form 941 as filed, so it must be amended with a Form 941-X too." if amendment
+    raise PayDateQuarterError.new(message, code: "pay_date_outside_quarter", suggested_pay_date: works.iso8601,
+      form_941_amendment: amendment)
+  end
+
+  # The person's wages on Form 941 for the quarter this correction is paid
+  # in, counting everything already recorded there (the same paychecks
+  # Form941GuAggregator counts), can't end below zero. A paycheck saved
+  # before these figures were stored counts as the aggregator falls back:
+  # its gross pay (less tips for Social Security wages), its tips, and no
+  # Additional Medicare wages.
+  def refuse_941_wages_below_zero!(date)
+    quarter = date.beginning_of_quarter..date.end_of_quarter
+    rows = PayrollItem.where(company_id: @original_pay_period.company_id, employee_id: @employee.id,
+      pay_period_id: PayPeriod.reportable_committed.where(company_id: @original_pay_period.company_id).select(:id))
+      .financially_reportable.reportable.where.not(employment_type: "contractor").paid_in(quarter)
+      .pluck(:gross_pay, :reported_tips, *WAGES_ON_941.map { |field| "payroll_items.#{field}" })
+    recorded = rows.each_with_object(Hash.new(0.to_d)) do |(gross, tips, *values), sums|
+      fallback = { fit_taxable_wages: gross.to_d, social_security_taxable_wages: [ gross.to_d - tips.to_d, 0.to_d ].max,
+        social_security_taxable_tips: tips.to_d, medicare_taxable_wages: gross.to_d, additional_medicare_taxable_wages: 0.to_d }
+      WAGES_ON_941.zip(values).each { |field, value| sums[field] += value.nil? ? fallback.fetch(field) : value.to_d }
+    end
+    deltas = delta_hash
+    field = WAGES_ON_941.find { |name| recorded[name] + deltas.fetch(name).to_d < -0.005 }
+    return unless field
+
+    raise InvalidInputError, "This correction would bring #{@employee.full_name}'s #{WAGE_NAMES_ON_941.fetch(field)} on the " \
+      "Q#{((date.month - 1) / 3) + 1} #{date.year} Form 941 below zero. #{SPLIT_QUARTERS_MESSAGE}"
+  end
+
+  def original_paid_on
+    original_item.paid_on
+  end
+
+  # The year's Social Security-eligible wages and tips before the cap (the
+  # app's uncapped FICA wages), before or after this correction, over the
+  # wage base.
+  def over_wage_base_in_year?(base)
+    before = annual_fica_context.cumulative_wages
+    after = before + delta_hash.fetch(:medicare_taxable_wages).to_d
+    [ before, after ].max > base
+  end
+
+  # The year's wage base from its tax settings, or the one saved with the
+  # paycheck when the year has none.
+  def social_security_wage_base
+    AnnualTaxConfig.for_year(original_paid_on.year)&.ss_wage_base&.to_d ||
+      original_item.tax_rule_snapshot.to_h["social_security_wage_base"]&.to_d
+  end
+
+  def money_text(amount)
+    ActiveSupport::NumberHelper.number_to_currency(amount, precision: amount.frac.zero? ? 0 : 2)
+  end
+
+  # The quarter the corrected paycheck was paid in, when the app shows its
+  # 941 as filed.
+  def form_941_amendment
+    paid = original_paid_on
+    quarter = ((paid.month - 1) / 3) + 1
+    filed = PayrollFilingRecord.active_originals.where(company_id: @original_pay_period.company_id, filing_type: "federal_941",
+      tax_year: paid.year, quarter: quarter).exists?
+    { quarter: "Q#{quarter} #{paid.year}", path: "/app/form-941x?company_id=#{@original_pay_period.company_id}" } if filed
+  end
+
+  def correction_date_text(date)
+    date.strftime("%b %-d, %Y")
+  end
+
   def validate_same_tax_year!
     date = parsed_pay_date_for_validation
-    return unless date && date.year != @original_pay_period.pay_date.year
+    return unless date && date.year != original_paid_on.year
 
     raise InvalidStateError,
       "Prior-year corrections require a separately reviewed prior-year process; this paycheck cannot move wages between tax years."
@@ -411,14 +574,23 @@ class IssueCorrectivePaycheckService
     # a gap between `end_date` and `pay_date`) leaves a window between
     # original's `end_date` and original's `pay_date` where this bug
     # is reachable through the API.
-    parsed_pay_date = parsed_pay_date_for_validation
-    if parsed_pay_date && parsed_pay_date < @original_pay_period.pay_date
-      raise ArgumentError,
-            "pay_date must be on or after the original period's pay_date " \
-            "(#{@original_pay_period.pay_date})"
-    end
+    raise ArgumentError, before_original_message if before_original?
 
     assert_correctable!(@original_pay_period)
+  end
+
+  # The preview refuses an early pay date the same way the issue does.
+  def validate_not_before_original!
+    raise InvalidInputError, before_original_message if before_original?
+  end
+
+  def before_original?
+    date = parsed_pay_date_for_validation
+    date.present? && date < @original_pay_period.pay_date
+  end
+
+  def before_original_message
+    "pay_date must be on or after the original period's pay_date (#{@original_pay_period.pay_date})"
   end
 
   # Coerces `@pay_date` (which may arrive as a Date, Time, or ISO string
@@ -542,7 +714,7 @@ class IssueCorrectivePaycheckService
   end
 
   def recalculated_original_item
-    @recalculated_original_item ||= build_and_calculate_item(original_inputs)
+    @recalculated_original_item ||= build_and_calculate_item(original_inputs, pay_lines: original_pay_lines.to_h { |line| [ line[:key], line[:amount] ] })
   end
 
   def original_inputs
@@ -621,6 +793,8 @@ class IssueCorrectivePaycheckService
         raise MissingHistoricalContextError, "A prior correction is missing its verified input history; review the earlier corrective payroll before creating another correction"
       end
       context.fetch("input_adjustments").each do |key, operation|
+        next if key == PAY_LINE_INPUT # Read by #recorded_pay_line_amounts.
+
         field = key.to_sym
         unless CORRECTABLE_INPUT_FIELDS.include?(field) && operation.is_a?(Hash)
           raise MissingHistoricalContextError, "A prior correction has invalid input history; review the earlier corrective payroll"
@@ -664,7 +838,207 @@ class IssueCorrectivePaycheckService
       else
         { "mode" => "set", "value" => after.as_json }
       end
+    end.tap do |adjustments|
+      # Signed per-line changes, so a void of any correction leaves the sum of
+      # the remaining ones, as the numeric inputs above do.
+      changes = pay_line_targets.filter_map do |key, amount|
+        change = amount - recorded_pay_line_amounts.fetch(key)
+        [ key, change.to_s("F") ] unless change.zero?
+      end.to_h
+      adjustments[PAY_LINE_INPUT] = { "mode" => "delta", "value" => changes } if changes.any?
     end
+  end
+
+  # ---------------------------------------------------------------------
+  # Saved extra-pay lines
+  # ---------------------------------------------------------------------
+  # The original paycheck's own taxable and non-taxable addition lines. Keys
+  # point at the saved line: its place in payroll_adjustments, or the field
+  # entry's id. Lines the component ledger couldn't tell apart are kept with
+  # `ambiguous` so a change to them is refused rather than guessed.
+  def original_pay_lines
+    @original_pay_lines ||= begin
+      lines = []
+      Array(original_item.payroll_adjustments).each_with_index do |entry, index|
+        data = entry.is_a?(Hash) ? entry.stringify_keys : {}
+        normalized = PayrollItem.normalize_payroll_adjustments([ data ]).first
+        next unless normalized && normalized["active"] != false && PAY_LINE_TREATMENTS.include?(normalized["treatment"])
+
+        lines << { key: "adjustment:#{index}", label: normalized["label"], kind: normalized["treatment"], source: "payroll_adjustment",
+          amount: BigDecimal(normalized["amount"].to_s), index: index, identity: normalized.slice("label", "treatment", "notes"),
+          saved_identity: CorrectivePayLines.adjustment_identity(normalized), note: normalized["notes"],
+          origin: CorrectivePayLines.adjustment_origin(original_item) }
+      end
+      entries = original_item.payroll_item_field_entries.sort_by(&:id)
+      entries.each do |entry|
+        next unless entry.active? && entry.kind == "addition" && PAY_LINE_TREATMENTS.include?(entry.tax_treatment)
+
+        identity = entry.payroll_field_definition_id || entry.attributes.slice(*CorrectivePayrollComponents::FIELD_ATTRIBUTES.excluding("metadata", "notes", "active"))
+        lines << { key: "field:#{entry.id}", label: entry.label, kind: entry.tax_treatment, source: "payroll_field",
+          amount: entry.amount.to_d, entry_id: entry.id, identity: identity, saved_identity: CorrectivePayLines.field_identity(entry),
+          follows_pay: CorrectivePayLines.follows_pay?(entry, saved_field_assignments), note: entry.notes.presence,
+          origin: CorrectivePayLines.field_origin(entry) }
+      end
+      lines.group_by { |line| [ line[:source], line[:identity] ] }.each_value do |same|
+        same.each { |line| line[:ambiguous] = true } if same.length > 1
+      end
+      lines
+    end
+  end
+
+  # Original amount plus each active correction's saved change to that line.
+  def recorded_pay_line_amounts
+    effective_inputs # Refuses a correction history without verified inputs first.
+    @recorded_pay_line_amounts ||= active_correctives.each_with_object(original_pay_lines.to_h { |line| [ line[:key], line[:amount] ] }) do |item, amounts|
+      operation = item.calculation_context_snapshot.dig("corrective_paycheck", "input_adjustments", PAY_LINE_INPUT)
+      next if operation.nil?
+
+      unless operation.is_a?(Hash) && operation["mode"] == "delta" && operation["value"].is_a?(Hash) &&
+          operation["value"].all? { |key, change| amounts.key?(key) && change.is_a?(String) }
+        raise MissingHistoricalContextError, "A prior correction has invalid pay line history; review the earlier corrective payroll"
+      end
+      operation["value"].each do |key, change|
+        value = BigDecimal(change)
+        raise MissingHistoricalContextError, "A prior correction has invalid pay line history; review the earlier corrective payroll" unless value.finite?
+
+        amounts[key] += value
+      end
+    rescue ArgumentError, TypeError
+      raise MissingHistoricalContextError, "A prior correction has invalid pay line history; review the earlier corrective payroll"
+    end
+  end
+
+  # What each line should be: the operator's amounts over the recorded ones.
+  def pay_line_targets
+    @pay_line_targets ||= begin
+      if @adjustment_list_input
+        raise InvalidInputError, "Pay lines can't be replaced with a new list. Change the amount on the saved line instead."
+      end
+      targets = recorded_pay_line_amounts.dup
+      if @pay_line_input_given
+        unless @pay_line_input.is_a?(Array)
+          raise InvalidInputError, "Send the changed pay lines as a list of pay lines, each with its key and amount."
+        end
+        seen = Set.new
+        @pay_line_input.each do |raw|
+          data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+          data = data.is_a?(Hash) ? data.stringify_keys : {}
+          key = data["key"].to_s
+          line = original_pay_lines.find { |candidate| candidate[:key] == key }
+          raise InvalidInputError, "The pay line #{key.presence || '(blank)'} isn't on this paycheck. Refresh the correction and try again." unless line
+          raise InvalidInputError, "The pay line #{line[:label]} is listed more than once. Send it once." unless seen.add?(key)
+          unless (data.keys - %w[key amount]).empty?
+            raise InvalidInputError, "Only the amount of #{line[:label]} can change here, not its name or how it's taxed."
+          end
+          if line[:ambiguous]
+            raise InvalidInputError, "This paycheck has two lines called #{line[:label]} that are taxed the same way, so the app can't tell which one to change. Ask an admin to review it."
+          end
+          if line[:follows_pay]
+            raise InvalidInputError, "#{line[:label]} is a percentage of pay, so it follows the pay and can't be set here. Change the pay instead."
+          end
+          targets[key] = pay_line_amount(data["amount"], line[:label])
+        end
+      end
+      targets
+    end
+  end
+
+  def pay_line_amount(value, label)
+    text = case value
+    when BigDecimal then value.finite? ? value.to_s("F") : ""
+    when Numeric then value.to_s
+    else value.to_s.strip
+    end
+    raise InvalidInputError, "#{label} can't be less than zero." if text.start_with?("-")
+    raise InvalidInputError, "Enter #{label} as a number of dollars and cents, like 500.00." unless text.match?(/\A\d+(?:\.\d{1,2})?\z/)
+
+    BigDecimal(text)
+  end
+
+  # Recorded is what was really paid on the line (the paycheck plus its
+  # corrections); corrected is what the recalculation pays. A line that is a
+  # percentage of pay moves with the pay, so both can differ from the amounts
+  # staff set. Lines that can't be told apart show the amounts staff set.
+  def pay_lines_meta
+    calculated = CorrectivePayLines.totals([ corrected_item ])
+    original_pay_lines.map do |line|
+      recorded = line[:ambiguous] ? recorded_pay_line_amounts.fetch(line[:key]) : saved_pay_line_amounts[line[:saved_identity]]
+      corrected = line[:ambiguous] ? pay_line_targets.fetch(line[:key]) : calculated[line[:saved_identity]]
+      { key: line[:key], label: line[:label], kind: line[:kind], source: line[:source],
+        recorded: recorded.round(2).to_f, corrected: corrected.round(2).to_f }.tap do |meta|
+        meta[:ambiguous] = true if line[:ambiguous]
+        meta[:follows_pay] = true if line[:follows_pay]
+        meta[:note] = line[:note] if line[:note].present?
+        meta[:origin] = line[:origin]
+      end
+    end
+  end
+
+  # The field assignments the correction's recalculation replays.
+  def saved_field_assignments
+    PayrollCalculationContext.payroll_field_assignments(original_item.calculation_context_snapshot)
+  end
+
+  def saved_pay_line_amounts
+    @saved_pay_line_amounts ||= CorrectivePayLines.totals([ original_item, *active_correctives ])
+  end
+
+  # Guam income tax (table and extra) the correction adds or takes back. A
+  # correction that takes tax back leaves the original payroll's deposit as
+  # it was (#create_supplemental_fit_check! only adds), so the window says so.
+  def income_tax_change
+    (corrected_item.withholding_tax.to_d + corrected_item.additional_withholding.to_d -
+      recorded_value(:withholding_tax) - recorded_value(:additional_withholding)).round(2)
+  end
+
+  def income_tax_deposit_meta
+    new_check = income_tax_check_this_adds
+    self.class.income_tax_deposit_figures(@original_pay_period, change: income_tax_change, new_check: new_check)
+      .merge(income_tax_new_check: (new_check.to_f if new_check.positive?))
+  end
+
+  # The Guam income tax check issuing this makes (#create_supplemental_fit_check!):
+  # the tax it adds, when the client makes tax checks automatically.
+  def income_tax_check_this_adds
+    return 0.to_d unless @original_pay_period.company.auto_create_fit_check? && !@original_pay_period.company.legacy_demo?
+    return 0.to_d unless %w[hourly salary].include?(corrected_item.employment_type)
+
+    [ income_tax_change, 0.to_d ].max
+  end
+
+  # Three plain figures for the original payroll (for everyone, every active
+  # correction counted): the Guam income tax checks on record, made by the
+  # app or recorded by hand (PayrollLiabilityOldFitCheckLink.fit_checks), plus
+  # the one issuing this correction makes (new_check); the tax withheld once
+  # this correction is in (change: what it adds or takes back; 0 once it is
+  # issued); and the difference. Given whenever there is a tax check. Figures
+  # only: what was really deposited, or credited, is outside the app.
+  def self.income_tax_deposit_figures(original_pay_period, change: 0, new_check: 0)
+    company = original_pay_period.company
+    empty = { auto_income_tax_deposits: company.auto_create_fit_check?, income_tax_checks_on_record: nil,
+      income_tax_after_correction: nil, income_tax_deposit_difference: nil }
+    corrections = PayPeriod.where(company_id: company.id, corrects_pay_period_id: original_pay_period.id,
+      cycle: "supplemental").merge(PayPeriod.reportable_committed).pluck(:id)
+    pay_period_ids = [ original_pay_period.id, *corrections ]
+    # A Guam income tax check linked to taxes counts what it pays of these
+    # payrolls' income tax, which may be part of it; one not linked to any
+    # tax counts in full for its payroll. Never both for one check.
+    allocated = PayrollLiabilityCheckAllocation.joins(payroll_liability_entry: :payroll_liability_posting)
+      .where(company_id: company.id, non_employee_check_id: PayrollLiabilityOldFitCheckLink.guam_income_tax_checks(company_id: company.id).select(:id))
+      .where(payroll_liability_entries: { category: PayrollLiabilityOldFitCheckLink::CATEGORY },
+        payroll_liability_postings: { pay_period_id: pay_period_ids })
+      .group(:non_employee_check_id).sum(:amount)
+    unlinked = PayrollLiabilityOldFitCheckLink.fit_checks(company_id: company.id, pay_period_ids: pay_period_ids)
+      .where.not(id: PayrollLiabilityCheckAllocation.where(company_id: company.id).select(:non_employee_check_id)).pluck(:amount)
+    return empty if allocated.empty? && unlinked.empty? && !new_check.to_d.positive?
+
+    on_record = allocated.values.sum(0.to_d) + unlinked.sum(0.to_d) + new_check.to_d
+
+    withheld = PayrollItem.where(company_id: company.id, pay_period_id: pay_period_ids)
+      .financially_reportable.where.not(employment_type: "contractor").sum(Arel.sql("COALESCE(withholding_tax, 0) + COALESCE(additional_withholding, 0)")).to_d
+    after = (withheld + change.to_d).round(2)
+    empty.merge(income_tax_checks_on_record: on_record.round(2).to_f, income_tax_after_correction: after.to_f,
+      income_tax_deposit_difference: (on_record - after).round(2).to_f)
   end
 
   def recorded_value(field)
@@ -704,6 +1078,17 @@ class IssueCorrectivePaycheckService
       corrected_snapshot: snapshot(corrected_item),
       intended_inputs: CORRECTABLE_INPUT_FIELDS.index_with { |field| corrected_item.public_send(field) }
     }
+    # The correction's pay date is part of what was reviewed. A preview without
+    # one means the original's pay date, so that date stays out of the digest
+    # and every digest made before this keeps its value.
+    pay_date = parsed_pay_date_for_validation || @original_pay_period.pay_date
+    state[:pay_date] = pay_date.iso8601 unless pay_date == @original_pay_period.pay_date
+    # Saved pay lines join the digest only when the paycheck has some, so a
+    # paycheck without them keeps the digest it always had.
+    if original_pay_lines.any?
+      state.merge!(pay_lines: original_pay_lines.map { |line| line.slice(:key, :label, :kind, :source, :amount) },
+        recorded_pay_lines: recorded_pay_line_amounts, intended_pay_lines: pay_line_targets)
+    end
     OpenSSL::HMAC.hexdigest("SHA256", Rails.application.secret_key_base, JSON.generate(canonical_review_state(state.as_json)))
   end
 
@@ -728,7 +1113,7 @@ class IssueCorrectivePaycheckService
     raise StalePreviewError, "The correction preview changed. Refresh and review the current remaining balance before issuing this correction"
   end
 
-  def build_and_calculate_item(overrides)
+  def build_and_calculate_item(overrides, pay_lines: pay_line_targets)
     input_value = ->(key, fallback) { overrides.key?(key) ? overrides[key] : fallback }
     temp = PayrollItem.new(
       employee_id:              @employee.id,
@@ -775,10 +1160,14 @@ class IssueCorrectivePaycheckService
       target_inputs = SINGLE_RATE_HOUR_FIELDS.values.index_with { |field| temp.public_send(field) }.merge(pay_rate: temp.pay_rate)
       temp.custom_columns_data = single_rate_columns(temp.custom_columns_data, target_inputs)
     end
+    changed_lines = original_pay_lines.select { |line| pay_lines.fetch(line[:key]) != line[:amount] }
     temp.payroll_adjustments = original_item.payroll_adjustments.deep_dup
+    changed_lines.select { |line| line[:index] }.each do |line|
+      temp.payroll_adjustments[line[:index]] = temp.payroll_adjustments[line[:index]].merge("amount" => pay_lines.fetch(line[:key]).round(2).to_f)
+    end
     temp.tax_rule_snapshot = original_item.tax_rule_snapshot.deep_dup
     temp.retirement_rule_snapshot = original_item.retirement_rule_snapshot.deep_dup
-    clone_original_payroll_field_entries!(temp)
+    clone_original_payroll_field_entries!(temp, changed_lines.select { |line| line[:entry_id] }.to_h { |line| [ line[:entry_id], pay_lines.fetch(line[:key]) ] })
 
     # Stub YTD context to "as it was when the original was first calculated":
     # i.e. exclude the original item itself from the YTD aggregates. This
@@ -800,7 +1189,7 @@ class IssueCorrectivePaycheckService
     temp
   end
 
-  def clone_original_payroll_field_entries!(temp)
+  def clone_original_payroll_field_entries!(temp, corrected_amounts = {})
     original_item.payroll_item_field_entries.each do |entry|
       copied = temp.payroll_item_field_entries.build(
         payroll_field_definition_id: entry.payroll_field_definition_id,
@@ -817,6 +1206,11 @@ class IssueCorrectivePaycheckService
         notes: entry.notes,
         metadata: entry.metadata.deep_dup
       )
+      if corrected_amounts.key?(entry.id)
+        copied.amount = corrected_amounts.fetch(entry.id)
+        # The recalculation must not reset it from the saved field assignment.
+        copied.correction_amount_locked = true
+      end
       mirror = PayrollComponentMirrors.deduction_for(original_item, entry)
       PayrollComponentMirrors.record!(copied, mirror) if mirror
     end

@@ -846,6 +846,7 @@ import type {
   W2GuMarkReadyResponse,
   CorrectivePaycheckInputs,
   CorrectivePaycheckPreview,
+  CorrectionIncomeTaxFigures,
   SupplementalPayPeriodSummary,
   ReplaceCheckPreview,
   ReplaceCheckResult,
@@ -2509,6 +2510,7 @@ export const payPeriodsApi = {
       supplemental_pay_period: PayPeriod;
       corrective_payroll_item: PayrollItem;
       original_pay_period_id: number;
+      income_tax?: CorrectionIncomeTaxFigures;
     }>(`/admin/pay_periods/${id}/corrective_paychecks`, data, { confirmHighHours }),
   supplementalPayPeriods: (id: number) =>
     api.get<{ supplemental_pay_periods: SupplementalPayPeriodSummary[] }>(
