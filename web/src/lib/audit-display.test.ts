@@ -57,6 +57,19 @@ describe('audit display', () => {
     expect(displayAuditGroupAction(groups[0])).toContain('2 access records');
   });
 
+  it('keeps an access made through Sign in as apart from the person’s own', () => {
+    const own = audit({ display_action: 'Demo Client downloaded Payroll Register' });
+    const signedInAs = audit({
+      id: 2, created_at: '2026-09-23T04:15:11Z',
+      display_action: 'Demo Client downloaded Payroll Register · by someone signed in as Demo Client from the Clerk dashboard',
+    });
+
+    const groups = groupAuditEntries([own, signedInAs]);
+
+    expect(groups).toHaveLength(2);
+    expect(displayAuditGroupAction(groups[1])).toContain('signed in as Demo Client from the Clerk dashboard');
+  });
+
   it('groups a short burst of similar legacy access while retaining every raw record', () => {
     const first = audit({ id: 20, record_id: null, metadata: {}, display_subject: 'Payroll Register' });
     const second = audit({ id: 21, record_id: null, metadata: {}, display_subject: 'Payroll Register' });

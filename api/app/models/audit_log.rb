@@ -5,7 +5,7 @@ class AuditLog < ApplicationRecord
   belongs_to :company, optional: true
   belongs_to :organization, optional: true
 
-  before_validation :derive_actor, on: :create
+  before_validation :derive_actor, :attribute_clerk_sign_in_as, on: :create
 
   validates :actor_type, inclusion: { in: AuditActor::TYPES }
   validate :forbid_tax_client_actor
@@ -19,6 +19,28 @@ class AuditLog < ApplicationRecord
 
   def readonly?
     persisted?
+  end
+
+  def display_metadata
+    metadata.is_a?(Hash) ? metadata.except(ClerkSignInAs::METADATA_KEY, ClerkSignInAs::METADATA_KEY.to_sym) : metadata
+  end
+
+  def clerk_sign_in_as_snapshot
+    return unless view_as_grant_id.nil? && ClerkSignInAs::PERSON_ACTOR_TYPES.include?(actor_type) && metadata.is_a?(Hash)
+
+    snapshot = metadata[ClerkSignInAs::METADATA_KEY]
+    snapshot if snapshot.is_a?(Hash)
+  end
+
+  def staff_display_metadata(staff_organization_id:)
+    details = display_metadata
+    snapshot = clerk_sign_in_as_snapshot
+    return details unless snapshot && staff_organization_id && organization_id == staff_organization_id &&
+      snapshot["organization_id"] == organization_id &&
+      (snapshot["iss"] == ClerkSignInAs::DASHBOARD_ISSUER || real_user_id)
+
+    ids = { "account_id" => snapshot["sub"], "actor_session_id" => snapshot["sid"], "session_id" => snapshot["token_sid"] }.compact
+    ids.empty? ? details : details.merge(ClerkSignInAs::METADATA_KEY => ids)
   end
 
   def self.record!(
@@ -91,6 +113,15 @@ class AuditLog < ApplicationRecord
   end
 
   private
+
+  def attribute_clerk_sign_in_as
+    self.metadata = display_metadata if metadata.is_a?(Hash)
+    return if view_as_grant_id || !Current.clerk_sign_in_as || !ClerkSignInAs::PERSON_ACTOR_TYPES.include?(actor_type)
+
+    # A direct create! may leave the firm out; the ids are shown only to that firm.
+    self.organization_id ||= company&.organization_id || user&.organization_id
+    assign_attributes(Current.clerk_sign_in_as.audit_attributes(organization_id: organization_id, metadata: metadata))
+  end
 
   def forbid_tax_client_actor
     return unless actor_type == "tax_client"
