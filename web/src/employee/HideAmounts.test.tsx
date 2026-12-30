@@ -328,6 +328,8 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const { container } = render(<EmployeeApp />);
     const stub = await screen.findByRole('article');
     await within(stub).findByRole('region', { name: 'This year so far' });
+    // "Something looks wrong?" loads after the stub does, then its contacts.
+    await within(stub).findByText('Rina Calvo', {}, { timeout: 5_000 });
 
     expect(within(stub).getByText('Guam income tax')).toBeTruthy();
     expect(within(stub).queryByText('Legacy tax row')).toBeNull();
