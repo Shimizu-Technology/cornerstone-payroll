@@ -30,7 +30,7 @@ const staff = [
 
 async function newHireFixture(page: Page, onCreate?: (employee: Record<string, unknown>) => void) {
   const company = { id: companyId, name: 'Harbor Finch Kitchen', organization_name: firm, active: true, pay_frequency: 'biweekly',
-    employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', workspace_can_write: true };
+    employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', workspace_can_write: true, portal_payroll_files_enabled: true };
   await page.route('**/api/v1/**', (route) => json(route, { data: [], pay_stubs: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 50 } }));
   await page.route('**/api/v1/cable_ticket', (route) => json(route, { ticket: 'synthetic-ticket', expires_in: 60 }));
   await page.routeWebSocket(/\/cable\?ticket=/, (socket) => {
@@ -46,6 +46,11 @@ async function newHireFixture(page: Page, onCreate?: (employee: Record<string, u
   } }));
   await page.route('**/api/v1/companies', (route) => json(route, { companies: [company], current_company_id: companyId }));
   await page.route('**/api/v1/client/employee_intake_settings**', (route) => json(route, { data: { enabled: false } }));
+  // The new hire's request, which Change requests opens after the save.
+  await page.route('**/api/v1/client/employee_change_requests/77', (route) => json(route, { data: {
+    id: 77, status: 'pending', request_kind: 'create', employee_id: staff[0].id, employee_name: 'Wren Okabe',
+    requested_by_id: 51, requested_by_name: 'Sloane Fixture', created_at: '2026-12-30T00:00:00Z', updated_at: '2026-12-30T00:00:00Z',
+  } }));
   await page.route('**/api/v1/client/employees**', (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === 'POST') {
@@ -53,7 +58,7 @@ async function newHireFixture(page: Page, onCreate?: (employee: Record<string, u
       onCreate?.(employee);
       return json(route, {
         data: { ...staff[0], first_name: employee.first_name, last_name: employee.last_name },
-        change_request: { id: 77, status: 'pending' },
+        change_request: { id: 77, status: 'pending', request_kind: 'create' },
         message: `${employee.first_name} ${employee.last_name} is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`,
       }, 201);
     }
@@ -101,7 +106,13 @@ test('an approval-first new hire sends its payment method and says who has it', 
   await expect(page.getByText(w4Help.filing_status)).toBeVisible();
   await page.getByRole('button', { name: /Create Employee|Save employee/ }).click();
 
-  await expect(page.getByText(`Wren Okabe is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`)).toBeVisible();
+  // In the page, in place of the server's "nothing else you need to do": a hire who worked needs their hours sent.
+  const saved = page.locator('[data-new-hire-saved]');
+  await expect(saved).toHaveText(`Wren Okabe was saved for ${firm} to review. If they already worked, their hours still need to be sent.Open Pay period files`);
+  await expect(page.getByText(/nothing else you need to do/)).toHaveCount(0);
+  await expect(saved.getByRole('link', { name: 'Open Pay period files' })).toHaveAttribute('href', '/payroll-files');
+  // Said once: no notification with the same words.
+  await expect(page.getByText(/Wren Okabe was saved for/)).toHaveCount(1);
   expect(sent).toMatchObject({ first_name: 'Wren', employment_type: 'hourly', payment_delivery_method: 'paper_check' });
 });
 

@@ -113,6 +113,14 @@ describe('ChecksPanel status changes', () => {
     expect(apiMocks.list).toHaveBeenCalledTimes(2);
   });
 
+  it('names the Payroll tab search when it hides every check', async () => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} searchTerm="  Jordan " />);
+    expect(await screen.findByText('No checks match “Jordan”, the search on the Payroll tab.')).toBeTruthy();
+    expect(screen.queryByText('No checks match this search.')).toBeNull();
+  });
+
 });
 
 describe('ChecksPanel recording many checks as issued', () => {

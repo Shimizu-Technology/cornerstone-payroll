@@ -1,4 +1,5 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
+import { REOPEN_UNPAID_LABEL, voidRunLabel } from './correctionLabels';
 import type { CorrectionRunResponse, VoidPayPeriodResponse } from '@/services/api';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
@@ -469,7 +470,7 @@ export function CorrectionPanel({
 
       {/* ---- Action buttons ---- */}
       <div className="flex flex-wrap gap-2" role="group" aria-label="Correction actions">
-        {canVoid && <Button variant="outline" disabled={anyActionInFlight} onClick={() => { setShowReopenModal(true); setReopenReason(''); setReopenError(null); void loadPreflight('reopen'); }}>Reopen unpaid payroll</Button>}
+        {canVoid && <Button variant="outline" disabled={anyActionInFlight} onClick={() => { setShowReopenModal(true); setReopenReason(''); setReopenError(null); void loadPreflight('reopen'); }}>{REOPEN_UNPAID_LABEL}</Button>}
         {canVoid && (
           <Button
             variant="outline"
@@ -482,9 +483,7 @@ export function CorrectionPanel({
                       void loadPreflight('void');
             }}
           >
-            {isCorrection
-              ? 'Void This Correction Run'
-              : 'Void This Pay Period'}
+            {voidRunLabel(isCorrection)}
           </Button>
         )}
 

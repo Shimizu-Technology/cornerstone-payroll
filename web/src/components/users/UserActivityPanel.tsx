@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 import { auditLogsApi, type AuditLogEntry } from '@/services/api';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { formatGuamDateTime } from '@/lib/utils';
 import { presentUserAgent } from '@/lib/user-agent';
 import { AuditEventDetails } from '@/components/audit/AuditEventDetails';
@@ -23,6 +24,8 @@ import { displayAuditGroupAction, formatFormNames, groupAuditEntries, type Audit
 interface UserActivityPanelProps {
   user: User;
   onClose: () => void;
+  /** The button that opened the panel, taken from the click; focus goes back there on close. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 type ActivityView = 'performed' | 'sign_ins' | 'account';
@@ -34,7 +37,7 @@ function fallbackAction(action: string): string {
   return verb ? formatFormNames(verb) : action;
 }
 
-export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): ReactElement {
+export function UserActivityPanel({ user, onClose, returnFocusRef }: UserActivityPanelProps): ReactElement {
   const [view, setView] = useState<ActivityView>('performed');
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [page, setPage] = useState(1);
@@ -93,20 +96,12 @@ export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): Re
     };
   }, [loadPage]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
   const groupedLogs = useMemo(() => groupAuditEntries(logs), [logs]);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-neutral-950/35 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label={`Activity for ${user.name}`}>
-      <button className="absolute inset-0 cursor-default" onClick={onClose} aria-label="Close activity panel" />
-      <section className="relative flex h-full w-full max-w-2xl animate-in flex-col bg-white shadow-2xl duration-300 slide-in-from-right">
+    // The app's Dialog keeps Tab and Escape in this layer and hands focus back to the opener.
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }} placement="right" returnFocusRef={returnFocusRef}>
+      <DialogContent variant="drawer" aria-label={`Activity for ${user.name}`} className="flex-col shadow-2xl">
         <header className="flex items-start justify-between border-b border-neutral-200 px-4 py-5 sm:px-6">
           <div className="min-w-0 pr-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-primary-700">
@@ -185,8 +180,8 @@ export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): Re
             </>
           )}
         </div>
-      </section>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

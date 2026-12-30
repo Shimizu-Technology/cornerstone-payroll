@@ -250,6 +250,8 @@ for (const viewport of VIEWPORTS) {
     await baseRoutes(page, usersRoutes, { role: 'org_admin', capabilities: ['payroll_operations', 'manage_users'] });
     await page.goto('/settings/users');
     await expect(page.getByText('Riley Example').filter({ visible: true }).first()).toBeVisible();
+    // On a phone the rarer actions sit under each person's More; open them all to measure.
+    for (const more of await page.getByLabel(/^More actions for /).filter({ visible: true }).all()) await more.click();
     const report = await page.evaluate(() => {
       const visible = (el: Element) => (el as HTMLElement).offsetParent !== null;
       const problems: string[] = [];

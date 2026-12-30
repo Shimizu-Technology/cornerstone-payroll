@@ -64,6 +64,12 @@ function tipTreatmentNote(row: ImportPreviewRow): string | null {
   return row.tips_already_paid ? 'Already paid out' : 'Paid in check';
 }
 
+// Staff read "the client's updated files", never a revision number (words.md).
+function clientFilesName(revision: number | null | undefined): string {
+  return revision && revision > 1 ? 'the client’s updated files' : 'the client’s files';
+}
+const sentenceStart = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
 export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, companyId, descriptor, onSourcePreviewed, onImportComplete, canReactivateWorkers = false, canRehireWorkers = false }: ImportModalProps) {
   const activeSourceType = descriptor?.key || 'mosa_revel';
   const sourcePickers = pickersForDescriptor(descriptor);
@@ -894,7 +900,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // The client sent the workbook or a link to it, so "No tips or loans" is not staff's to choose.
   const waiverBlockedReason = clientWorkbookChoice === 'link'
     ? 'The client sent a link to the workbook. Attach the workbook from the link above.'
-    : clientWorkbookChoice === 'attach' ? 'The client attached a workbook. Open the client revision again so it is included.' : null;
+    : clientWorkbookChoice === 'attach' ? 'The client attached a workbook. Open the client’s files again so it is included.' : null;
   const staffWaived = noTipsOrLoans && !waiverBlockedReason;
   const missingSources = packageSources.filter((source) => source.required && !source.present
     && !(source.waiver_label && (staffWaived || clientWaivedSources)));
@@ -1135,8 +1141,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         )}
 
         {step === 'upload' && duplicateRevision && <div className="space-y-2 rounded-lg border border-warning-200 p-4">
-          <p>These files were already applied. Review them with the changes from the pending client revision.</p>
-          <Button disabled={loading} onClick={() => void handlePreview(duplicateRevision.id)}>Use this import for the client’s revision {duplicateRevision.revision}</Button>
+          <p>These files were already applied. Review them with the changes in {clientFilesName(duplicateRevision.revision)}.</p>
+          <Button disabled={loading} onClick={() => void handlePreview(duplicateRevision.id)}>Use this import for {clientFilesName(duplicateRevision.revision)}</Button>
         </div>}
 
         <div inert={step === 'applying'} className={showSources ? 'flex flex-col gap-4 xl:flex-row xl:items-start' : 'contents'}>
@@ -1145,23 +1151,23 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             importId={previewData.source_package.id} documents={previewData.source_package.documents} />
         )}
         <div className={showSources ? 'min-w-0 flex-1 xl:order-1' : 'contents'}>
-        {previewData?.pending_portal_source && !previewData.portal_source && <section className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-4" aria-label="Pending client revision">
-          <p className="text-sm">A client revision is waiting. Confirm that this import uses the files and changes for that revision. The selection is recorded only when this import applies successfully.</p>
-          <h3 className="font-semibold">Client revision {previewData.pending_portal_source.revision} · changes for this period</h3>
+        {previewData?.pending_portal_source && !previewData.portal_source && <section className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-4" aria-label="Client’s files waiting">
+          <p className="text-sm">{previewData.pending_portal_source.revision > 1 ? 'The client sent updated files.' : 'The client sent files.'} Confirm that this import uses those files and changes. The choice is recorded only when this import applies successfully.</p>
+          <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.pending_portal_source.revision))} · changes for this period</h3>
           <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.pending_portal_source.period_id}`}>Open retained portal submission</Link>
-          <p className="text-sm">Select this revision to fill owner pay and extra hours for review. Review other changes separately before finalizing payroll.</p>
+          <p className="text-sm">Choose these files to fill owner pay and extra hours for review. Review other changes separately before finalizing payroll.</p>
           <p className="text-sm">Workbook choice: {previewData.pending_portal_source.workbook_choice === 'attach' ? 'Attached workbook' : previewData.pending_portal_source.workbook_choice === 'link' ? 'Link sent' : previewData.pending_portal_source.workbook_choice === 'none' ? 'No tips or loans this period' : 'Not recorded'}</p>
           {previewData.pending_portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
           <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.pending_portal_source.changes.map((row, index) => <li className="break-words [overflow-wrap:anywhere]" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
           {previewData.pending_portal_source.notes && <p className="whitespace-pre-wrap break-words text-sm">{previewData.pending_portal_source.notes}</p>}
           {previewData.pending_portal_source.changes_link_url && <a className="break-all text-sm underline" href={previewData.pending_portal_source.changes_link_url} target="_blank" rel="noopener noreferrer">Client’s tips &amp; loans workbook link</a>}
-          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={loading} checked={usePendingRevision} onChange={e => { setUsePendingRevision(e.target.checked); setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setReviewedOverwrite(false); }} />Use this import for the client’s revision {previewData.pending_portal_source.revision}</label>
+          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={loading} checked={usePendingRevision} onChange={e => { setUsePendingRevision(e.target.checked); setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setReviewedOverwrite(false); }} />Use this import for {clientFilesName(previewData.pending_portal_source.revision)}</label>
         </section>}
         {previewData?.portal_source && <section aria-label="Portal change checklist" className="min-w-0 space-y-2 rounded-lg border border-primary-200 bg-primary-50 p-4">
-          <h3 className="font-semibold">Client revision {previewData.portal_source.revision} · changes for this period</h3>
+          <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.portal_source.revision))} · changes for this period</h3>
           <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.portal_source.period_id}`}>Open retained portal submission</Link>
           <p className="text-sm">Submitted evidence stays unchanged. Owner pay and extra hours are filled below for confirmation; other changes still need staff review before finalizing payroll.</p>
-          {!previewData.portal_source.current && <p className="text-sm font-semibold">You chose an older client revision, not the latest one. Reason: {previewData.portal_source.superseded_reason}</p>}
+          {!previewData.portal_source.current && <p className="text-sm font-semibold">You chose files the client sent earlier, not their latest ones. Reason: {previewData.portal_source.superseded_reason}</p>}
           {previewData.portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
           <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.portal_source.changes.map((row, index) => <li className="break-words" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
           {previewData.portal_source.notes && <p className="whitespace-pre-wrap break-words text-sm">{previewData.portal_source.notes}</p>}
@@ -1397,7 +1403,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               <div className="rounded-lg border border-danger-200 bg-danger-50 px-4 pb-4 pt-1 text-sm">{ownerPayFeedback}</div>
             )}
             {reviewClientChanges && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
-              <h3 className="font-semibold">From the client’s changes · revision {activeChangePrefill?.revision}</h3>
+              <h3 className="font-semibold">From the client’s changes</h3>
               {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>}
               {extraHoursRemovals.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
                 <p className="font-medium">Extra hours to remove</p>
@@ -1410,7 +1416,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.requires_pay_decision && <p className="text-sm font-medium text-warning-900">Earlier client pay is no longer selected. Enter new pay for this period, or choose No pay this period and record why. Exclude from payroll below has the same effect: no paycheck for this run.</p>}
                   <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" disabled={loading} checked={isNoPay(change) || !!clientDeclines[change.change_index]} onChange={event => { setClientDeclines(current => ({ ...current, [change.change_index]: event.target.checked })); setConfirmedClientChangeList(null); setReviewedOverwrite(false); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id ? { ...row, disposition: event.target.checked ? 'excluded' : 'included', disposition_reason: event.target.checked ? noPayReason(change) : '' } : row)); }} />{change.requires_pay_decision ? 'No pay this period for' : 'Don’t apply this change for'} {change.employee_name || 'missing employee'}</label>
                   {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">This person’s file row isn’t in this payroll, so their new extra hours can’t be paid here. Include the row, or choose “Don’t apply this change” and say why.</p>}
-                  {change.previous_value && <p className="text-sm text-neutral-600">Previous entry: {change.previous_value} → This revision: {change.amount || change.hours || 'None'}</p>}
+                  {change.previous_value && <p className="text-sm text-neutral-600">Previous entry: {change.previous_value} → Now: {change.amount || change.hours || 'None'}</p>}
                   {changeRequiresAdjustmentReason(change) && <Input label={`Reason for changing ${change.employee_name}'s entry`} disabled={loading} value={clientAdjustmentReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientAdjustmentReasons(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />}
                   {(isNoPay(change) || clientDeclines[change.change_index]) && <Input label={`Reason for ${change.requires_pay_decision ? 'no pay for' : 'declining'} ${change.employee_name || 'this change'}`} disabled={loading} value={isNoPay(change) ? noPayReason(change) : clientDeclineReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientDeclineReasons(current => ({ ...current, [change.change_index]: event.target.value })); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id && row.disposition === 'excluded' ? { ...row, disposition_reason: event.target.value } : row)); setConfirmedClientChangeList(null); }} />}
                   {change.error && <p role={clientDeclines[change.change_index] ? undefined : 'alert'} className={clientDeclines[change.change_index] ? 'text-sm text-neutral-600' : 'text-sm text-danger-700'}>{clientDeclines[change.change_index] ? `Will not be applied: ${change.error}` : change.error}</p>}

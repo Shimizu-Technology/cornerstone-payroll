@@ -49,6 +49,8 @@ for (const width of [320, 390]) {
 
     await page.goto('/settings/users');
     await expect(page.getByText(longEmail).filter({ visible: true })).toBeVisible();
+    // On a phone, Activity sits under each person's More.
+    await page.getByText(/^More$/).filter({ visible: true }).first().click();
     await expect(page.getByRole('button', { name: 'Activity', exact: true }).filter({ visible: true })).toBeVisible();
     await expectFitsViewport(page, width);
 

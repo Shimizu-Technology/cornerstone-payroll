@@ -64,7 +64,9 @@ async function expectLastControlReachable(page: Page, scope: Locator, exclude = 
   await page.evaluate(() => window.scrollTo({ top: document.scrollingElement!.scrollHeight, behavior: 'instant' }));
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   const result = await scope.evaluate((root, excluded) => {
-    const controls = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([type=hidden]), select, textarea')]
+    const controls = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([type=hidden]), select, textarea, summary')]
+      // WebKit still gives boxes to what a closed <details> hides; only its summary can be used.
+      .filter((node) => node.matches('summary') || !node.closest('details:not([open])'))
       .filter((node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden')
       .filter((node) => !excluded || !node.closest(excluded));
     const last = controls.at(-1)!;

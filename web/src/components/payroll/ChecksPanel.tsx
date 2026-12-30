@@ -562,6 +562,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         ].some((value) => value?.toLowerCase().includes(normalizedSearch));
       })
     : checks;
+  // The search comes from the Payroll tab's employee search, so name it here.
+  const pageSearchNote = `“${searchTerm.trim()}”, the search on the Payroll tab`;
   const checksById = new Map(checks.map((item) => [item.id, item]));
   const statementSearchTerms = [normalizedSearch, statementSearch.trim().toLowerCase()].filter(Boolean);
   const filteredStatements = statementItems.filter((item) =>
@@ -741,7 +743,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                 {selectedStubIds.length > 0 && <Button size="sm" variant="outline" onClick={() => setSelectedStubIds([])}>Clear selection ({selectedStubIds.length})</Button>}
               </div>
             </div>
-            {filteredStatements.length === 0 && <p className="mt-4 text-sm text-neutral-500">No earnings statements match this search.</p>}
+            {filteredStatements.length === 0 && <p className="mt-4 text-sm text-neutral-500">{normalizedSearch && !statementSearch.trim() ? `No earnings statements match ${pageSearchNote}.` : 'No earnings statements match this search.'}</p>}
             {[true, false].map((statementOnly) => {
               const groupItems = filteredStatements.filter((item) => item.statement_only === statementOnly);
               if (!groupItems.length) return null;
@@ -816,7 +818,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {/* Checks table */}
       {filteredChecks.length === 0 ? (
         <div className="py-8 text-center text-gray-500 text-sm">
-          {normalizedSearch ? 'No checks match this search.' : <>
+          {normalizedSearch ? `No checks match ${pageSearchNote}.` : <>
             No paper checks were issued for this pay period.
             <span className="mt-1 block">Tax payments, other checks and every check written so far are on <InAppLink className="font-semibold text-primary-700 underline" to="/checks-payments">Payments &amp; check register</InAppLink>.</span>
           </>}

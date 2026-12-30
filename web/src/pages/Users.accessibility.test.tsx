@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   },
   companies: { list: vi.fn() },
   assignments: { list: vi.fn(), updateClientManagement: vi.fn() },
+  auditLogs: { list: vi.fn() },
 }));
 
 vi.mock('@/services/api', () => ({
@@ -24,7 +25,7 @@ vi.mock('@/services/api', () => ({
   taxStaffAccessGrantsApi: { update: vi.fn() },
   companiesApi: apiMocks.companies,
   companyAssignmentsApi: apiMocks.assignments,
-  auditLogsApi: { list: vi.fn() },
+  auditLogsApi: apiMocks.auditLogs,
   ApiError: class ApiError extends Error {},
 }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -73,6 +74,55 @@ beforeEach(() => {
 });
 
 describe('Users accessible account controls', () => {
+  it('keeps Edit and Resend on a phone card and puts the rarer actions under More, by name and keyboard', async () => {
+    const user = userEvent.setup();
+    apiMocks.users.list.mockResolvedValue({ data: [{ ...originalUser, invitation_pending: true, can_reset_two_step: true }] });
+    render(<Users />);
+    const more = inPresentation(await screen.findAllByLabelText('More actions for Ari Ledger'), 'mobile');
+    const menu = more.closest('details') as HTMLDetailsElement;
+    const card = menu.parentElement as HTMLElement;
+    // Only the common actions sit outside More.
+    const outside = Array.from(card.children).filter(child => child !== menu).map(child => child.textContent?.trim());
+    expect(outside).toEqual(['Edit', 'Resend']);
+    for (const name of ['Activity', 'Client management', 'Reset two-step sign-in', 'Deactivate', 'Delete user Ari Ledger (ari-ledger@example.invalid)']) {
+      expect(within(menu).getByRole('button', { name, hidden: true })).toBeTruthy();
+    }
+    expect(menu.open).toBe(false);
+    // JSDOM doesn't open <details> from the keyboard; the browser spec checks Enter.
+    await user.click(more);
+    expect(menu.open).toBe(true);
+    more.focus();
+    await user.keyboard('{Escape}');
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(more);
+    // The desktop row keeps every action in view.
+    const row = inPresentation(screen.getAllByRole('button', { name: 'Reset two-step sign-in', hidden: true }), 'desktop');
+    expect(row.closest('details')).toBeNull();
+  });
+
+  it('closes Activity before More, one Escape at a time, with focus in and back out', async () => {
+    const user = userEvent.setup();
+    apiMocks.auditLogs.list.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1 } });
+    render(<Users />);
+    const more = inPresentation(await screen.findAllByLabelText('More actions for Ari Ledger'), 'mobile');
+    const menu = more.closest('details') as HTMLDetailsElement;
+    await user.click(more);
+    const activity = within(menu).getByRole('button', { name: 'Activity' });
+    await user.click(activity);
+    const panel = await screen.findByRole('dialog', { name: 'Activity for Ari Ledger' });
+    await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true));
+    // The app's Dialog makes the page behind inert, so Tab stays in the panel.
+    expect(menu.closest('[inert]')).toBeTruthy();
+    expect(panel.closest('[inert]')).toBeNull();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activity for Ari Ledger' })).toBeNull());
+    expect(menu.open).toBe(true);
+    expect(document.activeElement).toBe(activity);
+    await user.keyboard('{Escape}');
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(more);
+  });
+
   it('marks a legacy admin account in both the phone and desktop lists', async () => {
     apiMocks.users.list.mockResolvedValue({ data: [{ ...originalUser, id: 3, name: 'Legacy Admin', email: 'legacy-admin@example.invalid', role: 'admin' }, originalUser] });
     render(<Users />);

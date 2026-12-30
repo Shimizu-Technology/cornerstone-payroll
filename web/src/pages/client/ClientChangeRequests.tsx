@@ -25,13 +25,22 @@ import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstActio
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
+import { CLIENT_PORTAL_MODULE, clientFileSending } from '@/lib/clientFileSending';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
   // Where the client runs its own employees, most changes are used at once
   // and the firm verifies them afterwards: never say the firm checks first.
-  const clientManaged = useCompany().activeCompany?.client_managed_employee_lifecycle === true;
+  const { activeCompany } = useCompany();
+  const clientManaged = activeCompany?.client_managed_employee_lifecycle === true;
+  // Where a new hire's hours can go: the same checks as the Pay period files page and the plan check behind Messages.
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const portalsAllowed = permitsCompanyModule(CLIENT_PORTAL_MODULE, activeCompany?.id);
+  const hoursLink = clientFileSending(activeCompany, portalsAllowed).on
+    ? { to: '/payroll-files', label: 'Open Pay period files' }
+    : portalsAllowed ? { to: '/messages', label: 'Open Messages' } : null;
   const pageAbout = clientManaged
     ? `Changes that wait for ${firm}, like changes to your own employee record, and where each one stands. Other changes you make are used right away, and ${firm} checks them after.`
     : `New hires, pay, W-4s and other changes ${firm} checks before payroll uses them, and where each one stands.`;
@@ -39,7 +48,7 @@ export function ClientChangeRequests() {
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
   const navigate = useNavigate();
-  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null } | null;
+  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; noticeInPage?: boolean } | null;
   const [requests, setRequests] = useState<EmployeeChangeRequest[]>([]);
   const [requestsMeta, setRequestsMeta] = useState<BoundedListMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -52,6 +61,8 @@ export function ClientChangeRequests() {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<EmployeeChangeRequest | null>(null);
   const [notice, setNotice] = useState<string | null>(routeState?.portalNotice || null);
+  // A new hire's next step stays in the page with its link, not in a notice that closes.
+  const [savedHireNotice] = useState<string | null>(routeState?.noticeInPage ? routeState.portalNotice || null : null);
   const query = new URLSearchParams(location.search);
   const requestedSelection = Number(query.get('request_id')) || routeState?.selectedRequestId || null;
   const pendingSelection = useRef<number | null>(null);
@@ -186,7 +197,12 @@ export function ClientChangeRequests() {
           : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {notice && <ActionFeedback tone="success" message={notice} />}
+        {notice && notice === savedHireNotice && !viewOnly
+          ? <div data-new-hire-saved role="status" className="rounded-lg border border-success-200 bg-success-50 p-3 text-sm text-success-900">
+            <p>{notice}{hoursLink ? '' : ` Ask ${firm} how to send them.`}</p>
+            {hoursLink && <Link className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={hoursLink.to}>{hoursLink.label}</Link>}
+          </div>
+          : notice && <ActionFeedback tone="success" message={notice} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         {profileRequestsEnabled && (
