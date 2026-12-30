@@ -343,6 +343,7 @@ function FormerNotice(): ReactElement | null {
   );
 }
 
+/** On Home, and on Pay, where people look for it first. */
 function NextPayday(): ReactElement | null {
   const { state, isFormer } = useReadySession();
   const date = state.info.nextPayday;
@@ -369,6 +370,7 @@ function NextPayday(): ReactElement | null {
 // links to) loads alongside Home's own reads instead of in everyone's first download.
 const ClockHomeCard = lazy(() => import('./clock').then((m) => ({ default: m.ClockHomeCard })));
 const ScheduleHomeCard = lazy(() => import('./schedule').then((m) => ({ default: m.ScheduleHomeCard })));
+const AskedForHomeLine = lazy(() => import('./askedForCards').then((m) => ({ default: m.AskedForHomeLine })));
 
 export function HomeTab(): ReactElement {
   const { state: session } = useReadySession();
@@ -386,6 +388,8 @@ export function HomeTab(): ReactElement {
           <ClockHomeCard key={`clock:${session.link.id}`} />
         </Suspense>
       )}
+      {/* What they asked for, only while it waits or was just answered. Nothing holds its place: most days there is nothing. */}
+      <Suspense fallback={null}><AskedForHomeLine key={`asked:${session.link.id}`} /></Suspense>
       <NextPayday />
       <JobLine />
       {session.info.features.phoneClock && (
@@ -618,6 +622,7 @@ export function PayTab(): ReactElement {
   if (!session.info.features.stubs) {
     return (
       <Page title="Pay stubs">
+        <NextPayday />
         <div className="emp-pay-grid">
           <Card title="Your pay"><PayComingSoon /></Card>
           <Card title="Pay stub" className="emp-wide-only">
@@ -655,6 +660,7 @@ function PayDesktop(): ReactElement {
 
   return (
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
+      <NextPayday />
       <div className="emp-pay-grid">
         <Card title="Your pay">
           <ContractorTaxNote />
@@ -721,6 +727,7 @@ function PayListPhone(): ReactElement {
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);
   return (
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
+      <NextPayday />
       {/* The desktop card's title, for screen readers: its sections' h3s don't skip a level. */}
       <Card><h2 className="sr-only">Your pay</h2><ContractorTaxNote />{body}<PayStubDeliveryChoice /></Card>
     </Page>

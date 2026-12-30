@@ -9,6 +9,8 @@ export interface EntryChangeRequest {
   kind: 'withdrawal' | 'change';
   status: EntryChangeStatus;
   reason: string;
+  /** The Guam day the shift started when this was asked; a later edit can move the shift. Null when it wasn't sent. */
+  originalDay: string | null;
   requestedClockedInAt: string | null;
   requestedClockedOutAt: string | null;
   requestedUnpaidBreakSeconds: number | null;
@@ -72,6 +74,7 @@ export function parseEntryChangeRequest(value: unknown): EntryChangeRequest | nu
     kind: row.kind,
     status: row.status as EntryChangeStatus,
     reason: row.reason,
+    originalDay: str(record(row.original)?.clock_in_work_date),
     requestedClockedInAt: str(row.requested_clocked_in_at),
     requestedClockedOutAt: str(row.requested_clocked_out_at),
     requestedUnpaidBreakSeconds: num(row.requested_unpaid_break_seconds),

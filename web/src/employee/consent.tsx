@@ -259,12 +259,13 @@ function ConsentCard({
   // Pay and Tax forms link here to change how pay stubs come.
   const anchor = item.kind === 'pay_statements' ? PAY_STUB_DELIVERY_ANCHOR : undefined;
   const cardRef = useRef<HTMLElement>(null);
-  const { hash } = useLocation();
+  // The visit too: the same link followed again brings focus back here.
+  const { hash, key: visit } = useLocation();
   useEffect(() => {
     if (!anchor || hash !== `#${anchor}`) return;
     cardRef.current?.scrollIntoView?.({ block: 'start' });
     cardRef.current?.focus({ preventScroll: true });
-  }, [anchor, hash]);
+  }, [anchor, hash, visit]);
 
   return (
     <Card
