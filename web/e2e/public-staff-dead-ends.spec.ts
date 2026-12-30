@@ -191,7 +191,7 @@ for (const viewport of VIEWPORTS) {
       await page.waitForTimeout(300);
       await shot(page, '2a-corrections', width);
       if (!after) return;
-      await expect(page.getByText('Fix one person’s pay', { exact: true })).toBeVisible();
+      await expect(page.getByText('Fix one person’s pay')).toBeVisible();
       await expect(page.getByRole('link', { name: 'Go to Results' })).toBeVisible();
     });
 

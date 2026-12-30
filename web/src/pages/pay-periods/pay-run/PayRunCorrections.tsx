@@ -35,7 +35,7 @@ export function PayRunCorrections({
   // say, so nothing here promises or rules one out.
   const buttonLines = redoes ? [
     ...(payPeriod.can_void ? ['Reopen unpaid payroll: change this payroll before it’s paid.', 'Void This Pay Period: cancel this whole payroll.'] : []),
-    ...(fixesOnePerson ? ['Correct, on Results: fix one person’s pay.'] : []),
+    ...(fixesOnePerson ? ['Correct, on Results: fix just one person’s pay.'] : []),
   ] : [];
   const redoText = !redoes ? null
     : [

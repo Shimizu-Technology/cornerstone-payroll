@@ -104,7 +104,7 @@ for (const viewport of VIEWPORTS) {
       await check(lines.getByRole('listitem')).toHaveText([
         'Reopen unpaid payroll: change this payroll before it’s paid.',
         'Void This Pay Period: cancel this whole payroll.',
-        'Correct, on Results: fix one person’s pay.',
+        'Correct, on Results: fix just one person’s pay.',
       ]);
       await check(corrections.getByText(/The app checks what’s been paid first and tells you if one isn’t possible\./)).toBeVisible();
       await lines.scrollIntoViewIfNeeded();

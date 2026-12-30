@@ -42,7 +42,7 @@ describe('PayRunCorrections', () => {
     expect(within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent)).toEqual([
       'Reopen unpaid payroll: change this payroll before it’s paid.',
       'Void This Pay Period: cancel this whole payroll.',
-      'Correct, on Results: fix one person’s pay.',
+      'Correct, on Results: fix just one person’s pay.',
     ]);
     expect(screen.getByText(/The app checks what’s been paid first and tells you if one isn’t possible\./)).toBeTruthy();
     expect(screen.queryByText(/void it below|already gone out|nobody has been paid/)).toBeNull();
@@ -52,7 +52,7 @@ describe('PayRunCorrections', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false }))} /></MemoryRouter>);
     expect(screen.queryByText(/Reopen unpaid payroll|Void This Pay Period/)).toBeNull();
     expect(screen.getByText(/ask an admin to void it and start a correction run/)).toBeTruthy();
-    expect(within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Correct, on Results: fix one person’s pay.']);
+    expect(within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Correct, on Results: fix just one person’s pay.']);
   });
 
   it('leaves Replace check out when no check can be replaced', () => {
