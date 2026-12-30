@@ -86,6 +86,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [searchParams] = useSearchParams();
   const inbox = searchParams.get('inbox');
   const hasInboxReturn = Boolean(inbox && /^\/app\/client-inbox(?:\?|$)/.test(inbox));
+  // From "Did <name> already work?" after adding a new hire: open the form on a New hire row for them.
+  const newHireName = audience === 'client' && searchParams.get('add') === 'new_hire' ? searchParams.get('name')?.trim().slice(0, 120) || null : null;
   const { activeCompanyId, activeCompany } = useCompany();
   const clientViewOnly = useClientViewOnly();
   const viewOnly = audience === 'client' && clientViewOnly;
@@ -100,6 +102,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   // While drawing, not in an effect: an effect runs a moment after the page
   // appears, and would close a form the person had already opened.
   if (editing && editing.belongsTo !== editingFor) setEditing(null);
+  const [openedForNewHire, setOpenedForNewHire] = useState(false);
   const firm = useFirmName();
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
@@ -186,6 +189,11 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const otherDrafts = period.drafts.filter(d => d !== currentDraft);
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
+  // An update form opens by itself once, when the link asked for a new hire's hours.
+  if (newHireName && canSubmit && current && !editing && !openedForNewHire) {
+    setOpenedForNewHire(true);
+    setEditing({ belongsTo: editingFor });
+  }
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const state = clientPeriodState(period, firm);
   const headerDescription = audience === 'client'
@@ -244,7 +252,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
             {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
-            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)}
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} newHireName={newHireName} onCancel={() => setEditing(null)}
               onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
           </div>}
         </section>
@@ -279,7 +287,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>
 
         {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
-          <SubmissionForm period={period} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+          <SubmissionForm period={period} newHireName={newHireName} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

@@ -1504,3 +1504,71 @@ it('says beside Notes, before sending, that a note alone isn’t a change and wh
   expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
   expect(notes.getAttribute('aria-describedby')).toBeNull();
 });
+
+it('starts extra hours on someone’s only job or only pay rate, still showing the rate, and leaves a real choice open', async () => {
+  mocks.employees.mockResolvedValue([
+    { id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] },
+    { id: 181, name: 'Noa Sample', hourly: true, regular_extra_hours_rate: '20.13', wage_rates: [] },
+    { id: 182, name: 'Lee Example', hourly: true, wage_rates: [{ id: 10, label: 'Prep', rate: '18.0' }, { id: 11, label: 'Line', rate: '19.0' }] },
+  ]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  await screen.findByRole('option', { name: 'Ken Sample' });
+  const job = (): HTMLSelectElement => screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  expect(job().value).toBe('9');
+  expect(job().selectedOptions[0].text).toBe('Prep · $18.00/hr');
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
+  expect(job().value).toBe('regular');
+  expect(job().selectedOptions[0].text).toBe('Regular pay rate · $20.13/hr');
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '182' } });
+  expect(job().value).toBe('');
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+  expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, employee_wage_rate_id: 9, regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
+});
+
+it('opens an update by saying files stay as sent, with a way straight to the changes', async () => {
+  render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
+  const box = screen.getByText('Adding hours or another change?').closest('[data-update-choices]') as HTMLElement;
+  expect(box.textContent).toContain('Your files stay as you sent them, so you don’t need to choose them again.');
+  expect(box.textContent).toContain('Choose a file below only if that file changed.');
+  // It comes before the first file box.
+  const firstFile = screen.getByLabelText('Revel hours report (PDF)');
+  expect(box.compareDocumentPosition(firstFile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(within(box).getByRole('button', { name: 'Go to the changes' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('No, nothing else changed')));
+});
+
+it('says nothing about keeping files on a first send', () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  expect(screen.queryByText('Adding hours or another change?')).toBeNull();
+});
+
+it('says where to tell the firm someone left, beside the changes, in a new tab that keeps the form', () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  expect(screen.queryByText('Did someone leave?')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  const line = screen.getByText('Did someone leave?').closest('[data-someone-left]') as HTMLElement;
+  expect(line.textContent).toContain('That isn’t a change on this form.');
+  expect(line.textContent).toContain('choose Someone left to give Tasa Bookkeeping their last day.');
+  const link = within(line).getByRole('link', { name: 'Employees (opens in a new tab)' });
+  expect(link.getAttribute('href')).toBe('/employees');
+  expect(link.getAttribute('target')).toBe('_blank');
+});
+
+it('opened for a new hire’s hours, starts on Yes with a New hire row for them, and never adds a second one', () => {
+  const { unmount } = render(<SubmissionForm period={period} newHireName="Paul Sample" onSent={vi.fn()} />);
+  expect(screen.getByLabelText('Yes, add what changed')).toHaveProperty('checked', true);
+  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Paul Sample');
+  expect(screen.getByLabelText('Hours worked this payday (optional)')).toBeTruthy();
+  unmount();
+  const sent = { ...keptRevision, no_changes: false, changes: [{ kind: 'new_hire' as const, label: 'New hire', name: 'Paul Sample', hours: '12' }] };
+  render(<SubmissionForm period={period} current={sent} newHireName="paul sample" onSent={vi.fn()} />);
+  expect(screen.getAllByLabelText('Name')).toHaveLength(1);
+});

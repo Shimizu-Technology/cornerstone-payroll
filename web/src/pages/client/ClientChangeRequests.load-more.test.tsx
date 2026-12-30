@@ -9,6 +9,7 @@ import { ClientChangeRequests } from './ClientChangeRequests';
 const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/services/api', () => ({ clientEmployeeChangeRequestsApi: { list: mocks.list, get: mocks.get } }));
+vi.mock('@/components/client-portal/NewHireHoursNextStep', () => ({ NewHireHoursNextStep: ({ name }: { name: string }) => <p>Next step for {name}</p> }));
 
 const request = (id: number): EmployeeChangeRequest => ({
   id, status: 'approved', request_kind: 'update', employee_id: id, employee_name: `Worker ${id}`,
@@ -35,4 +36,17 @@ it('shows the total and loads the next page with the same filters', async () => 
   expect((await screen.findAllByText('Worker 1')).length).toBeGreaterThan(0);
   expect(mocks.list).toHaveBeenLastCalledWith({ search: undefined, status: undefined, page: 2 });
   expect(screen.queryByText(/Showing/)).toBeNull();
+});
+
+it('keeps asking about a new hire’s hours after the page clears what the form passed it', async () => {
+  render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: 'Paul Sample is saved and waiting for approval.', newHireName: ' Paul Sample ', selectedRequestId: null } }]}><ClientChangeRequests /></MemoryRouter>);
+  expect(await screen.findByText('Next step for Paul Sample')).toBeTruthy();
+  expect((await screen.findByText(/Showing/)).textContent).toBe('Showing 2 of 3 change requests');
+  expect(screen.getByText('Next step for Paul Sample')).toBeTruthy();
+});
+
+it('asks nothing about hours after an edit, with no new hire named', async () => {
+  render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: 'Saved.' } }]}><ClientChangeRequests /></MemoryRouter>);
+  expect((await screen.findByText(/Showing/)).textContent).toBe('Showing 2 of 3 change requests');
+  expect(screen.queryByText(/Next step for/)).toBeNull();
 });

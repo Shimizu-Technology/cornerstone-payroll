@@ -26,6 +26,7 @@ import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
+import { NewHireHoursNextStep } from '@/components/client-portal/NewHireHoursNextStep';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
@@ -39,7 +40,7 @@ export function ClientChangeRequests() {
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
   const navigate = useNavigate();
-  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null } | null;
+  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; newHireName?: string } | null;
   const [requests, setRequests] = useState<EmployeeChangeRequest[]>([]);
   const [requestsMeta, setRequestsMeta] = useState<BoundedListMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -52,6 +53,8 @@ export function ClientChangeRequests() {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<EmployeeChangeRequest | null>(null);
   const [notice, setNotice] = useState<string | null>(routeState?.portalNotice || null);
+  // Kept like the notice: the route state is cleared right after the page opens.
+  const [newHireName] = useState<string | null>(routeState?.newHireName?.trim() || null);
   const query = new URLSearchParams(location.search);
   const requestedSelection = Number(query.get('request_id')) || routeState?.selectedRequestId || null;
   const pendingSelection = useRef<number | null>(null);
@@ -187,6 +190,7 @@ export function ClientChangeRequests() {
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && <ActionFeedback tone="success" message={notice} />}
+        {notice && !viewOnly && newHireName && <NewHireHoursNextStep name={newHireName} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         {profileRequestsEnabled && (

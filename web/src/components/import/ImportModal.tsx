@@ -1403,7 +1403,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               <div className="rounded-lg border border-danger-200 bg-danger-50 px-4 pb-4 pt-1 text-sm">{ownerPayFeedback}</div>
             )}
             {reviewClientChanges && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
-              <h3 className="font-semibold">From {clientFilesName(activeChangePrefill?.revision)}</h3>
+              <h3 className="font-semibold">From the client’s changes</h3>
               {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>}
               {extraHoursRemovals.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
                 <p className="font-medium">Extra hours to remove</p>

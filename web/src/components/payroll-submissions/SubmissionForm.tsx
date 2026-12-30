@@ -13,6 +13,9 @@ import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type Change
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useSteadyBelow } from '@/hooks/useSteadyBelow';
+import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
@@ -250,11 +253,15 @@ const HOURS_REPORT_ROLE = 'revel_payroll';
 // replace: the latest Replace the client pressed. The form stays the same
 // form, so files already chosen, notes and answers are kept; it moves to that
 // file's field and leaves the old file out of what is sent.
-export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
+export function SubmissionForm({ period, current, onSent, onCancel, replace, newHireName }: {
   period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
   replace?: ReplaceRequest;
+  /** Opened from "Did <name> already work?": start on a New hire row for them, unless one is already there. */
+  newHireName?: string | null;
 }): ReactElement {
   const firm = useFirmName();
+  const { activeCompany } = useCompany();
+  const clientManagesStaff = activeCompany?.employee_lifecycle_mode === 'client_managed';
   const Firm = sentenceStart(firm);
   const sentAt = current ? formatGuam(current.submitted_at) : '';
   const explicitDescriptor = period.intake_descriptor ?? null;
@@ -281,7 +288,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
   const replacedAttachments = replacedDocs.filter(d => d.role === 'attachment');
   // "Anything else changed?" An update starts from what was sent last time; a first send asks.
-  const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(current ? (current.no_changes ? 'no' : 'yes') : null);
+  // A New hire row for the person the link named, unless what was sent already has one for them.
+  const [linkedNewHire] = useState<DraftRow | null>(() => {
+    const name = newHireName?.trim();
+    const same = (row: ChangeRow) => row.kind === 'new_hire' && (row.name || '').trim().toLowerCase() === name?.toLowerCase();
+    return name && !(current?.changes || []).some(same) ? { ...blankRow('new_hire'), name } : null;
+  });
+  const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(linkedNewHire ? 'yes' : current ? (current.no_changes ? 'no' : 'yes') : null);
   const noChanges = anythingElse === 'no';
   const [askAnythingElse, setAskAnythingElse] = useState(false);
   const anythingElseRef = useRef<HTMLFieldSetElement>(null);
@@ -292,10 +305,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     return [...defaults.map(row => ({ ...previous.find(item => item.standing_change_id === row.standing_change_id && item.kind === row.kind && item.employee_id === row.employee_id && item.employee_wage_rate_id === row.employee_wage_rate_id), ...row })),
       // Configured answers carry forward only through currently available fields.
       ...previous.filter(row => !row.standing_change_id)]
-      .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
+      .map((row): DraftRow => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }))
+      .concat(linkedNewHire ? [linkedNewHire] : []);
   });
   // Each change as it came from the last send, to tell it from one typed now.
-  const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, rowContent(row)])));
+  const [carriedRows] = useState(() => new Map(rows.filter(row => row !== linkedNewHire).map(row => [row.key, rowContent(row)])));
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
     // A first send starts on Attach, so the file button is there at once.
     current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : current ? '' : 'attach')
@@ -312,6 +326,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   const { notify, dismiss } = useFeedback();
   const retry = useRef<{ identity: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  // Opened for a new hire's hours: bring their row up, on its hours box.
+  useEffect(() => {
+    if (!linkedNewHire) return;
+    const row = formRef.current?.querySelector<HTMLElement>(`[data-change-row="${linkedNewHire.key}"]`);
+    row?.scrollIntoView?.({ block: 'center' });
+    row?.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.focus({ preventScroll: true });
+  }, [linkedNewHire]);
   // The form's last error toast, withdrawn once a file it describes is removed.
   const lastError = useRef<string | null>(null);
   // After a blocked send, bring the first problem into view; after a Remove, keep focus nearby.
@@ -424,6 +445,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   const hoursWarning = hoursReport && hoursCheck?.file === hoursReport && hoursCheck.result.matches === false && hoursCheck.result.start_date && hoursCheck.result.end_date
     ? `This report is for ${formatDateRange(hoursCheck.result.start_date, hoursCheck.result.end_date)}, but ${period.pay_date ? `the ${formatDate(period.pay_date)} payday` : 'this payday'} is for ${formatDateRange(period.start_date, period.end_date)}. Check that you chose the right report. You can still send it.`
     : null;
+  // Choosing a file adds its name, and later maybe a date warning, above the
+  // choices below; keep those choices where the person was about to tap.
+  useSteadyBelow(anythingElseRef, [slotFiles, attachments, hoursWarning]);
 
   const setSlotFile = (portalRole: string, file: File | null): void => {
     setSlotFiles(currentFiles => ({ ...currentFiles, [portalRole]: file }));
@@ -524,8 +548,21 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     withdrawError();
     setFocusRequest({ kind: 'notes' });
   };
+  // Extra hours for someone with one job (or only their regular rate) start on
+  // it; the box still shows the rate, and the server checks it on sending.
+  const onlyJob = (row: DraftRow, employeeId?: number): Partial<DraftRow> => {
+    const person = row.kind === 'extra_hours' ? employees.find(employee => employee.id === employeeId) : undefined;
+    const jobs = person?.wage_rates || [];
+    if (!person || person.hourly === false) return {};
+    if (person.regular_extra_hours_rate && !jobs.length) return { rate_source: 'regular', wage_rate_label: 'Regular pay rate' };
+    if (jobs.length === 1 && !person.regular_extra_hours_rate) return { employee_wage_rate_id: jobs[0].id, wage_rate_label: jobs[0].label };
+    return {};
+  };
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
-    <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => update(row.key, { employee_id: e.target.value ? Number(e.target.value) : undefined, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined })}>
+    <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => {
+      const employeeId = e.target.value ? Number(e.target.value) : undefined;
+      update(row.key, { employee_id: employeeId, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined, ...onlyJob(row, employeeId) });
+    }}>
       <option value="">Choose employee</option>
       {employees.filter(employee => row.kind === 'owner_pay' ? employee.variable_salary !== false : row.kind === 'extra_hours' ? employee.hourly !== false : true).map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
     </Select>
@@ -730,6 +767,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
       {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</p>}
+      {/* An update opens on the file boxes, which reads as "send a new PDF"; say first that files are only for a changed file. */}
+      {current && replacedDocs.length === 0 && <div data-update-choices className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
+        <p><span className="font-semibold">Adding hours or another change?</span> Your files stay as you sent them, so you don’t need to choose them again.</p>
+        <button type="button" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" onClick={() => setFocusRequest({ kind: 'question' })}>Go to the changes</button>
+        <p>Choose a file below only if that file changed.</p>
+      </div>}
 
       {portalSlots.map((slot, index) => {
         const label = slot.portal_label || slot.label;
@@ -925,7 +968,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                       ? `Hours not in ${explicitDescriptor.label}`
                       : 'Hours not in your payroll files'
                 : meta.hint;
-              return <li key={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+              return <li key={row.key} data-change-row={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
                   {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => setRows(list => list.filter(r => r.key !== row.key))} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
@@ -1031,6 +1074,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{CHANGE_KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
             <Button type="button" variant="outline" onClick={() => setRows(list => [...list, blankRow(addKind)])}><Plus className="mr-1 h-4 w-4" aria-hidden />Add change</Button>
           </div>
+          {/* Someone leaving isn't a change here; it's the existing request on the person's page. A new tab keeps this form. */}
+          <p data-someone-left className="text-sm text-neutral-700">
+            <span className="font-semibold">Did someone leave?</span> That isn’t a change on this form. Open them in{' '}
+            <a className="font-semibold text-primary-700 underline" href={activeCompany ? employeesPath(activeCompany.id) : '/employees'} target="_blank" rel="noopener noreferrer">Employees (opens in a new tab)</a>{' '}
+            {clientManagesStaff
+              ? <>and choose <strong>Terminate</strong> to enter their last day. Unused vacation to pay out goes in that form too.</>
+              : <>and choose <strong>Someone left</strong> to give {firm} their last day.</>}
+          </p>
           <ClientLoansList />
 
 

@@ -1739,7 +1739,8 @@ export function EmployeeForm() {
       } : undefined;
       navigate(saveDestination, {
         state: lifecycleFix ? { lifecycleFix } : portalNotice
-          ? { portalNotice, selectedRequestId: portalChangeRequestId }
+          // A new hire's name lets the next page ask whether they already worked a payday.
+          ? { portalNotice, selectedRequestId: portalChangeRequestId, ...(!isEditing ? { newHireName: [form.first_name, form.last_name].map(part => part.trim()).filter(Boolean).join(' ') } : {}) }
           : aireMappingNotice
             ? { aireMappingNotice }
             : null,
