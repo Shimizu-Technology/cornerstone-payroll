@@ -70,6 +70,7 @@ code - api/app/models/certified_payroll_rule_set.rb
 code - api/app/models/certified_payroll_time_entry.rb
 code - api/app/models/check_event.rb
 code - api/app/models/check_reconciliation_event.rb
+code - api/app/models/clerk_sign_in_as.rb
 code - api/app/models/client_operating_profile.rb
 code - api/app/models/company_assignment.rb
 code - api/app/models/company_entitlement.rb
