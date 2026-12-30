@@ -5,8 +5,8 @@
 # exactly. Refused when a live paycheck of theirs was committed after it, or
 # can't be shown to come before it (no commit time, or the same one), or when,
 # since it was committed, something not after it was voided or reversed, a
-# check was replaced, retirement year inputs were saved, or the year's opening
-# balance changed. Pay committed after it and voided since doesn't count, so
+# check was replaced, retirement year inputs or elections were saved, or the
+# year's opening balance changed. Pay committed after it and voided since doesn't count, so
 # corrections A then B void as B, then A. The void checks under its company
 # lock, which every one of those writes also takes.
 class CorrectionVoidLastChange
@@ -54,7 +54,9 @@ class CorrectionVoidLastChange
     return "#{describe(later)} was issued after this one." unless @suggest
 
     blocker = PayrollRevisionPaymentPreflight.new(pay_period: later, suggest_void_order: false).call[:blockers].first
-    return "#{describe(later)} was issued after this one. Void that one first, then preview again." unless blocker
+    unless blocker
+      return "#{describe(later)} was issued after this one. Void that one first, then preview again. If it can't be voided, the app will say why."
+    end
 
     "#{describe(later)} was issued after this one and has to be voided first, but it can't be voided right now: " \
       "#{blocker.delete_suffix('.')}. #{change_it}"
@@ -73,6 +75,10 @@ class CorrectionVoidLastChange
     if EmployeeRetirementYearInput.where(employee_id: employee_id, company_id: @period.company_id, tax_year: @year)
         .where("created_at >= ?", @order[:at]).exists?
       return "their #{@year} outside retirement savings or verified limits were saved"
+    end
+    if EmployeeRetirementElection.where(employee_id: employee_id, company_id: @period.company_id)
+        .where(effective_on: ..Date.new(@year, 12, 31)).where("created_at >= :at OR updated_at >= :at", **@order).exists?
+      return "a retirement election that applies to their #{@year} pay was saved"
     end
 
     "their #{@year} opening balance changed" if opening_balance_changed?(employee_id)

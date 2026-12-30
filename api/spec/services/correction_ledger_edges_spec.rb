@@ -138,7 +138,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       cut_period, = correct!(original, { bonus: 182_000 }, "2026-06-19")
       original.update_columns(social_security_taxable_wages: original.social_security_taxable_wages - 1_000)
       expect_refused(raise_period, "the corrective paycheck #{run(cut_period, '2026-06-19')} was issued after this one. " \
-        "Void that one first, then preview again.")
+        "Void that one first, then preview again. If it can't be voided, the app will say why.")
       expected = [ FIGURES.to_h { |field| [ field, original.reload.public_send(field).to_d ] } ]
       expect_voids(cut_period)
       expect_voids(raise_period)

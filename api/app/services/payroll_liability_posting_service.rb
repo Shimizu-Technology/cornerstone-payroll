@@ -463,15 +463,12 @@ class PayrollLiabilityPostingService
     %i[payroll_field_liability_rows itemized_liability_rows].each { |rows| service.send(rows, posting, item, Time.current) }
   end
 
-  # A correction changes what the original paycheck owes, so its rows go to
-  # the payee the original (or the earlier correction that added the
-  # component) was posted to at its commit, even if the field or deduction has
-  # a new payee now (p2.33). Voided corrections aren't in the chain. Backfill
-  # and pay-date postings, and a run's first posting made after its commit
-  # (a legacy run's FIT check or paycheck reversal), are built with that
-  # day's payee, so they prove nothing. When the original carried a
-  # garnishment or child support but no posting made with its commit shows
-  # its payee, today's payee would be a guess, so it is held.
+  # A correction follows the money (p2.33): its rows go to the payee the
+  # original's (and the correction chain's) live liability for the component
+  # sits on now, whatever posting put it there. Reversed postings and voided
+  # corrections don't count. A garnishment or child support with no live
+  # posting, or live on more than one payee, is held: crediting a guess
+  # could split one order between two payees.
   def posted_correction_authority(item, kind, id, label, category)
     return unless item.correction_entry? && id
 
@@ -479,25 +476,28 @@ class PayrollLiabilityPostingService
     chain = PayrollItem.financially_reportable.where(correction_for_payroll_item_id: item.correction_for_payroll_item_id)
     chain = chain.where(id: ...item.id) if item.id
     chain_ids = [ item.correction_for_payroll_item_id, *chain.order(:id).pluck(:id) ]
-    authorities = @posted_correction_authorities[chain_ids] ||= begin
-      PayrollLiabilityEntry.joins(payroll_liability_posting: :pay_period).where(payroll_liability_postings: { posting_type: "commit" })
-        .where("payroll_liability_postings.created_at <= pay_periods.committed_at + interval '5 minutes'")
-        .where(payroll_item_id: chain_ids).to_a
+    live = @posted_correction_authorities[chain_ids] ||= begin
+      reversed = PayrollLiabilityPosting.where.not(source_posting_id: nil).select(:source_posting_id)
+      PayrollLiabilityEntry.joins(:payroll_liability_posting).merge(PayrollLiabilityPosting.source_postings)
+        .where(payroll_item_id: chain_ids).where.not(payroll_liability_posting_id: reversed).to_a
         .sort_by { |entry| [ chain_ids.index(entry.payroll_item_id), -entry.id ] }
         .each_with_object({}) do |entry, found|
           key = if entry.metadata["payroll_field_definition_id"] then [ :field, entry.metadata["payroll_field_definition_id"] ]
           elsif entry.metadata["deduction_type_id"] then [ :deduction, entry.metadata["deduction_type_id"] ]
           end
-          found[key] ||= entry.authority if key
+          (found[key] ||= Hash.new(0.to_d))[entry.authority] += entry.amount.to_d if key
         end
     end
-    authorities.fetch([ kind, id ]) do
-      rows = kind == :field ? PayrollItemFieldEntry.where(payroll_field_definition_id: id) : PayrollItemDeduction.where(deduction_type_id: id)
-      next unless category.in?(%w[garnishment child_support]) && rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?
+    owed = live.fetch([ kind, id ], {})
+    payees = owed.reject { |_, amount| amount.zero? }.keys.presence || owed.keys
+    held = category.in?(%w[garnishment child_support])
+    return payees.first if payees.one? || (payees.any? && !held)
 
-      raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
-        "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
-    end
+    rows = kind == :field ? PayrollItemFieldEntry.where(payroll_field_definition_id: id) : PayrollItemDeduction.where(deduction_type_id: id)
+    return unless held && (payees.many? || rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?)
+
+    raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
+      "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
   end
 
   def employer_liability_category(sub_category)

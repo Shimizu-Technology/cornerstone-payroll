@@ -13,6 +13,7 @@ RSpec.describe "Corrective paycheck liability payee" do
 
   def payees(category)
     company.payroll_liability_entries.where(category: category).group(:authority).sum(:amount).transform_values(&:to_d)
+      .reject { |_, amount| amount.zero? }
   end
 
   context "with an itemized garnishment deduction" do
@@ -74,24 +75,68 @@ RSpec.describe "Corrective paycheck liability payee" do
       expect(payees("garnishment")).to eq("First County Court" => "41.25".to_d)
     end
 
-    # p2.33 round 4: a posting made after the commit (the liability backfill,
-    # or a legacy run's first posting) used that day's payee, so it proves
-    # nothing about who the original paid.
+    # p2.33 round 5: a correction follows the money, so it never splits one
+    # order between two payees, whatever posting put the money where it is.
+    def void!(item)
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: item.pay_period, actor: actor, reason: "Reverse this correction", acknowledge_later_runs: true)
+    end
+
+    it "follows the money a pay-date fix moved to the new payee" do
+      original = original!
+      field.update!(payee_name: "Second County Court")
+      PayPeriodPayDateCorrectionService.call(pay_period: period.reload, new_pay_date: period.pay_date + 1, reason: "Pay date typo", actor: actor)
+      expect(payees("garnishment")).to eq("Second County Court" => 45)
+      correction = issue(hours_worked: 55)
+      expect(rows_for(correction, "garnishment").sole).to have_attributes(authority: "Second County Court", amount: -3.75)
+      expect(payees("garnishment")).to eq("Second County Court" => "41.25".to_d)
+      expect(rows_for(original, "garnishment").sum(:amount)).to eq(45)
+    end
+
+    it "keeps the generic payee a blank payee posted to after a payee is filled in" do
+      field.update!(payee_name: nil)
+      original!
+      generic = payees("garnishment").keys.sole
+      field.update!(payee_name: "First County Court")
+      issue(hours_worked: 55)
+      expect(payees("garnishment")).to eq(generic => "41.25".to_d)
+    end
+
     { "backfilled" => -> { PayrollLiabilityBackfillService.new(company: company, actor: actor).call(confirm: true) },
       "first posted an hour after its commit" => lambda {
         period.update_columns(committed_at: 1.hour.ago)
         PayrollLiabilityPostingService.post!(pay_period: period, actor: actor)
       } }
       .each do |how, post_later|
-      it "holds the correction when the original was renamed, then #{how}" do
-        original = original!(post_liabilities: false)
+      it "credits the payee the money was #{how} to" do
+        original!(post_liabilities: false)
         field.update!(payee_name: "Second County Court")
         instance_exec(&post_later)
-        expect(rows_for(original, "garnishment").sole).to have_attributes(authority: "Second County Court", amount: 45)
-        expect { issue(hours_worked: 55) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError,
-          /: the original paycheck has no saved record of who this was paid to/)
-        expect(period.supplemental_pay_periods).to be_empty
+        issue(hours_worked: 55)
+        expect(payees("garnishment")).to eq("Second County Court" => "41.25".to_d)
       end
+    end
+
+    it "puts every payee back after two corrections are voided" do
+      original!
+      before = payees("garnishment")
+      field.update!(payee_name: "Second County Court")
+      first = issue(hours_worked: 55)
+      second = issue(hours_worked: 50)
+      expect(payees("garnishment")).to eq("First County Court" => "37.5".to_d)
+      void!(second)
+      void!(first)
+      expect(payees("garnishment")).to eq(before)
+    end
+
+    it "holds a correction when the order's money is live on two payees" do
+      original!
+      first = issue(hours_worked: 55)
+      # As if a correction saved before this rule credited the new payee.
+      rows_for(first, "garnishment").update_all(authority: "Second County Court")
+      expect(payees("garnishment")).to eq("First County Court" => 45, "Second County Court" => -3.75)
+      expect { issue(hours_worked: 50) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError,
+        /Synthetic wage order: the original paycheck has no saved record of who this was paid to/)
     end
 
     it "still reduces the original payee after the field's payee is removed" do

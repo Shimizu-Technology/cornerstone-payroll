@@ -209,6 +209,23 @@ RSpec.describe "Corrective paycheck review regressions" do
     expect { preview(hours_worked: 65) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError)
   end
 
+  # p2.33 round 5: an election saved after the correction changes the year,
+  # so voiding the correction wouldn't put it back.
+  it "refuses to void a match cut after an election records match paid before cutover" do
+    employee.update!(employer_retirement_match_rate: 0.10)
+    verify_synthetic_retirement_plan!(employee, period.pay_date, employer_match_annual_cap: 100)
+    expect(original!(bonus: 100).employer_retirement_match).to eq(100)
+    correction = issue(hours_worked: 40, bonus: 0)
+    expect(correction.employer_retirement_match).to eq(-40)
+    verify_synthetic_retirement_plan!(employee, period.pay_date + 1, employer_match_annual_cap: 100, employer_match_ytd_before_system: 40)
+    expect {
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: correction.pay_period,
+        actor: actor, reason: "Undo the match cut", acknowledge_later_runs: true)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError,
+      /a retirement election that applies to their 2024 pay was saved after this correction was issued/)
+    expect(correction.pay_period.reload).not_to be_voided
+  end
+
   it "holds an earlier employer match increase after later payroll reached the plan cap" do
     employee.update!(employer_retirement_match_rate: 0.05)
     verify_synthetic_retirement_plan!(employee, period.pay_date, employer_match_annual_cap: 90)
