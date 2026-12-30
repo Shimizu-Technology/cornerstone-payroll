@@ -278,42 +278,55 @@ RSpec.describe "SSA filing address request log filtering" do
   end
 end
 
-RSpec.describe "JSON string request log filtering" do
-  let(:changes) { [ { type: "new_hire", name: "Synthetic Newhire", hourly_wage: "19.75", hours: "41" } ].to_json }
+RSpec.describe "Payroll changes and payload request log filtering" do
+  let(:changes) { [ { type: "new_hire", name: "Synthetic Newhire", starting_wage: "19.75", hours: "41" } ].to_json }
 
   def request_for(url, params = nil)
     options = params ? { method: "POST", params: params } : {}
     ActionDispatch::Request.new(Rails.application.env_config.merge(Rack::MockRequest.env_for(url, options)))
   end
 
-  it "masks payroll changes sent as one string in a multipart form without altering the parsed value" do
+  def multipart(params)
     file = Rack::Multipart::UploadedFile.new(io: StringIO.new("synthetic"), filename: "hours.txt")
-    request = request_for("/api/v1/client/payroll_submission_periods/w1/submissions",
-      { "changes" => changes, "no_changes" => "false", "attachments" => [ file ] })
-
-    expect(request.media_type).to eq("multipart/form-data")
-    expect(request.filtered_parameters.except("attachments").to_s).not_to include("Synthetic Newhire", "19.75")
-    expect(request.filtered_parameters).to include("changes" => "[FILTERED]", "no_changes" => "false")
-    expect(JSON.parse(request.request_parameters["changes"]).first["name"]).to eq("Synthetic Newhire")
+    request_for("/api/v1/test", params.merge("attachments" => [ file ]))
   end
 
-  it "masks a JSON object sent as one string" do
-    request = request_for("/api/v1/test", { "payload" => " { \"employees\": [ { \"label\": \"Synthetic Newhire\" } ] }", "step" => "2" })
+  it "masks each field sent as one string in a multipart form without altering the parsed value" do
+    %w[changes payload].each do |field|
+      request = multipart(field => changes, "step" => "2")
+
+      expect(request.media_type).to eq("multipart/form-data")
+      expect(request.filtered_parameters).to include(field => "[FILTERED]", "step" => "2")
+      expect(JSON.parse(request.request_parameters[field]).first["name"]).to eq("Synthetic Newhire")
+    end
+  end
+
+  it "masks strings the server later refuses, whatever their shape or encoding" do
+    [ "/* import */{\"provider_name\":\"Synthetic\"}", '[1,{"name":"Synthetic"}]', "[1250.50,678901234567]", "Synthetic" ].each do |value|
+      expect(multipart("changes" => value).filtered_parameters).to include("changes" => "[FILTERED]")
+    end
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    expect(filter.filter("payload" => "{\"name\":\"\xFFSynthetic\"}")).to eq("payload" => "[FILTERED]")
+  end
+
+  it "masks a parsed history draft" do
+    request = request_for("/api/v1/test", { "payload" => { "employees" => [ { "source_employee_name" => "Synthetic Newhire" } ] }, "step" => "2" })
 
     expect(request.filtered_parameters).to include("payload" => "[FILTERED]", "step" => "2")
   end
 
-  it "masks percent-encoded JSON in the request-start line" do
-    request = request_for("/api/v1/test?changes=#{ERB::Util.url_encode(changes)}&page=3")
+  it "masks the request-start line, plain, nested or encoded twice" do
+    once = ERB::Util.url_encode(changes)
+    path = request_for("/api/v1/test?changes=#{once}&form%5Bchanges%5D=#{ERB::Util.url_encode(once)}&payload[0][label]=Synthetic&page=3").filtered_path
 
-    expect(request.filtered_path).not_to include("Synthetic", "19.75")
-    expect(request.filtered_path).to include("changes=[FILTERED]", "page=3")
+    expect(path).not_to include("Synthetic", "19.75")
+    expect(path).to include("changes=[FILTERED]", "page=3")
   end
 
-  it "keeps ordinary bracketed text and parsed lists readable" do
+  it "keeps similar names readable" do
     filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    values = { "no_changes" => "false", "changes_count" => "2", "title" => "[Payroll] Import finished" }
 
-    expect(filter.filter("title" => "[Payroll] Import finished", "kind" => "{period}", "ids" => [ "4", "5" ], "list" => "[]"))
-      .to eq("title" => "[Payroll] Import finished", "kind" => "{period}", "ids" => [ "4", "5" ], "list" => "[]")
+    expect(filter.filter(values)).to eq(values)
   end
 end
