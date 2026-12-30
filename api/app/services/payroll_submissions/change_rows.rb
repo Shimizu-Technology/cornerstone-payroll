@@ -145,11 +145,24 @@ module PayrollSubmissions
       end
       if kind == "extra_hours" && employee
         compensation = employee.payroll_compensation_on(@rates_on)
-        rate = employee.wage_rates_on(@rates_on).find { |candidate| candidate.id == integer(row["employee_wage_rate_id"]) }
-        unless employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?
-          @errors[key] << "Choose an active employee and their saved job and rate for extra hours."
+        regular = RegularPayRate.regular?(row)
+        if regular && (row["employee_wage_rate_id"].present? || row["standing_change_id"].present?)
+          @errors[key] << "Choose either a saved job or the regular pay rate for extra hours."
+        end
+        if regular && row["shown_rate"].blank?
+          @errors[key] << "Check the regular pay rate shown for #{employee.full_name}, then send again."
+        end
+        rate = if regular
+          RegularPayRate.for(employee, @rates_on)
         else
-          result.merge!("employee_wage_rate_id" => rate.id, "wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
+          employee.wage_rates_on(@rates_on).find { |candidate| candidate.id == integer(row["employee_wage_rate_id"]) }
+        end
+        unless employee.active? && compensation.hourly_pay_basis? && rate && !rate.rate.nil?
+          @errors[key] << (regular ? RegularPayRate.refusal(employee, @rates_on) : "Choose an active employee and their saved job and rate for extra hours.")
+        else
+          result["rate_source"] = RegularPayRate::SOURCE if regular
+          result["employee_wage_rate_id"] = rate.id unless regular
+          result.merge!("wage_rate_label" => rate.label, "wage_rate" => rate.rate.to_s("F"))
           normalize_extra_hours!(row, result, compensation, key)
           moved = shown_rate_refusal(row, employee, rate)
           @errors[key] << moved if moved
@@ -180,10 +193,12 @@ module PayrollSubmissions
       return nil if text.empty?
 
       shown = BigDecimal(text, exception: false)
+      shown = nil unless shown&.finite?
       return nil if shown && shown == rate.rate
 
       was = shown ? ", not $#{rate_text(shown)}" : ""
-      "#{employee.full_name}'s #{rate.label} rate is now $#{rate_text(rate.rate)}#{was}. Check it and send again."
+      label = rate.id ? "#{rate.label} rate" : "regular pay rate"
+      "#{employee.full_name}'s #{label} is now $#{rate_text(rate.rate)}#{was}. Check it and send again."
     end
 
     # Whole cents as today ($20.00); a rate saved with more places keeps them ($20.125).

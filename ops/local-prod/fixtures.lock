@@ -329,7 +329,9 @@ code - api/app/services/payroll_source_freshness.rb
 code - api/app/services/payroll_source_freshness/converted_history.rb
 code - api/app/services/payroll_statement_ytd_breakdown.rb
 code - api/app/services/payroll_statement_ytd_sources.rb
+code - api/app/services/payroll_submissions/extra_hours_paycheck.rb
 code - api/app/services/payroll_submissions/link_pay_period.rb
+code - api/app/services/payroll_submissions/regular_pay_rate.rb
 code - api/app/services/payroll_wage_warnings.rb
 code - api/app/services/payroll_ytd_snapshot_refresh.rb
 code - api/app/services/pdf_footer.rb
