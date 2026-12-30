@@ -179,20 +179,6 @@ class EmployeeYearFicaContext
     }
   end
 
-  # How far the recorded year is from the annual rule: Social Security wages
-  # and tips are the year's FICA wages up to the wage base (signed, so a year
-  # a void left below zero still holds), and the Additional Medicare base is
-  # the year's wages over the threshold. Zero means it holds; above zero means
-  # more was taxed than the year's wages allow. Raises UnreconciledLedgerError
-  # when a row's bases can't be verified.
-  def annual_rule_gap(rules)
-    cap = rules.fetch("social_security_wage_base").to_d
-    {
-      social_security: recorded_ss_bases(rules).fetch(:total) - [ cumulative_wages, cap ].min,
-      additional_medicare: recorded_additional_base(rules) - excess(cumulative_wages, additional_medicare_threshold(rules))
-    }
-  end
-
   def cumulative_wages
     # Medicare wages are uncapped FICA-eligible gross in this application's
     # tax contract. Never reconstruct uncapped wages from capped SS amounts.

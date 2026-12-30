@@ -5,6 +5,8 @@ require "rails_helper"
 # p2.33: corrective paychecks must never leave year-to-date Social Security,
 # Medicare or the corrected paycheck itself wrong.
 RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
+  include FicaHistoryHelpers
+
   let!(:tax_table) { create(:tax_table, tax_year: 2026, ss_wage_base: 184_500) }
   let(:company) { create(:company, auto_create_fit_check: false) }
   let(:employee) { create(:employee, company: company, department: create(:department, company: company), pay_rate: 15) }
@@ -52,148 +54,172 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
     raise_error(PayPeriodCorrectionService::InvalidStateError) { |error| expect(error.message).to include(*fragments) }
   end
 
-  # p2.33 round 2: a correction may be voided only when Social Security and
-  # Additional Medicare, each on its own, come out exactly right after it.
-  describe "voiding a correction when the yearly limits are involved" do
-    let!(:original) { commit_item(period("2026-06-05"), 180_000) }
+  FIGURES = %i[gross_pay net_pay bonus reported_tips social_security_taxable_wages social_security_taxable_tips medicare_taxable_wages
+    additional_medicare_taxable_wages social_security_tax employer_social_security_tax medicare_tax additional_medicare_tax
+    retirement_payment employer_retirement_match].freeze
 
-    it "refuses too much Social Security, names the later correction it can void first, and works in that order" do
-      first_period, first = correct!(original, { bonus: 186_000 }, "2026-06-12")
-      second_period, second = correct!(original, { bonus: 182_000 }, "2026-06-19")
-      expect(first.social_security_taxable_wages).to eq(4_500)
-      expect(second.social_security_taxable_wages).to eq(-2_500)
-      ytd = employee.ytd_totals_for(2026).reload.attributes
-      message = "Social Security would be $93.00 too high for the employee and the employer"
-      next_step = "Void the corrective paycheck run ##{second_period.id} paid Jun 19, 2026 first, then void this one."
+  # Every box the year adds up, from the ledger and the year-to-date row.
+  def figures
+    ytd = employee.ytd_totals_for(2026).reload.attributes.except("id", "created_at", "updated_at", "lock_version")
+    [ FIGURES.to_h { |field| [ field, year_ledger.sum(field).to_d ] }, ytd ]
+  end
 
-      preview = void_preview(first_period)
-      expect(preview[:eligible]).to be(false)
-      expect(preview[:blockers].join).to include(employee.full_name, message, next_step)
-      expect { void!(first_period) }.to refused_with(message, next_step)
-      expect(first_period.reload).not_to be_voided
-      expect(employee.ytd_totals_for(2026).reload.attributes).to eq(ytd)
+  def run(pay_period, date)
+    "run ##{pay_period.id} paid #{Date.parse(date).strftime('%b %-d, %Y')}"
+  end
 
-      expect(void_preview(second_period)[:eligible]).to be(true)
-      void!(second_period)
-      void!(first_period)
-      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(180_000)
-      expect(ss_wages).to eq(180_000)
-      expect(year_ledger.sum(:social_security_tax)).to eq(11_160)
-      expect(year_ledger.sum(:employer_social_security_tax)).to eq(11_160)
-      expect(employee.ytd_totals_for(2026).reload.social_security_tax).to eq(11_160)
+  # The preview and the void always give the same answer.
+  def expect_refused(pay_period, *fragments)
+    before = figures
+    preview = void_preview(pay_period)
+    expect(preview[:eligible]).to be(false)
+    expect(preview[:blockers].join).to include(employee.full_name, *fragments)
+    expect { void!(pay_period) }.to refused_with(*fragments)
+    expect(pay_period.reload).not_to be_voided
+    expect(figures).to eq(before)
+  end
+
+  def expect_voids(pay_period)
+    expect(void_preview(pay_period)).to include(eligible: true, blockers: [])
+    void!(pay_period)
+  end
+
+  let(:later_pay) { "This correction can't be voided because later pay already counted it. To change it, issue a new correction." }
+
+  # A correction can't move pay into another year, so the year-end message
+  # depends on today's Guam date.
+  before { allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 30)) }
+
+  # p2.33 round 3: a correction is voided only while it is the last change
+  # to the person's year, so voiding it puts back exactly what was there.
+  describe "voiding a correction while later pay counted it" do
+    it "refuses a cut that a later paycheck counted, and notes the cut when pay is put back (review cases 1 and 2)" do
+      big = commit_item(period("2026-05-22"), 186_000)
+      cut_period, cut = correct!(big, { bonus: 182_000 }, "2026-05-29")
+      later = commit_item(period("2026-06-05"), 2_000)
+      expect_refused(cut_period, "the payroll #{run(later.pay_period, '2026-06-05')} came after this correction. #{later_pay}")
+
+      preview = IssueCorrectivePaycheckService.preview(original_pay_period: big.pay_period, employee: employee,
+        corrected_inputs: { bonus: 186_000 }, pay_date: "2026-06-12")
+      amount = ActiveSupport::NumberHelper.number_to_currency(-cut.net_pay)
+      expect(preview[:meta][:earlier_pay_cut_note]).to eq("An earlier correction lowered their recorded pay by #{amount}. " \
+        "If they never gave that money back, don't hand them this check, or they're paid twice. Ask your firm's admin first.")
+      expect(IssueCorrectivePaycheckService.preview(original_pay_period: big.pay_period, employee: employee,
+        corrected_inputs: { bonus: 181_000 }, pay_date: "2026-06-12")[:meta][:earlier_pay_cut_note]).to be_nil
     end
 
-    it "refuses too little Social Security too, even when no later paycheck could collect it" do
-      commit_item(period("2026-05-22"), 6_000)
-      first_period, = correct!(original, { bonus: 178_000 }, "2026-06-12")
-      second_period, = correct!(original, { bonus: 177_000 }, "2026-06-19")
-      expect(ss_wages).to eq(183_000)
-      # Voiding the first would leave $185,000 of wages with $183,500 taxed.
-      expect { void!(first_period) }.to refused_with("Social Security would be $62.00 too low for the employee and the employer",
-        "Void the corrective paycheck run ##{second_period.id} paid Jun 19, 2026 first")
-      void!(second_period)
-      void!(first_period)
-      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(186_000)
-      expect(ss_wages).to eq(184_500)
+    it "names the later correction to void first; voiding B then A puts back the year a wage-base gap hid (review case 3)" do
+      original = commit_item(period("2026-06-05"), 180_000)
+      raise_period, = correct!(original, { bonus: 186_000 }, "2026-06-12")
+      cut_period, = correct!(original, { bonus: 182_000 }, "2026-06-19")
+      original.update_columns(social_security_taxable_wages: original.social_security_taxable_wages - 1_000)
+      expect_refused(raise_period, "the corrective paycheck #{run(cut_period, '2026-06-19')} was issued after this one. " \
+        "Void that one first, then preview again.")
+      expected = [ FIGURES.to_h { |field| [ field, original.reload.public_send(field).to_d ] } ]
+      expect_voids(cut_period)
+      expect_voids(raise_period)
+      expect(figures.first).to eq(expected.first)
     end
 
-    it "says to put the pay back when the newest later correction was already paid" do
-      first_period, = correct!(original, { bonus: 178_000 }, "2026-06-12")
-      second_period, second = correct!(original, { bonus: 186_000 }, "2026-06-19")
-      expect(second.check_number).to be_present
-      expect(void_preview(first_period)[:blockers].join).to include("Void the corrective paycheck run ##{second_period.id}")
+    it "never leaves a negative paycheck: the raise waits for the cut to $0 (review case 4)" do
+      original = commit_item(period("2026-06-05"), 100)
+      before = figures
+      raise_period, = correct!(original, { bonus: 200 }, "2026-06-12")
+      zero_period, = correct!(original, { bonus: 0 }, "2026-06-19")
+      expect_refused(raise_period, "Void that one first")
+      expect_voids(zero_period)
+      expect_voids(raise_period)
+      expect(figures).to eq(before)
+      expect(year_ledger.sum(:gross_pay)).to eq(100)
+    end
+
+    it "keeps Social Security wages and tips apart: tips moved to wages are undone in order (review case 5)" do
+      original = commit_item(period("2026-06-05"), 180_000)
+      before = figures
+      tips_period, = correct!(original, { reported_tips: 6_000 }, "2026-06-12")
+      moved_period, = correct!(original, { bonus: 183_000, reported_tips: 3_000 }, "2026-06-19")
+      expect_refused(tips_period, "Void that one first")
+      expect_voids(moved_period)
+      expect_voids(tips_period)
+      expect(figures).to eq(before)
+    end
+
+    it "says to issue a new correction when the later correction can't be voided" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      first_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      second_period, second = correct!(original, { bonus: 1_300 }, "2026-06-19")
       second.check_events.create!(user: actor, event_type: "delivered", check_number: second.check_number,
         effective_on: Date.new(2026, 6, 19), evidence_type: "hand_delivery")
-      expect(void_preview(second_period)[:eligible]).to be(false)
-      expect { void!(first_period) }.to refused_with("Social Security would be $124.00 too high",
-        "Leave this correction in place and issue a new correction that puts the pay back.")
+      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} came after this correction. #{later_pay}")
     end
 
-    it "still voids corrections away from the yearly limits, in any order" do
-      first_period, = correct!(original, { bonus: 181_000 }, "2026-06-12")
-      second_period, = correct!(original, { bonus: 180_500 }, "2026-06-19")
-      expect { void!(first_period) }.not_to raise_error
-      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(179_500)
-      expect(ss_wages).to eq(179_500)
-      expect { void!(second_period) }.not_to raise_error
-      expect(ss_wages).to eq(180_000)
-    end
-  end
-
-  describe "voiding a correction near the Additional Medicare threshold" do
-    let!(:original) { commit_item(period("2026-06-05"), 198_000) }
-
-    it "refuses a void that leaves a -$3,000 Additional Medicare base" do
-      raise_period, = correct!(original, { bonus: 204_000 }, "2026-06-12")
-      cut_period, cut = correct!(original, { bonus: 201_000 }, "2026-06-19")
-      expect(cut.additional_medicare_taxable_wages).to eq(-3_000)
-      expect { void!(raise_period) }.to refused_with("Additional Medicare would be $27.00 too low for the employee",
-        "Void the corrective paycheck run ##{cut_period.id} paid Jun 19, 2026 first")
-      void!(cut_period)
-      void!(raise_period)
-      expect(year_ledger.sum(:additional_medicare_taxable_wages)).to eq(0)
-    end
-  end
-
-  describe "a gap in one tax never switches off the check of the other" do
-    let!(:original) { commit_item(period("2026-06-05"), 180_000) }
-
-    it "names both taxes when a void breaks both" do
-      first_period, = correct!(original, { bonus: 198_000 }, "2026-06-12")
-      correct!(original, { bonus: 204_000 }, "2026-06-19")
-      correct!(original, { bonus: 201_000 }, "2026-06-26")
-      # Voiding the +$18,000 leaves $183,000 with $180,000 taxed for Social
-      # Security and a $1,000 Additional Medicare base under the threshold.
-      expect { void!(first_period) }.to refused_with("Social Security would be $186.00 too low for the employee and the employer",
-        "Additional Medicare would be $9.00 too high for the employee")
+    it "orders two commits made at the same moment by run number" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      first_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      second_period, = correct!(original, { bonus: 1_300 }, "2026-06-19")
+      second_period.update_columns(committed_at: first_period.committed_at)
+      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} was issued after this one")
+      expect_voids(second_period)
+      expect_voids(first_period)
     end
 
-    it "refuses a new Additional Medicare gap while an older Social Security gap stays the same" do
-      correct!(original, { bonus: 198_000 }, "2026-06-12")
-      raise_period, = correct!(original, { bonus: 204_000 }, "2026-06-19")
-      correct!(original, { bonus: 201_000 }, "2026-06-26")
-      original.update_columns(social_security_taxable_wages: original.social_security_taxable_wages - 100)
-      expect { void!(raise_period) }.to refused_with("Additional Medicare would be $27.00 too low for the employee")
-      expect(raise_period.reload).not_to be_voided
+    it "doesn't count pay for another person or at another company" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      before = figures
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      coworker = create(:employee, company: company, department: employee.department, pay_rate: 15)
+      other_company = create(:company, auto_create_fit_check: false)
+      elsewhere = create(:employee, company: other_company, department: create(:department, company: other_company), pay_rate: 15)
+      [ [ company, coworker ], [ other_company, elsewhere ] ].each do |owner, person|
+        pay_period = create(:pay_period, :committed, company: owner, start_date: Date.new(2026, 6, 1), end_date: Date.new(2026, 6, 14),
+          pay_date: Date.new(2026, 6, 19))
+        item = pay_period.payroll_items.build(employee: person, company: owner, employment_type: "hourly", pay_rate: 15, hours_worked: 0, bonus: 500)
+        PayrollCalculator.for(person, item).calculate
+        item.save!
+      end
+      expect_voids(correction_period)
+      expect(figures).to eq(before)
     end
 
-    it "allows a void that leaves an older gap the same, and refuses one that makes it larger" do
-      first_period, = correct!(original, { bonus: 186_000 }, "2026-06-12")
-      second_period, = correct!(original, { bonus: 182_000 }, "2026-06-19")
-      original.update_columns(social_security_taxable_wages: original.social_security_taxable_wages - 100)
-      expect(ss_wages).to eq(181_900)
-      expect { void!(first_period) }.to refused_with("Social Security would be $86.80 too high")
-      expect { void!(second_period) }.not_to raise_error
-      expect { void!(first_period) }.not_to raise_error
-      expect(ss_wages).to eq(179_900)
+    it "refuses after something committed before it was voided" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      earlier = commit_item(period("2026-05-29"), 500)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      void!(earlier.pay_period)
+      expect_refused(correction_period, "the payroll #{run(earlier.pay_period, '2026-05-29')} was voided or reversed after this correction " \
+        "was issued, so voiding this correction wouldn't put the year back. To change it, issue a new correction.")
     end
 
-    it "allows a void that makes an older gap smaller" do
-      first_period, = correct!(original, { bonus: 186_000 }, "2026-06-12")
-      second_period, = correct!(original, { bonus: 182_000 }, "2026-06-19")
-      # The state an earlier void in the wrong order left behind.
-      first_period.update_columns(correction_status: "voided", voided_at: Time.current, void_reason: "Voided before p2.33")
-      expect(ss_wages).to eq(177_500)
-      expect { void!(second_period) }.not_to raise_error
-      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(180_000)
-      expect(ss_wages).to eq(180_000)
+    it "refuses after the year's opening balance changed" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      opening(gross: 1_000)
+      expect_refused(correction_period, "their 2026 opening balance changed after this correction was issued")
+    end
+
+    it "sends staff to the firm's admin once the tax year is over" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      commit_item(period("2026-06-19"), 1_000)
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2027, 1, 4))
+      expect_refused(correction_period, "later pay already counted it. To change it, ask your firm's admin, because the 2026 tax year has ended.")
     end
   end
 
-  describe "putting the pay back instead of voiding" do
-    it "works in the $186,000 / -$4,000 / +$4,000 case" do
-      big = commit_item(period("2026-05-22"), 186_000)
-      cut_period, = correct!(big, { bonus: 182_000 }, "2026-05-29")
-      later = commit_item(period("2026-06-05"), 2_000)
-      expect(later.social_security_taxable_wages).to eq(2_000)
-      expect { void!(cut_period) }.to refused_with("Social Security would be $124.00 too high for the employee and the employer",
-        "Leave this correction in place and issue a new correction that puts the pay back.")
-
-      _, back = correct!(big, { bonus: 186_000 }, "2026-06-12")
-      expect(back).to have_attributes(gross_pay: 4_000, social_security_taxable_wages: 500, social_security_tax: 31)
-      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(188_000)
-      expect(ss_wages).to eq(184_500)
-      expect(year_ledger.sum(:social_security_tax)).to eq(11_439)
+  describe "reopening a payroll with a reversed paycheck" do
+    it "doesn't let the reversed paycheck's later pay hold up the rest (review should-fix 2)" do
+      payroll = period("2026-06-05")
+      reversed = commit_item(payroll, 1_000)
+      coworker = create(:employee, company: company, department: employee.department, pay_rate: 15)
+      item = payroll.payroll_items.build(employee: coworker, company: company, employment_type: "hourly", pay_rate: 15, hours_worked: 0, bonus: 600)
+      PayrollCalculator.for(coworker, item).calculate
+      item.save!
+      later = commit_item(period("2026-06-19"), 1_000)
+      reopen = -> { PayrollRevisionPaymentPreflight.new(pay_period: payroll.reload).call(reopen: true) }
+      expect(reopen.call[:later_committed_run_ids]).to eq([ later.pay_period_id ])
+      reversed.update_columns(payroll_reversed_at: Time.current, payroll_reversed_by_id: actor.id, payroll_reversal_reason: "Reversed earlier")
+      expect(reopen.call).to include(later_committed_run_ids: [])
+      expect(reopen.call[:blockers].join).not_to include("later payroll")
     end
   end
 
@@ -206,7 +232,11 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       raise_error(IssueCorrectivePaycheckService::InvalidInputError) { |error| expect(error.message).to include(*fragments) }
     end
 
-    context "with a deduction staff can change on the correction" do
+    let(:admin_review) do
+      [ "Nothing on this form can cover that, so the correction needs a review by your firm's admin before it can be issued." ]
+    end
+
+    context "with a custom deduction the form can't change" do
       let!(:original) do
         commit_item(period("2026-03-06"), 2_000, withholding_tax_override: 0,
           custom_deductions: [ { "label" => "Uniform repayment", "amount" => 1_800 } ])
@@ -214,10 +244,9 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
 
       before { commit_item(period("2026-03-20"), 190_000) }
 
-      it "refuses with the shortfall and names that deduction, and saves nothing" do
+      it "refuses with the shortfall, sends it to the firm's admin, and saves nothing" do
         expect(original).to have_attributes(gross_pay: 2_000, social_security_tax: 124, medicare_tax: 29, net_pay: 47)
-        expect { preview({ bonus: 1_000 }) }.to below_zero("would come out $62.00 below zero",
-          "Lower Uniform repayment on this correction by at least $62.00, then preview again.")
+        expect { preview({ bonus: 1_000 }) }.to below_zero("would come out $62.00 below zero", *admin_review)
         expect { correct!(original, { bonus: 1_000 }, "2026-03-27") }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, /\$62\.00/)
         expect(original.pay_period.supplemental_pay_periods).to be_empty
       end
@@ -259,14 +288,10 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
 
       before { commit_item(period("2026-03-20"), 190_000) }
 
-      it "says those are fixed and the correction needs a review by the firm's admin" do
+      it "sends it to the firm's admin" do
         deductions = original.payroll_item_deductions.to_h { |row| [ row.label, row.amount.to_d ] }
         expect(deductions).to eq("Synthetic court order" => 1_000, "Synthetic tracked loan" => 50)
-        expect { preview({ bonus: 1_000 }) }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError) { |error|
-          expect(error.message).to include("$62.00 below zero", "Synthetic court order is a fixed amount",
-            "garnishments, child support and loans can't be lowered", "needs a review by your firm's admin")
-          expect(error.message).not_to include("Lower ")
-        }
+        expect { preview({ bonus: 1_000 }) }.to below_zero("$62.00 below zero", *admin_review)
       end
     end
   end

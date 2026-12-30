@@ -201,7 +201,8 @@ class IssueCorrectivePaycheckService
           legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
           review_digest: review_digest,
           will_generate_check: net_delta.positive?,
-          is_zero_change: zero_change?
+          is_zero_change: zero_change?,
+          earlier_pay_cut_note: earlier_pay_cut_note
         }
       }
       raise ActiveRecord::Rollback
@@ -524,30 +525,15 @@ class IssueCorrectivePaycheckService
   # The calculator fits deductions to the corrected pay before the year's
   # Social Security and Medicare are settled. If the year's FICA then takes
   # more than that, the corrected paycheck (not just its difference) would
-  # pay below zero. Refuse rather than silently move a deduction, and name
-  # only what staff can change on this correction: its custom deductions and
-  # extra withholding. Garnishments, child support and loans are fixed.
-  FIXED_DEDUCTION_CATEGORIES = %w[garnishment child_support loan].freeze
-
+  # pay below zero. Nothing on the correction form (hours, bonus, tips) can
+  # cover that, so refuse and send it to the firm's admin.
   def refuse_negative_corrected_net!(item)
     return unless item.net_pay.to_d.negative?
 
     short = ActiveSupport::NumberHelper.number_to_currency(-item.net_pay.to_d)
-    changeable = Array(item.custom_deductions).select { |row| (row["amount"] || row[:amount]).to_d.positive? }
-      .map { |row| row["label"] || row[:label] }
-    changeable << "extra withholding" if item.additional_withholding.to_d.positive?
-    fixed = item.payroll_item_deductions.select { |row| row.amount.to_d.positive? && row.deduction_type&.sub_category.in?(FIXED_DEDUCTION_CATEGORIES) }.map(&:label) +
-      item.payroll_item_field_entries.select { |row| row.kind == "deduction" && row.amount.to_d.positive? && row.category.in?(FIXED_DEDUCTION_CATEGORIES) }.map(&:label)
-    changeable, fixed = [ changeable, fixed ].map { |labels| labels.compact_blank.uniq }
-    message = "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's Social Security " \
-      "and Medicare don't go down by as much as the pay does."
-    fixed_note = fixed.any? ? " #{fixed.to_sentence} #{fixed.one? ? 'is a' : 'are'} fixed #{fixed.one? ? 'amount' : 'amounts'} (garnishments, child support and loans can't be lowered on a correction)." : ""
-    message += if changeable.any?
-      " Lower #{changeable.to_sentence(two_words_connector: ' or ', last_word_connector: ', or ')} on this correction by at least #{short}, then preview again.#{fixed_note}"
-    else
-      "#{fixed_note} Nothing on this correction can be lowered to cover it, so it needs a review by your firm's admin before it can be issued."
-    end
-    raise InvalidInputError, message
+    raise InvalidInputError, "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's " \
+      "Social Security and Medicare don't go down by as much as the pay does. Nothing on this form can cover that, so the " \
+      "correction needs a review by your firm's admin before it can be issued."
   end
 
   def annual_fica_context
@@ -964,6 +950,17 @@ class IssueCorrectivePaycheckService
     recalculated_original_item.public_send(field).to_d
   end
 
+  # p2.33: a correction that lowered pay may only have been recorded, with
+  # the money never handed back, so a new check putting the pay back could
+  # pay them twice. A note only; the bookkeeping is the same either way.
+  def earlier_pay_cut_note
+    cut = -active_correctives.sum { |item| item.net_pay.to_d }
+    return unless net_delta.positive? && cut.positive?
+
+    "An earlier correction lowered their recorded pay by #{ActiveSupport::NumberHelper.number_to_currency(cut)}. If they never " \
+      "gave that money back, don't hand them this check, or they're paid twice. Ask your firm's admin first."
+  end
+
   def net_delta
     (corrected_item.net_pay.to_d - recorded_value(:net_pay)).round(2)
   end
@@ -1019,7 +1016,9 @@ class IssueCorrectivePaycheckService
     @legacy_employer_evidence = [ original_item, *active_correctives ].filter_map { |item| PayrollLegacyEmployerComponents.evidence(item) }
     supplemental = PayPeriod.new(company: @original_pay_period.company, cycle: "supplemental", run_purpose: "correction",
       corrects_pay_period_id: @original_pay_period.id, pay_date: @pay_date || @original_pay_period.pay_date)
-    create_corrective_item!(supplemental: supplemental, original_item: original_item, persist: false)
+    PayrollLiabilityPostingService.verify_correction_payees!(
+      create_corrective_item!(supplemental: supplemental, original_item: original_item, persist: false)
+    )
   rescue PayrollInsuranceComponents::AmbiguousHistoryError, PayrollLiabilityPostingService::InvalidStateError, PayrollComponentMirrors::AmbiguousHistoryError => e
     raise MissingHistoricalContextError, e.message
   end

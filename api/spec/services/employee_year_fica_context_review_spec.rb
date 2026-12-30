@@ -59,11 +59,11 @@ RSpec.describe "PR376 independent review edges" do
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "First negative correction", actor: actor)
     second_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 900 }, pay_date: "2024-02-16", reason: "Second negative correction", actor: actor)
-    # p2.33: voiding the first would leave Social Security $1.55 too low; the
-    # message names the second, which voids cleanly.
+    # p2.33: a correction is voided only while it is the last change to the
+    # year, so the second is voided instead, as the message says.
     expect {
       PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void first negative adjustment", acknowledge_later_runs: true)
-    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /\$1\.55 too low.*run ##{second_period.id} paid Feb 16, 2024 first/)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /corrective paycheck run ##{second_period.id} paid Feb 16, 2024 was issued after this one\. Void that one first/)
     PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: second_period, actor: actor, reason: "Void second negative adjustment", acknowledge_later_runs: true)
     following = calc(period("2024-02-23"), 75)
     expect(EmployeeYearFicaContext.reportable_items(employee: employee, year: 2024).sum(:social_security_tax)).to eq("10453.20".to_d)
@@ -119,11 +119,11 @@ RSpec.describe "PR376 independent review edges" do
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "First negative correction", actor: actor)
     second_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 900 }, pay_date: "2024-02-16", reason: "Second negative correction", actor: actor)
-    # p2.33: voiding the first would leave 25 more Additional Medicare base
-    # than the year's wages allow; the later correction is voided first.
+    # p2.33: a correction is voided only while it is the last change to the
+    # year, so the later correction is voided instead.
     expect {
       PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void first negative adjustment", acknowledge_later_runs: true)
-    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /Additional Medicare would be \$0\.23 too high.*run ##{second_period.id} paid Feb 16, 2024 first/)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /corrective paycheck run ##{second_period.id} paid Feb 16, 2024 was issued after this one\. Void that one first/)
     PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: second_period, actor: actor, reason: "Void second negative adjustment", acknowledge_later_runs: true)
     following = calc(period("2024-02-23"), 75)
     expect(following.additional_medicare_taxable_wages).to eq(50)

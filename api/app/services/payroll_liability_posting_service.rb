@@ -392,7 +392,7 @@ class PayrollLiabilityPostingService
       end
       next unless category
       definition = field_entry.payroll_field_definition
-      authority = posted_correction_authority(item, :field, definition&.id) || definition&.payee_name.presence || default_authority
+      authority = posted_correction_authority(item, :field, definition&.id, field_entry.label) || definition&.payee_name.presence || default_authority
       component_key = "payroll_field:#{definition&.id || "snapshot"}:#{field_entry.id}"
 
       entry_row(
@@ -441,7 +441,7 @@ class PayrollLiabilityPostingService
         item: item,
         component_key: "deduction_type:#{type&.id || "snapshot"}:#{deduction.id}",
         category: category,
-        authority: posted_correction_authority(item, :deduction, type&.id) || type&.name.presence || deduction.label,
+        authority: posted_correction_authority(item, :deduction, type&.id, deduction.label) || type&.name.presence || deduction.label,
         amount: deduction.amount.to_d.round(2),
         rule: nil,
         metadata: {
@@ -456,17 +456,29 @@ class PayrollLiabilityPostingService
     end
   end
 
+  # Run in the correction preview and issue, before anything is saved, so a
+  # payee that can't be proved holds the correction (p2.33).
+  def self.verify_correction_payees!(item)
+    service = new(pay_period: item.pay_period)
+    posting = PayrollLiabilityPosting.new(company_id: item.company_id)
+    service.send(:payroll_field_liability_rows, posting, item, Time.current)
+    service.send(:itemized_liability_rows, posting, item, Time.current)
+  end
+
   # A correction changes what the original paycheck owes, so its rows go to
   # the payee the original (or the earlier correction that added the
   # component) was posted to, even if the field or deduction has a new payee
   # now (p2.33). Rows from voided corrections are reversed and don't count.
-  def posted_correction_authority(item, kind, id)
+  # When the original carried the component but nothing posted shows its
+  # payee, today's payee would be a guess, so the correction is held.
+  def posted_correction_authority(item, kind, id, label)
     return unless item.correction_entry? && id
 
     @posted_correction_authorities ||= {}
-    authorities = @posted_correction_authorities[item.id] ||= begin
-      chain_ids = [ item.correction_for_payroll_item_id ] +
-        PayrollItem.where(correction_for_payroll_item_id: item.correction_for_payroll_item_id).where(id: ...item.id).order(:id).pluck(:id)
+    chain = PayrollItem.financially_reportable.where(correction_for_payroll_item_id: item.correction_for_payroll_item_id)
+    chain = chain.where(id: ...item.id) if item.id
+    chain_ids = [ item.correction_for_payroll_item_id, *chain.order(:id).pluck(:id) ]
+    authorities = @posted_correction_authorities[chain_ids] ||= begin
       reversed = PayrollLiabilityPosting.where.not(source_posting_id: nil).select(:source_posting_id)
       PayrollLiabilityEntry.joins(:payroll_liability_posting).merge(PayrollLiabilityPosting.source_postings)
         .where(payroll_item_id: chain_ids).where.not(payroll_liability_posting_id: reversed).to_a
@@ -478,7 +490,17 @@ class PayrollLiabilityPostingService
           found[key] ||= entry.authority if key
         end
     end
-    authorities[[ kind, id ]]
+    authorities.fetch([ kind, id ]) do
+      carried = if kind == :field
+        PayrollItemFieldEntry.where(payroll_item_id: chain_ids, payroll_field_definition_id: id).where.not(amount: 0)
+      else
+        PayrollItemDeduction.where(payroll_item_id: chain_ids, deduction_type_id: id).where.not(amount: 0)
+      end
+      next unless carried.exists?
+
+      raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
+        "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
+    end
   end
 
   def employer_liability_category(sub_category)

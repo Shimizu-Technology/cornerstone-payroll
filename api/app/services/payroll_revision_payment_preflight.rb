@@ -65,10 +65,10 @@ class PayrollRevisionPaymentPreflight
     unless @single_paycheck
       blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
     end
-    # p2.33: voiding a correction must leave each person's year of Social
-    # Security and Additional Medicare exactly right (shown in the preview).
+    # p2.33: a correction is voided only while it is the last change to each
+    # person's year (shown in the preview, and checked again under the lock).
     unless reopen || @single_paycheck
-      blockers.concat(CorrectionVoidAnnualFicaGuard.new(pay_period: pay_period, items: employee_items,
+      blockers.concat(CorrectionVoidLastChange.new(pay_period: pay_period, items: employee_items,
         suggest_next_step: @suggest_void_order).messages)
     end
     other_payments.each do |payment|
@@ -140,7 +140,13 @@ class PayrollRevisionPaymentPreflight
             ((pay_periods.committed_at IS NULL OR CAST(:committed_at AS timestamp) IS NULL OR
               pay_periods.committed_at = :committed_at) AND pay_periods.id > :id)))
       SQL
-      .joins(:payroll_items).where(payroll_items: { employee_id: employee_items.map(&:employee_id) })
+      .joins(:payroll_items).where(payroll_items: { employee_id: live_employee_ids })
+  end
+
+  # p2.33: a paycheck already financially reversed no longer depends on, or
+  # is depended on by, later pay.
+  def live_employee_ids
+    employee_items.select { |item| item.payroll_reversed_at.nil? }.map(&:employee_id)
   end
 
   def retirement_payment_ids

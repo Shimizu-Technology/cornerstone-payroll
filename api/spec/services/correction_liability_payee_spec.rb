@@ -30,6 +30,18 @@ RSpec.describe "Corrective paycheck liability payee" do
       expect(payees("garnishment")).to eq("Synthetic post_tax garnishment" => "37.5".to_d)
     end
 
+    it "holds a correction, preview and issue alike, when nothing saved shows the original's payee" do
+      original = original!(post_liabilities: false)
+      expect(PayrollLiabilityEntry.where(payroll_item_id: original.id)).to be_empty
+      garnishment.update!(name: "Second County Court")
+      held = "Synthetic post_tax garnishment: the original paycheck has no saved record of who this was paid to, so this " \
+        "correction can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
+      [ -> { preview(hours_worked: 55) }, -> { issue(hours_worked: 55) } ].each do |attempt|
+        expect(&attempt).to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError) { |error| expect(error.message).to include(held) }
+      end
+      expect(period.supplemental_pay_periods).to be_empty
+    end
+
     it "keeps using the current name when nothing changed, and after an earlier correction is voided" do
       original!
       first = issue(hours_worked: 55)
