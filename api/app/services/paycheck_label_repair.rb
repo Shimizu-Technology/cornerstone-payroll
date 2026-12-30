@@ -14,18 +14,22 @@ class PaycheckLabelRepair
     medicare_taxable_wages additional_medicare_taxable_wages].freeze
   PAYMENT_FIELDS = (%w[net_pay check_number check_date payment_delivery_method check_printed_at check_print_count] + TAX_FIELDS).freeze
   REPAIR_TYPES = %w[employee_wages contractor_pay].freeze
+  QUARTERLY_FORMS = { "federal_941" => "941", "swica" => "SWICA", "w1" => "W-1", "form_500_payment" => "Form 500" }.freeze
   ID = /\A[1-9]\d{0,18}\z/
   MONEY = /\A-?\d{1,12}(?:\.\d{1,2})?\z/
-  Result = Data.define(:status, :before, :after)
+  Result = Data.define(:status, :before, :after, :notices)
 
-  def initialize(company_id:, payroll_item_id:, actor_id:, reason:, repair:, expected:, apply: false, line_label: nil, line_amount: nil)
+  def initialize(company_id:, payroll_item_id:, employee_id:, actor_id:, reason:, repair:, expected:, apply: false, line_label: nil,
+                 line_amount: nil, filed_quarter_ack: nil)
     @company_id = record_id(company_id, "Company ID")
     @item_id = record_id(payroll_item_id, "Paycheck ID")
+    @employee_id = record_id(employee_id, "Employee ID")
     @actor_id = record_id(actor_id, "Acting user ID")
     @reason = reason.to_s.strip
     @repair = repair.to_s
     @apply = apply == true
     @line_label = line_label.to_s
+    @filed_quarter_ack = filed_quarter_ack.to_s
     raise Error, "Give a reason for the repair." if @reason.blank?
     raise Error, "Choose employee_wages or contractor_pay." unless @repair.in?(REPAIR_TYPES)
 
@@ -65,11 +69,13 @@ class PaycheckLabelRepair
 
     CheckWriteLock.lock!(company_id: @company_id, pay_period_ids: [ period_id ])
     @item = @company.payroll_items.lock.find(@item_id)
+    raise Error, "The paycheck belongs to a different worker than the supplied employee ID." unless @item.employee_id == @employee_id
+
     @period = @item.pay_period
     @employee = @company.employees.find(@item.employee_id)
     @year = @period.pay_date.year
     @wage_date = @item.check_date || @period.pay_date
-    @quarters = [ @period.pay_date, @wage_date ].map { |date| (date.month + 2) / 3 }.uniq
+    @quarters = [ @period.pay_date, @wage_date ].map { |date| (date.month + 2) / 3 }.uniq.sort
     @actor = User.active.find_by(id: @actor_id)
     unless @actor&.staff_member? && @actor.can_access_company?(@company_id)
       raise Error, "Choose an active payroll staff user with access to this company."
@@ -82,11 +88,12 @@ class PaycheckLabelRepair
       end
 
       current = report_values
-      return Result.new(status: :already_applied, before: current, after: current)
+      return Result.new(status: :already_applied, before: current, after: current, notices: open_payroll_notices)
     end
 
     validate_paycheck!
-    validate_unfiled!
+    filings = validate_filings!
+    notices = filing_notices(filings) + open_payroll_notices
     before = report_values
     payment = payment_values
     prior_sources = source_values
@@ -106,12 +113,12 @@ class PaycheckLabelRepair
       # checksum of the approval or filing evidence actually seen at the time.
       AuditLog.record!(user: @actor, company_id: @company_id, organization_id: @company.organization_id,
         action: ACTION, record_type: "PayrollItem", record_id: @item.id, metadata: {
-          reason: @reason, request: request_values, before_values: before.as_json, after_values: after.as_json,
+          reason: @reason, employee_id: @employee_id, request: request_values, before_values: before.as_json, after_values: after.as_json,
           before_sources: prior_sources, after_sources: source_values,
-          calculation_checksum: current_review.fetch(:checksum)
-        })
+          calculation_checksum: current_review.fetch(:checksum), filed_quarter_ack: @filed_quarter_ack.presence
+        }.compact)
     end
-    Result.new(status: @apply ? :applied : :dry_run, before: before, after: after)
+    Result.new(status: @apply ? :applied : :dry_run, before: before, after: after, notices: notices)
   end
 
   def previous_repair
@@ -155,17 +162,70 @@ class PaycheckLabelRepair
     end
   end
 
-  def validate_unfiled!
+  def validate_filings!
     records = PayrollFilingRecord.where(company_id: @company_id, tax_year: @year)
-    annual = records.where(filing_type: PayrollFilingRecord::ANNUAL_TYPES)
-    quarterly = records.where(filing_type: %w[w1 swica federal_941], quarter: @quarters)
-    packets = QuarterlyCompliancePacket.where(company_id: @company_id, year: @year, quarter: @quarters)
-    tasks = QuarterlyComplianceTask.where(quarterly_compliance_packet_id: packets.select(:id), task_type: %w[w1 swica federal_941])
-    legacy_packet_filed = packets.where(status: %w[filed filed_and_paid]).exists?
-    if annual.exists? || quarterly.exists? || legacy_packet_filed ||
-        tasks.where.not(filed_at: nil).or(tasks.where(status: %w[filed filed_and_paid])).exists?
-      raise Error, "A filing is already recorded for this paycheck's year or quarter."
+    annual = records.where(filing_type: PayrollFilingRecord::ANNUAL_TYPES).map { |record| "#{record.display_name} #{@year}" }.uniq.sort
+    if annual.any?
+      raise Error, "Recorded annual filing blocks this repair. #{annual.join(', ')}."
     end
+
+    filings = recorded_quarterly_filings(records)
+    names = filings.map { |form, quarter| "#{form} #{@year} Q#{quarter}" }.sort
+    return filings if @filed_quarter_ack.split(", ", -1).sort == names
+
+    if names.empty?
+      raise Error, "There are no recorded quarterly filings to acknowledge for this paycheck."
+    end
+
+    raise Error, "Recorded quarterly filings block this repair. Review each filing and pass FILED_QUARTER_ACK='#{names.join(', ')}' to confirm all of them."
+  end
+
+  def recorded_quarterly_filings(records)
+    filings = records.where(filing_type: QUARTERLY_FORMS.keys, quarter: @quarters).map do |record|
+      form = record.filing_type == "federal_941" && record.amendment? ? "941-X" : QUARTERLY_FORMS.fetch(record.filing_type)
+      [ form, record.quarter ]
+    end
+    packets = QuarterlyCompliancePacket.where(company_id: @company_id, year: @year, quarter: @quarters)
+    tasks = QuarterlyComplianceTask.joins(:quarterly_compliance_packet)
+      .where(quarterly_compliance_packet_id: packets.select(:id), task_type: QuarterlyCompliancePacket::TASK_FILING_TYPES.keys)
+    filed_tasks = tasks.where.not(filed_at: nil).or(tasks.where(status: %w[filed filed_and_paid]))
+    filed_tasks.pluck(:task_type, "quarterly_compliance_packets.quarter").each do |task_type, quarter|
+      filings << [ QUARTERLY_FORMS.fetch(QuarterlyCompliancePacket::TASK_FILING_TYPES.fetch(task_type)), quarter ]
+    end
+    packets.where(status: %w[filed filed_and_paid]).pluck(:quarter).each do |quarter|
+      filings << [ "Quarterly payroll packet", quarter ]
+    end
+    if Form500Filing.exists?(company_id: @company_id, pay_period_id: @period.id, status: %w[paid filed])
+      filings << [ "Form 500", (@period.pay_date.month + 2) / 3 ]
+    end
+    filings.uniq
+  end
+
+  def filing_notices(filings)
+    notices = []
+    if filings.any?
+      notices << "Acknowledged recorded quarterly filings: #{@filed_quarter_ack}."
+    end
+    return notices unless @repair == "employee_wages"
+
+    @quarters.each do |quarter|
+      due_date = QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(@year, quarter))
+      past_due = PayrollBusinessClock.today > due_date
+      next unless past_due || filings.any? { |_form, filed_quarter| filed_quarter == quarter }
+
+      label = "#{@year} Q#{quarter}"
+      notices << "#{label} is past its 941 due date (#{due_date.iso8601}). This quarter may already have been filed outside the app." if past_due
+      notices << "If #{label} was filed, review the before and after figures below for the amendment. " \
+        "Cover 941 lines 5a and 5c wages and tax, SWICA wages and withholding, and Form 500 and W-1 withholding."
+    end
+    notices
+  end
+
+  def open_payroll_notices
+    worker_periods = @company.payroll_items.where(employee_id: @employee_id).financially_reportable.select(:pay_period_id)
+    open_periods = @company.pay_periods.reportable_periods.where(id: worker_periods, status: %w[draft calculated approved]).order(:pay_date, :id)
+    labels = open_periods.pluck(:id, :pay_date, :status).map { |id, date, status| "#{date.iso8601} (payroll #{id}, #{status})" }
+    labels.empty? ? [] : [ "Recalculate these before finishing them: #{labels.join(', ')}." ]
   end
 
   def restore_employee_wages!
@@ -249,7 +309,7 @@ class PaycheckLabelRepair
       @item.mark_custom_earnings_overridden!
     end
     earning ||= @item.payroll_item_earnings.build
-    earning.update!(category: "contract_fee", label: label, amount: @line_amount, hours: nil, rate: nil)
+    earning.update!(category: "other", label: label, amount: @line_amount, hours: nil, rate: nil)
     @item.update!(**attributes)
   end
 
@@ -313,6 +373,8 @@ class PaycheckLabelRepair
       packet = QuarterlyCompliancePacketBuilder.new(@company, @year, quarter).generate
       result["941 Q#{quarter}"] = packet.dig(:federal_941, :report, :lines).compact
       result["SWICA Q#{quarter}"] = packet.dig(:swica, :totals)
+      result["Form 500 Q#{quarter}"] = { withholding: packet.dig(:form_500, :total_guam_withholding) }
+      result["W-1 Q#{quarter}"] = { withholding: packet.dig(:w1, :total_guam_withholding) }
     end
     result
   end

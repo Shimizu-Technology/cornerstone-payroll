@@ -20,11 +20,12 @@ class Form1099Readiness
         ]
         message = []
         if amounts.any?(&:nonzero?)
-          amount = ActiveSupport::NumberHelper.number_to_currency(amounts.find(&:nonzero?))
-          message << "This check has #{amount} marked as non-taxable. If it was pay for work, it belongs on the 1099."
+          amount = ActiveSupport::NumberHelper.number_to_currency(amounts.find(&:nonzero?), negative_format: "-%u%n")
+          message << "This check has #{amount} marked as non-taxable. If it was pay for work, it belongs on the 1099. " \
+            "If this was a real reimbursement, there's nothing to do."
         end
         if item.social_security_tax.to_d.nonzero? || item.medicare_tax.to_d.nonzero?
-          message << "Social Security or Medicare tax was taken from this contractor's check. Check whether it was paid as employee wages."
+          message << "Social Security or Medicare tax was taken from this contractor's check. Ask your payroll lead to review it."
         end
         next [] if message.empty?
 

@@ -35,7 +35,7 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
 
   def run_repair(changes = {})
     described_class.new(**{
-      company_id: company.id, payroll_item_id: item.id, actor_id: actor.id, repair: repair,
+      company_id: company.id, payroll_item_id: item.id, employee_id: employee.id, actor_id: actor.id, repair: repair,
       reason: "Synthetic label repair", expected: described_class::EXPECTED_FIELDS.index_with { |field| item[field].to_d.to_s("F") }
     }.merge(extras).merge(changes)).call
   end
@@ -105,19 +105,67 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
       expect { run_repair }.to raise_error(described_class::Error, /has a correction/)
     end
 
-    { "w2_gu_w3_ss" => nil, "form_1099_nec" => nil, "federal_941" => 4, "swica" => 4, "w1" => 4 }.each do |type, quarter|
-      it "refuses a recorded #{type} filing" do
-        PayrollFilingRecord.create!(company: company, filing_type: type, quarter: quarter,
+    { "w2_gu_w3_ss" => "W-2GU / W-3SS", "form_1099_nec" => "1099-NEC / 1096" }.each do |type, name|
+      it "always refuses a recorded #{type} filing" do
+        PayrollFilingRecord.create!(company: company, filing_type: type,
           tax_year: 2026, status: "submitted", submitted_at: Time.current, confirmation_number: "SYNTHETIC",
           source_fingerprint: "a" * 64)
-        expect { run_repair }.to raise_error(described_class::Error, /filing is already recorded/)
+        expect { run_repair(filed_quarter_ack: "941 2026 Q4", apply: true) }
+          .to raise_error(described_class::Error, /Recorded annual filing.*#{Regexp.escape(name)}.*2026/)
       end
+    end
+
+    { "federal_941" => "941", "swica" => "SWICA", "w1" => "W-1", "form_500_payment" => "Form 500" }.each do |type, name|
+      it "asks for an explicit acknowledgement naming the recorded #{type} filing" do
+        PayrollFilingRecord.create!(company: company, filing_type: type, quarter: 4,
+          tax_year: 2026, status: "submitted", submitted_at: Time.current, confirmation_number: "SYNTHETIC",
+          source_fingerprint: "a" * 64)
+        expect { run_repair }.to raise_error(described_class::Error, /FILED_QUARTER_ACK='#{name} 2026 Q4'/)
+      end
+    end
+
+    it "requires exactly all recorded quarterly filings and audits the acknowledgement" do
+      %w[federal_941 swica].each do |type|
+        PayrollFilingRecord.create!(company: company, filing_type: type, quarter: 4, tax_year: 2026,
+          status: "submitted", submitted_at: Time.current, confirmation_number: "SYNTHETIC", source_fingerprint: "a" * 64)
+      end
+      message = /FILED_QUARTER_ACK='941 2026 Q4, SWICA 2026 Q4'/
+      [ "941 2026 Q4", "941 2026 Q3, SWICA 2026 Q4", "941 2026 Q4, SWICA 2026 Q4, W-1 2026 Q4" ].each do |ack|
+        expect { run_repair(filed_quarter_ack: ack, apply: true) }.to raise_error(described_class::Error, message)
+      end
+      expect(audit).to be_empty
+      acknowledgement = "SWICA 2026 Q4, 941 2026 Q4"
+      expect(run_repair(filed_quarter_ack: acknowledgement).notices).to include(/#{acknowledgement}/)
+      expect(audit).to be_empty
+      expect(run_repair(filed_quarter_ack: acknowledgement, apply: true).status).to eq(:applied)
+      expect(audit.sole.metadata).to include("filed_quarter_ack" => acknowledgement, "employee_id" => employee.id)
     end
 
     it "refuses a filing recorded on the older quarterly checklist" do
       packet = QuarterlyCompliancePacket.create!(company: company, year: 2026, quarter: 4)
       packet.quarterly_compliance_tasks.create!(task_type: "swica", filed_at: Time.current)
-      expect { run_repair }.to raise_error(described_class::Error, /filing is already recorded/)
+      expect { run_repair }.to raise_error(described_class::Error, /FILED_QUARTER_ACK='SWICA 2026 Q4'/)
+    end
+
+    it "recognizes a recorded Form 500 payment on this payday" do
+      Form500Filing.create!(company: company, pay_period: period, status: "paid", fields: { "synthetic" => true })
+      expect { run_repair }.to raise_error(described_class::Error, /FILED_QUARTER_ACK='Form 500 2026 Q4'/)
+    end
+
+    it "refuses a different worker in the same company" do
+      other_employee = create(:employee, company: company)
+      expect { run_repair(employee_id: other_employee.id, apply: true) }.to raise_error(described_class::Error, /different worker/)
+      expect(audit).to be_empty
+    end
+
+    it "lists only open payrolls that include the worker and leaves them untouched" do
+      open_period = create(:pay_period, company: company, pay_date: period.pay_date + 2.weeks)
+      unrelated = create(:pay_period, company: company, pay_date: period.pay_date + 4.weeks)
+      open_item = create(:payroll_item, company: company, employee: employee, pay_period: open_period)
+      expect { run_repair }.not_to change { open_item.reload.attributes }
+      notices = run_repair.notices.join
+      expect(notices).to include("Recalculate these before finishing them: #{open_period.pay_date} (payroll #{open_period.id}, draft)")
+      expect(notices).not_to include("payroll #{unrelated.id},")
     end
 
     it "refuses another company's paycheck and an actor without payroll access" do
@@ -149,6 +197,30 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
       TenantScope.with_company(company.id) do
         expect(item.reload.employment_type).to eq("hourly")
         expect(audit.count).to eq(1)
+      end
+    end
+
+    it "warns after the 941 due date and includes the before and after amendment figures" do
+      due_date = QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(2026, 4))
+      allow(PayrollBusinessClock).to receive(:today).and_return(due_date)
+      expect(run_repair.notices).to be_empty
+      allow(PayrollBusinessClock).to receive(:today).and_return(due_date + 1.day)
+
+      preview = run_repair
+      applied = run_repair(apply: true)
+      [ preview, applied ].each do |result|
+        expect(result.notices).to include(/2026 Q4.*may already have been filed outside the app/,
+          /941 lines 5a and 5c wages and tax, SWICA wages and withholding, and Form 500 and W-1 withholding/)
+        expect(result.before.fetch("941 Q4")).to include(line5a_ss_wages: 0, line5a_ss_combined_tax: 0,
+          line5c_medicare_wages: 0, line5c_medicare_combined_tax: 0)
+        expect(result.after.fetch("941 Q4")).to include(line5a_ss_wages: 1000, line5a_ss_combined_tax: 124,
+          line5c_medicare_wages: 1000, line5c_medicare_combined_tax: 29)
+        expect(result.before.fetch("SWICA Q4")).to include(total_wages: 0, total_tax_withheld: 0)
+        expect(result.after.fetch("SWICA Q4")).to include(total_wages: 1000, total_tax_withheld: 40)
+        [ "Form 500 Q4", "W-1 Q4" ].each do |form|
+          expect(result.before.fetch(form)).to eq(withholding: 0)
+          expect(result.after.fetch(form)).to eq(withholding: 40)
+        end
       end
     end
 
@@ -199,6 +271,59 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
     end
 
     include_examples "a guarded repair"
+
+    it "applies under the runtime role in company scope" do
+      actor
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
+      enforce_as_runtime_role!
+      expect(run_repair(apply: true).status).to eq(:applied)
+      TenantScope.with_company(company.id) do
+        expect(item.reload.gross_pay).to eq(1075)
+        expect(item.payroll_item_earnings.find_by!(category: "other").amount).to eq(75)
+        expect(audit.count).to eq(1)
+      end
+    end
+
+    context "on the repaired and following pay stubs" do
+      let(:next_item) do
+        next_period = create(:pay_period, :committed, company: company, start_date: period.start_date + 2.weeks,
+          end_date: period.end_date + 2.weeks, pay_date: period.pay_date + 2.weeks)
+        create(:payroll_item, company: company, employee: employee, pay_period: next_period,
+          employment_type: "contractor", gross_pay: 200, net_pay: 200, ytd_gross: 1200).tap do |check|
+          check.payroll_item_earnings.create!(category: "regular", label: "Regular", amount: 200)
+        end
+      end
+
+      before do
+        next_item
+        run_repair(apply: true)
+      end
+
+      def earnings_section(check)
+        pdf = PayStubGenerator.new(check.reload).generate
+        PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join("\n")
+          .split(/^\s*EARNINGS\s*$/).last.split("GROSS PAY").first
+      end
+
+      { item: "repaired", next_item: "following" }.each do |fixture, description|
+        it "prints the repaired line exactly once on the #{description} stub" do
+          expect(earnings_section(public_send(fixture)).scan("Pay for earlier work").size).to eq(1)
+        end
+
+        it "prints earnings that foot to current and YTD gross on the #{description} stub" do
+          check = public_send(fixture)
+          cells = earnings_section(check).lines.filter_map do |line|
+            amounts = line.scan(/\$[\d,]+\.\d{2}|—/)
+            amounts.last(2).map { |value| value.delete("$,").to_d } if amounts.any? { |value| value.start_with?("$") }
+          end
+          expect(cells.transpose.map(&:sum)).to eq([ check.gross_pay, check.ytd_gross ])
+        end
+
+        it "preserves attributable rows on the #{description} stub" do
+          expect(PayrollEarningsYtdBreakdown.new(public_send(fixture).reload).attributable_rows).to be_present
+        end
+      end
+    end
 
     it "raises 1099 compensation and the worker's yearly gross by the named line" do
       later = create(:pay_period, :committed, company: company, start_date: period.start_date + 2.weeks,

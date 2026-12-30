@@ -1296,8 +1296,8 @@ describe('Year-end checklist: 1099 payees and sign-off', () => {
   });
 
   it.each(['action_needed', 'done'] as const)('shows paycheck warnings without blocking sign-off when the step is %s', async (status) => {
-    const nonTaxable = 'This check has $75.00 marked as non-taxable. If it was pay for work, it belongs on the 1099.';
-    const taxes = "Social Security or Medicare tax was taken from this contractor's check. Check whether it was paid as employee wages.";
+    const nonTaxable = "This check has -$75.00 marked as non-taxable. If it was pay for work, it belongs on the 1099. If this was a real reimbursement, there's nothing to do.";
+    const taxes = "Social Security or Medicare tax was taken from this contractor's check. Ask your payroll lead to review it.";
     const ready = step('form_1099_ready', 4, 'Mark 1099s ready', status, {
       data: readyData({ paycheck_warnings: [
         { payroll_item_id: 51, name: 'Sample Worker 1', pay_date: '2026-10-23', messages: [nonTaxable, taxes] },

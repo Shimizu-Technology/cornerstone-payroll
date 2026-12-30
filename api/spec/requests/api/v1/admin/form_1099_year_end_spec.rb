@@ -80,9 +80,15 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
     data = step("form_1099_ready").fetch("data")
     warnings = data.fetch("paycheck_warnings").index_by { |entry| entry.fetch("payroll_item_id") }
     expect(warnings.keys).to contain_exactly(reportable.id, below.id)
-    expect(warnings.fetch(below.id).fetch("messages").sole).to include("$75.00 marked as non-taxable")
-    expect(warnings.fetch(reportable.id).fetch("messages").sole).to include("Social Security or Medicare tax")
+    expect(warnings.fetch(below.id).fetch("messages").sole).to include("$75.00 marked as non-taxable",
+      "If this was a real reimbursement, there's nothing to do.")
+    expect(warnings.fetch(reportable.id).fetch("messages").sole).to include("Social Security or Medicare tax",
+      "Ask your payroll lead to review it.")
     expect(data["can_mark_ready"]).to eq(true)
+
+    below.update!(non_taxable_pay: -75, net_pay: 225)
+    negative_warning = step("form_1099_ready").dig("data", "paycheck_warnings").find { |entry| entry["payroll_item_id"] == below.id }
+    expect(negative_warning.fetch("messages").sole).to include("-$75.00 marked as non-taxable")
   end
 
   %w[other_company client_viewer employee].each do |role|
