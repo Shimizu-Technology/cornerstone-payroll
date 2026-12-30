@@ -17,10 +17,10 @@ import { guamDate } from './kiosk-pin';
 import { emailOwnStatement, statementEmailProblem } from './statement-email';
 import { focusHeadingOnNextScreen } from './focus';
 import {
-  comparisonLine, daysUntilLabel, formatHours, formatMoney, longDate, paymentLine, paymentStatus, pdfDownloadLabel, shortDate, stubHoursLabel, weekdayDate,
+  comparisonLine, daysUntilLabel, formatHours, formatMoney, longDate, paymentLine, paymentStatus, pdfDownloadLabel, shortDate, splitCurrencySegments, stubHoursLabel, weekdayDate,
 } from './format';
 import { today } from './config';
-import { Amount, HideAmountsToggle, MaskedText } from './HideAmounts';
+import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
 import { DeliveryNotice } from './deliveryNotice';
 import { DeliveryHomeCards, PayStubDeliveryChoice } from './paperless';
@@ -146,6 +146,18 @@ function PaidLine({ statement }: { statement: StatementSummary }): ReactElement 
       {status && status.label !== 'Paid' && <Chip tone={status.tone}>{status.label}</Chip>}
       {statement.corrected && <Chip tone="warn">Corrected</Chip>}
     </p>
+  );
+}
+
+function MaskedText({ text }: { text: string }): ReactElement {
+  const segments = splitCurrencySegments(text);
+  if (segments.length === 1 && !segments[0].isMoney) return <>{text}</>;
+  return (
+    <>
+      {segments.map((segment, index) => (
+        segment.isMoney ? <Amount key={index}>{segment.text}</Amount> : <span key={index}>{segment.text}</span>
+      ))}
+    </>
   );
 }
 

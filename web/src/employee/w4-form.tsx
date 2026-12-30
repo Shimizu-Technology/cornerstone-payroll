@@ -75,10 +75,7 @@ function pick(values: W4Entries, keys: readonly string[]): W4Entries {
   return Object.fromEntries(keys.filter((key) => values[key] !== undefined).map((key) => [key, values[key]]));
 }
 
-/**
- * The worker's change to their home address is still waiting, and this form
- * doesn't already have it: the form starts from the address on file.
- */
+/** A change to the worker's home address is still waiting, and this form doesn't already have the new one. */
 function addressChangeWaiting(profile: EmployeeProfile | null, entries: W4Entries): boolean {
   const request = profile?.addressRequest?.status === 'pending' ? profile.addressRequest.requested : null;
   // Someone else's request, or one from an earlier sign-in: the app isn't told which address.
@@ -184,7 +181,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const who = useWhoToTell();
   const { stepUp } = useEmployeeAuth();
   const linkId = state.link.id;
-  const { state: profile } = useProfile({ enabled: state.info.features.profileRequests === true, recheck: true });
+  const { state: profile } = useProfile({ enabled: state.info.features.profileRequests === true });
   const [draft, setDraft] = useState(initial.draft);
   const [screen, setScreen] = useState<Screen>(() => nextPage(initial.draft));
   const [year, setYear] = useState(initial.draft?.year ?? initial.editions[0]?.year);
@@ -312,7 +309,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
 
   const loadedProfile = profile.status === 'ready' ? profile.data : null;
   // On page 1 it goes by the saved address, so it doesn't come and go while someone types.
-  const startedWithOldAddress = addressChangeWaiting(loadedProfile, draft?.entries ?? initial.suggested_entries);
+  const checkAddress = addressChangeWaiting(loadedProfile, draft?.entries ?? initial.suggested_entries);
   // Beside the address on the pages that show it back before signing. Only the worker changes the form.
   const addressNote = (shown: W4Entries): ReactElement | undefined => (addressChangeWaiting(loadedProfile, shown) ? (
     <div className="emp-notice-inline mt-2 space-y-2" role="note" data-testid="w4-address-waiting">
@@ -384,8 +381,8 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
                 </select>
               </label>}
               {identityFields.map(([key, label, required]) => <Fragment key={key}>
-                {key === 'address_line1' && startedWithOldAddress && <div className="emp-notice-inline" role="note" data-testid="w4-address-waiting">
-                  <p>A change to your home address is still waiting for approval, so this form starts with the address on file. You can type a different one here. That changes this form only.</p>
+                {key === 'address_line1' && checkAddress && <div className="emp-notice-inline" role="note" data-testid="w4-address-waiting">
+                  <p>A change to your home address is still waiting for approval, so check the address below. If this form should have a different one, change it here. That changes this form only.</p>
                 </div>}
                 <Field id={`w4-${key}`} label={label} required={required}
                 value={textValue(entries, key)} autoComplete="off" maxLength={key === 'middle_initial' ? 1 : key === 'state' ? 2 : key === 'zip' ? 10 : 80}

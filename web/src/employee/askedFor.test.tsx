@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // "What you asked for" and the other places people looked for an answer (round 2: H3, AE2, AD2, M3):
 // the next payday on Pay, one list of requests and answers, and paperless in My info. Fictional people only.
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,6 +27,7 @@ function shift(id: string, day: string, request: Json | null): Json {
     change_request: request && {
       id: `9${id}`, shift_id: id, kind: 'change', reason: 'Started later', requested_unpaid_break_seconds: null,
       requested_clocked_in_at: `${day}T08:30:00+10:00`, requested_clocked_out_at: `${day}T12:00:00+10:00`,
+      original: { clocked_in_at: `${day}T08:00:00+10:00`, clocked_out_at: `${day}T12:00:00+10:00`, clock_in_work_date: day, clock_out_work_date: day },
       requested_at: `${day}T13:00:00+10:00`, decided_at: null, decision_reason: null, ...request,
     },
   };
@@ -55,9 +56,9 @@ const CONSENT_ITEM = {
 
 function app(path: string, {
   features = {}, context = {}, table = {},
-}: { features?: Json; context?: Json; table?: Record<string, () => Response> } = {}): { paths: () => string[]; count: (path: string) => number } {
+}: { features?: Json; context?: Json; table?: Record<string, () => Response | Promise<Response>> } = {}): { paths: () => string[]; count: (path: string) => number } {
   window.history.pushState({}, '', path);
-  const routes: Record<string, () => Response> = {
+  const routes: Record<string, () => Response | Promise<Response>> = {
     '/employee/links': () => Response.json({ links: [{ id: 42, company_name: 'Harbor Finch Kitchen', status: 'active' }] }),
     '/employee/context': () => Response.json({
       first_name: 'Tala', status: 'active', worker_type: 'w2', payroll_firm_name: 'Tasa Bookkeeping', next_payday: '2027-01-08',
@@ -133,9 +134,12 @@ describe('What you asked for on My info', () => {
     expect(time).toContain("Asked Dec 26, 2026. Harbor Finch Kitchen hasn't answered yet.");
     const refused = row(card, 'Time change for Dec 24').textContent;
     expect(refused).toContain('Not approved');
-    expect(refused).toContain('They said: The door log shows 8:00');
     expect(refused).toContain('Answered Dec 28, 2026.');
     expect(row(card, 'New home address').textContent).toContain('You asked for 12 Sample Road, Dededo, GU 96929.');
+    await userEvent.click(within(card).getByRole('button', { name: 'Show amounts' }));
+    expect(row(card, 'Time change for Dec 24').textContent).toContain('They said: The door log shows 8:00');
+    // The feeds can stop sending an answer sooner than any number of days we'd promise.
+    expect(card.textContent).not.toMatch(/stay here|\d+ days/);
   });
 
   it('says who to ask when a refusal has no reason', async () => {
@@ -143,21 +147,18 @@ describe('What you asked for on My info', () => {
     expect(row(await askedCard(), 'New home address').textContent).toContain("They didn't give a reason. Ask your manager at Harbor Finch Kitchen.");
   });
 
-  it('shows the newest W-4 only, as waiting and then as one they couldn\'t use', async () => {
-    const w4 = (signatures: Json[]) => () => Response.json({ can_sign: true, has_draft: false, paper_copies: true, election: null, signatures });
-    const signed = { id: '15', year: 2026, received_on: '2026-12-28', status: 'pending', rejection_reason: null };
-    const old = { id: '3', year: 2026, received_on: '2026-02-02', status: 'applied', rejection_reason: null };
-    const { paths } = app('/my-info', { features: { withholding: true }, table: { '/employee/w4': w4([old, signed]) } });
+  it('leaves W-4s to their own page, with a link to it', async () => {
+    const signed = { id: '15', year: 2026, received_on: '2026-12-28', status: 'invalid', rejection_reason: 'The form edition was out of date' };
+    const { paths } = app('/my-info', { features: { withholding: true }, table: {
+      '/employee/w4': () => Response.json({ can_sign: true, has_draft: false, paper_copies: false, election: null, signatures: [signed] }),
+      '/employee/profile': () => Response.json(addressRequest()),
+    } });
     const card = await askedCard();
     expect(within(card).getAllByRole('listitem')).toHaveLength(1);
-    expect(card.textContent).toContain('Signed Dec 28, 2026. Tasa Bookkeeping is still checking it.');
-    // Only the list's own read: no paper scans.
-    expect(paths()).not.toContain('/employee/w4_uploads');
-    cleanup();
-    app('/my-info', { features: { withholding: true }, table: { '/employee/w4': w4([{ ...signed, status: 'invalid', rejection_reason: 'The form edition was out of date' }]) } });
-    const answer = (await askedCard()).textContent;
-    expect(answer).toContain('Not approved');
-    expect(answer).toContain("They couldn't use it: The form edition was out of date. Your withholding hasn't changed.");
+    expect(card.textContent).not.toMatch(/New W-4|withholding hasn't changed/);
+    expect(paths()).not.toContain('/employee/w4');
+    await userEvent.click(within(card).getByRole('link', { name: 'See your W-4 history' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Withholding (W-4)' })).toBeTruthy();
   });
 
   it('shows nothing new to someone who asked for nothing and has no phone clock', async () => {
@@ -193,17 +194,24 @@ describe('What you asked for on My info', () => {
     expect(count('/employee/profile')).toBe(1);
   });
 
-  it('hides an amount someone wrote in an answer, like every other amount', async () => {
-    app('/my-info', { features: { phone_clock: true }, table: clockRoutes(changes(shift('2', '2026-12-24', {
-      status: 'rejected', decided_at: '2026-12-28T09:00:00+10:00', decision_reason: 'You were already paid $40.00 for this',
-    }))) });
+  it.each(['You were already paid 40 dollars for this', 'Your rate is 15.50, not 18', 'You were already paid $40.00 for this'])('keeps a reviewer\'s note back while amounts are hidden: %s', async (note) => {
+    app('/my-info', { features: { phone_clock: true }, table: {
+      ...clockRoutes(changes(shift('2', '2026-12-24', { status: 'rejected', decided_at: '2026-12-28T09:00:00+10:00', decision_reason: note }))),
+      '/employee/profile': () => Response.json(addressRequest({ status: 'rejected', decided_at: '2026-12-29T10:00:00+10:00', decision_note: note })),
+    } });
     const card = await askedCard();
-    expect(card.textContent).not.toContain('40.00');
-    expect(card.textContent).toContain('You were already paid');
+    for (const title of ['Time change for Dec 24', 'New home address']) {
+      expect(row(card, title).textContent).toContain('They left a note. Tap Show amounts to read it.');
+      expect(row(card, title).textContent).not.toMatch(/They said|paid|rate|40|15\.50/);
+    }
+    await userEvent.click(within(card).getByRole('button', { name: 'Show amounts' }));
+    expect(within(card).getAllByText(`They said: ${note}`)).toHaveLength(2);
+    await userEvent.click(within(card).getByRole('button', { name: 'Hide amounts' }));
+    expect(card.textContent).not.toContain(note);
   });
 
   it('names the company, never a manager or a W-4, to a contractor', async () => {
-    const { paths } = app('/my-info', { context: { worker_type: '1099' }, features: { phone_clock: true }, table: {
+    const { paths } = app('/my-info', { context: { worker_type: '1099' }, features: { phone_clock: true, withholding: true }, table: {
       ...clockRoutes(changes(shift('2', '2026-12-24', { status: 'rejected', decided_at: '2026-12-28T09:00:00+10:00' }))),
       '/employee/profile': () => Response.json(addressRequest()),
     } });
@@ -226,7 +234,7 @@ describe('the line on Home', () => {
     await waitFor(() => expect(document.activeElement?.id).toBe('asked-for'));
   });
 
-  it('reads each part once per visit, not every time Home opens', async () => {
+  it('reads each part once a minute at most, not every time Home opens', async () => {
     const { count } = openHome({ features: { phone_clock: true }, table: clockRoutes(changes(waitingChange)) });
     await askedCard();
     await userEvent.click(screen.getAllByRole('link', { name: 'Pay' })[0]);
@@ -235,6 +243,71 @@ describe('the line on Home', () => {
     await askedCard();
     expect(count('/employee/clock/entry_changes')).toBe(1);
     expect(count('/employee/profile')).toBe(1);
+  });
+
+  const later = (seconds: number): void => { vi.setSystemTime(new Date(NOW.getTime() + seconds * 1000)); };
+  const comeBack = (): void => { act(() => { window.dispatchEvent(new Event('focus')); }); };
+  const answeredChange = shift('1', '2026-12-26', { status: 'approved', decided_at: '2026-12-30T10:00:30+10:00' });
+  const WAITING = 'Your time change for Dec 26 is waiting for an answer.';
+  const APPROVED = 'Your time change for Dec 26 was approved.';
+
+  it('finds the answer when Home opens again, and keeps the old line until it is in', async () => {
+    let clock: () => Response | Promise<Response> = () => Response.json(changes(waitingChange));
+    const { count } = openHome({ features: { phone_clock: true }, table: { '/employee/clock/entry_changes': () => clock() } });
+    expect((await askedCard()).textContent).toContain(WAITING);
+    await userEvent.click(screen.getAllByRole('link', { name: 'Pay' })[0]);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Pay stubs' })).toBeTruthy();
+    let answer: (response: Response) => void = () => undefined;
+    clock = () => new Promise((resolve) => { answer = resolve; });
+    later(61);
+    await userEvent.click(screen.getAllByRole('link', { name: 'Home' })[0]);
+    await waitFor(() => expect(count('/employee/clock/entry_changes')).toBe(2));
+    expect((await askedCard()).textContent).toContain(WAITING);
+    await act(async () => { answer(Response.json(changes(answeredChange))); });
+    await waitFor(() => expect(screen.getByRole('region', { name: 'What you asked for' }).textContent).toContain(APPROVED));
+  });
+
+  it('finds the answer when the app comes back to the front, and not more than once a minute', async () => {
+    let body = changes(waitingChange);
+    const { count } = openHome({ features: { phone_clock: true }, table: { '/employee/clock/entry_changes': () => Response.json(body) } });
+    await askedCard();
+    body = changes(answeredChange);
+    later(30);
+    comeBack();
+    expect(count('/employee/clock/entry_changes')).toBe(1);
+    later(61);
+    comeBack();
+    await waitFor(() => expect(screen.getByRole('region', { name: 'What you asked for' }).textContent).toContain(APPROVED));
+    comeBack();
+    expect(count('/employee/clock/entry_changes')).toBe(2);
+  });
+
+  it.each([403, 404])('drops the line when a refresh says %i, and keeps it through a failure', async (status) => {
+    let clock = (): Response => Response.json(changes(waitingChange));
+    const { count } = openHome({ features: { phone_clock: true, profile_requests: false }, table: { '/employee/clock/entry_changes': () => clock() } });
+    await askedCard();
+    clock = () => new Response(null, { status: 500 });
+    later(61);
+    comeBack();
+    await waitFor(() => expect(count('/employee/clock/entry_changes')).toBe(2));
+    expect((await askedCard()).textContent).toContain(WAITING);
+    clock = () => new Response(null, { status });
+    later(125);
+    comeBack();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'What you asked for' })).toBeNull());
+    expect(screen.getByRole('region', { name: 'Next payday' })).toBeTruthy();
+  });
+
+  it('waits for a slow part, so the line appears once', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    openHome({ features: { phone_clock: true }, table: {
+      ...clockRoutes(changes(waitingChange)), '/employee/profile': () => new Promise((resolve) => { answer = resolve; }),
+    } });
+    expect(await screen.findByText('No pay stubs yet')).toBeTruthy();
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(screen.queryByRole('region', { name: 'What you asked for' })).toBeNull();
+    await act(async () => { answer(Response.json(addressRequest())); });
+    expect((await askedCard()).textContent).toContain('You asked for 2 changes: 2 waiting.');
   });
 
   it('stays quiet when the reads fail, and when nothing was asked for', async () => {
@@ -254,20 +327,22 @@ describe('the line on Home', () => {
 });
 
 describe('the list and the line, by day', () => {
-  const words: AskedWords = { brand: brandFrom({ name: 'Harbor Finch Kitchen', logo_url: null, primary_color: null, accent_color: null }), contractor: false, firm: 'Tasa Bookkeeping', today: TODAY };
+  const words: AskedWords = { brand: brandFrom({ name: 'Harbor Finch Kitchen', logo_url: null, primary_color: null, accent_color: null }), contractor: false, today: TODAY };
   const from = (over: { changes?: Json[]; profile?: Json } = {}): AskedSources => ({
     entryChanges: over.changes ? parseEntryChanges(changes(...over.changes)) : null,
     profile: over.profile ? parseProfile(over.profile) : null,
-    w4Signatures: null,
   });
   const line = (sources: AskedSources): string | null => homeAskedLine(askedItems(sources, words), TODAY);
   const answered = (status: string, day: string): Json => shift('2', '2026-12-10', { status, decided_at: `${day}T09:00:00+10:00` });
 
-  it('mentions an answer on Home for a week, and keeps it on the list for 60 days', () => {
-    expect(line(from({ changes: [answered('approved', '2026-12-23')] }))).toBe('Your time change for Dec 10 was approved.');
-    expect(line(from({ changes: [answered('rejected', '2026-12-23')] }))).toBe("Your time change for Dec 10 wasn't approved.");
-    expect(line(from({ changes: [answered('approved', '2026-12-22')] }))).toBeNull();
-    expect(askedItems(from({ changes: [answered('approved', '2026-12-22')] }), words)).toHaveLength(1);
+  it('mentions an answer on Home for seven days counting today, and keeps it on the list for 60', () => {
+    expect(line(from({ changes: [answered('approved', '2026-12-24')] }))).toBe('Your time change for Dec 10 was approved.');
+    expect(line(from({ changes: [answered('rejected', '2026-12-30')] }))).toBe("Your time change for Dec 10 wasn't approved.");
+    expect(line(from({ changes: [answered('approved', '2026-12-23')] }))).toBeNull();
+    // A phone whose date is behind: not "this week", but still on the list.
+    expect(line(from({ changes: [answered('approved', '2026-12-31')] }))).toBeNull();
+    expect(askedItems(from({ changes: [answered('approved', '2026-12-31')] }), words)).toHaveLength(1);
+    expect(askedItems(from({ changes: [answered('approved', '2026-12-23')] }), words)).toHaveLength(1);
     const long = (day: string): AskedSources => from({ profile: addressRequest({ status: 'approved', decided_at: `${day}T09:00:00+10:00` }) });
     expect(askedItems(long('2026-10-31'), words)).toHaveLength(1);
     expect(askedItems(long('2026-10-30'), words)).toHaveLength(0);
@@ -287,6 +362,17 @@ describe('the list and the line, by day', () => {
   it('says a request was replaced by a change from the employer', () => {
     const [item] = askedItems(from({ profile: addressRequest({ status: 'superseded', decided_at: '2026-12-29T09:00:00+10:00' }) }), words);
     expect(item).toMatchObject({ status: 'replaced', answer: 'Replaced by a change from your employer.' });
+  });
+
+  it('keeps the day it was asked about when the shift is moved later', () => {
+    const moved = { ...waitingChange, effective: { clocked_in_at: '2026-12-27T08:30:00+10:00', clocked_out_at: '2026-12-27T12:00:00+10:00', unpaid_break_seconds: 0 } };
+    const [item] = askedItems(from({ changes: [moved] }), words);
+    expect(item).toMatchObject({ title: 'Time change for Dec 26', detail: 'You asked for 8:30 AM – 12:00 PM.' });
+  });
+
+  it('names no day rather than a wrong one when the original isn\'t sent', () => {
+    const [item] = askedItems(from({ changes: [shift('1', '2026-12-26', { status: 'pending', original: null })] }), words);
+    expect(item).toMatchObject({ title: 'Time change', detail: 'You asked for Dec 26 8:30 AM – 12:00 PM.' });
   });
 
   it('names the day when the times asked for are on another one', () => {

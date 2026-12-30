@@ -936,7 +936,7 @@ export function MyInfoTab(): ReactElement {
   const { state } = useReadySession();
   const { features } = state.info;
   // Loaded once here and shared: the server logs each read, and a change saved in one card shows in the others.
-  const profile = useProfile({ enabled: features.profileRequests, recheck: true });
+  const profile = useProfile({ enabled: features.profileRequests });
   const consents = useDeliveryConsents({ enabled: features.deliveryConsent });
   return (
     <Page title="My info">

@@ -60,7 +60,7 @@ function open(draft: W4DraftState, profile: Partial<EmployeeProfile> | null = nu
 }
 
 describe('Step 2, for someone whose spouse doesn\'t work', () => {
-  const PLAIN = 'Step 2 is only for people who have more than one job, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.';
+  const PLAIN = 'Step 2 is only for people who have more than one job at the same time, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.';
   const NRA = 'Step 2 is only for people who have more than one job at the same time. If this is your only job, don’t check the box.';
 
   it.each([2026, 2027])('says who it is for above the %i form\'s own words, which stay as the IRS wrote them', (year) => {
@@ -96,16 +96,27 @@ describe('Step 2, for someone whose spouse doesn\'t work', () => {
 });
 
 describe('the W-4 address while a new home address waits', () => {
-  it('says why page 1 starts with the old one, and leaves the fields to them', async () => {
+  it('says to check it on page 1, and leaves the fields to them', async () => {
     open(draftState([]), waiting());
     const note = await screen.findByTestId('w4-address-waiting');
-    expect(note.textContent).toContain('still waiting for approval, so this form starts with the address on file. You can type a different one here. That changes this form only.');
+    expect(note.textContent).toContain('still waiting for approval, so check the address below. If this form should have a different one, change it here. That changes this form only.');
     const street = screen.getByLabelText<HTMLInputElement>('Mailing address');
     expect(street.value).toBe('100 Example Rd');
     fireEvent.change(street, { target: { value: '12 Sample Road' } });
     expect(street.value).toBe('12 Sample Road');
     // It doesn't come and go while they type.
     expect(screen.getByTestId('w4-address-waiting')).toBeTruthy();
+  });
+
+  it('never calls a saved draft\'s own address the one on file', async () => {
+    const typed = entries({ address_line1: '7 Third Lane', city: 'Yigo', zip: '96929' });
+    const draft = draftState(['identity'], typed);
+    open(draft, waiting());
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Mailing address').value).toBe('7 Third Lane');
+    const note = screen.getByTestId('w4-address-waiting').textContent;
+    expect(note).toContain('check the address below');
+    expect(note).not.toMatch(/on file|starts with/);
   });
 
   it('says so beside the address at signing, with a way back to change it, and signs exactly what was confirmed', async () => {

@@ -138,7 +138,7 @@ export function w4PageLayout(year: number | undefined): W4PageLayout {
 export function w4Step2WhoFor(nra: boolean): string {
   return nra
     ? 'Step 2 is only for people who have more than one job at the same time. If this is your only job, don’t check the box.'
-    : 'Step 2 is only for people who have more than one job, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.';
+    : 'Step 2 is only for people who have more than one job at the same time, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.';
 }
 
 /** Step 3's title on the form: "Claim Dependent and Other Credits" through 2026, "Credits" from 2027. */

@@ -34,6 +34,7 @@ const change = (id: string, day: string, request: Record<string, unknown>) => ({
   change_request: {
     id: `9${id}`, shift_id: id, kind: 'change', reason: 'Started later', requested_unpaid_break_seconds: null,
     requested_clocked_in_at: `${day}T08:30:00+10:00`, requested_clocked_out_at: `${day}T12:00:00+10:00`,
+    original: { clocked_in_at: `${day}T08:00:00+10:00`, clocked_out_at: `${day}T12:00:00+10:00`, clock_in_work_date: day, clock_out_work_date: day },
     requested_at: `${day}T13:00:00+10:00`, decided_at: null, decision_reason: null, status: 'pending', ...request,
   },
 });
@@ -143,10 +144,13 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('heading', { level: 1, name: 'My info' })).toBeInViewport();
       await expect(card.getByRole('heading', { level: 3 })).toHaveText(['New home address', 'Time change for Dec 26']);
       await expect(card).toContainText("Asked Dec 29, 2026. Coral Kitchen hasn't answered yet.");
-      await expect(card).toContainText('They said: The door log shows you came in at 8:00.');
+      await expect(card).toContainText('They left a note. Tap Show amounts to read it.');
+      await expect(card.getByRole('link', { name: 'See your W-4 history' })).toBeVisible();
       await expect(page.getByRole('region', { name: 'How you get pay stubs' })).toBeVisible();
       await expectNoSidewaysScroll(page);
       await snap(page, '3-my-info');
+      await card.getByRole('button', { name: 'Show amounts' }).click();
+      await expect(card).toContainText('They said: The door log shows you came in at 8:00.');
 
       await card.getByRole('link', { name: 'Go to Home address: New home address' }).click();
       await expect(page.locator('#home-address')).toBeFocused();
@@ -187,7 +191,7 @@ for (const width of [390, 1280]) {
       await expect(form).toBeVisible();
       await snap(page, '5-w4-step-2');
       await check(async () => {
-        await expect(form.locator('p').first()).toHaveText('Step 2 is only for people who have more than one job, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.');
+        await expect(form.locator('p').first()).toHaveText('Step 2 is only for people who have more than one job at the same time, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.');
         await expect(form.getByText('Complete this step if you (1) hold more than one job at a time')).toBeVisible();
         await expectNoSidewaysScroll(page);
       });
@@ -205,7 +209,7 @@ for (const width of [390, 1280]) {
         await expectNoSidewaysScroll(page);
         await page.getByRole('button', { name: 'Change the address on this form' }).click();
         await expect(page.getByLabel('Mailing address')).toHaveValue('100 Example Rd');
-        await expect(page.getByTestId('w4-address-waiting')).toContainText('You can type a different one here.');
+        await expect(page.getByTestId('w4-address-waiting')).toContainText('check the address below');
         await page.getByTestId('w4-address-waiting').scrollIntoViewIfNeeded();
         await snap(page, '7-w4-page-1');
       });
