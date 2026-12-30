@@ -291,7 +291,8 @@ describe('employee app shell', () => {
     try {
       render(<EmployeeApp />);
       expect(await screen.findByRole('heading', { level: 1, name: 'Help' })).toBeTruthy();
-      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+      // The scroll follows the page in an effect, a moment later on a busy machine.
+      await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 0));
     } finally {
       Reflect.deleteProperty(document, 'scrollingElement');
     }

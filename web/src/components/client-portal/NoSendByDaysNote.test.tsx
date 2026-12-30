@@ -33,6 +33,14 @@ it('leaves out the half the company doesn’t do', () => {
   expect(note()).toBe('');
 });
 
+it('stops asking about files once they are in, and still asks about approval', () => {
+  const done = (): string => render(<MemoryRouter><NoSendByDaysNote filesDone /></MemoryRouter>).container.textContent ?? '';
+  expect(done()).toContain('Ask Tasa Bookkeeping which day to approve payroll.');
+  cleanup();
+  state.approves = false;
+  expect(done()).toBe('');
+});
+
 it('shows a view-only login nothing', () => {
   state.viewer = true;
   expect(note()).toBe('');

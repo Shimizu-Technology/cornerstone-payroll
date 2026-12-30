@@ -107,6 +107,7 @@ function WorkforceExportsPage({
   const [quickPayPeriods, setQuickPayPeriods] = useState<WorkforceHoursPreview['quick_pay_periods']>(undefined);
   const ranges = useMemo(() => quickRanges(today, quickPayPeriods), [today, quickPayPeriods]);
   const [range, setRange] = useState<DateRange>(() => quickRanges(today).find((option) => option.key === 'last_14')!.range);
+  const [pickedKey, setPickedKey] = useState('last_14');
   const [payPeriodId, setPayPeriodId] = useState('');
   const [groupId, setGroupId] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -117,6 +118,10 @@ function WorkforceExportsPage({
   // Reserved line under the download buttons, so feedback never moves them (UI-07).
   const [downloadStatus, setDownloadStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const loadSeq = useRef(0);
+
+  // Early in a pay period, "This pay period" and "This week" can be the same dates: only the one picked lights up.
+  const sameDates = ranges.filter((option) => option.range.from === range.from && option.range.to === range.to);
+  const activeKey = payPeriodId ? undefined : (sameDates.find((option) => option.key === pickedKey) ?? sameDates[0])?.key;
 
   const invalidRange = payPeriodId ? null : rangeError(range, MAX_RANGE_DAYS);
   const scope = useMemo<WorkforceHoursScope>(() => ({
@@ -235,7 +240,7 @@ function WorkforceExportsPage({
         <CardContent className="space-y-4 pt-4">
           <div data-scroll-row className="-mx-1 flex items-center gap-2 overflow-x-auto whitespace-nowrap px-1" aria-label="Quick date ranges">
             {ranges.map((option) => {
-              const active = !payPeriodId && option.range.from === range.from && option.range.to === range.to;
+              const active = option.key === activeKey;
               return (
                 <Button
                   key={option.key}
@@ -244,7 +249,7 @@ function WorkforceExportsPage({
                   size="sm"
                   className="min-h-11 shrink-0"
                   aria-pressed={active}
-                  onClick={() => { setPayPeriodId(''); setRange(option.range); }}
+                  onClick={() => { setPayPeriodId(''); setPickedKey(option.key); setRange(option.range); }}
                 >
                   {option.dates ? (
                     <span className="flex flex-col items-start leading-tight">

@@ -578,8 +578,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
           // reach every link (focus scrolls it into view, clear of this tag),
           // so this is for a mouse or finger and stays out of the tab order.
           // It takes no height, so it never counts as more menu to scroll to.
+          // On the right, so the link beside it can still be read and tapped.
           <div className={cn('pointer-events-none sticky bottom-0 z-10 h-0', collapsed ? '-mx-2' : '-mx-3')}>
-            <div className="absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-white via-white/90 to-transparent pb-2 pt-6" data-menu-more-below>
+            <div className={cn('absolute inset-x-0 bottom-0 flex bg-gradient-to-t from-white via-white/70 to-transparent pb-2 pt-6', collapsed ? 'justify-center' : 'justify-end pr-2')} data-menu-more-below>
             <button type="button" tabIndex={-1} aria-hidden="true"
               onClick={() => navRef.current?.scrollBy({ top: Math.round(navRef.current.clientHeight * 0.7), behavior: 'smooth' })}
               className="pointer-events-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-800 shadow-sm hover:bg-neutral-50">

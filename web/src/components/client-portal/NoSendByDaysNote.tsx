@@ -12,13 +12,13 @@ import { AskFirm } from './AskFirm';
  * a half the company already doesn't do (no files sent here, no approval), and
  * a view-only login, who can do neither, doesn't see it.
  */
-export function NoSendByDaysNote({ className = '' }: { className?: string }): ReactElement | null {
+export function NoSendByDaysNote({ className = '', filesDone = false }: { className?: string; filesDone?: boolean }): ReactElement | null {
   const firm = useFirmName();
   const Firm = sentenceStart(firm);
   const viewOnly = useClientViewOnly();
   const { activeCompany } = useCompany();
   const headingId = useId();
-  const sends = activeCompany?.portal_payroll_files_enabled !== false;
+  const sends = !filesDone && activeCompany?.portal_payroll_files_enabled !== false;
   const approves = activeCompany?.client_payroll_approval_required !== false;
   // Until the company is loaded, nothing says which halves it does.
   if (!activeCompany || viewOnly || (!sends && !approves)) return null;

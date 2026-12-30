@@ -1231,7 +1231,8 @@ describe('Client payroll file formats', () => {
       const user = userEvent.setup();
       render(<Clients />);
       await screen.findByRole('group', { name: 'Payroll file formats' });
-      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Primary portal format' }));
+      // The jump follows the form in an effect, a moment later on a busy machine.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Primary portal format' })));
       expect(scroll).toHaveBeenCalledTimes(1);
       await user.click(screen.getByRole('button', { name: action }));
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Payroll file formats' })).toBeNull());
