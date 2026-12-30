@@ -141,7 +141,7 @@ for (const viewport of VIEWPORTS) {
       const input = page.getByLabel('Revel hours report (PDF)', { exact: true });
       await input.setInputFiles(lastPeriodsReport);
       if (after) {
-        const warning = page.getByText(/^This report is for Nov 30 – Dec 13, 2026/);
+        const warning = page.getByText(/^The hours report you chose .* is for Nov 30 – Dec 13, 2026/);
         await expect(warning).toBeVisible();
         await expect(warning).toContainText('You can still send it.');
         expect(checks).toHaveLength(1);

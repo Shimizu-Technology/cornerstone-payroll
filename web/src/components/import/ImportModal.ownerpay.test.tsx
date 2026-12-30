@@ -298,7 +298,7 @@ it('offers prefill only after selecting the pending revision on the pay-run rout
   data.pending_change_prefill = { submission_id: 20, revision: 2, rows: [{ change_index: 0, kind: 'owner_pay', employee_id: 2, employee_name: 'Morgan Owner', amount: '4500.00' }] };
   open(data);
   expect(ownerInput().value).toBe('');
-  fireEvent.click(screen.getByLabelText(/Use this import for the client’s revision/));
+  fireEvent.click(screen.getByLabelText(/Use this import for the client’s /));
   expect(ownerInput().value).toBe('4500.00');
   fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
   expect(applyButton().disabled).toBe(false);
@@ -350,7 +350,7 @@ it('requires renewed overwrite confirmation when selecting a revision adds an ex
   open(data);
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   expect(applyButton().disabled).toBe(false);
-  fireEvent.click(screen.getByLabelText(/Use this import for the client’s revision/));
+  fireEvent.click(screen.getByLabelText(/Use this import for the client’s /));
   fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
   expect((screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/) as HTMLInputElement).checked).toBe(false);
   expect(applyButton().disabled).toBe(true);

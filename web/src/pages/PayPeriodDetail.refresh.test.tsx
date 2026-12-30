@@ -440,6 +440,34 @@ it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports wh
   }
 });
 
+it('clears the employee search on commit, since it would also hide every check on Paychecks', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  const item = { id: 1, employee_id: 30, employee_name: 'Ana Cruz', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 44, withholding_tax: 20, effective_payment_delivery_method: 'direct_deposit' };
+  const period = { ...initialPayPeriod, status: 'approved', payroll_items: [item] } as unknown as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+    applies: true, state: 'fresh', commit_allowed: true, disposition_allowed: false, message: 'No time changed.',
+  } });
+  apiMocks.commit.mockImplementation(async () => {
+    apiMocks.get.mockResolvedValue({ pay_period: { ...period, status: 'committed' } });
+    return { pay_period: { ...period, status: 'committed' } };
+  });
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  const search = (await screen.findAllByRole('textbox', { name: 'Search employees' }))[0] as HTMLInputElement;
+  await user.type(search, 'Nobody here');
+  expect(search.value).toBe('Nobody here');
+  const processing = screen.getByRole('region', { name: 'Payroll processing actions' });
+  await user.click(within(processing).getByRole('button', { name: 'Commit' }));
+  const confirm = await screen.findByRole('button', { name: 'Confirm commit' });
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', false));
+  await user.click(confirm);
+  await waitFor(() => expect(apiMocks.commit).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Commit', hidden: true })).toHaveLength(0));
+  for (const box of screen.queryAllByRole('textbox', { name: 'Search employees', hidden: true })) expect((box as HTMLInputElement).value).toBe('');
+});
+
 it('sends the change request it unapproves for, and reloads when the client took it back meanwhile', async (): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();

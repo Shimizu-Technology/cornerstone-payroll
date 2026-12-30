@@ -42,7 +42,7 @@ it('requires a deliberate pending revision selection and sends it with apply', a
   };
   mocks.apply.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   render(<MemoryRouter><ImportModal open payPeriodId={9} companyId={7} initialPreview={preview} onOpenChange={vi.fn()} onImportComplete={vi.fn()} /></MemoryRouter>);
-  const choice = screen.getByLabelText('Use this import for the client’s revision 2');
+  const choice = screen.getByLabelText('Use this import for the client’s updated files');
   expect(choice).toHaveProperty('checked', false);
   const notices = screen.getByRole('region', { name: 'For your information' });
   expect(within(notices).getByRole('heading', { name: 'For your information (1)' })).toBeTruthy();
@@ -97,12 +97,23 @@ it('offers an explicit pending-revision retry after refusing duplicate files', a
   const file = new File(['same bytes'], 'revel.pdf', { type: 'application/pdf' });
   fireEvent.change(document.querySelector('input[type="file"][accept=".pdf"]')!, { target: { files: [file] } });
   fireEvent.click(screen.getByRole('button', { name: 'Preview Import' }));
-  const retry = await screen.findByRole('button', { name: 'Use this import for the client’s revision 2' });
+  const retry = await screen.findByRole('button', { name: 'Use this import for the client’s updated files' });
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.getByText('These files were already applied. Review them with the changes from the pending client revision.')).toBeTruthy();
+  expect(screen.getByText('These files were already applied. Review them with the changes in the client’s updated files.')).toBeTruthy();
   fireEvent.click(retry);
   await waitFor(() => expect(mocks.upload).toHaveBeenLastCalledWith(9, file, undefined, false, undefined, 20, 'mosa_revel'));
-  expect(await screen.findByLabelText('Use this import for the client’s revision 2')).toHaveProperty('checked', true);
+  expect(await screen.findByLabelText('Use this import for the client’s updated files')).toHaveProperty('checked', true);
+});
+
+it('calls the client’s first files just their files when the refused files are already applied', async () => {
+  mocks.upload.mockRejectedValueOnce(new ApiError('These files were already applied.', 422, { pending_submission_id: 20, pending_revision: 1 }));
+  render(<MemoryRouter><ImportModal open payPeriodId={9} companyId={7} onOpenChange={vi.fn()} onImportComplete={vi.fn()} /></MemoryRouter>);
+  const file = new File(['same bytes'], 'revel.pdf', { type: 'application/pdf' });
+  fireEvent.change(document.querySelector('input[type="file"][accept=".pdf"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview Import' }));
+  expect(await screen.findByRole('button', { name: 'Use this import for the client’s files' })).toBeTruthy();
+  expect(screen.getByText('These files were already applied. Review them with the changes in the client’s files.')).toBeTruthy();
+  expect(screen.queryByText(/updated files/)).toBeNull();
 });
 
 it('puts the retained source files beside the review only when there are files to show', () => {
@@ -125,4 +136,27 @@ it('puts the retained source files beside the review only when there are files t
   render(view(base));
   expect(screen.queryByRole('complementary', { name: 'Source files' })).toBeNull();
   expect(screen.getByRole('dialog').className).toContain('dialog-wide');
+});
+
+it('calls the client’s sent files by plain names, never a revision number', async () => {
+  const base: ImportPreviewResponse = {
+    import_id: 30,
+    source_package: { id: 1, package_id: 'synthetic', package_revision: 1, package_schema_version: '1', current: true, verified_source_count: 1, source_count: 1, disposition_targets: [] },
+    pending_portal_source: { submission_id: 20, revision: 3, period_id: 90, no_changes: true, changes: [] },
+    preview: { matched: [], unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [], pdf_count: 0, excel_count: 0, matched_count: 0, can_apply: false, tips_paid_out_from_tips: false, source_rows: [] },
+  };
+  const view = render(<MemoryRouter><ImportModal open payPeriodId={9} companyId={7} initialPreview={base} onOpenChange={vi.fn()} onImportComplete={vi.fn()} /></MemoryRouter>);
+  const waiting = await screen.findByRole('region', { name: 'Client’s files waiting' });
+  expect(within(waiting).getByRole('heading', { name: 'The client’s updated files · changes for this period' })).toBeTruthy();
+  expect(within(waiting).getByText(/The client sent updated files\. Confirm that this import uses those files/)).toBeTruthy();
+  expect(within(waiting).getByLabelText('Use this import for the client’s updated files')).toBeTruthy();
+  expect(waiting.textContent).not.toMatch(/revision/i);
+  view.unmount();
+
+  render(<MemoryRouter><ImportModal open payPeriodId={9} companyId={7} initialPreview={{ ...base, pending_portal_source: null,
+    portal_source: { selection_id: 1, submission_id: 19, revision: 1, period_id: 90, current: false, superseded_reason: 'Wrong week', no_changes: true, changes: [] } }} onOpenChange={vi.fn()} onImportComplete={vi.fn()} /></MemoryRouter>);
+  const chosen = await screen.findByRole('region', { name: 'Portal change checklist' });
+  expect(within(chosen).getByRole('heading', { name: 'The client’s files · changes for this period' })).toBeTruthy();
+  expect(within(chosen).getByText('You chose files the client sent earlier, not their latest ones. Reason: Wrong week')).toBeTruthy();
+  expect(chosen.textContent).not.toMatch(/revision/i);
 });

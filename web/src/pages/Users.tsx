@@ -8,7 +8,7 @@ import { useState, useEffect, useCallback, useId, useRef, type Dispatch, type Se
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
-import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown } from 'lucide-react';
+import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown, MoreHorizontal } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -308,6 +308,8 @@ export function Users() {
     ? <Button size="sm" variant="outline" onClick={() => setManagementUser(user)}>Client management</Button> : null;
   const [activityUser, setActivityUser] = useState<User | null>(null);
   const handleCloseActivity = useCallback(() => setActivityUser(null), []);
+  // The Activity button pressed, kept from the click so focus goes back to it on close.
+  const activityOpener = useRef<HTMLElement | null>(null);
 
   // keepFeedback refreshes the list without touching a result the caller just
   // showed; a failure is returned so the caller can add it to that result.
@@ -1176,12 +1178,9 @@ export function Users() {
                             <MobileField label="Last active" value={user.last_active_at ? formatGuamDateTime(user.last_active_at, { second: undefined }) : '—'} />
                           </div>
                           <div className="mt-3">{renderAssignedCompanies(user)}</div>
-                          <MobileCardActions>
-                            <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
-                            {managementAction(user)}
-                            {recoveryAction(user)}
-                            {twoStepAction(user)}
-                            {moveAction(user, 'compact')}
+                          {/* On a phone, Edit and Resend stay out; the rarer actions sit under More, a
+                              <details> that opens in place so keyboards and screen readers reach every button by name. */}
+                          <div role="group" aria-label={`Actions for ${user.name}`} className="mt-4 grid grid-cols-2 gap-2">
                             {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
                             {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
@@ -1189,17 +1188,29 @@ export function Users() {
                                 Resend
                               </Button>
                             )}
-                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
-                              <>
-                                <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
-                                  {user.active === false ? 'Activate' : 'Deactivate'}
-                                </Button>
-                                <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
-                                  Delete
-                                </Button>
-                              </>
-                            )}
-                          </MobileCardActions>
+                            <details data-user-more className="group col-span-2" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
+                              <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-lg border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden">
+                                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
+                              </summary>
+                              <div className="mt-2 grid grid-cols-1 gap-2">
+                                <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                                {managementAction(user)}
+                                {recoveryAction(user)}
+                                {twoStepAction(user)}
+                                {moveAction(user, 'compact')}
+                                {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
+                                  <>
+                                    <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
+                                      {user.active === false ? 'Activate' : 'Deactivate'}
+                                    </Button>
+                                    <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
+                                      Delete
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </details>
+                          </div>
                         </>
                       )}
                     </div>
@@ -1278,7 +1289,7 @@ export function Users() {
                           </div>
                         ) : (
                           <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
-                            <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                            <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
                             {twoStepAction(user)}
@@ -1385,7 +1396,7 @@ export function Users() {
         />
       )}
       {twoStepUser && <ResetTwoStepDialog key={twoStepUser.id} user={twoStepUser} onClose={() => setTwoStepUser(null)} />}
-      {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} />}
+      {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} returnFocusRef={activityOpener} />}
     </div>
   );
 }

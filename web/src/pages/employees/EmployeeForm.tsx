@@ -1483,6 +1483,8 @@ export function EmployeeForm() {
 
       let savedEmployeeId: number;
       let portalNotice: string | null = null;
+      // A new hire waiting for the firm's review: the next page says how to send their hours.
+      let hireForReview = false;
       let portalChangeRequestId: number | null = null;
       let w4ReviewRequestId: number | undefined;
       let w4ElectionId: number | undefined;
@@ -1632,6 +1634,13 @@ export function EmployeeForm() {
           const response = await clientEmployeesApi.create(employeePayload);
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
+          // The server's message says there's nothing else to do; for a hire
+          // who already worked there is, so say what instead.
+          if (response.change_request?.request_kind === 'create' && response.change_request.status === 'pending') {
+            hireForReview = true;
+            const name = [form.first_name, form.last_name].map(part => part.trim()).filter(Boolean).join(' ') || 'This person';
+            portalNotice = `${name} was saved for ${firmName} to review. If they already worked, their hours still need to be sent.`;
+          }
           w4ReviewRequestId = response.w4_request?.id;
           paperW4Rejected = response.w4_request?.status === 'rejected';
           w4ElectionId = response.w4_election_id;
@@ -1737,7 +1746,8 @@ export function EmployeeForm() {
         }
       }
       // A rejected paper W-4 says only that (below), never that the save succeeded.
-      if (!paperW4Rejected) notify(!portalNotice && !isEditing && createdMissingDocuments.length
+      // A new hire for review is said once, in the Change requests page.
+      if (!paperW4Rejected && !hireForReview) notify(!portalNotice && !isEditing && createdMissingDocuments.length
         ? { tone: 'success', message: createdDocumentsMessage, children: <>
           {createdDocumentsMessage}{' '}
           <Link className="font-semibold text-primary-700" to={employeeDocumentsPath(companyId, savedEmployeeId, { returnTo })}>Open documents</Link>
@@ -1767,7 +1777,7 @@ export function EmployeeForm() {
       } : undefined;
       navigate(saveDestination, {
         state: lifecycleFix ? { lifecycleFix } : portalNotice
-          ? { portalNotice, selectedRequestId: portalChangeRequestId }
+          ? { portalNotice, selectedRequestId: portalChangeRequestId, ...(hireForReview ? { noticeInPage: true } : {}) }
           : aireMappingNotice
             ? { aireMappingNotice }
             : null,

@@ -92,7 +92,7 @@ it('sends an update as a new revision carrying the Revel PDF forward with a stab
     .mockResolvedValueOnce({ data: period({ current_revision: 3 }), outcome: 'created' });
   renderAt('client');
   fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
-  expect(screen.getByText('What you send now replaces what you sent Nov 17, 12:00 PM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
+  expect(screen.getByText('What you send now replaces what you sent Nov 17, 12:00 PM ChST. Files you don’t change are sent again as they were.')).toBeTruthy();
   expect(screen.getByText(/Keeping revel-2.pdf from what you sent Nov 17, 12:00 PM ChST/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
@@ -572,4 +572,45 @@ describe('says plainly when nothing is owed for a payday', () => {
     await screen.findByRole('heading', { name: 'What the client sent' });
     expect(screen.queryByText(NOTHING_OWED)).toBeNull();
   });
+});
+
+it('holds the Replace buttons while an update sends, then moves focus to the receipt', async () => {
+  let answer: (value: unknown) => void = () => {};
+  mocks.submit.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  const current = screen.getByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  const replace = within(current).getByRole('button', { name: 'Replace revel-2.pdf' }) as HTMLButtonElement;
+  await waitFor(() => expect(replace.disabled).toBe(true));
+  fireEvent.click(replace);
+  // The form is as it was: no Replace started while it sends.
+  expect(screen.getByRole('form', { name: 'Send an update' })).toBeTruthy();
+  expect(screen.queryByText(/This replaces revel-2.pdf/)).toBeNull();
+  answer({ data: period({ current_revision: 3 }), outcome: 'created' });
+  const receipt = await screen.findByText(/Tasa Bookkeeping will confirm here when they have your files\./);
+  await waitFor(() => expect(document.activeElement).toBe(receipt.closest('[role="status"]')));
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+it('moves focus to what was sent when an update changed nothing', async () => {
+  mocks.submit.mockResolvedValueOnce({ data: period(), outcome: 'duplicate' });
+  renderAt('client');
+  fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'What you sent' })));
+});
+
+it('pressing Replace again on a file that already has a new one goes to its Remove button', async () => {
+  renderAt('client');
+  const current = await screen.findByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
+  fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
+  const form = await screen.findByRole('form', { name: 'Replace revel-2.pdf' });
+  fireEvent.change(within(form).getByLabelText('Revel hours report (PDF)'), { target: { files: [new File(['%PDF'], 'revel-new.pdf', { type: 'application/pdf' })] } });
+  within(current).getByRole('button', { name: 'Replace revel-2.pdf' }).focus();
+  fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
+  await waitFor(() => expect(document.activeElement).toBe(within(form).getByRole('button', { name: 'Remove revel-new.pdf' })));
 });

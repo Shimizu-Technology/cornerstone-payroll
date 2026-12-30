@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ClientDocument, ClientDocumentListMeta } from '@/services/api';
 import { ClientDocuments } from './ClientDocuments';
+import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), employees: vi.fn(), upload: vi.fn(), delete: vi.fn() }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title, description }: { title: string; description?: string }) => <header><h1>{title}</h1><p>{description}</p></header> }));
@@ -33,7 +34,7 @@ afterEach(cleanup);
 
 it('shows server totals and appends the next page when Load more is pressed', async () => {
   const user = userEvent.setup();
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect(await screen.findByText(/Showing/)).toHaveProperty('textContent', 'Showing 2 of 3 documents');
   const stored = screen.getByText('Stored in portal').closest('div')?.parentElement as HTMLElement;
@@ -52,7 +53,7 @@ it('shows server totals and appends the next page when Load more is pressed', as
 
 it('keeps loaded rows and offers a retry when the next page fails', async () => {
   const user = userEvent.setup();
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findByText(/Showing/);
   mocks.list.mockRejectedValueOnce(new Error('Network down'));
 
@@ -66,7 +67,7 @@ it('keeps loaded rows and offers a retry when the next page fails', async () => 
 
 it('hides the footer when every document fits on one page', async () => {
   mocks.list.mockResolvedValue({ data: [doc(1, null)], meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 200, employee_linked_count: 0 } });
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findAllByText('Onboarding 1')).length).toBeGreaterThan(0);
   expect(screen.queryByText(/Showing/)).toBeNull();
@@ -75,7 +76,7 @@ it('hides the footer when every document fits on one page', async () => {
 it('shows the server upload rejection and preserves selected files for correction', async () => {
   const user = userEvent.setup();
   mocks.upload.mockRejectedValue(new Error('File notice.pdf does not match its file extension. Please export it again in the correct format.'));
-  const { container } = render(<ClientDocuments />);
+  const { container } = render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
   const file = new File(['synthetic spoof'], 'notice.pdf', { type: 'application/pdf' });
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, file);
@@ -88,7 +89,7 @@ it('shows archive feedback and disables actions for retained files after refresh
   const user = userEvent.setup();
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   mocks.delete.mockResolvedValue({ message: 'File archived. It is kept with the messages or evidence that reference it.', data: { ...doc(3), archived_at: '2026-11-11T00:00:00Z' } });
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
   mocks.list.mockResolvedValue({ data: [{ ...doc(3), archived_at: '2026-11-11T00:00:00Z' }], meta: { ...meta(1), total_pages: 1, total_count: 1 } });
   await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
@@ -103,7 +104,7 @@ it('shows archive feedback and disables actions for retained files after refresh
 it('uploads 30 selected images in bounded batches', async () => {
   const user = userEvent.setup();
   mocks.upload.mockResolvedValue({ data: [] });
-  const { container } = render(<ClientDocuments />);
+  const { container } = render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement,
     Array.from({ length: 30 }, (_, i) => new File(['image'], `timesheet-${i}.jpg`, { type: 'image/jpeg' })));
@@ -120,7 +121,7 @@ it.each([false, true])('resets metadata only after complete success (failure: %s
     if (fails) throw new Error('Please retry');
     return { data: [] };
   });
-  const { container } = render(<ClientDocuments />);
+  const { container } = render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
   const title = screen.getByPlaceholderText('Optional document title') as HTMLInputElement;
   const notes = screen.getByPlaceholderText('Optional notes for payroll team') as HTMLTextAreaElement;
@@ -149,7 +150,7 @@ it('keeps a revision grouped across loaded pages', async () => {
   mocks.list.mockImplementation((params?: { page?: number }) => Promise.resolve({
     data: [{ ...doc(params?.page === 2 ? 1 : 2), submission_groups: [group] }], meta: meta(params?.page || 1),
   }));
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   fireEvent.click(await screen.findByText(group.label));
   fireEvent.click(screen.getByRole('button', { name: 'Load more documents' }));
   await screen.findByText('w4-1.pdf');
@@ -159,7 +160,7 @@ it('keeps a revision grouped across loaded pages', async () => {
 });
 
 it('focuses on files only without rendering a message composer', async () => {
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
   expect(screen.getByText(/Upload and store company or employee files/)).toBeTruthy();
   expect(screen.queryByText('Portal Messages')).toBeNull();
@@ -172,7 +173,7 @@ it('uses the Guam upload date in the mobile and desktop layouts', async () => {
     data: [{ ...doc(3), created_at: '2026-11-17T18:30:00Z' }],
     meta: meta(1),
   });
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findByText('Nov 18, 2026')).closest('table')).toBeNull();
   const row = screen.getByRole('row', { name: /Onboarding 3/ });

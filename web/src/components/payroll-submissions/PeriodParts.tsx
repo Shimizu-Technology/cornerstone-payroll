@@ -13,7 +13,7 @@ import type { PayrollSubmissionsApi, SubmissionRevision } from '@/services/payro
 type Audience = 'client' | 'staff';
 
 // onReplace: the client can send a different file in this one's place.
-export function FileRow({ label, document, fallbackName, api, audience, onReplace }: { label: string; document?: ClientDocument | null; fallbackName?: string; api: PayrollSubmissionsApi; audience?: Audience; onReplace?: () => void }): ReactElement {
+export function FileRow({ label, document, fallbackName, api, audience, onReplace, replaceDisabled }: { label: string; document?: ClientDocument | null; fallbackName?: string; api: PayrollSubmissionsApi; audience?: Audience; onReplace?: () => void; replaceDisabled?: boolean }): ReactElement {
   const firm = useFirmName();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [payload, setPayload] = useState<DocumentPreviewPayload | null>(null);
@@ -62,7 +62,7 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
         </span>
       </span>
       {((document && !recordOnly) || onReplace) && <span className="flex shrink-0 flex-wrap gap-2">
-        {onReplace && <Button type="button" size="sm" variant="outline" onClick={onReplace} aria-label={`Replace ${document?.file_name || fallbackName || label}`}><RefreshCw className="mr-1 h-4 w-4" aria-hidden />Replace</Button>}
+        {onReplace && <Button type="button" size="sm" variant="outline" onClick={onReplace} disabled={replaceDisabled} aria-label={`Replace ${document?.file_name || fallbackName || label}`}><RefreshCw className="mr-1 h-4 w-4" aria-hidden />Replace</Button>}
         {document && !recordOnly && document.preview_available && <Button type="button" size="sm" variant="outline" onClick={() => void preview()} aria-label={`Preview ${document.file_name}`}><Eye className="mr-1 h-4 w-4" aria-hidden />Preview</Button>}
         {document && !recordOnly && <Button type="button" size="sm" variant="outline" onClick={() => void download()} aria-label={`Download ${document.file_name}`}><Download className="mr-1 h-4 w-4" aria-hidden />Download</Button>}
       </span>}
@@ -77,7 +77,7 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
 // replacedAt: when the client's next update replaced this one.
 // onReplace: on the files in use, for a client who can send.
 // Waiting for the firm to confirm is said once, in the page's Status box.
-export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void }): ReactElement {
+export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace, replaceDisabled }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void; replaceDisabled?: boolean }): ReactElement {
   const firm = useFirmName();
   const client = audience === 'client';
   const hasLinkableSlot = !descriptor || descriptor.files.some(slot => slot.supports_link);
@@ -109,7 +109,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       </div>)}
       <ul className="divide-y divide-neutral-100">
         {revision.documents.map(file => <FileRow key={`${file.role}-${file.document?.id || file.file_name}`} label={portalRoleLabel(file.role, descriptor)} document={file.document} fallbackName={file.file_name} api={api} audience={audience}
-          onReplace={onReplace && revision.current && file.document ? () => onReplace(file.role, file.document?.id) : undefined} />)}
+          onReplace={onReplace && revision.current && file.document ? () => onReplace(file.role, file.document?.id) : undefined} replaceDisabled={replaceDisabled} />)}
       </ul>
       <div>
         <h4 className="text-sm font-semibold text-neutral-900">Changes this period</h4>

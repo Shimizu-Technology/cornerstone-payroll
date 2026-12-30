@@ -1,4 +1,6 @@
 import { formatGuamDate, formatGuamDateTime } from '@/lib/utils';
+import { Link } from 'react-router';
+import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
 import { SubmissionDocumentGroups } from '@/components/documents/SubmissionDocumentGroups';
 import { uploadDocumentBatches } from '@/lib/document-upload-batches';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -427,6 +429,10 @@ export function ClientDocuments() {
             <CardDescription>
               Review everything shared with payroll, including company-wide files and employee-specific documents.
             </CardDescription>
+            {/* People look for W-2s here; they're on Reports for every client login. */}
+            <p className="text-sm text-neutral-700">
+              Looking for your staff’s W-2s? See <Link className="font-semibold text-primary-700 underline" to={`/reports#${STAFF_W2_ANCHOR}`}>Your staff’s W-2s on Reports</Link>: who makes them, when they’re due, and where your staff see theirs.
+            </p>
           </CardHeader>
           <CardContent>
             {loading ? (

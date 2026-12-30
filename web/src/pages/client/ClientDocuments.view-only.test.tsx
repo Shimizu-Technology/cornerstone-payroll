@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ClientDocument } from '@/services/api';
 import { ClientDocuments } from './ClientDocuments';
+import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), employees: vi.fn(), upload: vi.fn(), delete: vi.fn() }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
@@ -31,7 +32,7 @@ afterEach(() => { cleanup(); auth.isClientViewer = false; });
 
 it('lets a client viewer open and download documents but not upload or delete them', async () => {
   auth.isClientViewer = true;
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
   expect(screen.getByText('A manager at your company can do this.')).toBeTruthy();
@@ -41,7 +42,7 @@ it('lets a client viewer open and download documents but not upload or delete th
 });
 
 it('keeps upload and delete for a client manager', async () => {
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
   expect(screen.getByRole('button', { name: /Upload Document/ })).toBeTruthy();
@@ -50,7 +51,7 @@ it('keeps upload and delete for a client manager', async () => {
 
 it('names every upload field by its label', async () => {
   mocks.employees.mockResolvedValue({ data: [{ id: 7, first_name: 'Robin', last_name: 'Lantern' }] });
-  render(<ClientDocuments />);
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
   expect((screen.getByLabelText('Title') as HTMLInputElement).tagName).toBe('INPUT');
@@ -68,7 +69,7 @@ it('brings Upload into view once files are picked, so it is never left below the
   const original = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
   try {
-    const { container } = render(<ClientDocuments />);
+    const { container } = render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
     expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
     expect(scrolled).toEqual([]);
 
@@ -84,4 +85,13 @@ it('brings Upload into view once files are picked, so it is never left below the
   } finally {
     Element.prototype.scrollIntoView = original;
   }
+});
+
+it('points someone looking for W-2s to the W-2 card on Reports', async () => {
+  mocks.list.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 25 } });
+  render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
+  expect(await screen.findByText('No uploaded documents yet')).toBeTruthy();
+  const link = screen.getByRole('link', { name: 'Your staff’s W-2s on Reports' });
+  expect(link.getAttribute('href')).toBe('/reports#staff-w2s');
+  expect(link.parentElement?.textContent).toContain('Looking for your staff’s W-2s?');
 });
