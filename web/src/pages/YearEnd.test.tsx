@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Link, MemoryRouter, Route, Routes } from 'react-router';
+import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { YearEnd } from './YearEnd';
 import type { YearEndClientRow, YearEndClientsOverview } from '@/lib/year-end';
 
@@ -32,6 +32,11 @@ function overview(clients: YearEndClientRow[], hidden = { test_workspaces: 0, in
       },
     },
   };
+}
+
+function Back() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(-1)}>Back</button>;
 }
 
 function renderPage(path = '/year-end?year=2026') {
@@ -140,14 +145,14 @@ describe('Year-end clients list', () => {
     expect(await screen.findByText('No clients to show for 2026')).toBeTruthy();
   });
 
-  it('flags a worsened status in place, sorts on request, and starts a new visit freshly sorted', async () => {
+  it('flags a worsened status in place, sorts on request, starts a new visit freshly sorted, and keeps each visit’s order on Back', async () => {
     const first = row({ company_id: 1, name: 'First fixture client', status: 'ready' });
     const second = row({ company_id: 2, name: 'Second fixture client', status: 'ready' });
     const needsAction = { ...second, status: 'needs_action' as const };
     const current = overview([needsAction, first]);
     mocks.clients.mockResolvedValueOnce(overview([first, second])).mockResolvedValueOnce(current)
-      .mockResolvedValueOnce(overview([first, second]));
-    render(<MemoryRouter initialEntries={['/year-end?year=2026']}><Routes>
+      .mockResolvedValueOnce(overview([first, second])).mockResolvedValueOnce(overview([first, needsAction]));
+    render(<MemoryRouter initialEntries={['/year-end?year=2026']}><Back /><Routes>
       <Route path="/year-end" element={<><Link to="/elsewhere">Elsewhere</Link><YearEnd /></>} />
       <Route path="/elsewhere" element={<Link to="/year-end?year=2026">Year-end filing</Link>} />
     </Routes></MemoryRouter>);
@@ -169,6 +174,12 @@ describe('Year-end clients list', () => {
     await screen.findAllByRole('link', { name: 'Open Second fixture client' });
     expect(actions()).toEqual(['Open First fixture client', 'Open Second fixture client']);
     expect(screen.queryByText('Needs attention now')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findAllByRole('link', { name: 'Fix Second fixture client' });
+    expect(actions()).toEqual(['Fix Second fixture client', 'Open First fixture client']);
+    expect(within(tableRows()[0]).getByText('Needs attention now')).toBeTruthy();
   });
 
   it('shows the error and retries', async () => {

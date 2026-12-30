@@ -196,8 +196,7 @@ export function YearEnd(): ReactElement {
   const [attempt, setAttempt] = useState(0);
   const { activeOrganizationId } = useCompany();
   const userId = useOptionalAuth()?.user?.id;
-  const orderScope = `${userId}:${activeOrganizationId}:${year}`;
-  const orderKey = `${orderScope}:${visitKey}`;
+  const orderKey = `${userId}:${activeOrganizationId}:${year}:${visitKey}`;
   const clientOrder = useRef<VisitOrder | null>(null);
 
   const load = useCallback(async (signal: { cancelled: boolean }) => {
@@ -207,11 +206,8 @@ export function YearEnd(): ReactElement {
       const response = await yearEndApi.clients(year);
       if (signal.cancelled) return;
       if (clientOrder.current?.key !== orderKey) {
-        const remembered = clientOrders.get(orderScope);
-        clientOrder.current = remembered?.key === orderKey
-          ? remembered
-          : { key: orderKey, positions: new Map(), initialStatuses: new Map() };
-        if (userId) clientOrders.set(orderScope, clientOrder.current);
+        clientOrder.current = clientOrders.get(orderKey) ?? { key: orderKey, positions: new Map(), initialStatuses: new Map() };
+        if (userId) clientOrders.set(orderKey, clientOrder.current);
       }
       const order = clientOrder.current;
       for (const row of response.data.clients) {
@@ -227,7 +223,7 @@ export function YearEnd(): ReactElement {
     } finally {
       if (!signal.cancelled) setLoading(false);
     }
-  }, [orderKey, orderScope, userId, year]);
+  }, [orderKey, userId, year]);
 
   useEffect(() => {
     const signal = { cancelled: false };
@@ -253,7 +249,7 @@ export function YearEnd(): ReactElement {
       positions: new Map(current.overview.clients.map((row, index) => [row.company_id, index])),
     };
     clientOrder.current = order;
-    if (userId) clientOrders.set(orderScope, order);
+    if (userId) clientOrders.set(orderKey, order);
     setLoaded({ ...current, order });
   }
   const hiddenParts = [
