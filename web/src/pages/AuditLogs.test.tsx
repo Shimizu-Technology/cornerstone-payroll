@@ -119,6 +119,27 @@ describe('AuditLogs pagination', () => {
     expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, per_page: 50 }));
   });
 
+  it('shows Clerk account and session IDs in the selected row’s technical evidence', async () => {
+    const activity = {
+      ...change,
+      metadata: { clerk_sign_in_as: { account_id: 'user_fixture_dashboard', actor_session_id: 'sess_fixture_actor', session_id: 'sess_fixture_sign_in' } },
+    };
+    apiMocks.list.mockResolvedValueOnce(response([activity], 1, 1));
+
+    render(<MemoryRouter><AuditLogs /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('row', { name: /Morgan Manager updated Ada Payroll/ }));
+
+    expect(screen.getAllByText('Technical evidence')).toHaveLength(2);
+    const labelsAndIds = [
+      ['Clerk account ID', 'user_fixture_dashboard'],
+      ['Clerk actor session ID', 'sess_fixture_actor'],
+      ['Clerk sign-in session ID', 'sess_fixture_sign_in'],
+    ];
+    for (const [label, id] of labelsAndIds) {
+      expect(screen.getAllByText(label).map(term => term.nextElementSibling?.textContent)).toEqual([id, id]);
+    }
+  });
+
   it('retries a failed page without replacing the rows already loaded', async () => {
     apiMocks.list
       .mockResolvedValueOnce(response([access], 1, 2))

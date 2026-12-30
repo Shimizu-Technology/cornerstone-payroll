@@ -33,9 +33,7 @@ module EmployeePortalRequestContext
     return unless token
 
     @clerk_token_payload = ClerkTokenVerifier.new.verify(token)
-    if @clerk_token_payload&.key?("act")
-      Current.clerk_sign_in_as = ClerkSignInAs.from_claim(@clerk_token_payload["act"])
-    end
+    Current.clerk_sign_in_as = ClerkSignInAs.from_verified_token(@clerk_token_payload)
     if @clerk_token_payload && TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"])
       @tax_portal_origin_forbidden = true
       return

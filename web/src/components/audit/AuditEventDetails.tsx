@@ -85,6 +85,7 @@ export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactEleme
                 <TechnicalDetail label="Category" value={humanizeAuditKey(entry.event_category)} />
                 <TechnicalDetail label="IP address" value={entry.ip_address} />
                 <TechnicalDetail label="Request ID" value={entry.request_id} />
+                <ClerkSignInDetails value={entry.metadata?.clerk_sign_in_as} />
                 <TechnicalDetail className="sm:col-span-2" label="Browser or device signature" value={entry.user_agent} />
               </dl>
             ))}
@@ -116,8 +117,21 @@ function ValueCell({ label, value, className = '' }: { label: string; value: unk
   );
 }
 
-function TechnicalDetail({ label, value, className = '' }: { label: string; value: string | null; className?: string }): ReactElement | null {
-  if (!value) return null;
+function ClerkSignInDetails({ value }: { value: unknown }): ReactElement | null {
+  if (!value || typeof value !== 'object') return null;
+
+  const details = value as Record<string, unknown>;
+  return (
+    <>
+      <TechnicalDetail label="Clerk account ID" value={details.account_id} />
+      <TechnicalDetail label="Clerk actor session ID" value={details.actor_session_id} />
+      <TechnicalDetail label="Clerk sign-in session ID" value={details.session_id} />
+    </>
+  );
+}
+
+function TechnicalDetail({ label, value, className = '' }: { label: string; value: unknown; className?: string }): ReactElement | null {
+  if (typeof value !== 'string' || !value) return null;
   return (
     <div className={className}>
       <dt className="text-xs font-bold text-neutral-600">{label}</dt>

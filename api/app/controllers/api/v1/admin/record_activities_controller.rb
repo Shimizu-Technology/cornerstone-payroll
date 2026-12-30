@@ -51,9 +51,10 @@ module Api
 
         def record_activity_json(log, pay_period_subjects, employee_names, run_context_id:)
           run_context_id = nil unless params[:record_type] == "pay_periods"
+          view_audit_history = StaffRolePolicy.allowed?(current_user, :view_audit_history)
           payload = AuditLogSerializer.call(log, pay_period_subjects: pay_period_subjects, run_context_id: run_context_id,
-            employee_names: employee_names)
-          return payload if StaffRolePolicy.allowed?(current_user, :view_audit_history)
+            employee_names: employee_names, staff_organization_id: (current_user.organization_id if view_audit_history))
+          return payload if view_audit_history
 
           metadata = payload.fetch(:metadata, {}) || {}
           payload.except(*LIMITED_TECHNICAL_FIELDS).merge(

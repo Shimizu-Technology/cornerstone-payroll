@@ -291,11 +291,7 @@ class AuditLogPresenter
   def headline
     @headline ||= begin
       attribution = sign_in_as_attribution if @staff_view
-      if attribution && log.action.in?(%w[client_portal_messages#create portal_file_requests#respond])
-        "Sent by #{attribution}"
-      else
-        [ action_headline, attribution ].compact.join(" · ")
-      end
+      [ action_headline, attribution ].compact.join(" · ")
     end
   end
 
@@ -313,14 +309,19 @@ class AuditLogPresenter
   attr_reader :log
 
   def sign_in_as_attribution
-    snapshot = log.metadata&.fetch(ClerkSignInAs::METADATA_KEY, nil)
-    return unless snapshot.is_a?(Hash) && log.view_as_grant_id.nil?
+    snapshot = log.clerk_sign_in_as_snapshot
+    return unless snapshot
+
+    if snapshot["iss"] == ClerkSignInAs::DASHBOARD_ISSUER
+      return "signed in as #{actor_name} from the Clerk dashboard"
+    end
 
     # A company can move to another firm while its audit history follows it.
     if log.real_user_id && log.organization_id && snapshot["organization_id"] == log.organization_id
-      name = snapshot["name"].presence
+      name = snapshot["name"]
+      return "#{name} signed in as #{actor_name}" if name.is_a?(String) && name.present?
     end
-    "#{name || 'an unidentified user'} signed in as #{actor_name}"
+    "support sign-in as #{actor_name}"
   end
 
   def action_headline

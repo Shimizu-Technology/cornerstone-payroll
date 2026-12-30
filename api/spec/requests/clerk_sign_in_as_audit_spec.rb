@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "csv"
 
 RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employee_terms_fixture: false do
   include EmployeeLinkHelpers
@@ -11,6 +12,24 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
   let(:thread) { create(:client_portal_thread, company: company, created_by: client, subject: "Example payroll notes") }
   let(:portal_path) { "/api/v1/client/portal_threads/#{thread.id}" }
   let(:company_header) { { "X-Company-Id" => company.id.to_s } }
+  let(:dashboard_claim) { { iss: "https://dashboard.clerk.com", sub: "user_dashboard_fixture", sid: "sess_dashboard_actor" } }
+  let(:dashboard_session_id) { "sess_dashboard_sign_in" }
+
+  def dashboard_headers(user, **options)
+    headers_for(user, act: dashboard_claim, sid: dashboard_session_id, **options)
+  end
+
+  def dashboard_snapshot
+    dashboard_claim.stringify_keys.merge("token_sid" => dashboard_session_id, "organization_id" => company.organization_id)
+  end
+
+  def dashboard_details
+    { "account_id" => dashboard_claim[:sub], "actor_session_id" => dashboard_claim[:sid], "session_id" => dashboard_session_id }
+  end
+
+  def expect_no_dashboard_ids
+    expect(response.body).not_to include(*dashboard_details.values)
+  end
 
   def headers_for(user, **claims)
     company_header.merge(bearer(user.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true, **claims))
@@ -45,7 +64,49 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     get portal_path.sub("/client/", "/admin/") + "/activity", headers: headers_for(staff)
     expect(response).to have_http_status(:ok)
     staff_activity = response.parsed_body.fetch("data").find { |row| row["action"] == "client_portal_messages#create" }
-    expect(staff_activity.fetch("headline")).to eq("Sent by Fixture Staff signed in as Fixture Client")
+    expect(staff_activity.fetch("headline")).to eq(
+      "Fixture Client sent a message in Example payroll notes · Fixture Staff signed in as Fixture Client"
+    )
+  end
+
+  it "records the dashboard actor and shows its IDs only in same-firm audit details and CSV" do
+    allow(User).to receive(:find_by).and_call_original
+    send_message(headers: dashboard_headers(client))
+
+    expect(response).to have_http_status(:created)
+    expect(User).not_to have_received(:find_by).with(hash_including(clerk_id: dashboard_claim[:sub]))
+    log = message_audit
+    expect(log).to have_attributes(user_id: client.id, real_user_id: nil, view_as_grant_id: nil, actor_name: client.name)
+    expect(log.metadata["clerk_sign_in_as"]).to eq(dashboard_snapshot)
+    expect_no_dashboard_ids
+
+    get "#{portal_path}/activity", headers: headers_for(client)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").pluck("headline")).to include("Fixture Client sent a message in Example payroll notes")
+    expect_no_dashboard_ids
+
+    headline = "Fixture Client sent a message in Example payroll notes · signed in as Fixture Client from the Clerk dashboard"
+    get portal_path.sub("/client/", "/admin/") + "/activity", headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").pluck("headline")).to include(headline)
+    expect_no_dashboard_ids
+
+    get "/api/v1/admin/audit_logs", params: { event_action: log.action }, headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").sole).to include("display_action" => headline,
+      "metadata" => hash_including("clerk_sign_in_as" => dashboard_details))
+
+    get "/api/v1/admin/audit_logs/export", params: { event_action: log.action }, headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    csv_row = CSV.parse(response.body, headers: true).first
+    expect(csv_row["Activity"]).to eq(headline)
+    expect(JSON.parse(csv_row["Advanced details"]).fetch("clerk_sign_in_as")).to eq(dashboard_details)
+
+    other_admin = create(:user, role: :super_admin, clerk_id: "user_other_audit_admin")
+    get "/api/v1/admin/audit_logs", params: { event_action: log.action }, headers: bearer(other_admin.clerk_id, fva: [ 1, 1 ])
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").pluck("id")).to include(log.id)
+    expect_no_dashboard_ids
   end
 
   it "retains the verified Clerk ID when there is no matching staff account" do
@@ -53,23 +114,24 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
 
     expect(response).to have_http_status(:created)
     expect(message_audit).to have_attributes(user_id: client.id, real_user_id: nil, view_as_grant_id: nil)
-    expect(message_audit.metadata["clerk_sign_in_as"]).to eq("clerk_id" => "user_unknown_audit_staff")
+    expect(message_audit.metadata["clerk_sign_in_as"]).to include("sub" => "user_unknown_audit_staff")
   end
 
-  it "attributes a file request answer to the same staff user" do
+  it "attributes a file request answer to the dashboard session while keeping its client responder" do
     request = PortalFileRequest.create!(company: company, client_portal_thread: thread, requested_by: staff,
       title: "Example time sheet", category: "payroll_source")
     document = create(:client_document, company: company, uploaded_by: client, category: "payroll_source")
 
     post "/api/v1/client/portal_file_requests/#{request.id}/respond", as: :json,
       params: { document_ids: [ document.id ], body: "Example time sheet attached.", idempotency_key: "fixture-answer" },
-      headers: headers_for(client, act: { sub: staff.clerk_id })
+      headers: dashboard_headers(client)
 
     expect(response).to have_http_status(:created)
     expect(request.reload.responded_by_id).to eq(client.id)
     expect(AuditLog.find_by!(action: "portal_file_requests#respond")).to have_attributes(
-      user_id: client.id, real_user_id: staff.id, view_as_grant_id: nil
+      user_id: client.id, real_user_id: nil, view_as_grant_id: nil, metadata: hash_including("clerk_sign_in_as" => dashboard_snapshot)
     )
+    expect_no_dashboard_ids
   end
 
   it "keeps another firm's staff identity out of this firm's activity" do
@@ -79,12 +141,12 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect(response).to have_http_status(:created)
     log = message_audit
     expect(log).to have_attributes(user_id: client.id, real_user_id: nil)
-    expect(log.metadata["clerk_sign_in_as"]).to eq("clerk_id" => other_staff.clerk_id)
+    expect(log.metadata["clerk_sign_in_as"]).to include("sub" => other_staff.clerk_id)
 
     get "/api/v1/admin/audit_logs", headers: headers_for(staff)
     expect(response).to have_http_status(:ok)
     activity = response.parsed_body.fetch("data").find { |row| row["id"] == log.id }
-    expect(activity.fetch("display_action")).to eq("Sent by an unidentified user signed in as Fixture Client")
+    expect(activity.fetch("display_action")).to eq("Fixture Client sent a message in Example payroll notes · support sign-in as Fixture Client")
     expect(response.body).not_to include(other_staff.name, other_staff.email, other_staff.clerk_id)
   end
 
@@ -100,13 +162,14 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect(message_audit.metadata).not_to have_key("clerk_sign_in_as")
   end
 
-  [ "user_audit_staff", { sid: "sess_without_actor" }, { sub: 42 } ].each do |malformed|
+  [ nil, "user_audit_staff", { sid: "sess_without_actor" }, { sub: 42 } ].each do |malformed|
     it "records that Sign in as was used with a malformed act claim (#{malformed.inspect})" do
       send_message(headers: headers_for(client, act: malformed))
 
       expect(response).to have_http_status(:created)
       expect(message_audit).to have_attributes(user_id: client.id, real_user_id: nil)
-      expect(message_audit.metadata["clerk_sign_in_as"]).to eq({})
+      expect(message_audit.metadata["clerk_sign_in_as"]).to include("token_sid" => "sess_#{client.clerk_id}")
+      expect(message_audit.metadata["clerk_sign_in_as"]).not_to have_key("sub")
     end
   end
 
@@ -131,12 +194,48 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     login = create(:user, company: company, role: :portal_employee, clerk_id: "user_employee_portal_audit")
     link = EmployeeAccountLink.create!(employee: employee, company: company, user: login, status: "active")
 
-    get "/api/v1/employee/statements", headers: headers_for(login, act: { sub: staff.clerk_id }).merge("X-Employee-Link-Id" => link.id.to_s)
+    get "/api/v1/employee/statements", headers: dashboard_headers(login).merge("X-Employee-Link-Id" => link.id.to_s)
 
     expect(response).to have_http_status(:ok)
     expect(AuditLog.find_by!(action: "employee_statement#listed")).to have_attributes(
-      user_id: login.id, real_user_id: staff.id, view_as_grant_id: nil
+      user_id: login.id, real_user_id: nil, view_as_grant_id: nil, metadata: hash_including("clerk_sign_in_as" => dashboard_snapshot)
     )
+    expect_no_dashboard_ids
+  end
+
+  it "shows the attribution on staff payday activity without adding IDs to either feed" do
+    period = PayrollSubmissionPeriod.create!(company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15),
+      source: "pay_period")
+    Current.set(clerk_sign_in_as: ClerkSignInAs.from_verified_token("act" => dashboard_claim.stringify_keys, "sid" => dashboard_session_id)) do
+      PayrollSubmissions::Audit.record!(actor: client, period: period, action: "payroll_submissions#create")
+    end
+
+    get "/api/v1/client/payroll_submission_periods/#{period.ref}/activity", headers: headers_for(client)
+    expect(response).to have_http_status(:ok)
+    client_headline = response.parsed_body.fetch("data").sole.fetch("headline")
+    expect(client_headline).to start_with("Fixture Client sent payroll files for ")
+    expect(client_headline).not_to include("Clerk")
+    expect_no_dashboard_ids
+
+    get "/api/v1/admin/payroll_submission_periods/#{period.ref}/activity", headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").sole.fetch("headline"))
+      .to eq("#{client_headline} · signed in as Fixture Client from the Clerk dashboard")
+    expect_no_dashboard_ids
+  end
+
+  it "attributes the per-employee rows written through insert_all" do
+    email = "shared-fixture@example.test"
+    create_list(:employee, 2, company: company, email: email)
+    EmployeePlaceholderEmail.create!(organization: company.organization, email: email, marked_by: staff)
+
+    post "/api/v1/admin/employee_contact_hygiene/clear_shared_emails", params: { email: email }, as: :json, headers: dashboard_headers(staff)
+
+    expect(response).to have_http_status(:ok)
+    logs = AuditLog.where(action: "employees#clear_shared_email").to_a
+    expect(logs.size).to eq(2)
+    expect(logs).to all(have_attributes(actor_type: "staff_user", user_id: staff.id, real_user_id: nil,
+      metadata: hash_including("clerk_sign_in_as" => dashboard_snapshot, "bulk_clear" => true)))
   end
 
   it "still refuses an employee login in the client namespace" do
