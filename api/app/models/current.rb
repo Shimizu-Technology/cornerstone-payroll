@@ -14,7 +14,7 @@ class Current < ActiveSupport::CurrentAttributes
   # True when this request's Clerk token carries an `act` claim (Sign in as).
   # Set once at authentication so a policy deep in a service (ClientManagerPolicy)
   # can refuse an impersonated session without the controller passing it down.
-  attribute :clerk_impersonated
+  attribute :clerk_impersonated, :clerk_sign_in_as
 
   def self.impersonated_session?
     view_as_grant.present? || clerk_impersonated == true

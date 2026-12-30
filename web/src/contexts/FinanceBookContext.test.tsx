@@ -23,6 +23,11 @@ function CurrentBook() {
   return <p>Current book ID: {activeBook.id}</p>;
 }
 
+function OpenLinkedBook() {
+  const { switchBook } = useFinanceBook();
+  return <button onClick={() => switchBook(2, { remember: false })}>Open linked book</button>;
+}
+
 const books = [
   { id: 1, organization_id: 7, company_id: null, name: 'Firm', legal_name: 'Firm LLC', kind: 'organization', is_default: true },
   { id: 2, organization_id: 7, company_id: 5, name: 'Client', legal_name: 'Client LLC', kind: 'client', is_default: false },
@@ -61,6 +66,16 @@ describe('FinanceBookGate', () => {
     expect(screen.getByText('Loading finance books…')).toBeTruthy();
     finish?.({ finance_books: books, effective_finance_book_id: 1 });
     await waitFor(() => expect(screen.getByText('Current book ID: 1')).toBeTruthy());
+  });
+
+  it('uses a linked book for this visit and keeps the saved book for the next finance page', async () => {
+    const visit = render(<FinanceBookGate><OpenLinkedBook /><CurrentBook /></FinanceBookGate>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open linked book' }));
+    expect(await screen.findByText('Current book ID: 2')).toBeTruthy();
+    expect(localStorage.getItem('finance-book:v1:42:7')).toBe('1');
+    visit.unmount();
+    render(<FinanceBookGate><CurrentBook /></FinanceBookGate>);
+    expect(await screen.findByText('Current book ID: 1')).toBeTruthy();
   });
 
   it('creates a client book only with a company in the selected organization', async () => {

@@ -42,11 +42,11 @@ class PortalActivity
     scope.where(event_category: %w[activity document_access]).newest_first
   end
 
-  def self.serialize(log)
+  def self.serialize(log, staff_view: false)
     {
       id: log.id, actor_name: log.actor_name.presence || "System",
       action: log.action, subject_name: log.subject_name,
-      headline: AuditLogPresenter.new(log).headline, created_at: log.created_at
+      headline: AuditLogPresenter.new(log, staff_view: staff_view).headline, created_at: log.created_at
     }
   end
 end

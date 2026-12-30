@@ -38,6 +38,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { companyModulesPath } from '@/lib/routes';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
+import { TAX_RETURNS_PATH } from '@/lib/tax-practice';
+import { supportToken } from '@/support/grant';
 import { moduleSwitchesApi } from '@/services/module-switches';
 import {
   AGENCY_NOTICE_ROUTING_WARNING,
@@ -274,6 +276,11 @@ export function AgencyNotices() {
 }
 
 function AgencyNoticesView() {
+  const { user, isClerkImpersonating } = useAuth();
+  const { activeOrganizationId } = useCompany();
+  const canOpenTaxNotices = user?.tax_staff === true && user.tax_workspace_active === true
+    && (activeOrganizationId == null || activeOrganizationId === user.organization_id)
+    && !supportToken && !isClerkImpersonating;
   const [searchParams, setSearchParams] = useSearchParams();
   const statusFilter = parseStatusFilterParam(searchParams.get('status'));
   const parsedCompanyIdParam = parsePositiveIntParam(searchParams.get('company_id'));
@@ -452,6 +459,12 @@ function AgencyNoticesView() {
             <div className="space-y-1">
               <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
               <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
+              {canOpenTaxNotices && (
+                <p className="text-sm text-neutral-800">
+                  For income tax or Guam GRT letters, open{' '}
+                  <Link to={`${TAX_RETURNS_PATH}?type=notice`} className="font-semibold underline underline-offset-4">Tax notices</Link>.
+                </p>
+              )}
             </div>
           </div>
         </Alert>

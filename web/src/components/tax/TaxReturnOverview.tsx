@@ -242,7 +242,7 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
           <Select label="Move to" value={target} disabled={busy || choices.length === 0} onChange={(event) => { setTarget(event.target.value); setSignatureRefused(false); setFailure(undefined); }}>
             <option value="">{stagesFailed ? 'Stages couldn’t load' : choices.length === 0 ? 'No other active stage' : 'Choose a stage'}</option>
             {choices.map((stage) => (
-              <option key={stage.id} value={stage.id}>{stage.name}{stage.requires_signature_before_entry ? ' (needs signature)' : ''}</option>
+              <option key={stage.id} value={stage.id}>{stage.name}{stage.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status) ? ' (needs signature)' : ''}</option>
             ))}
           </Select>
       </div>

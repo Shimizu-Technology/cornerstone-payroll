@@ -68,6 +68,7 @@ class InvoicePayloadBuilder
     }
 
     payload.merge!(detail_payload) if detailed
+    payload[:manual_delivery_only] = true if detailed && invoice.tax_practice_restricted?
     payload
   end
 

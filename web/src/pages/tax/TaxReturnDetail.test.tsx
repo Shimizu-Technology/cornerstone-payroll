@@ -77,6 +77,7 @@ beforeEach(() => {
   sessionStorage.clear();
   mocks.user.organization_modules = [];
   mocks.user.capabilities = [];
+  mocks.user.role = 'org_admin';
   mocks.api.getReturn.mockResolvedValue(record());
   mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
   mocks.api.listClientEmails.mockResolvedValue(emailState());
@@ -109,11 +110,34 @@ describe('Signature before filing', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
     expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed' });
     expect(await screen.findByText(/Marked as signed/)).toBeTruthy();
+    expect(within(select).getByRole('option', { name: 'Ready to File' })).toBeTruthy();
 
     mocks.api.transitionReturn.mockResolvedValue(record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }));
     await userEvent.selectOptions(screen.getByLabelText('Move to'), '2');
     await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
     expect(await screen.findByText('Moved to Ready to File.')).toBeTruthy();
+  });
+
+  it('links to payroll agency letters for someone who can open them', async () => {
+    mocks.user.capabilities = ['payroll_operations'];
+    mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
+    renderDetail();
+    expect((await screen.findByRole('link', { name: 'Tax agency letters' })).getAttribute('href')).toBe('/app/agency-notices');
+    await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('link', { name: 'Tax agency letters' }).getAttribute('target')).toBe('_blank');
+  });
+
+  it.each([
+    { role: 'tax_only', capabilities: ['payroll_operations'] },
+    { role: 'org_admin', capabilities: [] },
+  ])('hides the payroll link for $role with capabilities $capabilities', async ({ role, capabilities }) => {
+    mocks.user.role = role;
+    mocks.user.capabilities = capabilities;
+    mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
+    renderDetail();
+    const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
+    expect(within(cue).queryByRole('link', { name: 'Tax agency letters' })).toBeNull();
   });
 
   it('refuses recording a filed status without a signature in plain English', async () => {
@@ -136,8 +160,8 @@ describe('Notice Responses', () => {
     }));
     renderDetail();
     const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
-    expect(within(cue).getByText(/Log it in Payroll Agency Notices, not here/)).toBeTruthy();
-    expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Payroll Agency Notices/)).toBeTruthy();
+    expect(within(cue).getByText(/Log it in Tax agency letters, not here/)).toBeTruthy();
+    expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Tax agency letters/)).toBeTruthy();
     // On the return's page the reference field is under Edit details, not "below".
     expect(within(cue).getByText(/“Payroll notice reference” under Edit details/)).toBeTruthy();
     expect(within(cue).getByText(/Income-tax and Guam GRT notices stay here/)).toBeTruthy();
@@ -314,6 +338,7 @@ describe('Return page', () => {
     mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 25000, paid_at: null }, invoice_link: linked });
     renderDetail('/tax/returns/71/fees');
     const base = await screen.findByLabelText('Base fee ($)');
+    expect((await screen.findByRole('link', { name: 'Open invoice' })).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
     await userEvent.clear(base);
     await userEvent.type(base, '300');
     mocks.api.getReturn.mockResolvedValue(record({ amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));

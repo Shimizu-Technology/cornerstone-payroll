@@ -102,6 +102,33 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnInvoiceLinks", type: :request do
     expect(response.parsed_body.dig("invoice_link", "invoice_recipient_id")).to eq(first_recipient)
   end
 
+  it "lets the billing admin issue, download, and record manual delivery of their linked draft" do
+    entitle_firm_ops!
+    headers = tax_sign_in(billing_admin).merge("X-Finance-Book-Id" => book.id.to_s)
+    post link_path, headers: headers, as: :json
+    expect(response).to have_http_status(:created), response.body
+    invoice = Invoice.find(response.parsed_body.dig("invoice_link", "invoice_id"))
+    invoice_path = "/api/v1/admin/invoices/#{invoice.id}"
+
+    payload = { "sub" => billing_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+    allow_any_instance_of(Api::V1::Admin::InvoicesController).to receive(:auth_disabled?).and_return(false)
+    allow_any_instance_of(Api::V1::Admin::InvoicesController).to receive(:verify_clerk_token).and_return(payload)
+    post "#{invoice_path}/issue", headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("invoice")).to include("base_status" => "open", "manual_delivery_only" => true)
+
+    get "#{invoice_path}/download_artifact", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.body).to start_with("%PDF")
+
+    post "#{invoice_path}/record_delivery", headers: headers, params: { channel: "hand_delivery" }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(invoice.reload.deliveries.sole).to have_attributes(channel: "hand_delivery", recorded_by_id: billing_admin.id)
+  ensure
+    key = invoice&.reload&.primary_artifact&.storage_key
+    R2StorageService.new.delete(key) if key
+  end
+
   it "refuses without org.firm_ops or firm billing authorization, before any invoice exists" do
     post link_path, headers: tax_sign_in(billing_admin), as: :json
     expect(response).to have_http_status(:forbidden)

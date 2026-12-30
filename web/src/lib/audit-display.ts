@@ -242,7 +242,9 @@ function groupIdentity(log: AuditLogEntry): string {
   const target = log.metadata?.report_target_key ?? log.metadata?.pay_period_id ?? log.record_id ?? 'legacy-unlinked';
   const report = log.metadata?.report_key ?? log.metadata?.report_name ?? log.action;
   const format = log.metadata?.report_format ?? '';
-  return [log.user_id ?? log.actor_email ?? log.user_name, log.company_id, report, format, target].join('|');
+  // The headline says when someone else was signed in as this person. Those
+  // accesses never fold into the person's own, which would hide that.
+  return [log.user_id ?? log.actor_email ?? log.user_name, log.company_id, report, format, target, log.display_action ?? ''].join('|');
 }
 
 function guamCalendarDay(timestamp: string): string {

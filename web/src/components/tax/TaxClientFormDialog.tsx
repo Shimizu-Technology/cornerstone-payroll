@@ -227,6 +227,7 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
           />
         )}
         <FieldGroup title={individual ? 'Taxpayer' : 'Business'}>
+          {creating && individual && <p className="text-sm text-neutral-600">Social Security numbers aren’t stored on tax client profiles.</p>}
           {individual ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <Input label="First name" autoComplete="off" value={draft.first_name} error={errors.first_name} onChange={(event) => update('first_name', event.target.value)} />
