@@ -409,6 +409,19 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
       expect(revised.reload.payment_delivery_method).to eq("paper_check")
     end
 
+    # p2.33 round 4: a deposit that bounced is switched to paper after payday;
+    # until that check is issued the payroll still reopens, as before.
+    it "still reopens a deposit switched to paper after payday while its check isn't issued" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to match(/pay date has passed/)
+      PayrollPaymentMethodService.new(payroll_item: item.reload, method: "paper_check", actor: actor,
+        reason: "The deposit bounced; pay by check", confirm_not_paid: true).call
+      expect(blockers).to be_empty
+      expect(reopen!.payroll_items.sole.payment_delivery_method).to eq("paper_check")
+      expect(period.reload).to be_voided
+    end
+
     it "leaves out a paycheck that was already financially reversed" do
       commit_direct_deposit
       travel_to(Time.utc(2026, 10, 11, 2))
