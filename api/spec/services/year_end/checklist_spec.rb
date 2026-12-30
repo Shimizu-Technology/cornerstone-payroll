@@ -670,6 +670,30 @@ RSpec.describe YearEnd::Checklist do
   end
 
   describe "print and file" do
+    it "offers a 1099 draft and flags the final e-file until the firm's DRT transmitter code is saved" do
+      owner = create(:user, company: company, organization: company.organization, role: "admin")
+      contractor = create(:employee, :contractor, company: company, department: department)
+      create(:information_return_threshold, tax_year: 2026, threshold_amount: 2_000)
+      pay(Date.new(2026, 2, 6), worker: contractor, employment_type: "contractor", gross_pay: 3_000, net_pay: 3_000,
+        social_security_tax: 0, medicare_tax: 0, employer_social_security_tax: 0, employer_medicare_tax: 0, withholding_tax: 0)
+      decide(w2: "client", form_1099: "cornerstone")
+      fingerprint = Form1099InputsFingerprint.new(company: company, year: 2026).call
+      Form1099FilingReadiness.create!(company: company, tax_year: 2026, ready_fingerprint: fingerprint, marked_ready_by: owner, marked_ready_at: Time.current)
+      forms = lambda do
+        result = described_class.new(company: company, year: 2026, user: owner).call
+        step(result, "print_and_file").dig(:data, :documents).select { |document| document[:key] == "form_1099_pub1220" }
+      end
+
+      final, draft = forms.call
+      expect(final).to include(available: false, draft: false, missing_transmitter_code: true)
+      expect(final.dig(:download, :params, :mode)).to eq("final")
+      expect(draft).to include(available: true, draft: true, draft_confirmation: a_string_including("Test file only"))
+      expect(draft.dig(:download, :params, :mode)).to eq("draft")
+
+      FilingSubmitter.create!(organization: company.organization, tcc: "ABCDE")
+      expect(forms.call.sole).to include(available: true, draft: false)
+    end
+
     it "lists independent 1099 drafts for a 1099-only client" do
       decide(w2: "client", form_1099: "cornerstone")
       result = step(checklist, "print_and_file")

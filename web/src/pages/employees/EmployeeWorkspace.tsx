@@ -55,6 +55,7 @@ import {
   payFrequencyLabels,
 } from '@/lib/utils';
 import {
+  contractorW9EntryPath,
   currentAppPath,
   employeeDocumentsPath,
   employeeEditPath,
@@ -382,6 +383,13 @@ export function EmployeeWorkspace(): ReactElement {
           <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
         </div>
         <EmploymentEndedDates employee={employee} className="mt-2" />
+        {employee.employment_type === 'contractor' && employee.w9_on_file === false && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3">
+            <Badge variant="warning">W-9 not on file</Badge>
+            {!readOnly && <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline underline-offset-2"
+              to={contractorW9EntryPath(companyId, employeeId, { returnTo: currentPath })}>Go to W-9 on file</Link>}
+          </div>
+        )}
       </section>
 
       <WorkspaceTabs

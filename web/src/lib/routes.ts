@@ -73,6 +73,12 @@ export function employeeEditPath(companyId: number, employeeId: number, context:
   return withReturnContext(`${employeesPath(companyId)}/${employeeId}/edit`, context);
 }
 
+export const CONTRACTOR_W9_FIELD_ID = 'employee-w9-on-file';
+
+export function contractorW9EntryPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  return `${employeeEditPath(companyId, employeeId, context)}#${CONTRACTOR_W9_FIELD_ID}`;
+}
+
 /** Opens Edit employee with the paper W-4 entry already started, scrolled to the W-4 card. */
 export function paperW4EntryPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
   const base = `${employeesPath(companyId)}/${employeeId}/edit`;

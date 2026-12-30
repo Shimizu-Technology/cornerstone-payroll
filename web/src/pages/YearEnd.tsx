@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
-import { Link, useSearchParams } from 'react-router';
-import { AlertCircle, ArrowRight, CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { AlertCircle, ArrowDownWideNarrow, ArrowRight, CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { FilingSubmitterCard } from '@/components/year-end/FilingSubmitterCard';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
@@ -13,6 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { yearEndApi } from '@/services/api';
 import { formatGuamDate } from '@/lib/utils';
 import { useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import {
   clientStatusLabel,
   parseYearEndTaxYear,
@@ -20,6 +22,13 @@ import {
   type YearEndClientRow,
   type YearEndClientsOverview,
 } from '@/lib/year-end';
+
+type ClientStatusValue = YearEndClientRow['status'];
+type VisitOrder = { key: string; positions: Map<number, number>; initialStatuses: Map<number, ClientStatusValue> };
+
+// Back to the same history entry resumes the list. A new visit starts fresh.
+const clientOrders = new Map<string, VisitOrder>();
+const attentionRank: Record<ClientStatusValue, number> = { needs_action: 2, check_needed: 1, ready: 0, not_filing: 0 };
 
 function statusVariant(row: YearEndClientRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {
   if (row.status === 'ready') return 'success';
@@ -45,17 +54,23 @@ function filingProgressText(row: YearEndClientRow): string {
   return (row.filing_progress ?? []).map((filing) => `${filing.label} ${filing.status.replaceAll('_', ' ')}`).join(' · ');
 }
 
-function ClientStatus({ row }: { row: YearEndClientRow }): ReactElement {
+function ClientStatus({ row, needsAttentionNow }: { row: YearEndClientRow; needsAttentionNow: boolean }): ReactElement {
   const firm = useFirmName();
   return (
-    <Badge variant={statusVariant(row)} className="gap-1">
-      {row.status === 'ready' && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
-      {clientStatusLabel(row, firm)}
-    </Badge>
+    <div className="flex flex-wrap gap-1.5">
+      <Badge variant={statusVariant(row)} className="gap-1">
+        {row.status === 'ready' && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+        {clientStatusLabel(row, firm)}
+      </Badge>
+      {needsAttentionNow && <Badge variant="warning" wrap>Needs attention now</Badge>}
+    </div>
   );
 }
 
 function IssueChips({ row }: { row: YearEndClientRow }): ReactElement | null {
+  if (row.status === 'not_filing') {
+    return <p className="text-sm text-neutral-600">The client, another provider, or nobody files these forms. There’s nothing to do unless that changes.</p>;
+  }
   if (row.status === 'ready') {
     return <p className="text-sm text-neutral-600">{row.marked_ready_at ? `W-2s marked ready ${formatGuamDate(row.marked_ready_at)}` : 'Nothing left to do'}</p>;
   }
@@ -94,20 +109,29 @@ function OpenLink({ row }: { row: YearEndClientRow }): ReactElement {
   );
 }
 
-function ClientSection({ title, rows, description }: { title: string; rows: YearEndClientRow[]; description: string }): ReactElement | null {
+function ClientSection({ rows, needsAttentionNow, onSort, loading }: {
+  rows: YearEndClientRow[];
+  needsAttentionNow: Set<number>;
+  onSort: () => void;
+  loading: boolean;
+}): ReactElement | null {
   if (rows.length === 0) return null;
-  const headingId = `year-end-${title.toLowerCase().replace(/\W+/g, '-')}`;
   return (
-    <section aria-labelledby={headingId} className="space-y-3">
-      <div>
-        <h2 id={headingId} className="font-display text-lg font-bold text-neutral-950">{title} <span className="text-neutral-500">({rows.length})</span></h2>
-        <p className="text-sm text-neutral-600">{description}</p>
+    <section aria-labelledby="year-end-clients" className="space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 id="year-end-clients" className="font-display text-lg font-bold text-neutral-950">Clients <span className="text-neutral-500">({rows.length})</span></h2>
+          <p className="text-sm text-neutral-600">Client statuses update while the list stays in place.</p>
+        </div>
+        <Button variant="outline" disabled={loading} onClick={onSort}>
+          <ArrowDownWideNarrow className="mr-1.5 h-4 w-4" aria-hidden="true" />Sort by what’s left
+        </Button>
       </div>
 
       <div className="space-y-3 sm:hidden">
         {rows.map((row) => (
           <MobileRecordCard key={row.company_id}>
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <p className="font-semibold text-neutral-950 [overflow-wrap:anywhere]">{row.name}</p>
@@ -116,7 +140,7 @@ function ClientSection({ title, rows, description }: { title: string; rows: Year
                 {!!row.filing_progress?.length && <p className="mt-1 text-xs text-neutral-600">{filingProgressText(row)}</p>}
                 {!row.active && <Badge variant="outline" className="mt-1">Inactive record</Badge>}
               </div>
-              <ClientStatus row={row} />
+              <ClientStatus row={row} needsAttentionNow={needsAttentionNow.has(row.company_id)} />
             </div>
             <div className="mt-3 space-y-2">
               <IssueChips row={row} />
@@ -149,7 +173,7 @@ function ClientSection({ title, rows, description }: { title: string; rows: Year
                   {!!row.filing_progress?.length && <p className="mt-1 text-xs text-neutral-600">{filingProgressText(row)}</p>}
                   {!row.active && <Badge variant="outline" className="mt-1">Inactive record</Badge>}
                 </TableCell>
-                <TableCell className="whitespace-nowrap"><ClientStatus row={row} /></TableCell>
+                <TableCell className="whitespace-nowrap"><ClientStatus row={row} needsAttentionNow={needsAttentionNow.has(row.company_id)} /></TableCell>
                 <TableCell className="min-w-[14rem] whitespace-normal!"><IssueChips row={row} /></TableCell>
                 <TableCell className="min-w-[12rem] whitespace-normal! text-sm text-neutral-700">{whoFiles(row) ?? 'Not chosen yet'}</TableCell>
                 <TableCell className="text-right"><OpenLink row={row} /></TableCell>
@@ -164,19 +188,33 @@ function ClientSection({ title, rows, description }: { title: string; rows: Year
 
 export function YearEnd(): ReactElement {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { key: visitKey } = useLocation();
   const year = parseYearEndTaxYear(searchParams.get('year'));
-  const [loaded, setLoaded] = useState<YearEndClientsOverview | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; overview: YearEndClientsOverview; order: VisitOrder } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const firm = useFirmName();
+  const { activeOrganizationId } = useCompany();
+  const userId = useOptionalAuth()?.user?.id;
+  const orderKey = `${userId}:${activeOrganizationId}:${year}:${visitKey}`;
+  const clientOrder = useRef<VisitOrder | null>(null);
 
   const load = useCallback(async (signal: { cancelled: boolean }) => {
     setLoading(true);
     setError(null);
     try {
       const response = await yearEndApi.clients(year);
-      if (!signal.cancelled) setLoaded(response.data);
+      if (signal.cancelled) return;
+      if (clientOrder.current?.key !== orderKey) {
+        clientOrder.current = clientOrders.get(orderKey) ?? { key: orderKey, positions: new Map(), initialStatuses: new Map() };
+        if (userId) clientOrders.set(orderKey, clientOrder.current);
+      }
+      const order = clientOrder.current;
+      for (const row of response.data.clients) {
+        if (!order.positions.has(row.company_id)) order.positions.set(row.company_id, order.positions.size);
+        if (!order.initialStatuses.has(row.company_id)) order.initialStatuses.set(row.company_id, row.status);
+      }
+      setLoaded({ key: orderKey, overview: response.data, order });
     } catch (err) {
       if (!signal.cancelled) {
         setLoaded(null);
@@ -185,7 +223,7 @@ export function YearEnd(): ReactElement {
     } finally {
       if (!signal.cancelled) setLoading(false);
     }
-  }, [year]);
+  }, [orderKey, userId, year]);
 
   useEffect(() => {
     const signal = { cancelled: false };
@@ -194,12 +232,26 @@ export function YearEnd(): ReactElement {
   }, [load, attempt]);
 
   // Another year's list never shows while the selected year loads.
-  const overview = loaded?.tax_year === year ? loaded : null;
-  const rows = overview?.clients ?? [];
-  // A client that changed after it was marked ready needs a re-check, so it is on the to-do list too.
-  const toDo = rows.filter((row) => row.status === 'needs_action' || row.status === 'check_needed');
-  const ready = rows.filter((row) => row.status === 'ready');
-  const notFiling = rows.filter((row) => row.status === 'not_filing');
+  const current = loaded?.key === orderKey && loaded.overview.tax_year === year ? loaded : null;
+  const overview = current?.overview;
+  const rows = current
+    ? [...current.overview.clients].sort((a, b) => current.order.positions.get(a.company_id)! - current.order.positions.get(b.company_id)!)
+    : [];
+  const needsAttentionNow = new Set(rows.filter((row) =>
+    attentionRank[row.status] > attentionRank[current?.order.initialStatuses.get(row.company_id) ?? row.status]
+  ).map((row) => row.company_id));
+
+  function sortByWhatsLeft() {
+    if (!current) return;
+    // The server already sends the latest list in priority order.
+    const order = {
+      ...current.order,
+      positions: new Map(current.overview.clients.map((row, index) => [row.company_id, index])),
+    };
+    clientOrder.current = order;
+    if (userId) clientOrders.set(orderKey, order);
+    setLoaded({ ...current, order });
+  }
   const hiddenParts = [
     overview?.hidden.test_workspaces ? `${overview.hidden.test_workspaces} test workspace${overview.hidden.test_workspaces === 1 ? '' : 's'}` : null,
     overview?.hidden.inactive_without_payroll ? `${overview.hidden.inactive_without_payroll} inactive record${overview.hidden.inactive_without_payroll === 1 ? '' : 's'} with no ${year} payroll` : null,
@@ -209,7 +261,7 @@ export function YearEnd(): ReactElement {
     <div>
       <Header
         title="Year-end filing"
-        description={`Get every client's ${year} W-2GUs and 1099s ready. Work from the top: the clients with the most left to fix come first.`}
+        description={`Get every client's ${year} W-2GUs and 1099s ready.`}
         contextLabel="Tax year"
         contextValue={String(year)}
         mobileSticky={false}
@@ -233,7 +285,7 @@ export function YearEnd(): ReactElement {
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        <FilingSubmitterCard />
+        <FilingSubmitterCard initiallyOpen={searchParams.get('efile_details') === '1'} />
         {error && (
           <Card role="alert" className="border-danger-200 bg-danger-50/40 p-4 sm:p-5">
             <p className="flex gap-2 font-semibold text-danger-800"><AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />The year-end list could not be loaded.</p>
@@ -276,11 +328,7 @@ export function YearEnd(): ReactElement {
                 </p>
               </Card>
             ) : (
-              <>
-                <ClientSection title="To do" rows={toDo} description="Open a client to see each item and fix it, or to re-check one that changed after it was marked ready." />
-                <ClientSection title="Ready" rows={ready} description="W-2s are marked ready on the current numbers." />
-                <ClientSection title={`Not filed by ${firm}`} rows={notFiling} description="The client, another provider, or nobody files these forms. Nothing to do here unless that changes." />
-              </>
+              <ClientSection rows={rows} needsAttentionNow={needsAttentionNow} onSort={sortByWhatsLeft} loading={loading} />
             )}
 
             {hiddenParts.length > 0 && (

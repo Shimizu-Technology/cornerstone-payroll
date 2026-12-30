@@ -107,6 +107,19 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
   const fullBefore = useMemo(() => withBox(before, rows, 'before', box14bBefore), [before, rows, box14bBefore]);
   const fullAfter = useMemo(() => withBox(after, rows, 'after', box14bAfter), [after, rows, box14bAfter]);
   const preview = useMemo(() => deltaRows(fullBefore, fullAfter), [fullBefore, fullAfter]);
+  const nameChanges = preview.filter((row) => NAME_FIELDS.some((field) => field === row.key));
+  const originalSsn = beforeSsn.replace(/[\s-]/g, '');
+  const enteredSsn = afterSsn.replace(/[\s-]/g, '');
+  const originalSsnMask = baselineAgency
+    ? baselines?.[baselineAgency]?.ssn_masked
+    : isValidSsnInput(beforeSsn) ? `XXX-XX-${originalSsn.slice(-4)}` : item?.before_ssn_masked;
+  const correctedSsnMask = correctSsnMode === 'on_file' ? employee?.ssn_masked
+    : correctSsnMode === 'enter' && isValidSsnInput(afterSsn)
+      ? (originalSsn === enteredSsn && !baselineAgency ? null : `XXX-XX-${enteredSsn.slice(-4)}`)
+      : correctSsnMode === 'enter' && !afterSsn && item?.ssn_changed ? item.after_ssn_masked : null;
+  // Matching last-four digits may still be two different numbers; only saving can tell.
+  const ssnUnconfirmed = Boolean(correctedSsnMask) && originalSsnMask === correctedSsnMask;
+  const correctionCount = preview.length + (correctedSsnMask && !ssnUnconfirmed ? 1 : 0);
   const invalidMoney = preview.some((row) => row.invalid);
   const duplicateCodes = useMemo(() => duplicateBox12Codes(rows.map((row) => row.code)), [rows]);
 
@@ -535,9 +548,21 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
             <Textarea id="w2c-reason" rows={2} value={reason} onChange={(event) => setReason(event.target.value)} />
           </div>
 
-          <p className="text-sm text-neutral-700" data-testid="w2c-change-count">
-            {preview.length === 0 ? 'No boxes changed yet.' : `${preview.length} item${preview.length === 1 ? '' : 's'} will print as corrections.`}
-          </p>
+          <div className="text-sm text-neutral-700" aria-live="polite">
+            <p data-testid="w2c-change-count">
+              {correctionCount > 0
+                ? `${correctionCount} item${correctionCount === 1 ? '' : 's'} will print as corrections.`
+                : !ssnUnconfirmed && 'No changes yet.'}
+              {ssnUnconfirmed && `${correctionCount > 0 ? ' ' : ''}The SSN prints only if the full numbers differ.`}
+            </p>
+            {(nameChanges.length > 0 || correctedSsnMask) && <ul className="mt-1 list-disc pl-5">
+              {nameChanges.map((row) => <li key={row.key}>{row.label}: {row.before} → {row.after}</li>)}
+              {correctedSsnMask && <li>
+                SSN: {originalSsnMask || 'Previously reported'} → {correctedSsnMask}{correctSsnMode === 'on_file' ? ' on file' : ''}
+                {ssnUnconfirmed && ' (the full numbers are compared when you save)'}
+              </li>}
+            </ul>}
+          </div>
 
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={onClose} disabled={busy !== null}>Cancel</Button>

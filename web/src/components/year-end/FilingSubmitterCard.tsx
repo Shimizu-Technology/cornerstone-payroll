@@ -18,7 +18,7 @@ const fields: Record<string, string> = {
   tcc: 'Transmitter control code (TCC, 5 characters, optional)',
   bso_user_id: 'BSO User ID (8 characters)',
 };
-export function FilingSubmitterCard() {
+export function FilingSubmitterCard({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
   // The firm's own name: another firm's staff see this card too.
   const firm = useFirmName();
   const firmRef = useRef(firm);
@@ -34,7 +34,8 @@ export function FilingSubmitterCard() {
   const [canEdit, setCanEdit] = useState(false);
   const [containedCompany, setContainedCompany] = useState(false);
   const [canManageOrganization, setCanManageOrganization] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
+  const [hasTransmitterCode, setHasTransmitterCode] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -53,6 +54,7 @@ export function FilingSubmitterCard() {
           setExists(r.exists !== false);
           setProblems(r.problems ?? []);
           setProfile(r.profile);
+          setHasTransmitterCode(Boolean(r.profile.tcc?.trim()));
           setMissing(r.missing_fields);
           setCanEdit(r.can_edit);
           setContainedCompany(Boolean(r.contained_company));
@@ -86,6 +88,7 @@ export function FilingSubmitterCard() {
       setExists(r.exists !== false);
       setMissing(r.missing_fields);
       setProblems(r.problems ?? []);
+      setHasTransmitterCode(Boolean(r.profile.tcc?.trim()));
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save.');
@@ -97,27 +100,27 @@ export function FilingSubmitterCard() {
   return (
     <section
       id="filing-submitter"
-      className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4"
+      className="scroll-mt-24 space-y-3 rounded-xl border border-neutral-200 bg-white p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm">
           {sentenceStart(firm)}'s e-file details
         </p>
-        <Button disabled={saving || loading || restricted || loadFailed} variant="outline" onClick={() => setOpen(!open)}>
-          {open ? 'Close' : 'View submitter profile'}
+        <Button aria-expanded={open && !loading && !restricted && !loadFailed} disabled={saving || loading || restricted || loadFailed} variant="outline" onClick={() => setOpen(!open)}>
+          {open ? 'Close e-file details' : 'Your firm’s e-file details'}
         </Button>
       </div>
       <p className="text-sm text-neutral-600">Used in every client's W-2 and 1099 e-files. The BSO User ID is your SSA login ID, not a password.</p>
-      {!loading && !restricted && !loadFailed && !profile.tcc?.trim() && <p className="text-sm text-neutral-600">Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Until then, open a client below and download a draft 1099 e-file in its Print and file step, before its 1099s are marked ready.</p>}
+      {!loading && !restricted && !loadFailed && !hasTransmitterCode && <p className="text-sm text-neutral-600">Missing: transmitter control code (TCC) from Guam DRT. Add it to download final 1099 e-files. A client’s Print and file step can still offer a draft.</p>}
       {loading && <p role="status">Loading e-file details…</p>}
       {!loading && restricted && <p className="text-sm text-neutral-600">Ask an admin to complete {firm}'s e-file details.</p>}
       {!loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet — add {firm}'s e-file details</p>}
-      {!loading && !restricted && !loadFailed && exists && missing.length === 0 && problems.length === 0 && <p className="text-sm text-neutral-600">E-file details complete.</p>}
+      {!loading && !restricted && !loadFailed && exists && hasTransmitterCode && missing.length === 0 && problems.length === 0 && <p className="text-sm text-neutral-600">E-file details complete.</p>}
       {!loading && !restricted && !loadFailed && exists && (missing.length > 0 || problems.length > 0) && <ul className="list-disc pl-5 text-sm">
         {missing.map((key) => <li key={key}>Add {fields[key] ?? key}.</li>)}
         {problems.filter((problem) => !problem.startsWith('Add ')).map((problem) => <li key={problem}>{problem}</li>)}
       </ul>}
-      {open && !restricted && !loadFailed && (
+      {open && !loading && !restricted && !loadFailed && (
         <form
           className="space-y-3"
           onChange={() => { setSaved(false); setError(''); }}
