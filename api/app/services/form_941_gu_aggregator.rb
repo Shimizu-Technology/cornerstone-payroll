@@ -248,7 +248,11 @@ class Form941GuAggregator
   # One employee's wages on this form for the quarter, from the same records
   # and the same math as generate (lines 5a to 5d, and the wages subject to
   # income tax). A correction uses it to see what the form already counts.
+  # Refuses, as generate does, when the form can't be made for the year.
   def wages_for_employee(employee_id)
+    ss_wage_base
+    historical_source.validate!(range: Date.new(year, 1, 1)..quarter_end_date) if include_historical
+
     records = quarter_records.select { |record| record.employee_id == employee_id }
     social_security = ss_taxable_allocations_by_month(records, prior_ss_taxable_wages_by_employee).values
     additional_medicare = additional_medicare_taxable_wages_by_month(records, prior_medicare_wages_by_employee).values

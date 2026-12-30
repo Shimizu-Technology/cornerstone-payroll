@@ -819,6 +819,21 @@ RSpec.describe "Correcting a saved pay line on a finished paycheck" do
         corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: amount } ] }, pay_date: Date.new(2026, 6, 30), **rest)
     end
 
+    # The preview and issuing it always give the same answer.
+    def expect_refused_twice(employee, amount, message)
+      expect { correct_bonus(employee, amount) }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
+      expect { correct_bonus(employee, amount, :issue!, reason: "Bonus was too high", actor: actor) }
+        .to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
+      expect(june.supplemental_pay_periods).to be_empty
+    end
+
+    it "refuses plainly for a year the form has no Social Security limit for" do
+      sam = bonus_payday!("Sam", 2_000, pay_period: june)
+      allow_any_instance_of(Form941GuAggregator).to receive(:ss_wage_base).and_raise(Form941GuAggregator::MissingWageBase)
+      expect_refused_twice(sam, "1500.00", "The app can't check this change against the Q2 2026 Form 941, because it doesn't have 2026's " \
+        "Social Security limit. Nothing was changed. Contact support before correcting this pay.")
+    end
+
     it "refuses a $500 cut when an imported adjustment of -$2,800 leaves $200 in the quarter, and allows a $200 one" do
       riley = bonus_payday!("Riley", 2_000, pay_period: june)
       history = create_historical_filing_source(company: company, employee: riley, pay_date: Date.new(2026, 4, 10), gross_pay: 5_000,
@@ -827,15 +842,21 @@ RSpec.describe "Correcting a saved pay line on a finished paycheck" do
         effective_pay_date: Date.new(2026, 4, 10), filing_year: 2026, filing_quarter: 2, reason: "Spec adjustment",
         idempotency_key: "riley-adjustment", gross_pay: -7_800, adjusted_gross: -7_800, net_pay: -7_800, total_payroll_cost: -7_800)
       bridge = history.fetch(:bridge)
+      # The form can't be made while the import is changed or unfinished, so a
+      # cut can't be checked against it either.
+      unready = "The app can't check this change against the Q2 2026 Form 941, because the imported payroll history isn't finished or has " \
+        "changed since it was applied. Nothing was changed. Contact support before correcting this pay."
+      expect_refused_twice(riley, "1500.00", unready)
+      bridge.update_columns(status: "reversed")
+      expect_refused_twice(riley, "1500.00", unready)
+      bridge.update_columns(status: "applied")
       bridge.update_columns(preview_summary: bridge.preview_summary.merge(
         "adjustment_digest" => HistoricalPayroll::Ledger.new(batch: history.fetch(:batch)).adjustment_digest))
       before = form_941_quarters
       expect(before[1].dig(:lines, :line5c_medicare_wages)).to eq(200.0)
 
       message = "This correction would bring Riley Example's wages subject to income tax on the Q2 2026 Form 941 below zero. #{split_quarters}"
-      expect { correct_bonus(riley, "1500.00") }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
-      expect { correct_bonus(riley, "1500.00", :issue!, reason: "Bonus was too high", actor: actor) }
-        .to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
+      expect_refused_twice(riley, "1500.00", message)
       expect(form_941_quarters).to eq(before)
       expect(correct_bonus(riley, "1800.00")[:deltas]).to include(gross_pay: -200.0)
     end

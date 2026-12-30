@@ -494,6 +494,12 @@ class IssueCorrectivePaycheckService
 
     raise InvalidInputError, "This correction would bring #{@employee.full_name}'s #{WAGE_NAMES_ON_941.fetch(field)} on the " \
       "Q#{quarter} #{date.year} Form 941 below zero. #{SPLIT_QUARTERS_MESSAGE}"
+  rescue HistoricalPayrollFilingSource::BridgeValidationError
+    raise InvalidInputError, "The app can't check this change against the Q#{quarter} #{date.year} Form 941, because the imported payroll " \
+      "history isn't finished or has changed since it was applied. Nothing was changed. Contact support before correcting this pay."
+  rescue Form941GuAggregator::MissingWageBase
+    raise InvalidInputError, "The app can't check this change against the Q#{quarter} #{date.year} Form 941, because it doesn't have " \
+      "#{date.year}'s Social Security limit. Nothing was changed. Contact support before correcting this pay."
   end
 
   def original_paid_on
