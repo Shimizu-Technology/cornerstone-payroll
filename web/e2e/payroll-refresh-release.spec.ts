@@ -45,7 +45,7 @@ async function confirmUnpaidPayroll(dialog: ReturnType<Page['getByRole']>) {
   const confirmation = dialog.locator(`[id="${instructionId}"]`);
   await expect(confirmation).toContainText('Synthetic Payroll Refresh QA');
   await input.fill(await confirmation.innerText());
-  await dialog.getByRole('checkbox', { name: /I confirm all active payments/ }).check();
+  await dialog.getByRole('checkbox', { name: /I confirm that none of the payments/ }).check();
 }
 
 test.describe('Synthetic payroll refresh and unpaid correction', () => {

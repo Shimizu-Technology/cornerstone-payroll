@@ -150,11 +150,12 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
           <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to="?tab=switches">Open organization switches</Link>
         </Alert>
       ) : <p className="text-sm font-medium text-success-800">Payday checklists are on.</p>}
-      {saved && <Alert tone="success" role="status">{saved}</Alert>}
       {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
       <ChecklistDefaultsEditor key={`${data.updated_at ?? 'new'}:${access.canManageFirmDefaults}:${saves}`} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
         organizationId={organizationId} lockedReason={access.lock?.kind === 'contained' ? 'To change these defaults, switch to a live client first.' : null}
         onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.'); }} />
+      {/* Below the editor, beside the Save button the person just pressed. */}
+      {saved && <Alert tone="success" role="status">{saved}</Alert>}
     </div>
   );
 }
@@ -430,7 +431,8 @@ function AddFirmItem({ disabled, full, categories, signals, onAdd }: {
   onAdd: (template: Omit<CustomItemTemplate, 'item_key'>) => void;
 }) {
   const [label, setLabel] = useState('');
-  const [category, setCategory] = useState<ChecklistCategory>('tax_remittance');
+  // No category is picked for them: a new item asks which one it is.
+  const [category, setCategory] = useState<ChecklistCategory | ''>('');
   const [signal, setSignal] = useState<AutoCheckSignal>('none');
   const [proof, setProof] = useState(false);
   const labelId = useId();
@@ -439,9 +441,10 @@ function AddFirmItem({ disabled, full, categories, signals, onAdd }: {
   const trimmed = label.trim();
 
   function submit() {
-    if (disabled || !trimmed || trimmed.length > CHECKLIST_LABEL_MAX_LENGTH) return;
+    if (disabled || !trimmed || !category || trimmed.length > CHECKLIST_LABEL_MAX_LENGTH) return;
     onAdd({ label: trimmed, category, default_enabled: true, auto_check_signal: signal, proof_required: proof });
     setLabel('');
+    setCategory('');
     setSignal('none');
     setProof(false);
   }
@@ -462,6 +465,7 @@ function AddFirmItem({ disabled, full, categories, signals, onAdd }: {
         <div className="min-w-0 space-y-1.5">
           <label htmlFor={categoryId} className="text-sm font-medium text-neutral-900">Category</label>
           <select id={categoryId} value={category} disabled={disabled} className={control} onChange={(event) => setCategory(event.target.value as ChecklistCategory)}>
+            <option value="" disabled>Choose a category</option>
             {categories.map((value) => <option key={value} value={value}>{categoryLabel(value)}</option>)}
           </select>
         </div>
@@ -476,7 +480,7 @@ function AddFirmItem({ disabled, full, categories, signals, onAdd }: {
           Proof required
         </label>
       </div>
-      <Button type="button" variant="outline" disabled={disabled || !trimmed} onClick={submit}>
+      <Button type="button" variant="outline" disabled={disabled || !trimmed || !category} onClick={submit}>
         <Plus aria-hidden="true" className="mr-1 h-4 w-4" />Add item
       </Button>
     </div>

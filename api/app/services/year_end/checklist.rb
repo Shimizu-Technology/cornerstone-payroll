@@ -31,6 +31,18 @@ module YearEnd
       "no_filing" => "No forms this year"
     }.freeze
 
+    # The firm's own name for "cornerstone": another firm's staff read these
+    # labels too. The stored party value stays "cornerstone".
+    def self.party_label(party, company)
+      return PARTY_LABELS.fetch(party) unless party == "cornerstone"
+
+      "#{firm_name(company)} files"
+    end
+
+    def self.firm_name(company)
+      company.organization&.name.presence || "Your payroll firm"
+    end
+
     def self.applies_to?(year)
       Integer(year) >= FIRST_TAX_YEAR
     end
@@ -148,6 +160,9 @@ module YearEnd
           "address"
         elsif problem[:code] == :address_too_long
           "ssa_address"
+        else
+          # The contact problems name their field, so the step can offer an Edit beside each.
+          { email_invalid: "email", phone_invalid: "phone", contact_name_missing: "filing_contact_name" }[problem[:code]]
         end
         issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field, **problem.slice(:address_line))
       end + wage_base_config_issues
@@ -320,7 +335,7 @@ module YearEnd
     # The W-2 checks depend only on the W-2 decision.
     def w2_step(key, title)
       return waiting_step(key, title) unless responsibilities["w2_gu"]
-      return not_needed_step(key, title, "Cornerstone does not file #{year} W-2s for this client.") unless files?("w2_gu")
+      return not_needed_step(key, title, "#{self.class.firm_name(company)} does not file #{year} W-2s for this client.") unless files?("w2_gu")
 
       yield
     end
@@ -361,21 +376,21 @@ module YearEnd
     end
 
     def decision_summary
-      w2 = PARTY_LABELS.fetch(responsibilities["w2_gu"].responsible_party)
-      form_1099 = PARTY_LABELS.fetch(responsibilities["form_1099"].responsible_party)
+      w2 = self.class.party_label(responsibilities["w2_gu"].responsible_party, company)
+      form_1099 = self.class.party_label(responsibilities["form_1099"].responsible_party, company)
       "W-2s: #{w2}. 1099s: #{form_1099}."
     end
 
     def decision_payload(record)
       return unless record
 
-      record.decision_payload.merge(label: PARTY_LABELS.fetch(record.responsible_party))
+      record.decision_payload.merge(label: self.class.party_label(record.responsible_party, company))
     end
 
     # -- Step 2 ----------------------------------------------------------
 
     def employer_step
-      return not_needed_step("employer", "Employer details", "Cornerstone files no #{year} forms for this client.") unless files_any?
+      return not_needed_step("employer", "Employer details", "#{self.class.firm_name(company)} files no #{year} forms for this client.") unless files_any?
 
       issues = []
       issues << issue("EMPLOYER_EIN_MISSING", "Add the employer's EIN.", field: "ein") if company.ein.blank?
@@ -445,7 +460,7 @@ module YearEnd
     end
 
     def people_step
-      return not_needed_step("people", "Employees and payees", "Cornerstone files no #{year} forms for this client.") unless files_any?
+      return not_needed_step("people", "Employees and payees", "#{self.class.firm_name(company)} files no #{year} forms for this client.") unless files_any?
 
       employees = files?("w2_gu") ? w2_employees.filter_map { |employee| person_row(employee, w2: true) } : []
       contractors = files?("form_1099") ? reportable_contractors.filter_map { |employee| person_row(employee, w2: false) } : []
@@ -1011,7 +1026,7 @@ module YearEnd
       unless files_any?
         return waiting_step(key, title) unless decisions_recorded?
 
-        return not_needed_step(key, title, "Cornerstone files no #{year} forms for this client.")
+        return not_needed_step(key, title, "#{self.class.firm_name(company)} files no #{year} forms for this client.")
       end
 
       practice = company.practice_copy?

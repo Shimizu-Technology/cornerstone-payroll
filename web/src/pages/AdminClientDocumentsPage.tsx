@@ -543,11 +543,22 @@ export function AdminClientDocumentsPage() {
                 <TableBody striped>
                   {documents.filter(document => !document.submission_groups?.length).map((document) => (
                     <TableRow key={document.id}>
-                      <TableCell>
+                      {/* Preview and Download sit under the file name, so a wide row never hides them off to the right. */}
+                      <TableCell className="min-w-[14rem] whitespace-normal!">
                         <div>
-                          <p className="font-medium text-gray-900">{document.title}</p>
+                          <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{document.title}</p>
                           {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
-                          <p className="text-xs text-gray-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
+                          <p className="text-xs text-gray-500 [overflow-wrap:anywhere]">{document.file_name} · {formatFileSize(document.file_size)}</p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
+                              <Eye className="mr-2 h-4 w-4" />
+                              Preview
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
+                              <Download className="mr-2 h-4 w-4" />
+                              Download
+                            </Button>
+                          </div>
                         </div>
                       </TableCell>
                       <TableCell>
@@ -560,14 +571,6 @@ export function AdminClientDocumentsPage() {
                       <TableCell>{formatGuamDateTime(document.created_at)}</TableCell>
                       <TableCell className="text-right">
                         <div className="flex justify-end gap-2">
-                          <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
-                            <Eye className="mr-2 h-4 w-4" />
-                            Preview
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
-                            <Download className="mr-2 h-4 w-4" />
-                            Download
-                          </Button>
                           {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
                             <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)}>
                             <Trash2 className="mr-2 h-4 w-4" />

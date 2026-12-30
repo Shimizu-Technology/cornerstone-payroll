@@ -85,7 +85,7 @@ class PayrollFilingResponsibility < ApplicationRecord
     return if prior_provider_through.blank?
 
     if !annual? || responsible_party != "cornerstone"
-      errors.add(:prior_provider_through, "applies only when Cornerstone files the year-end return")
+      errors.add(:prior_provider_through, "applies only when your firm files the year-end return")
     elsif tax_year.present? && prior_provider_through.year != tax_year
       errors.add(:prior_provider_through, "must be a date in #{tax_year}")
     end

@@ -6,6 +6,7 @@ import { reportsApi } from '@/services/api';
 import { cn } from '@/lib/utils';
 import type { YearEndChecklist, YearEndParty, ActiveYearEndStep } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 type DecisionStep = ActiveYearEndStep<'filing_decision'>;
 type W2Choice = YearEndParty | 'cornerstone_after_prior_provider';
@@ -16,20 +17,21 @@ interface Option<T extends string> {
   hint: string;
 }
 
-function w2Options(year: number): Option<W2Choice>[] {
+// The firm is named, never "Cornerstone": another firm's staff use this checklist too.
+function w2Options(year: number, firm: string): Option<W2Choice>[] {
   return [
-    { value: 'cornerstone', label: 'Cornerstone files', hint: `For all ${year} wages, including any opening balances.` },
-    { value: 'cornerstone_after_prior_provider', label: 'Cornerstone files, after a prior provider', hint: 'A prior provider files W-2s for the first part of the year.' },
-    { value: 'client', label: 'The client files', hint: 'Cornerstone prepares nothing to file.' },
+    { value: 'cornerstone', label: `${firm} files`, hint: `For all ${year} wages, including any opening balances.` },
+    { value: 'cornerstone_after_prior_provider', label: `${firm} files, after a prior provider`, hint: 'A prior provider files W-2s for the first part of the year.' },
+    { value: 'client', label: 'The client files', hint: `${firm} prepares nothing to file.` },
     { value: 'external_provider', label: 'Another payroll provider files', hint: 'For the whole year.' },
     { value: 'no_filing', label: `No W-2s for ${year}`, hint: 'For example an inactive or duplicate record.' },
   ];
 }
 
-function form1099Options(year: number): Option<YearEndParty>[] {
+function form1099Options(year: number, firm: string): Option<YearEndParty>[] {
   return [
-    { value: 'cornerstone', label: 'Cornerstone files', hint: '1099-NECs for contractors paid here.' },
-    { value: 'client', label: 'The client files', hint: 'Cornerstone prepares nothing to file.' },
+    { value: 'cornerstone', label: `${firm} files`, hint: '1099-NECs for contractors paid here.' },
+    { value: 'client', label: 'The client files', hint: `${firm} prepares nothing to file.` },
     { value: 'external_provider', label: 'Another provider files', hint: 'For the whole year.' },
     { value: 'no_filing', label: `No 1099s for ${year}`, hint: 'No contractor payments to report.' },
   ];
@@ -113,6 +115,7 @@ export function FilingDecisionStep({ checklist, step, onSaved }: {
   // Saves always name this checklist's client, never the app's current one.
   const companyId = checklist.company.id;
   const stillMounted = useStillMounted();
+  const firm = sentenceStart(useFirmName());
   const canRecord = checklist.permissions.can_record_decision;
   const [w2, setW2] = useState<W2Choice | null>(() => initialW2Choice(step));
   const [form1099, setForm1099] = useState<YearEndParty | null>(() => initial1099Choice(step));
@@ -171,7 +174,7 @@ export function FilingDecisionStep({ checklist, step, onSaved }: {
         if (canSave && w2 && form1099) void save({ w2, form1099 });
       }}
     >
-      <ChoiceGroup legend={`Who files ${year} W-2s?`} name="w2-party" options={w2Options(year)} value={w2} onChange={setW2} disabled={saving} />
+      <ChoiceGroup legend={`Who files ${year} W-2s?`} name="w2-party" options={w2Options(year, firm)} value={w2} onChange={setW2} disabled={saving} />
       {needsDate && (
         <div className="max-w-xs">
           <Input
@@ -186,7 +189,7 @@ export function FilingDecisionStep({ checklist, step, onSaved }: {
           />
         </div>
       )}
-      <ChoiceGroup legend={`Who files ${year} 1099s?`} name="form-1099-party" options={form1099Options(year)} value={form1099} onChange={setForm1099} disabled={saving} />
+      <ChoiceGroup legend={`Who files ${year} 1099s?`} name="form-1099-party" options={form1099Options(year, firm)} value={form1099} onChange={setForm1099} disabled={saving} />
       <p className="text-xs text-neutral-600">{payeeSummary(step, year)}</p>
       <div className="max-w-xl">
         <label htmlFor="year-end-decision-notes" className="mb-1.5 block text-xs font-medium text-neutral-600">Notes (optional)</label>

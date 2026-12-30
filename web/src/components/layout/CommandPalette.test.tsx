@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { CommandPalette } from './CommandPalette';
 
 const access = vi.hoisted(() => ({ configuration: false, fields: false, viewAs: false }));
@@ -71,5 +71,28 @@ describe('typing right after it opens', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('looking for a person', () => {
+  function Where() {
+    const location = useLocation();
+    return <p data-testid="where">{location.pathname}{location.search}</p>;
+  }
+
+  it('says Find covers pages and clients, and opens Employees searched for the name', async () => {
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/inbox']}>
+        <CommandPalette open onOpenChange={onOpenChange} />
+        <Routes><Route path="*" element={<Where />} /></Routes>
+      </MemoryRouter>,
+    );
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Wren Castro');
+    expect(screen.getByText(/Find looks for pages and clients, not people\./)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Search Employees for “Wren Castro”' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.getByTestId('where').textContent).toBe('/companies/1/employees?search=Wren+Castro');
   });
 });

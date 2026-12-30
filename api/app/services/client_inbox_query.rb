@@ -5,6 +5,8 @@
 # so new messages cannot move a row across pages during a traversal.
 class ClientInboxQuery
   KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request].freeze
+  # Confirming receipt doesn't finish sent files; the item says what does (files_not_in_payroll_sql).
+  RECEIVED_NOT_IN_PAYROLL_LABEL = "Received · not in a payroll yet. To finish this, use these files in the payroll, or record why you won't."
   STATUSES = %w[all unread waiting handled].freeze
 
   def initialize(user:, params: {})
@@ -409,7 +411,7 @@ class ClientInboxQuery
       payload[:handled_at] = handled_at.iso8601 if handled_at
     elsif row["kind"] == "payroll_submission" && @received_period_ids&.include?(row["id"].to_i)
       payload.merge!(state: "received", state_label: @ambiguous_period_ids.include?(row["id"].to_i) ?
-        "Received · these dates match more than one payroll. Open the right one and use the files there." : "Received · not in a payroll yet")
+        "Received · these dates match more than one payroll. Open the right one and use the files there." : RECEIVED_NOT_IN_PAYROLL_LABEL)
     elsif (task = hr_tasks[row["id"].to_i]) && row["kind"] == "hr_task"
       definition = HrTaskCatalog.fetch(task.task_key)
       employee_name = task.employee.full_name

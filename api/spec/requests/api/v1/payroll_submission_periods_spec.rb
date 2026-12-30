@@ -686,7 +686,7 @@ RSpec.describe "Pay-period submissions", type: :request do
       get "/api/v1/admin/client_inbox/counts"
       expect(response.parsed_body.dig("data", "waiting_payroll")).to eq(1)
       get "/api/v1/admin/client_inbox", params: { status: "all" }
-      expect(response.parsed_body["data"].first).to include("waiting" => true, "state_label" => "Received · not in a payroll yet")
+      expect(response.parsed_body["data"].first).to include("waiting" => true, "state_label" => ClientInboxQuery::RECEIVED_NOT_IN_PAYROLL_LABEL)
     end
   end
   describe "every-period defaults" do

@@ -1249,7 +1249,8 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
     <details open className="text-sm">
       <summary className="cursor-pointer font-medium">When rollback is blocked and what to do</summary>
       <ul className="mt-2 list-disc space-y-1 pl-5">
-        <li>Positive direct deposit, delivered or cleared check, or paid non-employee payment. Verify settlement outside payroll and coordinate any stop payment, return, or reconciliation with the bank.</li>
+        <li>A direct deposit that is recorded as sent, or whose pay date has passed. Direct deposits that haven’t been sent don’t block it.</li>
+        <li>A delivered or cleared check, or a paid non-employee payment. Check with the bank and arrange any stop payment, return, or reconciliation.</li>
         <li>Paid or filed Form 500 or a filing record for the quarter or year. Coordinate filing amendments and payment reconciliation with the filing team.</li>
         <li>Reopening also stops for finalized AIRE batches, linked source evidence, supplemental corrections, or later committed payroll for the same employees. Review corrections with the source owner and review dependent tax totals.</li>
       </ul>
@@ -1258,6 +1259,6 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
     <p className="text-sm">Downloaded PDFs, printed copies, and emails already sent cannot be recalled. Destroy any unpaid printed checks, including Guam income tax deposit checks, before confirming.</p>
     <ul className="max-h-48 space-y-2 overflow-y-auto text-sm">{payments.map((payment, index) => <li key={`${payment.id}-${index}`} className="rounded-md border border-slate-200 p-2">{payment.check_number ? `Check #${payment.check_number}` : 'Payment'} · {payment.payee} · {formatCurrency(payment.amount)}<span className="block text-xs text-slate-600">{payment.already_voided ? 'Already voided — retained in history' : payment.status}</span></li>)}</ul>
     {preflight.blockers.length > 0 && <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800"><p className="font-semibold">Payroll cannot be reopened or voided</p><ul className="list-inside list-disc">{preflight.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul></div>}
-    {preflight.eligible && <label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={acknowledged} onChange={event => onAcknowledged(event.target.checked)} disabled={disabled} /><span>I confirm all active payments listed above have not been issued, paid, or cleared, and any printed copies will be retired.</span></label>}
+    {preflight.eligible && <label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={acknowledged} onChange={event => onAcknowledged(event.target.checked)} disabled={disabled} /><span>I confirm that none of the payments listed above has been issued, paid, cleared, or sent to the bank, including deposits scheduled for later, and that any printed copies will be destroyed.</span></label>}
   </div>;
 }

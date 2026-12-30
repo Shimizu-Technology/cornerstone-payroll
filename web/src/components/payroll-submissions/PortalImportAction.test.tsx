@@ -14,7 +14,7 @@ vi.mock('@/services/payrollSubmissions', async original => ({ ...await original<
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false, useOptionalSelectedCompanyCapability: () => false, useOptionalWorkerStatusAccess: () => ({ canReactivate: false, canRehire: false }) }));
 vi.mock('@/components/import/ImportModal', () => ({ ImportModal: ({ initialPreview, onImportComplete, onOpenChange }: { initialPreview: { portal_source: { revision: number } }; onImportComplete: () => void; onOpenChange: (open: boolean) => void }) => <><div role="dialog">Review portal revision {initialPreview.portal_source.revision}</div><button type="button" onClick={onImportComplete}>Finish import</button><button type="button" onClick={() => onOpenChange(false)}>Close after a failed import</button></> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
-const period = { pay_period_id: 9, submissions: [{ id: 20, revision: 2, current: true }, { id: 10, revision: 1, current: false }] } as PeriodDetail;
+const period = { pay_period_id: 9, submissions: [{ id: 20, revision: 2, current: true, submitted_at: '2026-12-29T01:00:00Z' }, { id: 10, revision: 1, current: false, submitted_at: '2026-12-28T05:10:00Z' }] } as PeriodDetail;
 
 it('opens the current retained revision straight in the existing import modal', async () => {
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 2 } });
@@ -28,9 +28,9 @@ it('opens the current retained revision straight in the existing import modal', 
 it('requires an explicit reason to select a superseded revision', async () => {
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 1 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
-  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Files the client sent'), { target: { value: '10' } });
   expect((screen.getByRole('button', { name: 'Use the client’s files' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('Why use an older revision instead of the latest?'), { target: { value: 'Client confirmed revision 2 has wrong dates' } });
+  fireEvent.change(screen.getByLabelText('Why use older files instead of the latest?'), { target: { value: 'Client confirmed revision 2 has wrong dates' } });
   fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(9, 10, expect.objectContaining({ superseded_reason: 'Client confirmed revision 2 has wrong dates' })));
 });
@@ -115,9 +115,9 @@ it('records a reason against the current revision when staff disposition a wrong
   window.addEventListener('portal-work-changed', changed);
   render(<PortalImportAction period={period} companyId={7} onApplied={done} />);
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
-  fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Wrong period; client will resend' } });
+  fireEvent.change(screen.getByLabelText('Why aren’t the latest files being used?'), { target: { value: 'Wrong period; client will resend' } });
   expect(changed).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Save: don’t use the latest revision' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save: don’t use the latest files' }));
   await waitFor(() => expect(done).toHaveBeenCalled());
   expect(mocks.resolve).toHaveBeenCalledWith(9, 20, 'Wrong period; client will resend');
   expect(changed).toHaveBeenCalledTimes(1);
@@ -129,13 +129,13 @@ it('keeps superseded selection and current disposition reasons independent in bo
   mocks.resolve.mockResolvedValue({ resolved_submission_id: 20 });
   mocks.preview.mockResolvedValue({ import_id: 30, portal_source: { selection_id: 1, revision: 1 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
-  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
-  fireEvent.change(screen.getByLabelText('Why use an older revision instead of the latest?'), { target: { value: 'Use old hours confirmed by client' } });
+  fireEvent.change(screen.getByLabelText('Files the client sent'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Why use older files instead of the latest?'), { target: { value: 'Use old hours confirmed by client' } });
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
-  const save = screen.getByRole('button', { name: 'Save: don’t use the latest revision' }) as HTMLButtonElement;
+  const save = screen.getByRole('button', { name: 'Save: don’t use the latest files' }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
-  expect((screen.getByLabelText('Why isn’t the latest revision being used?') as HTMLTextAreaElement).value).toBe('');
-  fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'New revision has wrong dates' } });
+  expect((screen.getByLabelText('Why aren’t the latest files being used?') as HTMLTextAreaElement).value).toBe('');
+  fireEvent.change(screen.getByLabelText('Why aren’t the latest files being used?'), { target: { value: 'New revision has wrong dates' } });
   fireEvent.click(save);
   await waitFor(() => expect(mocks.resolve).toHaveBeenCalledWith(9, 20, 'New revision has wrong dates'));
   fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
@@ -145,20 +145,28 @@ it('keeps superseded selection and current disposition reasons independent in bo
 it('does not use a disposition reason to enable a superseded source', () => {
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Don’t use this submission — record why' }));
-  fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Current files have wrong dates' } });
-  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Why aren’t the latest files being used?'), { target: { value: 'Current files have wrong dates' } });
+  fireEvent.change(screen.getByLabelText('Files the client sent'), { target: { value: '10' } });
   expect((screen.getByRole('button', { name: 'Use the client’s files' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByLabelText('Why use an older revision instead of the latest?') as HTMLTextAreaElement).value).toBe('');
+  expect((screen.getByLabelText('Why use older files instead of the latest?') as HTMLTextAreaElement).value).toBe('');
 });
 
 it('names the client submission and the import version separately, with plain-language choices', () => {
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
   expect(screen.getByText(/The import version is separate/)).toBeTruthy();
-  const options = Array.from((screen.getByLabelText('Client’s revision') as HTMLSelectElement).options).map(option => option.text);
-  expect(options).toEqual(['Revision 2 (latest)', 'Revision 1 (older, replaced by a newer one)']);
+  const options = Array.from((screen.getByLabelText('Files the client sent') as HTMLSelectElement).options).map(option => option.text);
+  expect(options).toEqual(['Sent Dec 29, 11:00 AM ChST (latest)', 'Sent Dec 28, 3:10 PM ChST (older, replaced by newer files)']);
+  expect(options.join(' ')).not.toMatch(/revision/i);
   expect(screen.getByRole('button', { name: 'Use the client’s files' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Don’t use this submission — record why' })).toBeTruthy();
   expect(screen.queryByText(/disposition|retained import package|Source revision/i)).toBeNull();
+});
+
+it('adds the seconds when two sets were sent in the same minute', () => {
+  const sent = ['2026-12-29T01:00:45Z', '2026-12-29T01:00:05Z'];
+  render(<PortalImportAction period={{ ...period, submissions: period.submissions.map((row, index) => ({ ...row, submitted_at: sent[index] })) }} companyId={7} onApplied={vi.fn()} />);
+  const options = Array.from((screen.getByLabelText('Files the client sent') as HTMLSelectElement).options).map(option => option.text);
+  expect(options).toEqual(['Sent Dec 29, 11:00:45 AM ChST (latest)', 'Sent Dec 29, 11:00:05 AM ChST (older, replaced by newer files)']);
 });
 
 it('shows a link and passes the downloaded workbook as staff evidence for the selected revision', async () => {
@@ -180,7 +188,7 @@ it('clears the downloaded workbook picker when staff select another client revis
   const picker = screen.getByLabelText('Downloaded workbook (Excel)') as HTMLInputElement;
   await userEvent.upload(picker, new File(['synthetic'], 'downloaded.xlsx'));
   expect(picker.files?.length).toBe(1);
-  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Files the client sent'), { target: { value: '10' } });
   expect((screen.getByLabelText('Downloaded workbook (Excel)') as HTMLInputElement).files?.length).toBe(0);
 });
 
@@ -190,14 +198,14 @@ it('counts a typed reason as unsaved until the import finishes, and keeps it aft
   const onApplied = vi.fn();
   render(<PortalImportAction period={period} companyId={7} onApplied={onApplied} onUnsavedChange={onUnsavedChange} />);
   expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
-  fireEvent.change(screen.getByLabelText('Client’s revision'), { target: { value: '10' } });
-  fireEvent.change(screen.getByLabelText('Why use an older revision instead of the latest?'), { target: { value: 'Client confirmed the older hours' } });
+  fireEvent.change(screen.getByLabelText('Files the client sent'), { target: { value: '10' } });
+  fireEvent.change(screen.getByLabelText('Why use older files instead of the latest?'), { target: { value: 'Client confirmed the older hours' } });
   expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 
   fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Close after a failed import' }));
   expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
-  expect((screen.getByLabelText('Why use an older revision instead of the latest?') as HTMLTextAreaElement).value).toBe('Client confirmed the older hours');
+  expect((screen.getByLabelText('Why use older files instead of the latest?') as HTMLTextAreaElement).value).toBe('Client confirmed the older hours');
 
   fireEvent.click(screen.getByRole('button', { name: 'Use the client’s files' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Finish import' }));
@@ -210,12 +218,12 @@ it('stops counting a reason as unsaved once its box is closed, and counts it aga
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} onUnsavedChange={onUnsavedChange} />);
   const toggle = screen.getByRole('button', { name: 'Don’t use this submission — record why' });
   fireEvent.click(toggle);
-  fireEvent.change(screen.getByLabelText('Why isn’t the latest revision being used?'), { target: { value: 'Wrong dates' } });
+  fireEvent.change(screen.getByLabelText('Why aren’t the latest files being used?'), { target: { value: 'Wrong dates' } });
   expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
   fireEvent.click(toggle);
   expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
   fireEvent.click(toggle);
-  expect((screen.getByLabelText('Why isn’t the latest revision being used?') as HTMLTextAreaElement).value).toBe('Wrong dates');
+  expect((screen.getByLabelText('Why aren’t the latest files being used?') as HTMLTextAreaElement).value).toBe('Wrong dates');
   expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 });
 

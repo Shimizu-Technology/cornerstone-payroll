@@ -35,7 +35,7 @@ vi.mock('@/services/api', () => ({
     constructor(message: string, status = 500, details?: unknown, data?: unknown) { super(message); this.status = status; this.details = details; this.data = data; }
   },
 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Tumon Bakery' }, activeCompanyId: 7 }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Tumon Bakery' }, activeCompanyId: 7, activeOrganizationName: 'Harbor Payroll Co' }) }));
 
 vi.mock('@/hooks/useSelectedCompanyCapability', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useSelectedCompanyCapability')>(),
@@ -331,7 +331,10 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    fireEvent.click(await screen.findByRole('radio', { name: /Cornerstone files, after a prior provider/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Harbor Payroll Co files, after a prior provider/ }));
+    // Another firm's staff see their own firm's name, never "Cornerstone".
+    expect(screen.getAllByRole('radio', { name: /^Harbor Payroll Co files/ })).toHaveLength(3);
+    expect(screen.queryByText(/Cornerstone files|Cornerstone prepares/)).toBeNull();
     fireEvent.change(screen.getByLabelText('The prior provider files wages paid through'), { target: { value: '2026-03-31' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save who files' }));
 
@@ -391,7 +394,7 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    fireEvent.click(await screen.findByRole('radio', { name: /Cornerstone files, after a prior provider/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Harbor Payroll Co files, after a prior provider/ }));
     fireEvent.change(screen.getByLabelText('The prior provider files wages paid through'), { target: { value: '2026-03-31' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save who files' }));
     await waitFor(() => expect(mocks.updateResponsibility).toHaveBeenCalledTimes(1));
@@ -422,7 +425,7 @@ describe('Year-end checklist', () => {
       { filing_type: 'w2_gu', responsible_party: 'no_filing', prior_provider_through: null },
       { filing_type: 'form_1099', responsible_party: 'no_filing', prior_provider_through: null },
     ] }), 7));
-    expect(await screen.findByText('No forms by Cornerstone')).toBeTruthy();
+    expect(await screen.findByText('No forms by Harbor Payroll Co')).toBeTruthy();
     expect(screen.getByText(/It is off the to-do list; nothing was deleted/)).toBeTruthy();
   });
 

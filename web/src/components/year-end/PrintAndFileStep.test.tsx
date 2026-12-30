@@ -130,6 +130,32 @@ describe('PrintAndFileStep', () => {
     expect(mocks.downloadDocument).toHaveBeenCalledWith(efile.download, 7);
   });
 
+  it('tells the filing section only when a final e-file was saved', async () => {
+    const final = document('w2_efile', { title: 'W-2 e-file (SSA and GuamTax)', format: 'txt', contains_full_ssn: true,
+      draft: false, download: { path: '/admin/reports/w2_gu_efw2', params: { year: 2026, mode: 'final' } } });
+    const totals = document('w3ss_totals', { title: 'W-3SS totals (for your records)', draft: false,
+      download: { path: '/admin/reports/w3ss_pdf', params: { year: 2026, mode: 'final' } } });
+    const downloaded = vi.fn();
+    mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['file']), filename: 'final.txt' });
+    render(<PrintAndFileStep checklist={checklist} step={step(true, [final, totals])} onFinalFileDownloaded={downloaded} />);
+    fireEvent.click(within(row(totals.title)).getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledTimes(1));
+    expect(downloaded).not.toHaveBeenCalled();
+    fireEvent.click(within(row(final.title)).getByRole('button', { name: 'Download e-file' }));
+    await waitFor(() => expect(downloaded).toHaveBeenCalledTimes(1));
+  });
+
+  it('never reports a draft e-file as a final file', async () => {
+    const draft = document('w2_efile', { title: 'W-2 e-file (SSA and GuamTax)', format: 'txt', contains_full_ssn: true,
+      download: { path: '/admin/reports/w2_gu_efw2', params: { year: 2026, mode: 'draft' } } });
+    const downloaded = vi.fn();
+    mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['file']), filename: 'draft.txt' });
+    render(<PrintAndFileStep checklist={checklist} step={step(false, [draft])} onFinalFileDownloaded={downloaded} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download draft' }));
+    await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledTimes(1));
+    expect(downloaded).not.toHaveBeenCalled();
+  });
+
   it('explains capability-disabled e-files while allowing records totals', () => {
     const reason = 'Needs client-management access (contains full SSNs).';
     render(<PrintAndFileStep checklist={checklist} step={step(true, [

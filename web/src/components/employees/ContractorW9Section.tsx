@@ -34,6 +34,8 @@ interface ContractorW9SectionProps {
   defaultEmail?: string | null;
   /** Called after Engage or Close intake, so the page can reload the worker. */
   onEmployeeChanged?: () => void;
+  /** Says whether the signed-copy upload form is on screen, so the page only points to it when it is. */
+  onUploadFormShown?: (shown: boolean) => void;
 }
 
 const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
@@ -45,6 +47,7 @@ export function ContractorW9Section({
   readOnly = false,
   defaultEmail,
   onEmployeeChanged,
+  onUploadFormShown,
 }: ContractorW9SectionProps) {
   const scans = useScanDownload(audience, companyId);
   const { notify } = useFeedback();
@@ -94,6 +97,12 @@ export function ContractorW9Section({
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  const uploadFormShown = Boolean(overview?.paper_uploads_enabled && !readOnly && !overview.read_only_reason && overview.can_upload_paper);
+  useEffect(() => {
+    onUploadFormShown?.(uploadFormShown);
+    return () => onUploadFormShown?.(false);
+  }, [onUploadFormShown, uploadFormShown]);
 
   async function handleInvite() {
     setInviting(true);
@@ -275,7 +284,7 @@ export function ContractorW9Section({
             </div>
           )}
 
-          {overview.paper_uploads_enabled && !readOnly && !overview.read_only_reason && overview.can_upload_paper && (
+          {uploadFormShown && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <FileUp className="h-4 w-4 text-primary-700" />

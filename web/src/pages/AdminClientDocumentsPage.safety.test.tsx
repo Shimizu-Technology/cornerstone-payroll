@@ -292,3 +292,12 @@ it.each([false, true])('starts onboarding files unshared and follows the sensiti
   fireEvent.change(category, { target: { value: 'misc' } });
   expect(visible.checked).toBe(true);
 });
+
+it('puts Preview and Download beside the file name, so a wide row never hides them', async () => {
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  const table = await screen.findByRole('table');
+  const titleCell = within(table).getAllByText('Payroll hours')[0].closest('td')!;
+  expect(within(titleCell).getByRole('button', { name: 'Preview' })).toBeTruthy();
+  expect(within(titleCell).getByRole('button', { name: 'Download' })).toBeTruthy();
+  expect(within(table).getAllByRole('button', { name: 'Preview' })).toHaveLength(1);
+});

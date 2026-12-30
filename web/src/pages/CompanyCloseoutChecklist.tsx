@@ -205,7 +205,6 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
         {viewAs && <Alert tone="info">This is a support view, so the checklist is read only.</Alert>}
         {!viewAs && !canConfigure && <Alert tone="info">You can review this checklist. Changing it needs Client configuration access for this client.</Alert>}
         {!viewAs && canConfigure && !canWrite && <Alert tone="info">{companyReadOnlyMessage(activeCompany)}</Alert>}
-        {saved && <Alert tone="success" role="status">{saved}</Alert>}
         {/* Core fulfillment steps appear above custom checklist items, mirroring Firm checklists. */}
         {canConfigure && <FulfillmentStepDefaultsCard key={companyId} companyId={companyId} canEdit={canEdit} />}
         {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
@@ -216,6 +215,8 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
             setSaves((count) => count + 1);
             setSaved('Close-out checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.');
           }} />
+        {/* Below the editor, beside the Save button the person just pressed. */}
+        {saved && <Alert tone="success" role="status">{saved}</Alert>}
       </div>
     </>
   );
@@ -468,7 +469,8 @@ function AddClientItem({ disabled, full, categories, signals, onAdd }: {
   onAdd: (item: Pick<Row, 'label' | 'category' | 'auto_check_signal' | 'proof_required'>) => void;
 }) {
   const [label, setLabel] = useState('');
-  const [category, setCategory] = useState('benefits_remittance');
+  // No category is picked for them: a new item asks which one it is.
+  const [category, setCategory] = useState('');
   const [signal, setSignal] = useState('none');
   const [proof, setProof] = useState(false);
   const labelId = useId();
@@ -477,9 +479,10 @@ function AddClientItem({ disabled, full, categories, signals, onAdd }: {
   const trimmed = label.trim();
 
   function submit() {
-    if (disabled || !trimmed) return;
+    if (disabled || !trimmed || !category) return;
     onAdd({ label: trimmed, category, auto_check_signal: signal, proof_required: proof });
     setLabel('');
+    setCategory('');
     setSignal('none');
     setProof(false);
   }
@@ -500,6 +503,7 @@ function AddClientItem({ disabled, full, categories, signals, onAdd }: {
         <div className="min-w-0 space-y-1.5">
           <label htmlFor={categoryId} className="text-sm font-medium text-neutral-900">Category</label>
           <select id={categoryId} value={category} disabled={disabled} className={control} onChange={(event) => setCategory(event.target.value)}>
+            <option value="" disabled>Choose a category</option>
             {categories.map((value) => <option key={value} value={value}>{categoryLabel(value)}</option>)}
           </select>
         </div>
@@ -514,7 +518,7 @@ function AddClientItem({ disabled, full, categories, signals, onAdd }: {
           Proof required
         </label>
       </div>
-      <Button type="button" variant="outline" disabled={disabled || !trimmed} onClick={submit}>
+      <Button type="button" variant="outline" disabled={disabled || !trimmed || !category} onClick={submit}>
         <Plus aria-hidden="true" className="mr-1 h-4 w-4" />Add item
       </Button>
     </div>
