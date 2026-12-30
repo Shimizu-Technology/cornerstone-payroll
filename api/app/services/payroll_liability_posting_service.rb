@@ -456,13 +456,11 @@ class PayrollLiabilityPostingService
     end
   end
 
-  # Run in the correction preview and issue, before anything is saved, so a
-  # payee that can't be proved holds the correction (p2.33).
+  # The correction preview and issue build its rows unsaved, so a payee that
+  # can't be proved holds the correction before anything is saved (p2.33).
   def self.verify_correction_payees!(item)
-    service = new(pay_period: item.pay_period)
-    posting = PayrollLiabilityPosting.new(company_id: item.company_id)
-    service.send(:payroll_field_liability_rows, posting, item, Time.current)
-    service.send(:itemized_liability_rows, posting, item, Time.current)
+    service, posting = new(pay_period: item.pay_period), PayrollLiabilityPosting.new(company_id: item.company_id)
+    %i[payroll_field_liability_rows itemized_liability_rows].each { |rows| service.send(rows, posting, item, Time.current) }
   end
 
   # A correction changes what the original paycheck owes, so its rows go to
@@ -491,12 +489,8 @@ class PayrollLiabilityPostingService
         end
     end
     authorities.fetch([ kind, id ]) do
-      carried = if kind == :field
-        PayrollItemFieldEntry.where(payroll_item_id: chain_ids, payroll_field_definition_id: id).where.not(amount: 0)
-      else
-        PayrollItemDeduction.where(payroll_item_id: chain_ids, deduction_type_id: id).where.not(amount: 0)
-      end
-      next unless carried.exists?
+      rows = kind == :field ? PayrollItemFieldEntry.where(payroll_field_definition_id: id) : PayrollItemDeduction.where(deduction_type_id: id)
+      next unless rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?
 
       raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
         "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."

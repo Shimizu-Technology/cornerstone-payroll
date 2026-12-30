@@ -140,13 +140,8 @@ class PayrollRevisionPaymentPreflight
             ((pay_periods.committed_at IS NULL OR CAST(:committed_at AS timestamp) IS NULL OR
               pay_periods.committed_at = :committed_at) AND pay_periods.id > :id)))
       SQL
-      .joins(:payroll_items).where(payroll_items: { employee_id: live_employee_ids })
-  end
-
-  # p2.33: a paycheck already financially reversed no longer depends on, or
-  # is depended on by, later pay.
-  def live_employee_ids
-    employee_items.select { |item| item.payroll_reversed_at.nil? }.map(&:employee_id)
+      # p2.33: a paycheck already financially reversed doesn't depend on later pay.
+      .joins(:payroll_items).where(payroll_items: { employee_id: employee_items.reject(&:payroll_reversed_at).map(&:employee_id) })
   end
 
   def retirement_payment_ids
