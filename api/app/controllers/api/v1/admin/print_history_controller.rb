@@ -16,8 +16,9 @@ module Api
         end
 
         # Someone printed or saved a file from a preview they already had open.
-        # file_record names their own record of opening it; everything about
-        # the file is copied from that record, never taken from the request.
+        # file_record names the record of that same person opening it, in the
+        # same sign-in when it is known; everything about the file is copied
+        # from that record, never taken from the request.
         def create
           skip_default_audit_log!
           purpose = params[:purpose]
@@ -26,7 +27,9 @@ module Api
           end
 
           opened = AuditLog.find_by(id: params[:file_record], company_id: current_company_id, user_id: current_user.id)
-          return render json: { error: "File not found" }, status: :not_found unless opened && PrintHistory.follow_up?(opened)
+          unless opened && PrintHistory.follow_up?(opened) && PrintHistory.opened_by_current_actor?(opened)
+            return render json: { error: "File not found" }, status: :not_found
+          end
 
           AuditLog.record!(
             actor: current_audit_actor,
@@ -38,7 +41,8 @@ module Api
             subject_name: opened.subject_name,
             event_category: opened.event_category,
             metadata: (opened.metadata || {}).slice(*PrintHistory::FILE_METADATA)
-              .merge("purpose" => purpose, "opened_record_id" => opened.id, "http_method" => request.request_method, "path" => request.path)
+              .merge("purpose" => purpose, "opened_record_id" => opened.metadata["opened_record_id"] || opened.id,
+                "http_method" => request.request_method, "path" => request.path)
           )
           head :no_content
         end

@@ -54,7 +54,9 @@ module Auditable
                                  .gsub("api/v1/", "")
     action_label = @default_audit_action_override.presence || "#{record_type}##{action_name}"
 
-    record_id = params[:id]
+    # A file's record names what the route asked for. A stray id in the query or
+    # body, which no renderer reads, must not name something else.
+    record_id = document_response? ? request.path_parameters[:id] : params[:id]
 
     if action_name == "create" && record_id.blank? && json_response?
       begin
@@ -143,20 +145,25 @@ module Auditable
   # The screen sends it with the request that fetches the file. Anything else
   # is ignored, and a client's own request never records one.
   def audit_file_purpose
-    purpose = params[:purpose]
-    return {} unless audit_staff_file? && purpose.in?(PrintHistory::PURPOSES)
+    document_response? ? requested_file_purpose : {}
+  end
 
-    { "purpose" => purpose }
+  # The same, for a file recorded just before it is sent.
+  def requested_file_purpose
+    purpose = params[:purpose]
+    audit_staff_request? && purpose.in?(PrintHistory::PURPOSES) ? { "purpose" => purpose } : {}
   end
 
   # Names this access record to the screen, so printing or saving the file
   # later from an open preview can be recorded against it (PrintHistoryController).
   def offer_file_record(log)
-    response.set_header(PrintHistory::RECORD_HEADER, log.id.to_s) if audit_staff_file? && PrintHistory.follow_up?(log)
+    return unless document_response? && audit_staff_request? && PrintHistory.follow_up?(log)
+
+    response.set_header(PrintHistory::RECORD_HEADER, log.id.to_s)
   end
 
-  def audit_staff_file?
-    document_response? && !controller_path.start_with?("api/v1/client/", "api/v1/employee_portal/")
+  def audit_staff_request?
+    !controller_path.start_with?("api/v1/client/", "api/v1/employee_portal/")
   end
 
   def safe_changed_fields

@@ -64,6 +64,8 @@ async function openPaychecks(page: Page, history: object | (() => object), { fai
     else if (path.endsWith('/payroll_field_inputs')) body = { payroll_field_inputs: { fields: [], assignments: [] } };
     return route.fulfill({ status, json: body });
   });
+  // Times show the year once it isn't this year.
+  await page.clock.install({ time: new Date('2026-11-20T00:00:00Z') });
   await page.goto('/companies/1/pay-runs/2/checks');
   await expect(page.getByRole('heading', { name: 'Checks and direct deposit', exact: true })).toBeVisible();
   return seen;
@@ -145,6 +147,7 @@ test('stubs go to a window opened on the click, and printing works when recordin
   await stubsList.getByRole('button', { name: 'Print', exact: true }).click();
   const printWindow = await popup;
   expect(await (await printWindow.waitForEvent('download')).createReadStream()).toBeTruthy();
+  await expect(printWindow.getByText('Open it from your downloads to print it')).toBeVisible();
   await printWindow.close();
 
   await stubsList.getByRole('button', { name: 'View', exact: true }).click();
@@ -157,4 +160,16 @@ test('stubs go to a window opened on the click, and printing works when recordin
 
   expect(seen.files).toEqual(['/admin/pay_stubs/batch_pdf print', '/admin/pay_stubs/batch_pdf view']);
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('says when the browser blocks the print window, and records no print', async ({ page }) => {
+  await page.addInitScript(() => { window.open = () => null; });
+  const seen = await openPaychecks(page, none);
+  await page.getByRole('listitem', { name: 'Earnings statement for Casey Example' }).getByRole('button', { name: 'View', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: /Earnings statement/ });
+  await expect(preview.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
+  await preview.getByRole('button', { name: 'Open to print' }).click();
+
+  await expect(preview.getByRole('alert')).toContainText('Your browser blocked the print window.');
+  expect(seen.follow).toEqual([]);
 });

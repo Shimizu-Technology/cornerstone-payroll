@@ -37,7 +37,7 @@ it('renders pages without downloading until requested and cleans up the PDF work
   expect(pdfMocks.getPage).toHaveBeenCalledWith(2);
   expect(click).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Open to print' }));
-  expect(open).toHaveBeenCalledWith('http://localhost/preview.pdf', '_blank', 'noopener,noreferrer');
+  expect(open).toHaveBeenCalledWith('http://localhost/preview.pdf', '_blank');
   fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   expect(click).toHaveBeenCalledOnce();
   expect(create).toHaveBeenCalledWith(artifact.blob);
@@ -91,7 +91,7 @@ it('hides prior page pixels while the next page loads or fails and preserves the
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:original');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  const open = vi.spyOn(window, 'open').mockReturnValue({ opener: window } as unknown as Window);
   const artifact = { blob: new Blob(['%PDF-original']), filename: 'original.pdf' };
   render(<PdfPreview artifact={artifact} onClose={vi.fn()} />);
   await waitFor(() => expect(screen.queryByText('Rendering page…')).toBeNull());
@@ -113,7 +113,7 @@ it('hides prior page pixels while the next page loads or fails and preserves the
   fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   fireEvent.click(screen.getByRole('button', { name: 'Open to print' }));
   expect(click).toHaveBeenCalledOnce();
-  expect(open).toHaveBeenCalledWith('blob:original', '_blank', 'noopener,noreferrer');
+  expect(open).toHaveBeenCalledWith('blob:original', '_blank');
 
   fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
   await waitFor(() => expect(canvas.style.visibility).toBe('visible'));
@@ -172,7 +172,8 @@ it('records a print or a save from the open preview, and still does both when th
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:recorded');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  const printWindow = { opener: window } as unknown as Window;
+  const open = vi.spyOn(window, 'open').mockReturnValue(printWindow);
   const record = vi.fn().mockRejectedValue(new Error('offline'));
   const blob = new Blob(['%PDF-recorded']);
   rememberFile(blob, record);
@@ -182,7 +183,27 @@ it('records a print or a save from the open preview, and still does both when th
   fireEvent.click(screen.getByRole('button', { name: 'Download' }));
 
   expect(record.mock.calls).toEqual([['print'], ['save']]);
+  expect(printWindow.opener).toBeNull();
   expect(open).toHaveBeenCalledOnce();
   expect(click).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('records nothing and says so when the browser blocks the print window', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:blocked');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const record = vi.fn().mockResolvedValue(undefined);
+  const blob = new Blob(['%PDF-blocked']);
+  rememberFile(blob, record);
+  render(<PdfPreview artifact={{ blob, filename: 'blocked.pdf' }} onClose={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Open to print' }));
+  expect(record).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('Your browser blocked the print window. Allow pop-ups');
+
+  open.mockReturnValue({ opener: window } as unknown as Window);
+  fireEvent.click(screen.getByRole('button', { name: 'Open to print' }));
+  expect(record).toHaveBeenCalledExactlyOnceWith('print');
   expect(screen.queryByRole('alert')).toBeNull();
 });

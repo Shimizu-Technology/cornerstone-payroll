@@ -51,16 +51,18 @@ function latestLine({ made, saved, print, opened, unsure }: PrintHistoryLatest, 
   return `${firstSentence(first, now)} Print window not opened yet.`;
 }
 
+/** Files from before the app recorded which run they were made from. */
+export const UNMATCHED_NOTE = 'Some older files couldn’t be matched to a pay run, so they aren’t listed.';
+
 /** The quiet lines on the pay run: the latest checks file, then the latest pay stubs. */
 export function historyLines(history: PrintHistoryData, now?: Date): string[] {
   const lines = [history.checks, history.stubs].flatMap((latest) => (latest && latestLine(latest, now)) || []);
+  const unmatched = history.unmatched_older_files;
   const voidedNote = 'The checks file made for the voided pay run isn’t for this one.';
   if (history.voided_run_file && !history.checks) {
-    return [`No checks printed or saved for this pay run yet. ${voidedNote}`, ...lines];
+    return [`${unmatched ? 'No checks are recorded here.' : 'No checks printed or saved for this pay run yet.'} ${voidedNote}`, ...lines];
   }
   if (lines.length) return lines;
-  if (history.unmatched_older_files) {
-    return ['No checks or pay stubs are recorded here. Pay stub files opened before this was tracked aren’t matched to a pay run.'];
-  }
+  if (unmatched) return [`No checks or pay stubs are recorded here. ${UNMATCHED_NOTE}`];
   return [history.entries.length ? 'No checks or pay stubs printed or saved yet.' : 'Nothing printed or saved yet.'];
 }

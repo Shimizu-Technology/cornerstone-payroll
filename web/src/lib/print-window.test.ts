@@ -43,6 +43,23 @@ it('leaves the file on screen when the browser won’t print it', () => {
   expect(target.close).not.toHaveBeenCalled();
 });
 
+it('says where the file went when the browser saves it instead of showing it', () => {
+  const target = popup();
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+
+  openPrintWindow()?.print(new Blob(['%PDF']));
+  expect(target.document.body.textContent).toBe('Getting your file ready to print…');
+  vi.advanceTimersByTime(4000);
+
+  expect(target.document.body.textContent).toContain('your browser saved it instead. Open it from your downloads');
+  expect(target.print).not.toHaveBeenCalled();
+
+  target.location.href = 'blob:stub';
+  target.document.readyState = 'complete';
+  vi.advanceTimersByTime(200);
+  expect(target.print).toHaveBeenCalledOnce();
+});
+
 it('does nothing in a window closed while the file loaded', () => {
   const target = { ...popup(), closed: true };
   vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);

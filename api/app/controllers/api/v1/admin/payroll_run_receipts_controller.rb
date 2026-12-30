@@ -30,7 +30,7 @@ module Api
               receipt_number: @receipt.receipt_number,
               audience: "staff",
               voided: @pay_period.voided?
-            }.merge(audit_file_purpose)
+            }.merge(requested_file_purpose)
           )
           response.headers["Cache-Control"] = "private, no-store"
           response.headers["X-Content-Type-Options"] = "nosniff"

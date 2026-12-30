@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from 'rea
 import { Button } from '@/components/ui/button';
 import { onFileRecorded } from '@/lib/file-purpose';
 import { printHistoryApi, type PrintHistoryData } from '@/services/api';
-import { historyAction, historyLines, historyTime } from './print-history-text';
+import { UNMATCHED_NOTE, historyAction, historyLines, historyTime } from './print-history-text';
 
 interface PrintHistoryProps {
   payPeriodId: number;
@@ -65,6 +65,7 @@ export function PrintHistory({ payPeriodId, companyId, refreshToken = 0 }: Print
               </li>
             ))}
           </ul>
+          {history.unmatched_older_files && <p className="pt-2 text-neutral-500">{UNMATCHED_NOTE}</p>}
           {history.more && <p className="pt-2 text-neutral-500">Showing the latest {history.entries.length}. Older entries are in the Activity tab.</p>}
         </details>
       )}

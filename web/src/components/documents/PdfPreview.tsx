@@ -120,6 +120,7 @@ export function PdfDocumentView({ blob, className, onPageRendered }: { blob: Blo
 export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifact | null; onClose: () => void; actions?: ReactNode }) {
   const [urlState, setUrlState] = useState<{ artifact: PdfArtifact; url: string } | null>(null);
   const url = urlState?.artifact === artifact ? urlState.url : null;
+  const [blockedFor, setBlockedFor] = useState<PdfArtifact | null>(null);
   useEffect(() => {
     if (!artifact) {
       setUrlState(null);
@@ -143,7 +144,11 @@ export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifa
               {actions}
               <Button variant="outline" disabled={!url} onClick={() => {
                 if (!url || !artifact) return;
-                window.open(url, '_blank', 'noopener,noreferrer');
+                // Not with "noopener": then the browser never says whether the window opened.
+                const opened = window.open(url, '_blank');
+                setBlockedFor(opened ? null : artifact);
+                if (!opened) return;
+                opened.opener = null;
                 recordFileUse(artifact.blob, 'print');
               }}><Printer className="mr-2 h-4 w-4" />Open to print</Button>
               <Button variant="outline" disabled={!url || !artifact} onClick={() => {
@@ -155,6 +160,11 @@ export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifa
             </div>
           </div>
         </DialogHeader>
+        {artifact && blockedFor === artifact && (
+          <p role="alert" className="shrink-0 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+            Your browser blocked the print window. Allow pop-ups for this site and try again, or choose Download and print the file.
+          </p>
+        )}
         <PdfDocumentView blob={artifact?.blob || null} />
       </DialogContent>
     </Dialog>

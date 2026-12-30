@@ -61,7 +61,12 @@ describe('the line on the pay run', () => {
   it('says when nothing was printed or saved, and only when that is known', () => {
     expect(lines({})).toEqual(['Nothing printed or saved yet.']);
     expect(lines({ entries: [entry({ group: 'reports' })] })).toEqual(['No checks or pay stubs printed or saved yet.']);
-    expect(lines({ unmatched_older_files: true })[0]).toMatch(/^No checks or pay stubs are recorded here\./);
+    expect(lines({ unmatched_older_files: true })).toEqual([
+      'No checks or pay stubs are recorded here. Some older files couldn’t be matched to a pay run, so they aren’t listed.',
+    ]);
+    expect(lines({ unmatched_older_files: true, voided_run_file: true })).toEqual([
+      'No checks are recorded here. The checks file made for the voided pay run isn’t for this one.',
+    ]);
     expect(lines({ voided_run_file: true })).toEqual([
       'No checks printed or saved for this pay run yet. The checks file made for the voided pay run isn’t for this one.',
     ]);
@@ -95,6 +100,13 @@ describe('PrintHistory', () => {
     expect(rows[1]).toContain('File opened');
     expect(rows[2]).toContain('Casey Client (client)');
     expect(get).toHaveBeenCalledExactlyOnceWith(8, 1);
+  });
+
+  it('says under the list when older files were left out', async () => {
+    get.mockResolvedValue({ print_history: history({ entries: [entry()], checks: latest({ saved: entry() }), unmatched_older_files: true }) });
+    render(<PrintHistory payPeriodId={8} companyId={1} />);
+
+    expect(await screen.findByText('Some older files couldn’t be matched to a pay run, so they aren’t listed.')).toBeTruthy();
   });
 
   it('loads again after a file is opened, saved or printed', async () => {

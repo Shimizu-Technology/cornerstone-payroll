@@ -4,6 +4,7 @@
  * asked for (and recorded as sent to a print window) once that window is open.
  */
 const LOAD_CHECK_MS = 100;
+const STILL_BLANK_MS = 3_000;
 const GIVE_UP_MS = 60_000;
 
 export interface PrintWindow {
@@ -15,12 +16,7 @@ export interface PrintWindow {
 export function openPrintWindow(): PrintWindow | null {
   const target = window.open('about:blank', '_blank');
   if (!target) return null;
-  try {
-    target.document.title = 'Getting your file ready…';
-    target.document.body.textContent = 'Getting your file ready to print…';
-  } catch {
-    // A plain blank window works too.
-  }
+  say(target, 'Getting your file ready to print…');
   return {
     close: () => target.close(),
     print: (blob) => {
@@ -29,12 +25,20 @@ export function openPrintWindow(): PrintWindow | null {
       window.setTimeout(() => URL.revokeObjectURL(url), GIVE_UP_MS);
       target.location.replace(url);
       const started = Date.now();
+      let explained = false;
       const timer = window.setInterval(() => {
         if (target.closed || Date.now() - started > GIVE_UP_MS) {
           window.clearInterval(timer);
           return;
         }
-        if (!showsFile(target, url)) return;
+        if (!showsFile(target, url)) {
+          // A browser set to download PDFs saves the file and leaves this window blank.
+          if (!explained && Date.now() - started >= STILL_BLANK_MS) {
+            explained = true;
+            say(target, 'If the file doesn’t open here, your browser saved it instead. Open it from your downloads to print it, then close this window.');
+          }
+          return;
+        }
         window.clearInterval(timer);
         try {
           target.focus();
@@ -45,6 +49,15 @@ export function openPrintWindow(): PrintWindow | null {
       }, LOAD_CHECK_MS);
     },
   };
+}
+
+function say(target: Window, message: string): void {
+  try {
+    target.document.title = 'Print';
+    target.document.body.textContent = message;
+  } catch {
+    // The window works without the words.
+  }
 }
 
 function showsFile(target: Window, url: string): boolean {

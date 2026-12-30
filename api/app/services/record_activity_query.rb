@@ -115,7 +115,12 @@ class RecordActivityQuery
   def pay_run_log_ids_sql
     @pay_run_log_ids_sql ||= begin
       child_arms = RUN_CHILD_RECORDS.map do |table, record_types|
-        excluded = table == "payroll_items" ? "AND audit_logs.action NOT IN (:company_check_actions)" : ""
+        excluded = case table
+        when "payroll_items" then "AND audit_logs.action NOT IN (:company_check_actions)"
+        # A non-employee check can move to another run, but a file of it stays
+        # with the run it was drawn from (metadata.pay_period_id, above).
+        when "non_employee_checks" then "AND audit_logs.action NOT IN (:moved_file_actions)"
+        end
         <<~SQL
           SELECT audit_logs.id FROM audit_logs
           JOIN #{table} ON #{table}.id = audit_logs.record_id AND #{table}.pay_period_id = :record_id
@@ -134,7 +139,8 @@ class RecordActivityQuery
       AuditLog.sanitize_sql_array([
         sql.squish,
         { company_id: company_id, record_aliases: RECORD_TYPES.dig(record_type, :audit_aliases),
-          company_check_actions: COMPANY_CHECK_ACTIONS, record_id: record.id, metadata_record_id: record.id.to_s }
+          company_check_actions: COMPANY_CHECK_ACTIONS, moved_file_actions: PrintHistory::NON_EMPLOYEE_CHECK_ACTIONS,
+          record_id: record.id, metadata_record_id: record.id.to_s }
       ])
     end
   end

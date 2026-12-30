@@ -58,9 +58,10 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
 
   def last_log(action) = AuditLog.where(action: action).order(:id).last
 
+  # By field, not by looking for digits: an id may contain any number.
   def expect_no_pay_details(log)
-    text = log.metadata.to_json
-    expect(text).not_to match(/987|1234|amount|net_pay|gross|ssn/i)
+    known = PrintHistory::FILE_METADATA + %w[purpose opened_record_id access_type http_method path changed_fields response_status]
+    expect(log.metadata.keys - known).to be_empty
   end
 
   describe "recording why a file was fetched" do
@@ -141,13 +142,25 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
       expect_no_pay_details(AuditLog.order(:id).last)
     end
 
+    it "records why a payroll receipt was fetched" do
+      receipt = PayrollRunReceipt.new(id: 900_004, company: company, pay_period: pay_period, receipt_number: "R-1")
+      allow_any_instance_of(PayPeriod).to receive(:payroll_run_receipt).and_return(receipt)
+      allow_any_instance_of(PayrollRunReceipts::PdfGenerator).to receive_messages(generate: bytes, filename: "receipt.pdf")
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/receipt/pdf", params: { purpose: "save" }
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(last_log("payroll_run_receipt#pdf").metadata).to include("purpose" => "save", "pay_period_id" => pay_period.id)
+      expect(history.fetch("entries").first).to include("file" => "Payroll receipt", "purpose" => "save")
+    end
+
     it "records who saved a Form 500, without its amounts" do
       post "/api/v1/form_500s/download?purpose=save", params: { pay_period_id: pay_period.id, form_500: { total_taxes_dollars: "987" } }, as: :json
 
       expect(response).to have_http_status(:ok), response.body
       log = last_log("form500s#download")
       expect(log.metadata).to include("purpose" => "save", "pay_period_id" => pay_period.id)
-      expect(log.metadata.to_json).not_to match(/987/)
+      expect_no_pay_details(log)
       expect(history.fetch("entries").first).to include("file" => "Form 500", "purpose" => "save")
     end
   end
@@ -181,6 +194,55 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
       end
     end
 
+    describe "when several people use one login through Clerk's Sign in as" do
+      let(:first_person) { { "iss" => "https://dashboard.clerk.com", "sub" => "user_first", "sid" => "sess_a1", "token_sid" => "sess_t1" } }
+      let(:second_person) { { "iss" => "https://dashboard.clerk.com", "sub" => "user_second", "sid" => "sess_a2", "token_sid" => "sess_t2" } }
+
+      # The live claims, as authentication sets them for one request.
+      def acting_as(claims)
+        allow(Current).to receive(:clerk_sign_in_as).and_return(claims &&
+          ClerkSignInAs.new(claims: claims, staff_id: nil, staff_name: nil, staff_organization_id: nil))
+      end
+
+      def opened_by(claims)
+        acting_as(claims)
+        log!("check_print_runs#pdf", record_type: "check_print_runs", record_id: 900_001, metadata: { pay_period_id: pay_period.id })
+      end
+
+      it "takes a follow-up only from the person and the sign-in the file was sent to" do
+        theirs = opened_by(first_person)
+        expect(theirs.metadata["clerk_sign_in_as"]).to include(first_person)
+
+        [ second_person, first_person.merge("token_sid" => "sess_t9", "sid" => "sess_a9"), nil ].each do |claims|
+          acting_as(claims)
+          expect { record!("print", id: theirs.id) }.not_to change(AuditLog, :count)
+          expect(response).to have_http_status(:not_found)
+        end
+
+        acting_as(first_person)
+        expect { record!("print", id: theirs.id) }.to change(AuditLog, :count).by(1)
+        expect(AuditLog.order(:id).last.metadata["clerk_sign_in_as"]).to include(first_person)
+      end
+
+      it "refuses the login's own file to someone signed in as them, and a sign-in that can't be told apart" do
+        acting_as(first_person)
+        expect { record!("print") }.not_to change(AuditLog, :count)
+        expect(response).to have_http_status(:not_found)
+
+        nameless = { "iss" => "https://dashboard.clerk.com" }
+        unknown = opened_by(nameless)
+        expect { record!("print", id: unknown.id) }.not_to change(AuditLog, :count)
+        expect(response).to have_http_status(:not_found)
+      end
+
+      it "refuses a file opened in a support view" do
+        viewed = log!("check_print_runs#pdf", record_type: "check_print_runs", record_id: 900_001,
+          metadata: { pay_period_id: pay_period.id }, view_as_grant_id: 77)
+        expect { record!("print", id: viewed.id) }.not_to change(AuditLog, :count)
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
     it "refuses someone else's record, another client's record and anything that isn't a file" do
       theirs = create(:audit_log, user: coworker, organization: organization, company: company, action: "check_print_runs#pdf",
         record_type: "check_print_runs", record_id: 900_002)
@@ -192,6 +254,137 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
         expect { record!("print", id: id) }.not_to change(AuditLog, :count)
         expect(response).to have_http_status(:not_found)
       end
+    end
+  end
+
+  describe "only the pay run the file was drawn from" do
+    def history_of(run)
+      get "/api/v1/admin/pay_periods/#{run.id}/print_history"
+      response.parsed_body.fetch("print_history")
+    end
+
+    def activity_ids(run) = RecordActivityQuery.new(record_type: "pay_periods", record_id: run.id, company_id: company.id).call.ids
+
+    it "leaves a print behind when an unpaid vendor check moves to another run" do
+      check = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Island Vendor", check_number: "5001")
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: { purpose: "print",
+        expected_check_number: check.check_number, expected_version: check.review_version }
+      expect(response).to have_http_status(:ok), response.body
+      printed = last_log("non_employee_checks#check_pdf")
+      check.update!(pay_period: other_run)
+
+      expect(history.dig("checks", "print", "id")).to eq(printed.id)
+      expect(history_of(other_run)).to include("entries" => [], "checks" => nil, "unmatched_older_files" => false)
+      expect(activity_ids(pay_period)).to include(printed.id)
+      expect(activity_ids(other_run)).not_to include(printed.id)
+    end
+
+    it "leaves out an older vendor check file that names no run, and says so" do
+      check = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "5001")
+      older = log!("non_employee_checks#check_pdf", record_type: "non_employee_checks", record_id: check.id)
+
+      expect(history).to include("entries" => [], "checks" => nil, "unmatched_older_files" => true)
+      expect(activity_ids(pay_period)).not_to include(older.id)
+    end
+
+    it "lists a file of several runs' checks on each run, with only that run's checks" do
+      ours = Array.new(2) { |index| create(:non_employee_check, company: company, pay_period: pay_period, check_number: "500#{index}") }
+      theirs = create(:non_employee_check, company: company, pay_period: other_run, check_number: "5005")
+      third = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15),
+        pay_date: Date.new(2026, 11, 19))
+      reviewed = [ *ours, theirs ].map { |check| { id: check.id, check_number: check.check_number, version: check.review_version } }
+      post "/api/v1/admin/non_employee_checks/batch_pdf?purpose=view", params: { ids: reviewed.pluck(:id), reviewed: reviewed }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect_no_pay_details(last_log("non_employee_checks#batch_pdf"))
+      post "/api/v1/admin/print_history", params: { file_record: response.headers["X-File-Record"], purpose: "print" }, as: :json
+
+      expect(history).to include("unmatched_older_files" => false, "checks" => hash_including(
+        "print" => hash_including("file" => "Non-employee checks file (2 checks)")))
+      expect(history_of(other_run).dig("checks", "print", "file")).to eq("Non-employee checks file (1 check)")
+      expect(history_of(third)).to include("entries" => [], "unmatched_older_files" => false)
+    end
+
+    it "doesn't call a check that is in no pay run an unmatched file" do
+      check = create(:non_employee_check, company: company, pay_period: nil, check_number: "5002")
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: {
+        expected_check_number: check.check_number, expected_version: check.review_version }
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(history).to include("entries" => [], "unmatched_older_files" => false)
+    end
+
+    it "ignores an id in the request that the file wasn't drawn from" do
+      get "/api/v1/admin/payroll_items/#{avery_item.id}/check", params: { id: nadine_item.id, purpose: "print" }
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(last_log("checks#show")).to have_attributes(record_id: nil,
+        metadata: hash_including("payroll_item_id" => avery_item.id, "pay_period_id" => pay_period.id))
+    end
+
+    %w[tax_summary_pdf installment_loans_pdf].each do |report|
+      it "never puts #{report} on a run: it isn't drawn from one" do
+        get "/api/v1/admin/reports/#{report}", params: { pay_period_id: pay_period.id, id: pay_period.id, year: 2026, quarter: 4, purpose: "print" }
+
+        expect(response).to have_http_status(:ok), response.body
+        log = last_log("reports##{report}")
+        expect(log).to have_attributes(record_id: nil, subject_name: nil)
+        expect(log.metadata).to include("purpose" => "print")
+        expect(log.metadata.keys).not_to include("pay_period_id", "report_target_key")
+        expect(history).to include("entries" => [], "unmatched_older_files" => false)
+        expect(activity_ids(pay_period)).not_to include(log.id)
+      end
+    end
+
+    it "leaves out an older report whose run can't be proven, and says so" do
+      log!("reports#tax_summary_pdf", record_type: "reports", record_id: pay_period.id,
+        metadata: { pay_period_id: pay_period.id, report_key: "tax_summary", access_type: "download" })
+
+      expect(history).to include("entries" => [], "unmatched_older_files" => true)
+      expect(history_of(other_run)).to include("unmatched_older_files" => false)
+    end
+  end
+
+  describe "the latest checks and stubs" do
+    it "never joins a save of one check number with a print of the next" do
+      get "/api/v1/admin/payroll_items/#{avery_item.id}/check", params: { purpose: "save" }
+      expect(response).to have_http_status(:ok), response.body
+      before = avery_item.check_number
+      avery_item.update_columns(check_number: "8802")
+      get "/api/v1/admin/payroll_items/#{avery_item.id}/check", params: { purpose: "print" }
+      expect(response).to have_http_status(:ok), response.body
+
+      checks = history.fetch("checks")
+      expect(checks).to include("saved" => nil)
+      expect(checks.dig("print", "file")).to eq("Check #8802 for Avery Monroe")
+      expect(history.fetch("entries").pluck("file")).to eq([ "Check #8802 for Avery Monroe", "Check ##{before} for Avery Monroe" ])
+    end
+
+    it "joins what was done with the same open copy" do
+      opened = log!("checks#show", record_type: "checks", record_id: nil, created_at: 1.hour.ago,
+        metadata: { pay_period_id: pay_period.id, payroll_item_id: avery_item.id, check_number: "8801", purpose: "view" })
+      %w[save print].each { |purpose| post "/api/v1/admin/print_history", params: { file_record: opened.id, purpose: purpose }, as: :json }
+
+      expect(history.fetch("checks")).to include("opened" => hash_including("id" => opened.id),
+        "saved" => hash_including("file" => "Check #8801"), "print" => hash_including("file" => "Check #8801"))
+    end
+
+    it "still finds the checks file behind any number of newer reports and stubs" do
+      run = print_run!
+      saved = log!("check_print_runs#pdf", record_type: "check_print_runs", record_id: run.id, created_at: 2.days.ago,
+        metadata: { pay_period_id: pay_period.id, package_number: 1, check_count: 1, purpose: "save" })
+      row = saved.attributes.except("id").merge("record_id" => nil, "created_at" => 1.hour.ago)
+      with_audit_log_owner_escape_hatch do
+        AuditLog.insert_all!(Array.new(1_001) do
+          row.merge("action" => "reports#payroll_register_pdf", "record_type" => "reports",
+            "metadata" => { pay_period_id: pay_period.id, pay_period_rendered: true, report_key: "payroll_register", purpose: "view" })
+        end)
+      end
+
+      result = history
+
+      expect(result.dig("checks", "saved")).to include("id" => saved.id, "file" => "Checks file #1 (1 check)")
+      expect(result).to include("stubs" => nil, "more" => true)
+      expect(result.fetch("entries").size).to eq(100)
     end
   end
 
@@ -227,6 +420,19 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
       expect(result.dig("checks", "opened")).to be_present
     end
 
+    it "stays unsure about stubs when an older file couldn't be matched and a newer one was only viewed" do
+      log!("pay_stubs#batch_pdf", record_type: "pay_stubs", record_id: nil, metadata: {})
+      log!("pay_stubs#batch_pdf", record_type: "pay_stubs", record_id: nil,
+        metadata: { pay_period_id: pay_period.id, payroll_item_ids: [ avery_item.id ], purpose: "view" })
+      log!("check_print_runs#pdf", record_type: "check_print_runs", record_id: print_run!.id,
+        metadata: { pay_period_id: pay_period.id, purpose: "view" })
+
+      result = history
+
+      expect(result.fetch("stubs")).to include("print" => nil, "unsure" => true, "opened" => hash_including("purpose" => "view"))
+      expect(result.fetch("checks")).to include("unsure" => false)
+    end
+
     it "mentions older stub files that name no pay run" do
       log!("pay_stubs#batch_pdf", record_type: "pay_stubs", record_id: nil, metadata: {})
 
@@ -258,7 +464,11 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
       serve_saved_checks!
       get "/api/v1/admin/check_print_runs/#{print_run!.id}/pdf", params: { purpose: "print" }
 
-      expect(history.to_json).not_to match(/987|1234/)
+      result = history
+      expect(result.keys).to contain_exactly("entries", "more", "checks", "stubs", "unmatched_older_files", "voided_run_file")
+      expect(result.fetch("entries")).to contain_exactly(result.dig("checks", "print"))
+      expect(result.dig("checks", "print").keys).to contain_exactly("id", "at", "who", "by_client", "purpose", "group", "file")
+      expect(result.dig("checks", "print", "file")).to eq("Checks file #1 (1 check)")
     end
   end
 
