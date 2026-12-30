@@ -16,6 +16,7 @@ export interface PrintWindow {
 export function openPrintWindow(): PrintWindow | null {
   const target = window.open('about:blank', '_blank');
   if (!target) return null;
+  target.opener = null;
   say(target, 'Getting your file ready to print…');
   return {
     close: () => target.close(),
@@ -32,10 +33,10 @@ export function openPrintWindow(): PrintWindow | null {
           return;
         }
         if (!showsFile(target, url)) {
-          // A browser set to download PDFs saves the file and leaves this window blank.
+          // A browser set to download PDFs leaves this window blank. The page can't tell that from a slow file.
           if (!explained && Date.now() - started >= STILL_BLANK_MS) {
             explained = true;
-            say(target, 'If the file doesn’t open here, your browser saved it instead. Open it from your downloads to print it, then close this window.');
+            say(target, 'If the file doesn’t open here, your browser may have downloaded it. Open it from your downloads to print it, then close this window.');
           }
           return;
         }
@@ -51,8 +52,10 @@ export function openPrintWindow(): PrintWindow | null {
   };
 }
 
+/** Writes only on the window's own blank page, never over the file. */
 function say(target: Window, message: string): void {
   try {
+    if (target.location.href !== 'about:blank') return;
     target.document.title = 'Print';
     target.document.body.textContent = message;
   } catch {

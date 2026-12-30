@@ -47,8 +47,9 @@ function latestLine({ made, saved, print, opened, unsure }: PrintHistoryLatest, 
   const first = made ?? opened;
   if (!first) return null;
   // An older opening may have been a print, so only say it was opened.
+  // Otherwise say what was recorded: a print's own record can fail to save.
   if (unsure) return firstSentence(first, now) + (made && opened ? ` ${nextSentence(opened, made, now)}` : '');
-  return `${firstSentence(first, now)} Print window not opened yet.`;
+  return `${firstSentence(first, now)} No print window recorded.`;
 }
 
 /** Files from before the app recorded which run they were made from. */

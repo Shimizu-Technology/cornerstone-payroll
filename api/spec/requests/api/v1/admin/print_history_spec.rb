@@ -279,6 +279,22 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
       expect(activity_ids(other_run)).not_to include(printed.id)
     end
 
+    it "keeps the payee the file showed after the payee is corrected" do
+      check = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Island Vendor", check_number: "5001")
+      params = { purpose: "view", expected_check_number: check.check_number, expected_version: check.review_version }
+      %w[check_pdf voucher_pdf].each do |file|
+        get "/api/v1/admin/non_employee_checks/#{check.id}/#{file}", params: params
+        expect(response).to have_http_status(:ok), response.body
+      end
+      post "/api/v1/admin/print_history", params: { file_record: response.headers["X-File-Record"], purpose: "print" }, as: :json
+      log!("non_employee_checks#check_pdf", record_type: "non_employee_checks", record_id: check.id,
+        metadata: { pay_period_id: pay_period.id, non_employee_check_ids: [ check.id ], check_number: "5001" })
+      check.update!(payable_to: "Island Vendor Corrected")
+
+      expect(history.fetch("entries").pluck("file")).to eq(
+        [ "Check #5001", "Payment voucher for Island Vendor", "Payment voucher for Island Vendor", "Check #5001 for Island Vendor" ])
+    end
+
     it "leaves out an older vendor check file that names no run, and says so" do
       check = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "5001")
       older = log!("non_employee_checks#check_pdf", record_type: "non_employee_checks", record_id: check.id)

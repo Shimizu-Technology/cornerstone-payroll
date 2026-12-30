@@ -337,16 +337,23 @@ export function PayrollRegisterPanel() {
   async function downloadHistoryPackage(format: 'xlsx' | 'pdf') {
     setExportingHistoryPackage(format);
     setError(null);
+    const files: Blob[] = [];
     try {
       const { blob, filename } = await buildPayrollHistoryPackage({
         runs: payPeriods,
         format,
         fetchReport: (runKey) => reportsApi.payrollRegister(runKey),
-        fetchFile: (runKey) => forPurpose('save', () => format === 'pdf'
-          ? reportsApi.payrollRegisterPdf(runKey)
-          : reportsApi.payrollRegisterXlsx(runKey)),
+        fetchFile: async (runKey) => {
+          const file = await forPurpose('view', () => format === 'pdf'
+            ? reportsApi.payrollRegisterPdf(runKey)
+            : reportsApi.payrollRegisterXlsx(runKey));
+          files.push(file.blob);
+          return file;
+        },
       });
       triggerDownload(blob, filename);
+      // Nothing is saved until the whole archive is, so a run that fails part-way records no saves.
+      files.forEach((file) => recordFileUse(file, 'save'));
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {

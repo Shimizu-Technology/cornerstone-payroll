@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openPrintWindow } from './print-window';
 
 const popup = () => ({
-  closed: false, document: { title: '', body: { textContent: '' }, readyState: 'loading' },
+  closed: false, opener: window as unknown, document: { title: '', body: { textContent: '' }, readyState: 'loading' },
   location: { href: 'about:blank', replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), print: vi.fn(),
 });
 
@@ -43,7 +43,7 @@ it('leaves the file on screen when the browser won’t print it', () => {
   expect(target.close).not.toHaveBeenCalled();
 });
 
-it('says where the file went when the browser saves it instead of showing it', () => {
+it('says where the file may be when the window stays blank', () => {
   const target = popup();
   vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
 
@@ -51,13 +51,35 @@ it('says where the file went when the browser saves it instead of showing it', (
   expect(target.document.body.textContent).toBe('Getting your file ready to print…');
   vi.advanceTimersByTime(4000);
 
-  expect(target.document.body.textContent).toContain('your browser saved it instead. Open it from your downloads');
+  expect(target.document.body.textContent).toContain('your browser may have downloaded it. Open it from your downloads');
   expect(target.print).not.toHaveBeenCalled();
 
   target.location.href = 'blob:stub';
   target.document.readyState = 'complete';
   vi.advanceTimersByTime(200);
   expect(target.print).toHaveBeenCalledOnce();
+});
+
+it('never writes over a file that is still loading', () => {
+  const target = popup();
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+
+  openPrintWindow()?.print(new Blob(['%PDF']));
+  target.location.href = 'blob:stub';
+  target.document.body.textContent = 'the file';
+  vi.advanceTimersByTime(5000);
+  expect(target.document.body.textContent).toBe('the file');
+
+  target.document.readyState = 'complete';
+  vi.advanceTimersByTime(200);
+  expect(target.print).toHaveBeenCalledOnce();
+});
+
+it('gives the print window no way back to this page', () => {
+  const target = popup();
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+  openPrintWindow();
+  expect(target.opener).toBeNull();
 });
 
 it('does nothing in a window closed while the file loaded', () => {

@@ -616,8 +616,9 @@ module Api
 
         private
 
-        # Which checks are in a PDF, and their pay run: ids and a count, never
-        # amounts. A file with several runs' checks says which are whose.
+        # Which checks are in a PDF, and their pay run: ids, a count and the
+        # payee it shows, never amounts. A file with several runs' checks says
+        # which are whose.
         def audit_record_metadata(_record)
           return {} unless action_name.in?(%w[check_pdf voucher_pdf batch_pdf]) && document_response?
 
@@ -625,7 +626,8 @@ module Api
           by_run = checks.group_by(&:pay_period_id).transform_values { |rows| rows.map(&:id) }
           { pay_period_id: (by_run.keys.first if by_run.one?), non_employee_check_ids: checks.map(&:id),
             PrintHistory::CHECKS_BY_RUN => (by_run.except(nil) if by_run.many?),
-            check_count: checks.size, check_number: (checks.first.check_number if checks.one?) }.compact
+            check_count: checks.size, check_number: (checks.first.check_number if checks.one?),
+            payee: (@check.payable_to unless @printed_checks) }.compact
         end
 
         def require_supersession_access!

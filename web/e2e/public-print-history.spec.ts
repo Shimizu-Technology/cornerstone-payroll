@@ -139,7 +139,8 @@ test('the check window says view, print and save, and the line updates', async (
 });
 
 test('stubs go to a window opened on the click, and printing works when recording fails', async ({ page }) => {
-  const seen = await openPaychecks(page, none, { failRecord: true });
+  const viewed = row(7, 'view', '2026-11-13T21:10:00Z', { group: 'stubs', file: 'Pay stub for Casey Example' });
+  const seen = await openPaychecks(page, { ...none, entries: [viewed], stubs: latest({ opened: viewed }) }, { failRecord: true });
   const stubsList = page.getByRole('listitem', { name: 'Earnings statement for Casey Example' });
 
   // This browser saves a PDF instead of showing it, so the file reaching the new window arrives as a download.
@@ -160,6 +161,9 @@ test('stubs go to a window opened on the click, and printing works when recordin
 
   expect(seen.files).toEqual(['/admin/pay_stubs/batch_pdf print', '/admin/pay_stubs/batch_pdf view']);
   await expect(page.getByRole('alert')).toHaveCount(0);
+  // The print window opened but its record didn't save, so the line says only what was recorded.
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('Pay stub for Casey Example opened Nov 14, 7:10 AM by Dana Example. No print window recorded.')).toBeVisible();
 });
 
 test('says when the browser blocks the print window, and records no print', async ({ page }) => {

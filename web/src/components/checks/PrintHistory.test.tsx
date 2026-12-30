@@ -45,7 +45,7 @@ describe('the line on the pay run', () => {
       checks: latest({ made: entry({ purpose: 'made' }) }),
       stubs: latest({ print: entry({ purpose: 'print', group: 'stubs', file: 'Pay stubs (12 people)' }) }),
     })).toEqual([
-      'Checks file #2 (12 checks) made Dec 30, 6:44 AM by Dana Cruz. Print window not opened yet.',
+      'Checks file #2 (12 checks) made Dec 30, 6:44 AM by Dana Cruz. No print window recorded.',
       'Pay stubs (12 people): print window opened Dec 30, 6:44 AM by Dana Cruz.',
     ]);
   });

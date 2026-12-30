@@ -41,7 +41,7 @@ class PrintHistory
   # What a follow-up record repeats from the file's own record.
   FILE_METADATA = %w[
     pay_period_id package_number payroll_item_ids payroll_item_id non_employee_check_ids check_count people_count
-    check_number employee_name report_key report_format report_target_key report_period_subject
+    check_number employee_name payee report_key report_format report_target_key report_period_subject
   ].push(RUN_DRAWN, CHECKS_BY_RUN).freeze
   # Why a file was opened.
   # NULL: an older record that didn't say. Print checks asked for a download
@@ -185,8 +185,8 @@ class PrintHistory
       "Checks file#{" ##{number}" if number}#{count_words(details['check_count'] || details['selected_count'], 'check')}"
     when "checks#show" then single_check(details["check_number"], details["employee_name"])
     when "checks#batch_pdf" then "All checks in one file"
-    when "non_employee_checks#check_pdf" then single_check(details["check_number"], payee(log))
-    when "non_employee_checks#voucher_pdf" then "Payment voucher#{" for #{payee(log)}" if payee(log)}"
+    when "non_employee_checks#check_pdf" then single_check(details["check_number"], details["payee"])
+    when "non_employee_checks#voucher_pdf" then "Payment voucher#{" for #{details['payee']}" if details['payee'].present?}"
     when "non_employee_checks#batch_pdf"
       ours = details.dig(CHECKS_BY_RUN, pay_period.id.to_s)
       "Non-employee checks file#{count_words(ours&.size || details['check_count'], 'check')}"
@@ -222,12 +222,6 @@ class PrintHistory
       ids = logs.select { |log| group(log) == "stubs" }.flat_map { |log| stub_ids(log) }.uniq
       PayrollItem.where(id: ids, pay_period_id: pay_period.id).includes(:employee).to_h { |item| [ item.id, item.employee&.full_name ] }
     end
-  end
-
-  def payee(log)
-    @payees ||= NonEmployeeCheck.where(company_id: pay_period.company_id,
-      id: logs.select { |row| NON_EMPLOYEE_CHECK_ACTIONS.include?(row.action) }.map(&:record_id).uniq).pluck(:id, :payable_to).to_h
-    @payees[log.record_id]
   end
 
   def unmatched_older_files?
