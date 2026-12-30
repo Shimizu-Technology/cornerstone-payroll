@@ -395,6 +395,11 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(response).to have_http_status(:created), response.body
     batch = add_item(response.parsed_body.fetch("data"))
 
+    get base
+    listed = response.parsed_body.fetch("data").find { |row| row["id"] == batch["id"] }
+    expect(listed).to include("tax_year" => 2025, "ssa_original_filing_record_id" => original.id, "drt_original_filing_record_id" => nil)
+    expect(response.body).not_to include("123-45-6789", "45-6789")
+
     get "#{base}/#{batch['id']}"
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "originals", "ssa", "filing_record", "confirmation_number")).to eq("[REDACTED]")

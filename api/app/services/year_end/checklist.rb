@@ -1143,18 +1143,32 @@ module YearEnd
       [
         [ "form_1099_pub1220", "1099 e-file for GuamTax", "txt" ],
         [ "form_1096_totals", "1096 totals (for your records)", "pdf" ]
-      ].map do |path, title, format|
+      ].flat_map do |path, title, format|
         efile = format == "txt"
         unavailable = reason || (restriction && (efile ? "#{restriction} — it contains full TINs." : "#{restriction}."))
         unavailable ||= demo_efile_reason if efile
-        {
+        missing_transmitter_code = efile && final && unavailable.nil? &&
+          FilingSubmitter.find_by(organization_id: company.organization_id)&.tcc.blank?
+        document = {
           key: path, title: title, format: format, draft: !final,
           description: efile ? "Upload to GuamTax after the 1099s are marked ready." : "For your records — not for filing.",
           detail: "Totals use reportable payees only. Each download is recorded in the activity log.",
-          contains_full_ssn: efile, contains_full_tin: efile, available: unavailable.nil?, unavailable_reason: unavailable,
+          contains_full_ssn: efile, contains_full_tin: efile, available: unavailable.nil? && !missing_transmitter_code,
+          unavailable_reason: unavailable,
           draft_confirmation: !final && efile ? "Test file only — review it, but don't upload it as your filing." : nil,
           download: { path: "/admin/reports/#{path}", params: { year: year, mode: final ? "final" : "draft" } }
         }
+        next [ document ] unless missing_transmitter_code
+
+        [
+          document.merge(missing_transmitter_code: true),
+          document.merge(
+            title: "Draft 1099 e-file for GuamTax", description: "Check the file while you wait for the transmitter code.",
+            draft: true, available: true,
+            draft_confirmation: "Test file only — review it, but don't upload it as your filing.",
+            download: { path: "/admin/reports/#{path}", params: { year: year, mode: "draft" } }
+          )
+        ]
       end
     end
 

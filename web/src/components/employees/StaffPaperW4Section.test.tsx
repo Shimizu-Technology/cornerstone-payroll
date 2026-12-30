@@ -151,6 +151,14 @@ describe('StaffPaperW4Section', () => {
     }
   });
 
+  it('says on the unchecked box itself why saving stopped', () => {
+    render(<StaffPaperW4Section companyId={7} value={initialStaffPaperW4Value()} onChange={() => {}} isEditing={false}
+      errors={{ w4_effective_on: ['Record the signed paper Form W-4 before saving.'] }} />);
+    const box = screen.getByRole('checkbox', { name: 'Record a paper Form W-4 with this hire' });
+    expect(box.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Record the signed paper Form W-4 before saving.');
+  });
+
   it('shows W4Timing pay-date radio choices and never renders a raw date picker for effective_on', async () => {
     const user = userEvent.setup();
     render(<Harness />);

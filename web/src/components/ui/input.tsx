@@ -32,8 +32,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           id={inputId}
           type={type}
-          // Without a max, Chrome lets a date's year take up to 6 digits (mm/12/262026).
-          max={max ?? (type === 'date' ? '9999-12-31' : undefined)}
+          // Chrome uses max to limit the year segment to four digits.
+          max={max ?? (type === 'date' ? '9999-12-31' : type === 'datetime-local' ? '9999-12-31T23:59:59.999' : undefined)}
           className={controlClassName(className, { invalid: !!error })}
           aria-invalid={error ? 'true' : 'false'}
           aria-describedby={error ? `${inputId}-error` : helperText ? `${inputId}-helper` : undefined}

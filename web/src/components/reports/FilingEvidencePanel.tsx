@@ -2,7 +2,10 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { adminClientDocumentsApi, reportsApi, type FilingDownload, type PayrollFilingEvent, type PayrollFilingEventType, type PayrollFilingRecord, type PayrollFilingEvidenceType } from '@/services/api';
 
 const LABELS: Record<PayrollFilingEvidenceType, string> = {
@@ -147,6 +150,22 @@ export function FilingEvidencePanel(props: FilingEvidencePanelProps) {
   return <FilingEvidencePanelContent key={scopeKey} {...props} />;
 }
 
+function WageCorrectionLink({ companyId, filingId, taxYear, agency }: {
+  companyId: number;
+  filingId: number;
+  taxYear: number;
+  agency: string;
+}) {
+  const auth = useOptionalAuth();
+  const available = useW2cCorrectionsAvailability(companyId, !!auth && !auth.isClient && auth.hasCapability('payroll_operations'));
+  if (!available) return null;
+
+  const query = new URLSearchParams({
+    company_id: String(companyId), tax_year: String(taxYear), filing_id: String(filingId), agency,
+  });
+  return <ButtonLink to={`/app/w2c-corrections?${query}`} size="sm" variant="outline" className="min-h-11 sm:min-h-9">Open W-2c corrections</ButtonLink>;
+}
+
 function EventTimelineList({
   events,
   onDownload,
@@ -215,6 +234,7 @@ function FilingEvidencePanelContent({
   const currentDownload = downloads.find((file) => file.current);
   const [legacy, setLegacy] = useState<PayrollFilingRecord | null>(null);
   const formId = useId();
+  const referenceInput = useRef<HTMLInputElement>(null);
   const [filing, setFiling] = useState<PayrollFilingRecord | null>(null);
   const [filings, setFilings] = useState<PayrollFilingRecord[]>([]);
   const [amendments, setAmendments] = useState<PayrollFilingRecord[]>([]);
@@ -272,6 +292,10 @@ function FilingEvidencePanelContent({
   }, [loadAttempt, filesRefreshKey, agency, companyId, filingType, quarter, setError, taxYear]);
 
   const activeFiling = selectActionableFiling(filings, filing);
+  const correctionAgency = activeFiling?.agency ?? agency ?? 'legacy';
+  const needsWageCorrection = companyId && filingType === 'w2_gu_w3_ss' && activeFiling?.status === 'needs_correction'
+    && !activeFiling.superseded_at
+    && (correctionAgency === 'ssa' || correctionAgency === 'drt' || taxYear < 2026);
   const formTargetChanged = Boolean(eventType) && formTargetFilingId !== (activeFiling?.id ?? null);
 
   function openForm(type: PayrollFilingEventType) {
@@ -381,6 +405,12 @@ function FilingEvidencePanelContent({
   const annual = !quarter && taxYear >= 2026;
   const needsSigner = !annual && !isPayment && eventType && ['submitted', 'resubmitted'].includes(eventType);
   const needsNotes = eventType === 'accepted_with_errors' || eventType === 'rejected' || eventType === 'correction_needed';
+  const annualResult = annual && ['accepted', 'accepted_with_errors', 'rejected'].includes(eventType ?? '');
+  const uploadReference = activeFiling && [...activeFiling.events].reverse()
+    .find((entry) => entry.event_type === 'submitted' || entry.event_type === 'resubmitted')?.reference_number;
+  const receiptReference = annualResult ? uploadReference || activeFiling?.confirmation_number : '';
+  const correctionReference = !isPayment && eventType === 'correction_needed'
+    ? uploadReference || (activeFiling?.lineage_preserved ? activeFiling.confirmation_number : '') : '';
   const hasMultipleAttempts = filings.length > 1;
   const orderedAttempts = [...filings].sort(
     (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
@@ -424,8 +454,9 @@ function FilingEvidencePanelContent({
         <p className="mt-3 rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-xs text-warning-900">{readinessMessage}</p>
       )}
 
-      {!loading && availableEvents.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-2">
+      {!loading && (availableEvents.length > 0 || needsWageCorrection) && (
+        <div className="mt-3 flex flex-wrap gap-2 empty:hidden">
+          {needsWageCorrection && <WageCorrectionLink companyId={companyId} filingId={activeFiling.id} taxYear={taxYear} agency={correctionAgency} />}
           {availableEvents.map((type) => (
             <Button
               key={type}
@@ -474,14 +505,21 @@ function FilingEvidencePanelContent({
             <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={saving || loading} onClick={() => { pickedDownloadRef.current = false; setLoadAttempt((value) => value + 1); }}>Refresh files</Button>
           </div>}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-semibold text-neutral-600">
-              {isPayment ? 'Payment confirmation number' : 'Agency reference number'}
-              <input name="reference_number" required className="mt-1 h-11 w-full rounded-md border border-neutral-300 px-3 text-sm text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-1" />
-            </label>
-            <label className="text-xs font-semibold text-neutral-600">
-              Event date and time (Guam)
-              <input name="occurred_at" type="datetime-local" required defaultValue={guamDateTimeLocalValue()} className="mt-1 h-11 w-full rounded-md border border-neutral-300 px-3 text-sm text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-1" />
-            </label>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-600">
+                {isPayment ? 'Payment confirmation number' : correctionReference ? 'Agency reference or accepted filing receipt number' : 'Agency reference number'}
+                <input ref={referenceInput} name="reference_number" required defaultValue={receiptReference} className="mt-1 h-11 w-full rounded-md border border-neutral-300 px-3 text-sm text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-1" />
+              </label>
+              {receiptReference && <p className="mt-1 text-xs text-neutral-600">Filled from the upload receipt. Change it if the agency gave you a different number for the result.</p>}
+              {correctionReference && <Button type="button" size="sm" variant="ghost" className="mt-1 min-h-11 sm:min-h-9" disabled={saving || formStale}
+                onClick={() => {
+                  if (referenceInput.current) {
+                    referenceInput.current.value = correctionReference;
+                    referenceInput.current.focus();
+                  }
+                }}>Use the accepted filing’s receipt number</Button>}
+            </div>
+            <Input label="Event date and time (Guam)" name="occurred_at" type="datetime-local" required defaultValue={guamDateTimeLocalValue()} />
             <label className="text-xs font-semibold text-neutral-600">
               Prepared / recorded by
               <input name="preparer_name" required className="mt-1 h-11 w-full rounded-md border border-neutral-300 px-3 text-sm text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-1" />
