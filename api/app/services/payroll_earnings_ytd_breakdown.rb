@@ -7,7 +7,7 @@
 # current row for that bucket.
 class PayrollEarningsYtdBreakdown
   # opening_ytd is the part of ytd carried in from the opening balance;
-  # opening_same_name says all of it was that same bonus or other earning by name.
+  # opening_same_name says all of it carried exactly this row's name.
   Row = Data.define(:label, :source_label, :category, :hours, :rate, :current, :ytd, :historical_only, :opening_ytd, :opening_same_name) do
     def initialize(label:, source_label:, category:, hours:, rate:, current:, ytd:, historical_only: false,
       opening_ytd: 0.to_d, opening_same_name: true)
@@ -137,9 +137,9 @@ class PayrollEarningsYtdBreakdown
 
   # Field mirrors are saved by label alone. Print one only when its row holds
   # exactly that field's own amounts under a single label/treatment/category,
-  # besides an opening balance's bonus or other earning of the very same name.
-  # Salary or tips have a line of their own, and when wages print under the
-  # field's name too, the opening pay could belong to either.
+  # besides an opening balance's bonus of the very same name. Beside an opening
+  # balance, a field named like wages or tips, or sharing its name with another
+  # row, can't be told apart from the pay carried in.
   def payroll_field_rows_attributable?(rows)
     entries = ytd_source_items.flat_map { |item| item.payroll_field_entries_for_calculation.select { |entry| entry.active? && entry.taxable_addition? } }
     entries.group_by(&:label).all? do |label, same_label|
@@ -148,13 +148,21 @@ class PayrollEarningsYtdBreakdown
       total = same_label.sum(0.to_d) { |entry| entry.amount.to_d }.round(2)
       matching = rows.select { |row| row.source_label == label && row.category.to_s == "other" }
       next total.zero? if matching.empty?
-      next false unless matching.one?
+      next false unless matching.one? && !carried_in_pay_ambiguous?(label, rows)
 
-      row = matching.first
-      next false if row.opening_ytd.nonzero? && (!row.opening_same_name || rows.many? { |other| other.source_label == label })
-
-      row.ytd - row.opening_ytd == total
+      matching.first.ytd - matching.first.opening_ytd == total
     end
+  end
+
+  def carried_in_pay_ambiguous?(label, rows)
+    return false unless historical_balance
+
+    semantic = semantic_for("other", label)
+    return true unless semantic.in?(%i[bonus other])
+
+    same_name = rows.select { |row| row.source_label == label }
+    same_name.any? { |row| row.opening_ytd.nonzero? } &&
+      !(semantic == :bonus && same_name.one? && same_name.first.opening_same_name)
   end
 
   def current_components
@@ -299,8 +307,7 @@ class PayrollEarningsYtdBreakdown
     return unless historical
 
     target[:opening_ytd] += component.amount.to_d
-    target[:opening_same_name] &&= target.fetch(:component).label.to_s == component.label.to_s &&
-      semantic_for(component.category, component.label).in?(%i[bonus other])
+    target[:opening_same_name] &&= target.fetch(:component).label.to_s == component.label.to_s
   end
 
   def target_for(targets, component, semantic_fallback:)
@@ -329,7 +336,7 @@ class PayrollEarningsYtdBreakdown
 
     semantic_matches = targets.select { |target| target.fetch(:semantic) == semantic }
     # Two bonuses with different names are different pay, so the opening one keeps
-    # its own year-to-date row. "BONUS [1522/1]" is still the opening "Bonus".
+    # its own year-to-date row. "BONUS [1522/1]", with its account code, is still the opening "Bonus".
     semantic_matches.select! { |target| bonus_name(target.fetch(:component)) == bonus_name(component) } if semantic == :bonus
     return semantic_matches.first if semantic_matches.one?
 
@@ -337,7 +344,7 @@ class PayrollEarningsYtdBreakdown
   end
 
   def bonus_name(component)
-    component.label.to_s.sub(/\s*\[[^\]]*\]\s*\z/, "").strip.downcase
+    component.label.to_s.sub(/\s*\[[\d\/]+\]\s*\z/, "").strip.downcase
   end
 
   def append_ytd_only_target!(targets, component, historical: false)

@@ -479,6 +479,36 @@ RSpec.describe PayStubGenerator do
       expect(check_stub(item).map(&:last)).to eq([ "-", "-" ])
     end
 
+    # The current wages may carry another name, or the opening amount a row of its own.
+    [ [ "Regular Pay", "Regular Pay", "Carpenter", "regular" ], [ "Salary", "Salary", "Salary", "salary" ],
+      [ "Salary - Q Vale", "Salary", "Salary", "salary" ] ].each do |opening, field, wages, category|
+      it "prints dashes for a field named #{field} beside opening #{opening} and current #{wages}" do
+        carry_in({ opening => "9000", "Rent - Sample" => "300" })
+        item = owner_item(Date.new(2026, 3, 15))
+        item.payroll_item_field_entries.update_all(label: field)
+        item.payroll_item_earnings.where(label: "Bonus").update_all(label: field)
+        item.payroll_item_earnings.where(label: "Salary", category: "salary").update_all(label: wages, category: category)
+        expect(printed(item.reload).map(&:last)).to eq([ "—", "—" ])
+        expect(check_stub(item).map(&:last)).to eq([ "-", "-" ])
+      end
+    end
+
+    it "keeps bonuses apart when only the words in brackets differ" do
+      carry_in({ "Salary" => "8000", "Bonus [Signing]" => "1000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      item.update!(custom_earnings: [ { "label" => "Bonus [Referral]", "amount" => "100" } ], gross_pay: 1150)
+      item.payroll_item_earnings.create!(category: "other", label: "Bonus [Referral]", amount: 100)
+      expect(printed(item.reload)).to include([ "Bonus [Referral]", "$100.00", "$100.00" ], [ "Bonus [Signing]", "$0.00", "$1,000.00" ])
+    end
+
+    it "prints dashes when a one-time and a recurring bonus share the opening bonus's name" do
+      carry_in({ "Salary" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      item.update!(bonus: 25, gross_pay: 1075)
+      item.payroll_item_earnings.create!(category: "bonus", label: "Bonus", amount: 25)
+      expect(printed(item.reload).map(&:last)).to eq([ "—", "—", "—" ])
+    end
+
     it "prints dashes when the opening balance is one unclassified total" do
       carry_in({ PriorProviderHistory::SourceAdapter::UNCLASSIFIED_EARNINGS => "9000", "Rent - Sample" => "300" })
       item = owner_item(Date.new(2026, 3, 15))
