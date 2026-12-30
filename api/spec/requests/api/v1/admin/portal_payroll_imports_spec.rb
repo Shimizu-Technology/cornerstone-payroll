@@ -1450,12 +1450,12 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       it "asks about hours typed by hand only when the row staff kept would replace them" do
         source = revision(bytes: two_rows)
         source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
-        input = ->(data, hours) do
-          { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, amount: "4500.00" } ],
-            force_overwrite: true, rows: keep_row(data, hours), portal_source_id: data.dig("portal_source", "selection_id") }
+        input = ->(data, hours, owner_pay) do
+          { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, **owner_pay } ],
+            force_overwrite: true, overwrite_employee_ids: [ employee.id, owner.id ], rows: keep_row(data, hours), portal_source_id: data.dig("portal_source", "selection_id") }
         end
         data = preview(source)
-        post "#{url}/apply_import", params: input.call(data, 30), as: :json
+        post "#{url}/apply_import", params: input.call(data, 30, { amount: "4500.00" }), as: :json
         expect(response).to have_http_status(:ok), response.body
         item = run.payroll_items.find_by!(employee: employee)
 
@@ -1463,13 +1463,16 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         item.update_columns(custom_columns_data: item.custom_columns_data.except("mosa_imported_hours", "imported_hours"))
         expect(PayrollImport::LivePreviewRowState.applied_hours_by_employee(run)[employee.id]).to include("regular_hours" => "30.0")
         item.update_columns(hours_worked: 10)
+        corrected_pay = { amount: "4600.00", pay_choice: "client", saved_period_pay: "4500.0" }
 
-        data = preview(source)
-        post "#{url}/apply_import", params: input.call(data, 30), as: :json
+        data = preview(identical_revision(source, rev: 2, changes: [ source.change_rows.sole.merge("amount" => "4600.00") ]),
+          supersedes_package_id: data.dig("source_package", "package_id"), supersession_reason: "Sent again")
+        expect(response).to have_http_status(:ok), response.body
+        post "#{url}/apply_import", params: input.call(data, 30, corrected_pay), as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.dig("details", "hand_edited_hours").sole).to include("employee_id" => employee.id, "source_regular_hours" => "30.0")
 
-        post "#{url}/apply_import", params: input.call(data, 10), as: :json
+        post "#{url}/apply_import", params: input.call(data, 10, corrected_pay), as: :json
         expect(response).to have_http_status(:ok), response.body
         expect(item.reload.hours_worked).to eq(10)
       end
