@@ -404,6 +404,48 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
       PayrollPaymentMethodService.new(payroll_item: revised, method: "paper_check", actor: actor, reason: "Asked for a check").call
       revised.reload.calculate!
       expect(revised.payment_delivery_method).to eq("paper_check")
+      employee.update!(payment_delivery_method: "direct_deposit")
+      revised.reload.calculate!
+      expect(revised.reload.payment_delivery_method).to eq("paper_check")
+    end
+
+    def switch_to_paper!
+      PayrollPaymentMethodService.new(payroll_item: item.reload, method: "paper_check", actor: actor,
+        reason: "The deposit bounced; pay by check", confirm_not_paid: true).call
+    end
+
+    it "can't be undone after payday by switching the deposit to a paper check first" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to match(/pay date has passed/)
+      switch_to_paper!
+      expect(item.reload).to have_attributes(payment_delivery_method: "paper_check", check_number: be_present)
+      expect(blockers).to match(/was a direct deposit until it was changed to a paper check, and the pay date has passed/)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+      expect {
+        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+          pay_period: period, actor: actor, reason: "Unsafe reversal rejected")
+      }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+      expect(period.reload).not_to be_voided
+    end
+
+    it "still reopens a deposit switched to paper before payday" do
+      commit_direct_deposit
+      switch_to_paper!
+      expect(blockers).to be_empty
+      revision = reopen!
+      expect(period.reload).to be_voided
+      expect(revision.payroll_items.sole.payment_delivery_method).to eq("paper_check")
+    end
+
+    it "counts a switch to paper saved before switches were marked" do
+      commit_direct_deposit
+      item.update!(payment_delivery_method: "paper_check", check_number: company.next_check_number!)
+      item.check_events.create!(user: actor, event_type: "assigned", check_number: item.check_number,
+        reason: "Assigned after unissued direct deposit was changed to paper check: Older switch")
+      expect(blockers).to be_empty
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to match(/was a direct deposit until it was changed to a paper check/)
     end
 
     it "keeps a legacy paper check that never recorded its method" do

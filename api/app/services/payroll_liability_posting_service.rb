@@ -392,7 +392,7 @@ class PayrollLiabilityPostingService
       end
       next unless category
       definition = field_entry.payroll_field_definition
-      authority = definition&.payee_name.presence || default_authority
+      authority = posted_correction_authority(item, :field, definition&.id) || definition&.payee_name.presence || default_authority
       component_key = "payroll_field:#{definition&.id || "snapshot"}:#{field_entry.id}"
 
       entry_row(
@@ -441,7 +441,7 @@ class PayrollLiabilityPostingService
         item: item,
         component_key: "deduction_type:#{type&.id || "snapshot"}:#{deduction.id}",
         category: category,
-        authority: type&.name.presence || deduction.label,
+        authority: posted_correction_authority(item, :deduction, type&.id) || type&.name.presence || deduction.label,
         amount: deduction.amount.to_d.round(2),
         rule: nil,
         metadata: {
@@ -454,6 +454,31 @@ class PayrollLiabilityPostingService
         now: now
       )
     end
+  end
+
+  # A correction changes what the original paycheck owes, so its rows go to
+  # the payee the original (or the earlier correction that added the
+  # component) was posted to, even if the field or deduction has a new payee
+  # now (p2.33). Rows from voided corrections are reversed and don't count.
+  def posted_correction_authority(item, kind, id)
+    return unless item.correction_entry? && id
+
+    @posted_correction_authorities ||= {}
+    authorities = @posted_correction_authorities[item.id] ||= begin
+      chain_ids = [ item.correction_for_payroll_item_id ] +
+        PayrollItem.where(correction_for_payroll_item_id: item.correction_for_payroll_item_id).where(id: ...item.id).order(:id).pluck(:id)
+      reversed = PayrollLiabilityPosting.where.not(source_posting_id: nil).select(:source_posting_id)
+      PayrollLiabilityEntry.joins(:payroll_liability_posting).merge(PayrollLiabilityPosting.source_postings)
+        .where(payroll_item_id: chain_ids).where.not(payroll_liability_posting_id: reversed).to_a
+        .sort_by { |entry| [ chain_ids.index(entry.payroll_item_id), -entry.id ] }
+        .each_with_object({}) do |entry, found|
+          key = if entry.metadata["payroll_field_definition_id"] then [ :field, entry.metadata["payroll_field_definition_id"] ]
+          elsif entry.metadata["deduction_type_id"] then [ :deduction, entry.metadata["deduction_type_id"] ]
+          end
+          found[key] ||= entry.authority if key
+        end
+    end
+    authorities[[ kind, id ]]
   end
 
   def employer_liability_category(sub_category)

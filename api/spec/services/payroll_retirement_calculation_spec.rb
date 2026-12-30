@@ -569,4 +569,78 @@ RSpec.describe PayrollRetirementCalculation do
     expect(payroll_item.retirement_payment).to eq(200)
     expect(payroll_item.employer_retirement_match).to eq(200)
   end
+
+  # p2.33: a correction's snapshot holds the corrected paycheck's whole
+  # eligible compensation. 345,000 earlier + a 10,000 paycheck corrected to
+  # 9,500 is 354,500, leaving 5,500 under the 360,000 limit: a 220 match.
+  describe "restricted prior compensation with corrected paychecks" do
+    let(:paid) { Time.zone.parse("2026-06-01 09:00") }
+
+    before do
+      create_election(traditional_amount: 0, roth_amount: 0, eligible_compensation: "gross_excluding_tips",
+        employer_match_mode: "compensation_percentage", employer_match_rate: 0.04)
+      payroll_item.update!(gross_pay: 10_000)
+    end
+
+    def prior(gross, eligible, pay_date, period: nil, correction_for: nil)
+      period ||= create(:pay_period, :committed, company: company, start_date: pay_date - 14, end_date: pay_date - 5, pay_date: pay_date)
+      item = create(:payroll_item, employee: employee, pay_period: period, company: company, hours_worked: 0,
+        gross_pay: gross, correction_for_payroll_item_id: correction_for&.id)
+      item.update_columns(retirement_rule_snapshot: { "election" => { "eligible_compensation" => "gross_excluding_tips" },
+        "eligible_compensation" => eligible.to_d.to_s("F") })
+      item
+    end
+
+    def correction(original, change, whole, issued_at)
+      period = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
+        corrects_pay_period_id: original.pay_period_id, start_date: original.pay_period.start_date,
+        end_date: original.pay_period.end_date, pay_date: issued_at.to_date, committed_at: issued_at)
+      prior(change, whole, issued_at.to_date, period: period, correction_for: original).tap do |item|
+        item.update_columns(calculation_context_snapshot: { "corrective_paycheck" => { "version" => 1,
+          "component_ledger_version" => 1, "catch_up_ledger_version" => 1, "catch_up_classification_delta" => "0.0" } })
+      end
+    end
+
+    def void_correction(item, at)
+      item.pay_period.update_columns(correction_status: "voided", voided_at: at)
+    end
+
+    def match_with(ytd_gross)
+      calculate(ytd: ytd_before.merge(gross_pay: ytd_gross))
+      payroll_item.employer_retirement_match
+    end
+
+    let!(:earlier) { prior(345_000, 345_000, Date.new(2026, 5, 22)) }
+    let!(:original) { prior(10_000, 10_000, Date.new(2026, 6, 5)) }
+
+    it "counts a saved correction's change, not its whole" do
+      correction(original, -500, 9_500, paid + 10.days)
+      expect(match_with(354_500)).to eq(220)
+      expect(payroll_item.retirement_rule_snapshot.dig("annual_additions", "prior_eligible_compensation")).to eq("354500.0")
+    end
+
+    it "counts several corrections of one paycheck once" do
+      correction(original, -500, 9_500, paid + 10.days)
+      correction(original, -500, 9_000, paid + 20.days)
+      expect(match_with(354_000)).to eq(240)
+    end
+
+    it "leaves out a correction voided before the next one was issued" do
+      first = correction(original, -500, 9_500, paid + 10.days)
+      void_correction(first, paid + 15.days)
+      correction(original, -200, 9_800, paid + 20.days)
+      expect(match_with(354_800)).to eq(208)
+    end
+
+    it "keeps a later correction's own change when an earlier one is voided after it" do
+      first = correction(original, -500, 9_500, paid + 10.days)
+      correction(original, -500, 9_000, paid + 20.days)
+      void_correction(first, paid + 30.days)
+      expect(match_with(354_500)).to eq(220)
+    end
+
+    it "is unchanged with no corrections" do
+      expect(match_with(355_000)).to eq(200)
+    end
+  end
 end

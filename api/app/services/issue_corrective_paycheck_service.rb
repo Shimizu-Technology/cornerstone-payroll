@@ -516,8 +516,26 @@ class IssueCorrectivePaycheckService
       item = build_and_calculate_item(effective_inputs.merge(@corrected_inputs))
       item.insurance_payment = PayrollInsuranceComponents.scalar_amount(item)
       reconcile_annual_fica!(item)
+      refuse_negative_corrected_net!(item)
       item
     end
+  end
+
+  # The calculator fits deductions to the corrected pay before the year's
+  # Social Security and Medicare are settled. If the year's FICA then takes
+  # more than that, the corrected paycheck (not just its difference) would
+  # pay below zero. Refuse rather than silently move a deduction.
+  def refuse_negative_corrected_net!(item)
+    return unless item.net_pay.to_d.negative?
+
+    deductions = [ *Array(item.custom_deductions).map { |row| row["label"] || row[:label] },
+      *item.payroll_item_deductions.map(&:label),
+      *item.payroll_item_field_entries.select { |row| row.kind == "deduction" }.map(&:label) ].compact_blank.uniq
+    example = deductions.any? ? " (#{deductions.to_sentence(two_words_connector: ' or ', last_word_connector: ', or ')})" : ""
+    short = ActiveSupport::NumberHelper.number_to_currency(-item.net_pay.to_d)
+    raise InvalidInputError,
+      "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's Social Security and Medicare " \
+      "don't go down by as much as the pay does. Lower a deduction on this correction#{example} by at least #{short}, then preview again."
   end
 
   def annual_fica_context

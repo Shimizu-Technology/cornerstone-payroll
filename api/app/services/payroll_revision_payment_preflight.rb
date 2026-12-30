@@ -36,6 +36,10 @@ class PayrollRevisionPaymentPreflight
       end
       if item.effective_payment_delivery_method == "direct_deposit" && item.net_pay.to_d.positive?
         blockers.concat(Array(direct_deposit_blocker(item)))
+      elsif item.net_pay.to_d.positive? && switched_from_direct_deposit?(item) && !pay_period.voided? && pay_date_passed?
+        # p2.33: switching to paper after payday doesn't unsend the deposit.
+        blockers << "#{item.employee_full_name}: this payment was a direct deposit until it was changed to a paper check, " \
+          "and the pay date has passed, so the deposit counts as sent and this payroll can't be undone"
       end
       delivered = item.check_events.where(check_number: item.check_number, event_type: "delivered").exists?
       reconciled = item.check_reconciliation_events.where(check_number: item.check_number).order(:created_at, :id).last
@@ -186,6 +190,14 @@ class PayrollRevisionPaymentPreflight
       posting.metadata["old_pay_date"].presence&.then { |date| Date.iso8601(date) }
     end
     @pay_date_passed = PayrollBusinessClock.today > [ pay_period.pay_date, *replaced ].min
+  end
+
+  # A committed direct deposit changed to a paper check records the new
+  # check's assignment (PayrollPaymentMethodService#change_committed!).
+  def switched_from_direct_deposit?(item)
+    item.check_events.where(event_type: "assigned")
+      .where("check_events.details ->> 'payment_delivery_change' = 'true' OR check_events.reason LIKE ?",
+        "#{PayrollPaymentMethodService::PAPER_SWITCH_REASON}%").exists?
   end
 
   def time_source_linked?(item)

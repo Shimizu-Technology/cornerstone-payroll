@@ -578,11 +578,46 @@ class PayrollRetirementCalculation
             (ytd_before.fetch(:gross_pay, 0).to_d > prior_payroll_items.sum { |item| item.gross_pay.to_d } && !year_input[:opening_balances_verified])
           raise ArgumentError, "Restricted retirement compensation history is incomplete. Verify the opening eligible compensation and prior plan compensation before calculating matching or a true-up."
         end
-        prior_payroll_items.sum { |item| item.retirement_rule_snapshot["eligible_compensation"].to_d } + year_input.fetch(:eligible_compensation_before_system, 0).to_d
+        prior_payroll_items.sum { |item| recorded_eligible_compensation(item) } + year_input.fetch(:eligible_compensation_before_system, 0).to_d
       else
         ytd_before.fetch(:gross_pay, 0).to_d + year_input.fetch(:eligible_compensation_before_system, 0).to_d
       end
     end
+  end
+
+  def recorded_eligible_compensation(item)
+    return snapshot_eligible_compensation(item) unless item.correction_for_payroll_item_id
+
+    correction_compensation_changes.fetch(item.id)
+  end
+
+  def snapshot_eligible_compensation(item)
+    item.retirement_rule_snapshot.to_h["eligible_compensation"].to_d
+  end
+
+  # A corrective paycheck's snapshot holds the corrected paycheck's whole
+  # eligible compensation, not its change (p2.33). Its change is that whole
+  # less what the paycheck came to when it was issued: the original plus the
+  # earlier corrections still in force then. A correction voided or reversed
+  # before a later one was issued wasn't part of that later one's whole.
+  def correction_compensation_changes
+    @correction_compensation_changes ||= begin
+      original_ids = prior_payroll_items.filter_map(&:correction_for_payroll_item_id).uniq
+      PayrollItem.where(id: original_ids).includes(correction_payroll_items: :pay_period).each_with_object({}) do |original, changes|
+        chain = original.correction_payroll_items.sort_by(&:id)
+        chain.each do |correction|
+          issued_at = correction.pay_period.committed_at || correction.created_at
+          earlier = chain.select { |prior| prior.id < correction.id && correction_in_force_at?(prior, issued_at) }
+          changes[correction.id] = snapshot_eligible_compensation(correction) - snapshot_eligible_compensation(original) -
+            earlier.sum(0.to_d) { |prior| changes.fetch(prior.id) }
+        end
+      end
+    end
+  end
+
+  def correction_in_force_at?(correction, time)
+    period = correction.pay_period
+    (!period.voided? || period.voided_at&.after?(time)) && (correction.payroll_reversed_at.nil? || correction.payroll_reversed_at > time)
   end
 
   def match_compensation
