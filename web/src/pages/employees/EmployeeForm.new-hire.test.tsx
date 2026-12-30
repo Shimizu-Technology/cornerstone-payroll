@@ -117,8 +117,19 @@ describe('Adding a new hire', () => {
     fireEvent.submit(document.getElementById('employee-form')!);
 
     await screen.findByText('Enter the date this W-4 became effective');
+    expect(screen.getByText('1 thing to fix before you can save.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(w4EffectiveDate()));
     expect(mocks.create).not.toHaveBeenCalled();
     expect(w4EffectiveDate().value).toBe('');
+  });
+
+  it('counts several errors and focuses the first field in the form', async () => {
+    view('/companies/1/employees/new');
+    const firstName = await screen.findByLabelText(/First Name/);
+    fireEvent.submit(document.getElementById('employee-form')!);
+    const summary = await screen.findByText(/^\d+ things to fix before you can save\.$/);
+    expect(Number.parseInt(summary.textContent ?? '', 10)).toBeGreaterThan(1);
+    await waitFor(() => expect(document.activeElement).toBe(firstName));
   });
 
   it('keeps the hire date year to 4 digits and refuses a half-typed date in words beside the box', async () => {

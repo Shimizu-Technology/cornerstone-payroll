@@ -99,19 +99,17 @@ describe('Year-end clients list', () => {
 
     renderPage();
 
-    const toDo = await screen.findByRole('region', { name: /To do/ });
+    const toDo = await screen.findByRole('region', { name: /^Clients/ });
     expect(within(toDo).getAllByText('Agana Auto').length).toBeGreaterThan(0);
     expect(within(toDo).getAllByText('4 things to fix').length).toBeGreaterThan(0);
     expect(within(toDo).getAllByText('3 employees need an SSN or address').length).toBeGreaterThan(0);
     expect(within(toDo).getAllByText('W-2s: Cornerstone files · 1099s: No forms this year').length).toBeGreaterThan(0);
     expect(within(toDo).getAllByRole('link', { name: 'Fix Agana Auto' })[0].getAttribute('href')).toBe('/companies/2/year-end?year=2026');
 
-    const ready = screen.getByRole('region', { name: /Ready/ });
-    expect(within(ready).getAllByText('Ready').length).toBeGreaterThan(0);
-    expect(within(ready).getAllByRole('link', { name: 'Open Dededo Dental' }).length).toBeGreaterThan(0);
+    expect(within(toDo).getAllByText('Ready').length).toBeGreaterThan(0);
+    expect(within(toDo).getAllByRole('link', { name: 'Open Dededo Dental' }).length).toBeGreaterThan(0);
 
-    const notFiling = screen.getByRole('region', { name: /Not filed by Harbor Payroll Co/ });
-    expect(within(notFiling).getAllByText('Inactive record').length).toBeGreaterThan(0);
+    expect(within(toDo).getAllByText('Inactive record').length).toBeGreaterThan(0);
     expect(screen.getByText('Hidden: 2 test workspaces and 1 inactive record with no 2026 payroll.')).toBeTruthy();
     expect(mocks.clients).toHaveBeenCalledWith(2026);
   });
@@ -124,7 +122,7 @@ describe('Year-end clients list', () => {
 
     renderPage();
 
-    const toDo = await screen.findByRole('region', { name: /To do/ });
+    const toDo = await screen.findByRole('region', { name: /^Clients/ });
     expect(within(toDo).getAllByText('Check needed').length).toBeGreaterThan(0);
     expect(within(toDo).getAllByText(/Something changed since the W-2s were marked ready/).length).toBeGreaterThan(0);
     expect(within(toDo).getAllByRole('link', { name: 'Check Yigo Market' }).length).toBeGreaterThan(0);
@@ -137,6 +135,22 @@ describe('Year-end clients list', () => {
     renderPage();
 
     expect(await screen.findByText('No clients to show for 2026')).toBeTruthy();
+  });
+
+  it('keeps client positions when refreshing changes their status and priority', async () => {
+    const first = row({ company_id: 1, name: 'First fixture client' });
+    const second = row({ company_id: 2, name: 'Second fixture client' });
+    mocks.clients.mockResolvedValueOnce(overview([first, second])).mockResolvedValueOnce(overview([
+      second, { ...first, status: 'ready', issue_count: 0 }, row({ company_id: 3, name: 'New fixture client' }),
+    ]));
+    renderPage();
+    await screen.findAllByRole('link', { name: 'Fix First fixture client' });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findAllByRole('link', { name: 'Open First fixture client' });
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(rows.map((element) => within(element).getByRole('link').getAttribute('aria-label'))).toEqual([
+      'Open First fixture client', 'Fix Second fixture client', 'Fix New fixture client',
+    ]);
   });
 
   it('shows the error and retries', async () => {

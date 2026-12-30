@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeForm } from './EmployeeForm';
@@ -94,9 +94,9 @@ const contractor = {
   default_payroll_adjustments: [],
 };
 
-function renderForm() {
+function renderForm(hash = '') {
   render(
-    <MemoryRouter initialEntries={['/companies/1/employees/7/edit']}>
+    <MemoryRouter initialEntries={[`/companies/1/employees/7/edit${hash}`]}>
       <Routes>
         <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
       </Routes>
@@ -105,6 +105,11 @@ function renderForm() {
 }
 
 describe('EmployeeForm contractor W-9 hints', () => {
+  it('focuses the checkbox when opened from a W-9 link', async () => {
+    renderForm('#employee-w9-on-file');
+    const checkbox = await screen.findByRole('checkbox', { name: 'W-9 on file' });
+    await waitFor(() => expect(document.activeElement).toBe(checkbox));
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isClient = false;

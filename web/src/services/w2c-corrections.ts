@@ -309,6 +309,8 @@ export interface CreateW2cBatchInput {
   tax_year: number;
   target_agencies: W2cAgency[];
   reason_summary?: string;
+  ssa_original_filing_record_id?: number;
+  drt_original_filing_record_id?: number;
 }
 
 export interface UpdateW2cBatchInput {

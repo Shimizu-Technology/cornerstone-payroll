@@ -58,7 +58,7 @@ import {
   type RowConflictState,
   type RowFieldDrafts,
 } from '@/lib/employee-contact-editor';
-import { employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
+import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
 import {
@@ -645,13 +645,13 @@ export function EmployeeForm() {
   }, [activeCompany?.id, activeCompany?.pay_frequency, companyId, isEditing]);
 
   useEffect(() => {
-    if (!clientManaged || isLoading || loadedEmployee?.id !== Number(id)) return;
+    if (isLoading || loadedEmployee?.id !== Number(id)) return;
     const section = location.hash.slice(1);
-    if (!['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section)) return;
+    if (section !== CONTRACTOR_W9_FIELD_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(section);
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView?.({ block: 'start' });
+      target?.scrollIntoView?.({ block: section === CONTRACTOR_W9_FIELD_ID ? 'center' : 'start' });
     });
     return () => cancelAnimationFrame(frame);
   }, [clientManaged, id, isLoading, loadedEmployee?.id, location.hash, location.key]);
@@ -999,14 +999,23 @@ export function EmployeeForm() {
     notify({ tone: 'success', message: 'Scheduled pay change cancelled.' });
   };
 
-  const focusFirstInvalidField = (fieldName: string | undefined) => {
-    if (!fieldName) return;
+  const focusFirstInvalidField = (fieldNames: string[]) => {
+    if (!fieldNames.length) return;
     requestAnimationFrame(() => {
-      const selector = `[name="${fieldName}"]`;
-      const field = document.querySelector<HTMLElement>(`input[type="date"]${selector}`)
-        || document.querySelector<HTMLElement>(selector);
-      field?.focus();
-      field?.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+      const formElement = document.getElementById('employee-form');
+      const controls = Array.from(formElement?.querySelectorAll<HTMLElement>('input[name]:not([type="hidden"]):enabled, select[name]:enabled, textarea[name]:enabled') ?? []);
+      const names = new Set(fieldNames);
+      if (names.has('w4_effective_on') && w4DigitalEnabled && !staffPaperW4.active) names.add('w4_paper_entry');
+      const targets = controls.filter((control) => names.has(control.getAttribute('name') ?? ''));
+      const fallback = document.getElementById('employee-form-errors');
+      if (fallback) targets.push(fallback);
+      for (const target of targets) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) {
+          target.scrollIntoView?.({ block: 'center' });
+          break;
+        }
+      }
     });
   };
 
@@ -1236,9 +1245,9 @@ export function EmployeeForm() {
       newErrors.default_payroll_adjustments = ['Recurring adjustment labels must be unique within the same treatment'];
     }
     setErrors(newErrors);
-    const firstInvalidField = Object.keys(newErrors)[0];
-    focusFirstInvalidField(firstInvalidField);
-    return !firstInvalidField;
+    const invalidFields = Object.keys(newErrors);
+    focusFirstInvalidField(invalidFields);
+    return invalidFields.length === 0;
   };
 
   const syncServerContactState = (server: ContactEmployee, nextDrafts: RowFieldDrafts | undefined): void => {
@@ -1800,7 +1809,7 @@ export function EmployeeForm() {
           // Keep the attempted calendar date when a new run changes the suggested date.
           setPayChangeTiming((current) => ({ ...current, timing: 'custom', customDate: chosenPayDate || '', acknowledgedPayrollIds: [] }));
           setErrors({ compensation_effective_on: ['Review the open payroll before saving.'] });
-          focusFirstInvalidField('compensation_effective_on');
+          focusFirstInvalidField(['compensation_effective_on']);
           return;
         }
         if (data?.code === 'address_request_pending' && data.pending_request_id) {
@@ -1829,7 +1838,7 @@ export function EmployeeForm() {
         const message = [summary && details.length ? summary.replace(/\.?$/, '.') : summary, ...details].filter(Boolean).join(' ');
         setGeneralError(clientManaged ? maskLifecycleNote(message) : message);
         if ((err.data as { code?: string } | undefined)?.code === 'employee_intake_expired') void intake.reload();
-        focusFirstInvalidField(Object.keys(fieldErrors).find((field) => field !== 'base'));
+        focusFirstInvalidField(Object.keys(fieldErrors));
       } else {
         const message = err instanceof Error ? err.message : 'Failed to save employee';
         setGeneralError(clientManaged ? maskLifecycleNote(message) : message);
@@ -1848,6 +1857,7 @@ export function EmployeeForm() {
     const message = errors[field]?.[0];
     return clientManaged && message ? maskLifecycleNote(message) : message;
   };
+  const formErrorCount = Object.values(errors).filter((messages) => messages.length > 0).length;
 
   const employeeDisplayName = [form.first_name, form.last_name].filter(Boolean).join(' ') || 'this employee';
   const isW2Employee = form.employment_type !== 'contractor';
@@ -1969,6 +1979,11 @@ export function EmployeeForm() {
       )}
 
       <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 sm:p-6 lg:p-8${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
+        {!isEditing && formErrorCount > 0 && (
+          <Alert tone="error" id="employee-form-errors" tabIndex={-1} className="mb-4">
+            {formErrorCount} {formErrorCount === 1 ? 'thing' : 'things'} to fix before you can save.
+          </Alert>
+        )}
         {generalError && (
           <ActionFeedback retryKey={generalErrorFeedbackAttempt} tone="error" message={generalError}><AlertCircle className="w-5 h-5 text-danger-600 shrink-0 mt-0.5" />
             <p className="text-danger-700">
@@ -2703,10 +2718,11 @@ export function EmployeeForm() {
                 <div>
                   <label className="flex items-center gap-3 h-10 mt-6 cursor-pointer">
                     <input
+                      id={CONTRACTOR_W9_FIELD_ID}
                       type="checkbox"
                       checked={form.w9_on_file || false}
                       onChange={(e) => handleChange('w9_on_file', e.target.checked)}
-                      className="h-4 w-4 text-primary-600 rounded border-gray-300 focus:ring-primary-500"
+                      className="h-4 w-4 text-primary-600 rounded border-gray-300 focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
                     />
                     <span className="text-sm text-gray-700">W-9 on file</span>
                   </label>

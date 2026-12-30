@@ -555,6 +555,14 @@ describe('EmployeeWorkspace Contact card', () => {
   });
   afterEach(cleanup);
 
+  it('links directly to the missing W-9 checkbox for a contractor', async () => {
+    apiMocks.get.mockResolvedValue({ data: { ...withContact, employment_type: 'contractor', w9_on_file: false } });
+    renderOverview();
+    expect(await screen.findByText('W-9 not on file')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Go to W-9 on file' }).getAttribute('href'))
+      .toMatch(/\/companies\/1\/employees\/2\/edit.*#employee-w9-on-file$/);
+  });
+
   it('opens the card from Edit contact details, and an address and email save refreshes intake and the app panel', async () => {
     renderOverview();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit contact details' }));

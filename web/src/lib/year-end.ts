@@ -351,6 +351,7 @@ export interface YearEndDocument {
   draft: boolean;
   available: boolean;
   unavailable_reason: string | null;
+  missing_transmitter_code?: boolean;
   download: { path: string; params: Record<string, string | number> };
 }
 

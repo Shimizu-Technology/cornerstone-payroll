@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { AlertCircle, ArrowRight, CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { FilingSubmitterCard } from '@/components/year-end/FilingSubmitterCard';
@@ -13,6 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { yearEndApi } from '@/services/api';
 import { formatGuamDate } from '@/lib/utils';
 import { useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import {
   clientStatusLabel,
   parseYearEndTaxYear,
@@ -20,6 +22,10 @@ import {
   type YearEndClientRow,
   type YearEndClientsOverview,
 } from '@/lib/year-end';
+
+// Keep the initial ordering when staff open a checklist and come back in
+// this tab. A full page reload starts a fresh list.
+const clientOrders = new Map<string, Map<number, number>>();
 
 function statusVariant(row: YearEndClientRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {
   if (row.status === 'ready') return 'success';
@@ -165,18 +171,32 @@ function ClientSection({ title, rows, description }: { title: string; rows: Year
 export function YearEnd(): ReactElement {
   const [searchParams, setSearchParams] = useSearchParams();
   const year = parseYearEndTaxYear(searchParams.get('year'));
-  const [loaded, setLoaded] = useState<YearEndClientsOverview | null>(null);
+  const [loaded, setLoaded] = useState<{ scope: string; overview: YearEndClientsOverview } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const firm = useFirmName();
+  const { activeOrganizationId } = useCompany();
+  const userId = useOptionalAuth()?.user?.id;
+  const orderScope = `${userId}:${activeOrganizationId}:${year}`;
+  const clientOrder = useRef<{ scope: string; positions: Map<number, number> } | null>(null);
 
   const load = useCallback(async (signal: { cancelled: boolean }) => {
     setLoading(true);
     setError(null);
     try {
       const response = await yearEndApi.clients(year);
-      if (!signal.cancelled) setLoaded(response.data);
+      if (signal.cancelled) return;
+      if (clientOrder.current?.scope !== orderScope) {
+        const positions = clientOrders.get(orderScope) ?? new Map<number, number>();
+        if (userId) clientOrders.set(orderScope, positions);
+        clientOrder.current = { scope: orderScope, positions };
+      }
+      const { positions } = clientOrder.current;
+      for (const row of response.data.clients) {
+        if (!positions.has(row.company_id)) positions.set(row.company_id, positions.size);
+      }
+      const clients = [...response.data.clients].sort((a, b) => positions.get(a.company_id)! - positions.get(b.company_id)!);
+      setLoaded({ scope: orderScope, overview: { ...response.data, clients } });
     } catch (err) {
       if (!signal.cancelled) {
         setLoaded(null);
@@ -185,7 +205,7 @@ export function YearEnd(): ReactElement {
     } finally {
       if (!signal.cancelled) setLoading(false);
     }
-  }, [year]);
+  }, [orderScope, userId, year]);
 
   useEffect(() => {
     const signal = { cancelled: false };
@@ -194,12 +214,8 @@ export function YearEnd(): ReactElement {
   }, [load, attempt]);
 
   // Another year's list never shows while the selected year loads.
-  const overview = loaded?.tax_year === year ? loaded : null;
+  const overview = loaded?.scope === orderScope && loaded.overview.tax_year === year ? loaded.overview : null;
   const rows = overview?.clients ?? [];
-  // A client that changed after it was marked ready needs a re-check, so it is on the to-do list too.
-  const toDo = rows.filter((row) => row.status === 'needs_action' || row.status === 'check_needed');
-  const ready = rows.filter((row) => row.status === 'ready');
-  const notFiling = rows.filter((row) => row.status === 'not_filing');
   const hiddenParts = [
     overview?.hidden.test_workspaces ? `${overview.hidden.test_workspaces} test workspace${overview.hidden.test_workspaces === 1 ? '' : 's'}` : null,
     overview?.hidden.inactive_without_payroll ? `${overview.hidden.inactive_without_payroll} inactive record${overview.hidden.inactive_without_payroll === 1 ? '' : 's'} with no ${year} payroll` : null,
@@ -209,7 +225,7 @@ export function YearEnd(): ReactElement {
     <div>
       <Header
         title="Year-end filing"
-        description={`Get every client's ${year} W-2GUs and 1099s ready. Work from the top: the clients with the most left to fix come first.`}
+        description={`Get every client's ${year} W-2GUs and 1099s ready.`}
         contextLabel="Tax year"
         contextValue={String(year)}
         mobileSticky={false}
@@ -233,7 +249,7 @@ export function YearEnd(): ReactElement {
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        <FilingSubmitterCard />
+        <FilingSubmitterCard initiallyOpen={searchParams.get('efile_details') === '1'} />
         {error && (
           <Card role="alert" className="border-danger-200 bg-danger-50/40 p-4 sm:p-5">
             <p className="flex gap-2 font-semibold text-danger-800"><AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />The year-end list could not be loaded.</p>
@@ -276,11 +292,7 @@ export function YearEnd(): ReactElement {
                 </p>
               </Card>
             ) : (
-              <>
-                <ClientSection title="To do" rows={toDo} description="Open a client to see each item and fix it, or to re-check one that changed after it was marked ready." />
-                <ClientSection title="Ready" rows={ready} description="W-2s are marked ready on the current numbers." />
-                <ClientSection title={`Not filed by ${firm}`} rows={notFiling} description="The client, another provider, or nobody files these forms. Nothing to do here unless that changes." />
-              </>
+              <ClientSection title="Clients" rows={rows} description="Client statuses update as you work. Reload the page to sort the list again." />
             )}
 
             {hiddenParts.length > 0 && (

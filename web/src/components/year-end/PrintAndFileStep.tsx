@@ -1,9 +1,11 @@
 import { useState, type ReactElement } from 'react';
+import { Link } from 'react-router';
 import { Download, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ApiError, yearEndApi } from '@/services/api';
 import { saveBlob } from '@/lib/save-blob';
+import { yearEndPath } from '@/lib/routes';
 import type { ActiveYearEndStep, YearEndChecklist, YearEndDocument } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 
@@ -18,7 +20,7 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
   return (
     <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
       {step.data.documents.map((document) => (
-        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={checklist.company.id} onFinalFileDownloaded={onFinalFileDownloaded} />
+        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={checklist.company.id} taxYear={checklist.tax_year} onFinalFileDownloaded={onFinalFileDownloaded} />
       ))}
     </ul>
   );
@@ -35,13 +37,13 @@ function downloadError(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'The file could not be downloaded.';
 }
 
-function DocumentRow({ document, companyId, onFinalFileDownloaded }: { document: YearEndDocument; companyId: number; onFinalFileDownloaded?: () => void }): ReactElement {
+function DocumentRow({ document, companyId, taxYear, onFinalFileDownloaded }: { document: YearEndDocument; companyId: number; taxYear: number; onFinalFileDownloaded?: () => void }): ReactElement {
   const stillMounted = useStillMounted();
   const [confirmed, setConfirmed] = useState(false);
   const needsConfirmation = document.draft && !!document.draft_confirmation;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const headingId = `year-end-document-${document.key}`;
+  const headingId = `year-end-document-${document.key}${document.draft ? '-draft' : ''}`;
 
   async function download() {
     if (loading || !document.available || (needsConfirmation && !confirmed)) return;
@@ -76,6 +78,13 @@ function DocumentRow({ document, companyId, onFinalFileDownloaded }: { document:
         )}
         {!document.available && document.unavailable_reason && (
           <p className="mt-2 text-sm text-neutral-700">{document.unavailable_reason}</p>
+        )}
+        {document.missing_transmitter_code && (
+          <p className="mt-2 text-sm text-warning-900">
+            The final file needs your transmitter control code (TCC) from Guam DRT. An organization admin can add it under{' '}
+            <Link className="font-semibold underline underline-offset-2" to={`${yearEndPath(taxYear)}&efile_details=1#filing-submitter`}>Your firm’s e-file details</Link>.
+            {' '}The draft below uses a test code.
+          </p>
         )}
         {document.available && needsConfirmation && (
           <label className="mt-3 flex min-h-11 items-start gap-2 text-sm text-neutral-700">

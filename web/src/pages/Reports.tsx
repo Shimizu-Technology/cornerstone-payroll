@@ -1085,6 +1085,7 @@ export function W2GuPanel() {
           <FilingEvidencePanel
             filingType="w2_gu_w3_ss"
             taxYear={year}
+            companyId={activeCompanyId ?? undefined}
             preparationReady={filing?.status === 'filing_ready'}
             readinessMessage="Run preflight and mark the W-2GU / W-3SS wage submission ready before recording delivery to the agency."
           />

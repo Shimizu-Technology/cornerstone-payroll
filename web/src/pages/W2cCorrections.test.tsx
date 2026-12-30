@@ -186,6 +186,34 @@ async function openEditor() {
 afterEach(() => cleanup());
 
 describe('W2cCorrections', () => {
+  it('starts a correction for the year and agency on the filing link and sends the original record ID', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ tax_year: 2026 }), meta: meta() });
+    renderPage(['/app/w2c-corrections?company_id=7&tax_year=2026&filing_id=52&agency=drt']);
+    const dialog = await screen.findByRole('dialog', { name: 'New W-2c batch' });
+    expect((within(dialog).getByLabelText('Tax year') as HTMLInputElement).value).toBe('2026');
+    expect((within(dialog).getByLabelText('Agencies') as HTMLSelectElement).value).toBe('drt');
+    fireEvent.change(within(dialog).getByLabelText('Reason for the corrections'), { target: { value: 'Client reported an incorrect name' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start batch' }));
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(7, {
+      tax_year: 2026, target_agencies: ['drt'], reason_summary: 'Client reported an incorrect name', drt_original_filing_record_id: 52,
+    }));
+  });
+
+  it('previews a name change and the on-file SSN without showing the full previously reported number', async () => {
+    apiMocks.upsertItem.mockResolvedValue({ data: detail(), meta: meta() });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    fireEvent.change(within(dialog).getByLabelText('Previously Reported SSN'), { target: { value: '000-00-6789' } });
+    fireEvent.change(within(dialog).getByLabelText('Correct SSN'), { target: { value: 'on_file' } });
+    expect(within(dialog).getByText(/SSN: XXX-XX-6789 → XXX-XX-3456 on file/)).toBeTruthy();
+    expect(within(dialog).getByTestId('w2c-change-count').textContent).toBe('SSN selected for correction.');
+    expect(dialog.textContent).not.toContain('000-00-6789');
+    fireEvent.change(within(dialog).getByLabelText('Last name previously reported'), { target: { value: 'Previous' } });
+    expect(within(dialog).getByText(/Last name: Previous/)).toBeTruthy();
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save correction' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ use_employee_ssn_for_after: true })));
+  });
   it('lists batches and shows masked SSNs, blockers, deltas, and W-3c totals in the detail', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));

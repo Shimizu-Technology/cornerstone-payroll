@@ -83,6 +83,12 @@ function parsePositiveIntParam(raw: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+interface FilingLink {
+  id: number;
+  year: number;
+  agency: W2cAgency | 'legacy';
+}
+
 export function W2cCorrections() {
   const { activeCompanyId, activeCompany, companies, loading: companiesLoading, switchCompany } = useCompany();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -90,6 +96,13 @@ export function W2cCorrections() {
   const hasBatchParam = searchParams.has('batch_id');
   const requestedCompanyId = parsePositiveIntParam(searchParams.get('company_id'));
   const requestedBatchId = parsePositiveIntParam(searchParams.get('batch_id'));
+  const filingId = parsePositiveIntParam(searchParams.get('filing_id'));
+  const filingYear = parsePositiveIntParam(searchParams.get('tax_year'));
+  const filingAgency = searchParams.get('agency');
+  const linkedFiling = requestedCompanyId && filingId && filingYear && filingYear >= 1900 && filingYear <= 9999
+    && (filingAgency === 'ssa' || filingAgency === 'drt' || (filingAgency === 'legacy' && filingYear < 2026))
+    ? { id: filingId, year: filingYear, agency: filingAgency } satisfies FilingLink : null;
+  const hasLinkedFiling = linkedFiling !== null;
   const [pendingDeepLink, setPendingDeepLink] = useState<{ companyId: number; batchId: number } | null>(null);
   const handledDeepLinkRef = useRef<string | null>(null);
 
@@ -99,31 +112,35 @@ export function W2cCorrections() {
       return;
     }
 
-    const deepLinkKey = `${searchParams.get('company_id') ?? ''}:${searchParams.get('batch_id') ?? ''}`;
+    const deepLinkKey = searchParams.toString();
     if (handledDeepLinkRef.current === deepLinkKey) return;
 
     const clearDeepLinkParams = () => {
       const next = new URLSearchParams(searchParams);
       next.delete('company_id');
       next.delete('batch_id');
+      next.delete('filing_id');
+      next.delete('tax_year');
+      next.delete('agency');
       setSearchParams(next, { replace: true });
     };
 
     if (requestedCompanyId) {
       if (requestedCompanyId === activeCompanyId) {
         handledDeepLinkRef.current = deepLinkKey;
-        clearDeepLinkParams();
+        if (!hasLinkedFiling) clearDeepLinkParams();
         return;
       }
       if (companiesLoading) return;
       handledDeepLinkRef.current = deepLinkKey;
-      if (companies?.some((company) => company.id === requestedCompanyId)) {
+      const canSwitchToLinkedCompany = companies?.some((company) => company.id === requestedCompanyId);
+      if (canSwitchToLinkedCompany) {
         const switched = switchCompany?.(requestedCompanyId);
         if (switched !== false && requestedBatchId !== null) {
           setPendingDeepLink({ companyId: requestedCompanyId, batchId: requestedBatchId });
         }
       }
-      clearDeepLinkParams();
+      if (!hasLinkedFiling || !canSwitchToLinkedCompany) clearDeepLinkParams();
       return;
     }
 
@@ -137,6 +154,7 @@ export function W2cCorrections() {
     companiesLoading,
     hasBatchParam,
     hasCompanyParam,
+    hasLinkedFiling,
     requestedBatchId,
     requestedCompanyId,
     searchParams,
@@ -169,14 +187,16 @@ export function W2cCorrections() {
       companyId={activeCompanyId}
       companyName={activeCompany?.name ?? 'this client'}
       initialBatchId={initialBatchId}
+      filing={requestedCompanyId === activeCompanyId ? linkedFiling : null}
     />
   );
 }
 
-function W2cWorkspace({ companyId, companyName, initialBatchId }: {
+function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
   companyId: number;
   companyName: string;
   initialBatchId: number | null;
+  filing: FilingLink | null;
 }) {
   const [batches, setBatches] = useState<W2cBatchSummary[]>([]);
   const [meta, setMeta] = useState<W2cAccessMeta | null>(null);
@@ -184,6 +204,15 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialBatchId);
   const [creating, setCreating] = useState(false);
+  const [dismissedFilingId, setDismissedFilingId] = useState<number | null>(null);
+  const filingForNewBatch = filing?.id !== dismissedFilingId ? filing : null;
+  const filingYear = filing?.year;
+  const shownBatches = filingYear ? batches.filter((batch) => batch.tax_year === filingYear) : batches;
+
+  function closeNewBatch() {
+    setCreating(false);
+    setDismissedFilingId(filing?.id ?? null);
+  }
 
   useEffect(() => {
     if (initialBatchId !== null) {
@@ -239,7 +268,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
 
         <section aria-labelledby="w2c-batches-heading" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
           <div className="flex items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
-            <h2 id="w2c-batches-heading" className="text-sm font-semibold text-neutral-900">Batches</h2>
+          <h2 id="w2c-batches-heading" className="text-sm font-semibold text-neutral-900">{filingYear ? `${filingYear} batches` : 'Batches'}</h2>
             <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => void load()} disabled={loading}>
               <RefreshCw className="mr-1 h-4 w-4" aria-hidden="true" />
               Refresh
@@ -247,7 +276,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
           </div>
           {loading && batches.length === 0 ? (
             <p role="status" className="px-4 py-6 text-sm text-neutral-600">Loading W-2c batches…</p>
-          ) : batches.length === 0 ? (
+          ) : shownBatches.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <FileText className="mx-auto h-8 w-8 text-neutral-400" aria-hidden="true" />
               <p className="mt-2 text-sm font-medium text-neutral-900">No W-2c batches yet</p>
@@ -257,7 +286,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
             </div>
           ) : (
             <ul className="divide-y divide-neutral-100">
-              {batches.map((batch) => (
+              {shownBatches.map((batch) => (
                 <li key={batch.id}>
                   <button
                     type="button"
@@ -289,13 +318,15 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
         )}
       </div>
 
-      {creating && (
+      {meta?.writable && (creating || filingForNewBatch) && (
         <NewBatchDialog
+          key={filing?.id ?? 'new'}
           companyId={companyId}
-          defaultYear={meta ? Number(meta.guam_today.slice(0, 4)) - 1 : new Date().getFullYear() - 1}
-          onClose={() => setCreating(false)}
+          defaultYear={filingYear ?? Number(meta.guam_today.slice(0, 4)) - 1}
+          filing={filing}
+          onClose={closeNewBatch}
           onCreated={(batch) => {
-            setCreating(false);
+            closeNewBatch();
             setSelectedId(batch.id);
             void load();
           }}
@@ -305,14 +336,15 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
   );
 }
 
-function NewBatchDialog({ companyId, defaultYear, onClose, onCreated }: {
+function NewBatchDialog({ companyId, defaultYear, filing, onClose, onCreated }: {
   companyId: number;
   defaultYear: number;
+  filing: FilingLink | null;
   onClose: () => void;
   onCreated: (batch: W2cBatchDetail) => void;
 }) {
   const [taxYear, setTaxYear] = useState(String(defaultYear));
-  const [target, setTarget] = useState('ssa,drt');
+  const [target, setTarget] = useState(filing ? (filing.agency === 'legacy' ? '' : filing.agency) : 'ssa,drt');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -323,7 +355,12 @@ function NewBatchDialog({ companyId, defaultYear, onClose, onCreated }: {
     setError(null);
     try {
       const agencies = TARGET_OPTIONS.find((option) => option.value === target)?.agencies ?? ['ssa', 'drt'];
-      const response = await w2cCorrectionsApi.create(companyId, { tax_year: Number(taxYear), target_agencies: agencies, reason_summary: reason });
+      const response = await w2cCorrectionsApi.create(companyId, {
+        tax_year: Number(taxYear),
+        target_agencies: agencies,
+        reason_summary: reason,
+        ...(filing && (target === 'ssa' || target === 'drt') ? { [`${target}_original_filing_record_id`]: filing.id } : {}),
+      });
       onCreated(response.data);
     } catch (failure) {
       setError(errorMessage(failure, 'Could not start the batch.'));
@@ -337,18 +374,20 @@ function NewBatchDialog({ companyId, defaultYear, onClose, onCreated }: {
       <DialogContent className="w-full max-w-lg">
         <DialogHeader>
           <DialogTitle>New W-2c batch</DialogTitle>
-          <DialogDescription>Use separate SSA-only and Guam DRT-only batches when the two agencies hold different Previously Reported values.</DialogDescription>
+          <DialogDescription>{filing ? 'This batch will use the original wage filing you opened.' : 'Use separate SSA-only and Guam DRT-only batches when the two agencies hold different Previously Reported values.'}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="mt-4 space-y-4">
           {error && <Alert tone="error">{error}</Alert>}
           <div>
             <Label htmlFor="w2c-tax-year">Tax year</Label>
-            <Input id="w2c-tax-year" inputMode="numeric" value={taxYear} onChange={(event) => setTaxYear(event.target.value)} />
+            <Input id="w2c-tax-year" inputMode="numeric" value={taxYear} readOnly={!!filing} onChange={(event) => setTaxYear(event.target.value)} />
           </div>
           <div>
             <Label htmlFor="w2c-target">Agencies</Label>
-            <Select id="w2c-target" value={target} onChange={(event) => setTarget(event.target.value)}>
-              {TARGET_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            <Select id="w2c-target" required value={target} disabled={!!filing && filing.agency !== 'legacy'} onChange={(event) => setTarget(event.target.value)}>
+              {filing?.agency === 'legacy' && <option value="">Choose the agency that accepted the original</option>}
+              {TARGET_OPTIONS.filter((option) => !filing || (filing.agency === 'legacy' ? option.agencies.length === 1 : option.value === filing.agency))
+                .map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </Select>
           </div>
           <div>

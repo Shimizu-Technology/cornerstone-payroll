@@ -392,6 +392,9 @@ export function StaffPaperW4Section({
             Leave unchecked when editing other employee details. {awaitingReview ? 'Check this box to submit a signed paper Form W-4 for review.' : 'Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.'}
           </p>
         )}
+        {!value.active && getFieldError('w4_effective_on') && (
+          <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_effective_on')}</p>
+        )}
       </div>
 
       {value.active && (
