@@ -102,6 +102,7 @@ import {
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import type { CompanyListItem } from '@/services/api';
 import { coworkerAccessBlock } from '@/lib/coworker-access';
+import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
@@ -157,7 +158,7 @@ export interface NavigationGroup {
   foldable?: boolean;
 }
 
-export interface NavigationCompany {
+export interface NavigationCompany extends Partial<Pick<CompanyListItem, 'portal_payroll_files_enabled' | 'payroll_intake_adapters' | 'payroll_intake_source_types'>> {
   id: number;
   active?: boolean;
   demo?: boolean;
@@ -623,8 +624,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isClient,
     icon: FileSpreadsheet,
     // Clients ask "when is it due?" in their own words (wave 6 retest).
-    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff',
-      'owner', 'owner pay', 'same every payday', 'every payday', 'repeat', 'recurring'],
+    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff'],
+  },
+  {
+    id: 'portal-payday-changes',
+    label: 'Owner pay and other changes for a payday',
+    description: 'Open a pay period and answer what changed: owner pay, wages, new hires and deductions.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/payroll-files',
+    // Only for someone who can really send them: the change form isn't there otherwise.
+    visible: (ctx) => ctx.isClient && ctx.user?.client_access_level !== 'viewer' && !ctx.supportSession && hasPortalSubmittableAdapter(ctx.activeCompany),
+    icon: FileSpreadsheet,
+    keywords: ['owner', 'owner pay', 'same every payday', 'every payday', 'repeat', 'recurring'],
+    searchOnly: true,
   },
   {
     id: 'portal-messages',
@@ -635,7 +648,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/messages',
     visible: (ctx) => ctx.isClient,
     icon: MessagesSquare,
-    keywords: ['messages', 'chat', 'conversations', 'payroll team', 'bookkeeper', 'accountant', 'contact', 'ask', 'question', 'phone number', 'help'],
+    keywords: ['messages', 'chat', 'conversations', 'payroll team', 'bookkeeper', 'accountant', 'contact', 'ask', 'question', 'help'],
     count: (ctx) => ctx.counts?.unread_count,
   },
   {

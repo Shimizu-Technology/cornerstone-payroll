@@ -817,9 +817,10 @@ it('says when Stop takes effect on a deduction, and how to ask for one last paym
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'deduction' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.queryByText(/Stop means nothing is taken out this payday or after/)).toBeNull();
+  expect(screen.queryByText(/^Stop asks /)).toBeNull();
   fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'stop' } });
-  expect(screen.getByText(/Stop means nothing is taken out this payday or after\. If it should come out one last time this payday, write/)).toBeTruthy();
+  const note = screen.getByText(/^Stop asks .+ to take nothing out this payday or after\. If it should come out one last time this payday, write/);
+  expect(screen.getByLabelText('Action').getAttribute('aria-describedby')).toBe(note.id);
 });
 
 it('never drops a change typed now when the client answers No, and keeps every word', async () => {

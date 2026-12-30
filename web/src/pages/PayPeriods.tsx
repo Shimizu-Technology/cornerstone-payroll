@@ -81,13 +81,14 @@ function clientApprovalLabel(period: PayRunListRecord): string | undefined {
 }
 
 /**
- * What a payday's row says about the client's files. A client that never sends
- * files here says so: with no words, staff can't tell "sent" from "not tracked".
+ * What a payday's row says about the client's files. A client with payroll file
+ * sending off says so: with no words, staff can't tell "sent" from "not tracked".
+ * They can still share a file in Messages, so it speaks of the setup only.
  */
 function clientFilesNote(period: PayRunListRecord, clientSendsFiles: boolean | undefined): string | undefined {
   if (period.client_files_status) return CLIENT_FILES_LABEL[period.client_files_status];
   const waiting = period.record_type === 'native' && period.status === 'draft' && period.run_purpose === 'regular' && period.correction_status !== 'voided';
-  return waiting && clientSendsFiles === false ? 'This client doesn’t send files here' : undefined;
+  return waiting && clientSendsFiles === false ? 'This client isn’t set up to send payroll files here' : undefined;
 }
 
 function payPeriodListStatus(period: PayRunListRecord): string {
@@ -97,7 +98,7 @@ function payPeriodListStatus(period: PayRunListRecord): string {
 
 interface PayPeriodMobileCardProps {
   period: PayRunListRecord;
-  /** False when this client never sends payroll files in the app. */
+  /** False when this client isn't set up to send payroll files. */
   clientSendsFiles?: boolean;
   readOnly: boolean;
   commitBlocked: boolean;

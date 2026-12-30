@@ -326,8 +326,8 @@ describe('PayPeriods test workspaces', () => {
   });
 });
 
-it('says when a client never sends files here, and only on a draft regular payday', async () => {
-  const note = 'This client doesn’t send files here';
+it('says when a client isn’t set up to send files, and only on a draft regular payday', async () => {
+  const note = 'This client isn’t set up to send payroll files here';
   const rows = [
     { ...editablePeriod, status: 'draft' as const },
     { ...editablePeriod, key: 'native:13', id: 13, start_date: '2026-09-07', end_date: '2026-09-20', status: 'committed' as const },

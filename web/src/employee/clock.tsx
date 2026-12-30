@@ -1694,7 +1694,12 @@ function ClockActionControls({
   // a button that did nothing (retest, M3). Bring it into view.
   const errorRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (errorNotice && !submitting) errorRef.current?.scrollIntoView?.({ block: 'nearest' });
+    const message = errorRef.current;
+    if (!errorNotice || submitting || !message) return;
+    // On a slow connection they may already be typing in another form on the page: leave them there.
+    const focused = document.activeElement;
+    if (focused?.matches('input, select, textarea') && !message.parentElement?.contains(focused)) return;
+    message.scrollIntoView?.({ block: 'nearest' });
   }, [errorNotice, submitting]);
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
