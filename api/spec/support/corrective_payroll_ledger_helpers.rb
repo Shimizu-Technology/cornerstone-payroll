@@ -43,6 +43,21 @@ module CorrectivePayrollLedgerHelpers
     expect(earnings.sum { |line| line.amount.to_d }.round(2)).to eq(item.gross_pay), "taxable earnings detail"
   end
 
+  # p2.33: a correction is voided only while it is the last change to the
+  # year. Undoing an earlier correction while later ones are live is refused,
+  # so this checks that, then voids them newest first.
+  def void_through!(target, *later, reason: "Reverse selected supplemental")
+    void = ->(item) do
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: item.pay_period, actor: actor, reason: reason, acknowledge_later_runs: true)
+    end
+    if later.any?
+      expect { void.call(target) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /was issued after this one\. Void that one first/)
+    end
+    later.reverse_each { |item| void.call(item) }
+    void.call(target)
+  end
+
   def freeze_history(item)
     [ item.attributes, item.payroll_item_earnings.order(:id).map(&:attributes),
       item.payroll_item_deductions.order(:id).map(&:attributes), item.payroll_item_field_entries.order(:id).map(&:attributes) ]

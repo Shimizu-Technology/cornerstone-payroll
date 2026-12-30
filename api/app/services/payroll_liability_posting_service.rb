@@ -392,7 +392,7 @@ class PayrollLiabilityPostingService
       end
       next unless category
       definition = field_entry.payroll_field_definition
-      authority = posted_correction_authority(item, :field, definition&.id, field_entry.label) || definition&.payee_name.presence || default_authority
+      authority = posted_correction_authority(item, :field, definition&.id, field_entry.label, category) || definition&.payee_name.presence || default_authority
       component_key = "payroll_field:#{definition&.id || "snapshot"}:#{field_entry.id}"
 
       entry_row(
@@ -441,7 +441,7 @@ class PayrollLiabilityPostingService
         item: item,
         component_key: "deduction_type:#{type&.id || "snapshot"}:#{deduction.id}",
         category: category,
-        authority: posted_correction_authority(item, :deduction, type&.id, deduction.label) || type&.name.presence || deduction.label,
+        authority: posted_correction_authority(item, :deduction, type&.id, deduction.label, category) || type&.name.presence || deduction.label,
         amount: deduction.amount.to_d.round(2),
         rule: nil,
         metadata: {
@@ -467,9 +467,9 @@ class PayrollLiabilityPostingService
   # the payee the original (or the earlier correction that added the
   # component) was posted to, even if the field or deduction has a new payee
   # now (p2.33). Rows from voided corrections are reversed and don't count.
-  # When the original carried the component but nothing posted shows its
-  # payee, today's payee would be a guess, so the correction is held.
-  def posted_correction_authority(item, kind, id, label)
+  # When the original carried a garnishment or child support but nothing
+  # posted shows its payee, today's payee would be a guess, so it is held.
+  def posted_correction_authority(item, kind, id, label, category)
     return unless item.correction_entry? && id
 
     @posted_correction_authorities ||= {}
@@ -490,7 +490,7 @@ class PayrollLiabilityPostingService
     end
     authorities.fetch([ kind, id ]) do
       rows = kind == :field ? PayrollItemFieldEntry.where(payroll_field_definition_id: id) : PayrollItemDeduction.where(deduction_type_id: id)
-      next unless rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?
+      next unless category.in?(%w[garnishment child_support]) && rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?
 
       raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
         "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
