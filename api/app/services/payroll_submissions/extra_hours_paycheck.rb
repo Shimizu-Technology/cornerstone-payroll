@@ -185,7 +185,7 @@ module PayrollSubmissions
           [ "overtime", "#{line.fetch('label')} OT", line.fetch("overtime_hours").to_d, overtime_rate ]
         ]
       end.filter_map do |category, label, hours, rate|
-        next if hours.zero?
+        next if hours.zero? || rate.zero? # Calculate writes no line for a $0 job
 
         PayrollItemEarning.new(company_id: item.company_id, category: category, label: label, hours: hours, rate: rate,
           amount: PayrollEarningsRounding.line_amount(hours * rate)).attributes.except(*EARNING_IDS)

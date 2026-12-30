@@ -1415,9 +1415,11 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     end
 
     # A job that pays less than the worker's default rate, alone and in both orders.
-    { "one job" => %w[bar], "the default-rate job first" => %w[maintenance bar], "the other job first" => %w[bar maintenance] }.to_a.product([ false, true ]).each do |(name, order), calculated|
+    { "one job" => %w[bar], "the default-rate job first" => %w[maintenance bar], "the other job first" => %w[bar maintenance],
+      "an unpaid job too" => %w[maintenance training] }.to_a.product([ false, true ]).each do |(name, order), calculated|
       it "pays a corrected send once for a worker in neither file with #{name}#{', after Calculate' if calculated}" do
-        jobs = { "maintenance" => manual_job, "bar" => create(:employee_wage_rate, employee: manual_worker, label: "Bar", rate: 30) }
+        jobs = { "maintenance" => manual_job, "bar" => create(:employee_wage_rate, employee: manual_worker, label: "Bar", rate: 30),
+          "training" => create(:employee_wage_rate, employee: manual_worker, label: "Training", rate: 0) }
         rows = ->(hours) do
           [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ] + order.zip(hours).map do |key, count|
             { "kind" => "extra_hours", "employee_id" => manual_worker.id, "employee_wage_rate_id" => jobs.fetch(key).id,
