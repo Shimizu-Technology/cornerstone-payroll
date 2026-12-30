@@ -370,23 +370,40 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
       expect(PayrollRevisionPaymentPreflight.new(pay_period: period.reload).call[:blockers]).to eq([ "Only a committed, active payroll can be reversed" ])
     end
 
-    it "stays blocked when a pay date that already passed is corrected to a later day" do
+    it "uses the earliest pay date the payroll ever had, even when a correction is repeated" do
       commit_direct_deposit
       period.non_employee_checks.sole.void!(reason: "The pay date is changing")
       travel_to(Time.utc(2026, 10, 9, 2))
-      PayPeriodPayDateCorrectionService.call(pay_period: period, new_pay_date: Date.new(2026, 10, 12), reason: "Typed wrong", actor: actor)
+      [ 12, 10 ].each { |day| correct_pay_date(day) }
       expect(blockers).to be_empty
-      travel_to(Time.utc(2026, 10, 13, 2))
-      PayPeriodPayDateCorrectionService.call(pay_period: period.reload, new_pay_date: Date.new(2026, 10, 20), reason: "Typed wrong again", actor: actor)
+      travel_to(Time.utc(2026, 10, 11, 2))
+      correct_pay_date(12)
       expect(blockers).to match(/pay date has passed/)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
     end
 
-    it "keeps the original payment method when the profile changed since" do
+    def correct_pay_date(day)
+      PayPeriodPayDateCorrectionService.call(pay_period: period.reload, new_pay_date: Date.new(2026, 10, day), reason: "Typed wrong", actor: actor)
+    end
+
+    it "keeps the original payment method however the profile changes, until staff change it on the redo" do
       commit_direct_deposit
-      employee.update!(payment_delivery_method: "paper_check", readiness_gate_enforced: true)
-      revised = reopen!.payroll_items.sole
-      revised.sync_payment_delivery_method_for_calculation!
+      employee.update!(payment_delivery_method: "direct_deposit", readiness_gate_enforced: true)
+      revision = reopen!
+      revised = revision.payroll_items.sole
+      employee.update!(payment_delivery_method: "paper_check")
+      revised.reload.calculate!
       expect(revised.payment_delivery_method).to eq("direct_deposit")
+      employee.update!(payment_delivery_method: "direct_deposit")
+      revised.reload.calculate!
+      employee.update!(payment_delivery_method: "paper_check")
+      revised.reload.calculate!
+      expect(revised.reload).to have_attributes(payment_delivery_method: "direct_deposit", check_number: nil)
+
+      revision.update!(status: "calculated")
+      PayrollPaymentMethodService.new(payroll_item: revised, method: "paper_check", actor: actor, reason: "Asked for a check").call
+      revised.reload.calculate!
+      expect(revised.payment_delivery_method).to eq("paper_check")
     end
 
     it "keeps a legacy paper check that never recorded its method" do

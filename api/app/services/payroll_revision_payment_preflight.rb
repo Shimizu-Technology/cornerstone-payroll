@@ -176,16 +176,16 @@ class PayrollRevisionPaymentPreflight
     end
   end
 
-  # Correcting a pay date after it passed doesn't unsend that day's deposits.
-  # Each correction's append-only liability posting keeps the date it replaced.
+  # Correcting a pay date doesn't unsend deposits already made for the date it
+  # replaced, so the earliest date this payroll ever had is the cutoff. Each
+  # correction's append-only liability posting keeps the date it replaced.
   def pay_date_passed?
     return @pay_date_passed if defined?(@pay_date_passed)
 
-    @pay_date_passed = PayrollBusinessClock.today > pay_period.pay_date ||
-      pay_period.payroll_liability_postings.where(posting_type: "replacement").any? do |posting|
-        replaced = posting.metadata["old_pay_date"]
-        replaced.present? && PayrollBusinessClock.date_for(posting.created_at) > Date.iso8601(replaced)
-      end
+    replaced = pay_period.payroll_liability_postings.where(posting_type: "replacement").filter_map do |posting|
+      posting.metadata["old_pay_date"].presence&.then { |date| Date.iso8601(date) }
+    end
+    @pay_date_passed = PayrollBusinessClock.today > [ pay_period.pay_date, *replaced ].min
   end
 
   def time_source_linked?(item)

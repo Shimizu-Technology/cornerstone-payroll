@@ -128,7 +128,7 @@ class PayrollItem < ApplicationRecord
       pay_period: pay_period,
       client_managed: client_managed
     )
-    if scoped && pay_period.status.in?(%w[draft calculated]) && !copied_payment_method_uncalculated? &&
+    if scoped && pay_period.status.in?(%w[draft calculated]) && !payment_method_kept_from_original? &&
         (new_record? || !payment_delivery_method_overridden_in_snapshot?)
       self.payment_delivery_method = employee&.payment_delivery_method.presence || "paper_check"
     else
@@ -136,12 +136,11 @@ class PayrollItem < ApplicationRecord
     end
   end
 
-  # A redone payroll starts with the way the original paid each person. Its
-  # first calculation keeps that and records it; a profile changed since then
-  # never switches someone between a check and a deposit unnoticed.
-  def copied_payment_method_uncalculated?
-    financial_correction_origin_item_id.present? && payment_delivery_method.present? &&
-      !calculation_context_snapshot.to_h.key?("item_payment_delivery_method")
+  # A redone payroll pays each person the way the original did, however often it
+  # is calculated and whatever their profile says now, until staff change the
+  # method on the redo itself.
+  def payment_method_kept_from_original?
+    financial_correction_origin_item_id.present? && payment_delivery_method.present?
   end
 
   # True when this row was created by IssueCorrectivePaycheckService and
