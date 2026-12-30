@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PdfPreview } from './PdfPreview';
+import { rememberFile } from '@/lib/file-purpose';
 
 const pdfMocks = vi.hoisted(() => ({ destroy: vi.fn(), getDocument: vi.fn(), getPage: vi.fn(), cancel: vi.fn() }));
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: pdfMocks.getDocument }));
@@ -165,4 +166,23 @@ it('does not expose a new document canvas when a canceled old paint completes', 
   expect(pdfMocks.cancel).toHaveBeenCalled();
   await act(async () => { finishNewPaint(); });
   await waitFor(() => expect(canvas.style.visibility).toBe('visible'));
+});
+
+it('records a print or a save from the open preview, and still does both when the record fails', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:recorded');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  const record = vi.fn().mockRejectedValue(new Error('offline'));
+  const blob = new Blob(['%PDF-recorded']);
+  rememberFile(blob, record);
+  render(<PdfPreview artifact={{ blob, filename: 'recorded.pdf' }} onClose={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Open to print' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+
+  expect(record.mock.calls).toEqual([['print'], ['save']]);
+  expect(open).toHaveBeenCalledOnce();
+  expect(click).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('alert')).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { forPurpose, recordFileUse } from '@/lib/file-purpose';
 import { ADDITIONAL_GUAM_INCOME_TAX, GUAM_INCOME_TAX, GUAM_INCOME_TAX_WITHHELD } from '@/lib/payrollLabels';
 import { formatGuamDateTime } from '@/lib/utils';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
@@ -296,7 +297,7 @@ export function PayrollRegisterPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.payrollRegisterCsv(selectedPayRunKey);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.payrollRegisterCsv(selectedPayRunKey));
       triggerDownload(blob, filename || `payroll_register_${selectedPayRunKey.replace(':', '-')}.csv`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -310,7 +311,7 @@ export function PayrollRegisterPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.payrollRegisterPdf(selectedPayRunKey);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.payrollRegisterPdf(selectedPayRunKey));
       previewPdf({ blob, filename: filename || `payroll_register_${selectedPayRunKey.replace(':', '-')}.pdf`, title: 'Payroll register preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -324,7 +325,7 @@ export function PayrollRegisterPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.payrollRegisterXlsx(selectedPayRunKey);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.payrollRegisterXlsx(selectedPayRunKey));
       triggerDownload(blob, filename || `payroll_register_${selectedPayRunKey.replace(':', '-')}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -341,9 +342,9 @@ export function PayrollRegisterPanel() {
         runs: payPeriods,
         format,
         fetchReport: (runKey) => reportsApi.payrollRegister(runKey),
-        fetchFile: (runKey) => format === 'pdf'
+        fetchFile: (runKey) => forPurpose('save', () => format === 'pdf'
           ? reportsApi.payrollRegisterPdf(runKey)
-          : reportsApi.payrollRegisterXlsx(runKey),
+          : reportsApi.payrollRegisterXlsx(runKey)),
       });
       triggerDownload(blob, filename);
     } catch (err) {
@@ -494,7 +495,7 @@ function TaxSummaryPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.taxSummaryCsv(periodParams);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.taxSummaryCsv(periodParams));
       triggerDownload(blob, filename || `tax_summary_${year}${quarter ? `_q${quarter}` : ''}.csv`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -507,7 +508,7 @@ function TaxSummaryPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.taxSummaryPdf(periodParams);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.taxSummaryPdf(periodParams));
       previewPdf({ blob, filename: filename || `tax_summary_${year}${quarter ? `_q${quarter}` : ''}.pdf`, title: 'Tax summary preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -520,7 +521,7 @@ function TaxSummaryPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.taxSummaryXlsx(periodParams);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.taxSummaryXlsx(periodParams));
       triggerDownload(blob, filename || `tax_summary_${year}${quarter ? `_q${quarter}` : ''}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -842,7 +843,7 @@ export function W2GuPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.w2GuCsv(year);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.w2GuCsv(year));
       triggerDownload(blob, filename || `w2gu_${year}.csv`);
     } catch (err: unknown) {
       setError(extractErrorMessage(err));
@@ -855,7 +856,7 @@ export function W2GuPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.w2GuPdf(year);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.w2GuPdf(year));
       previewPdf({ blob, filename: filename || `w2gu_${year}.pdf`, title: 'W-2GU preview' });
     } catch (err: unknown) {
       setError(extractErrorMessage(err));
@@ -868,7 +869,7 @@ export function W2GuPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.w2GuXlsx(year);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.w2GuXlsx(year));
       triggerDownload(blob, filename || `w2gu_${year}.xlsx`);
     } catch (err: unknown) {
       setError(extractErrorMessage(err));
@@ -1321,7 +1322,7 @@ export function EmployeePayHistoryPanel(): ReactNode {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employeePayHistoryXlsx(selectedEmployeeId, periodParams);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.employeePayHistoryXlsx(selectedEmployeeId, periodParams));
       triggerDownload(blob, filename || `employee_pay_history_${selectedEmployeeId}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -1335,7 +1336,7 @@ export function EmployeePayHistoryPanel(): ReactNode {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employeePayHistoryPdf(selectedEmployeeId, periodParams);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.employeePayHistoryPdf(selectedEmployeeId, periodParams));
       previewPdf({ blob, filename: filename || `employee_pay_history_${selectedEmployeeId}.pdf`, title: 'Employee pay history preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -1349,7 +1350,7 @@ export function EmployeePayHistoryPanel(): ReactNode {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employeePayHistoryCsv(selectedEmployeeId, periodParams);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.employeePayHistoryCsv(selectedEmployeeId, periodParams));
       triggerDownload(blob, filename || `employee_pay_history_${selectedEmployeeId}.csv`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -1680,7 +1681,7 @@ export function YtdSummaryPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.ytdSummaryXlsx(reportParams());
+      const { blob, filename } = await forPurpose('save', () => reportsApi.ytdSummaryXlsx(reportParams()));
       triggerDownload(blob, filename || `payroll_summary_${periodFilenameToken()}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -1693,7 +1694,7 @@ export function YtdSummaryPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.ytdSummaryPdf(reportParams());
+      const { blob, filename } = await forPurpose('view', () => reportsApi.ytdSummaryPdf(reportParams()));
       previewPdf({ blob, filename: filename || `payroll_summary_${periodFilenameToken()}.pdf`, title: 'Payroll summary preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -1706,7 +1707,7 @@ export function YtdSummaryPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.ytdSummaryCsv(reportParams());
+      const { blob, filename } = await forPurpose('save', () => reportsApi.ytdSummaryCsv(reportParams()));
       triggerDownload(blob, filename || `payroll_summary_${periodFilenameToken()}.csv`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -2135,11 +2136,11 @@ function AnnualPayrollSummaryPanel() {
     setExporting(true);
     setError(null);
     try {
-      const response = format === 'xlsx'
-        ? await reportsApi.annualPayrollSummaryXlsx()
+      const response = await forPurpose(format === 'pdf' ? 'view' : 'save', () => format === 'xlsx'
+        ? reportsApi.annualPayrollSummaryXlsx()
         : format === 'pdf'
-          ? await reportsApi.annualPayrollSummaryPdf()
-          : await reportsApi.annualPayrollSummaryCsv();
+          ? reportsApi.annualPayrollSummaryPdf()
+          : reportsApi.annualPayrollSummaryCsv());
       if (format === 'pdf') previewPdf({ blob: response.blob, filename: response.filename || 'annual_payroll_summary.pdf', title: 'Annual payroll summary preview' });
       else triggerDownload(response.blob, response.filename || `annual_payroll_summary.${format}`);
     } catch (err) {
@@ -2344,7 +2345,7 @@ function EmployerLiabilityPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employerLiabilityXlsx({ year, quarter });
+      const { blob, filename } = await forPurpose('save', () => reportsApi.employerLiabilityXlsx({ year, quarter }));
       triggerDownload(blob, filename || `employer_liability_${year}${quarter ? `_q${quarter}` : ''}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -2357,7 +2358,7 @@ function EmployerLiabilityPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employerLiabilityPdf({ year, quarter });
+      const { blob, filename } = await forPurpose('view', () => reportsApi.employerLiabilityPdf({ year, quarter }));
       previewPdf({ blob, filename: filename || `employer_liability_${year}${quarter ? `_q${quarter}` : ''}.pdf`, title: 'Employer liability preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -2370,7 +2371,7 @@ function EmployerLiabilityPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.employerLiabilityCsv({ year, quarter });
+      const { blob, filename } = await forPurpose('save', () => reportsApi.employerLiabilityCsv({ year, quarter }));
       triggerDownload(blob, filename || `employer_liability_${year}${quarter ? `_q${quarter}` : ''}.csv`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -2595,7 +2596,7 @@ export function QuarterlyCompliancePacketPanel() {
     setError(null);
     setBridgeRecoveryPath(null);
     try {
-      const { blob, filename } = await reportsApi.quarterlyCompliancePacketXlsx(year, quarter);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.quarterlyCompliancePacketXlsx(year, quarter));
       triggerDownload(blob, filename || `quarterly_compliance_packet_${year}_q${quarter}.xlsx`);
     } catch (err) {
       handlePacketError(err);
@@ -2609,7 +2610,7 @@ export function QuarterlyCompliancePacketPanel() {
     setError(null);
     setBridgeRecoveryPath(null);
     try {
-      const { blob, filename } = await reportsApi.quarterlyCompliancePacketPdf(year, quarter);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.quarterlyCompliancePacketPdf(year, quarter));
       previewPdf({ blob, filename: filename || `quarterly_compliance_review_packet_draft_${year}_q${quarter}.pdf`, title: 'Quarterly compliance packet preview' });
     } catch (err) {
       handlePacketError(err);
@@ -3382,7 +3383,7 @@ function QuarterlyOfficialFormModal({
     setWorking(true);
     setError(null);
     try {
-      const file = await reportsApi.quarterlyCompliancePacketOfficialFormPreview(year, quarter, formType, fields);
+      const file = await forPurpose('view', () => reportsApi.quarterlyCompliancePacketOfficialFormPreview(year, quarter, formType, fields));
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       const url = URL.createObjectURL(file.blob);
       setPreviewUrl(url);
@@ -3401,7 +3402,7 @@ function QuarterlyOfficialFormModal({
     setWorking(true);
     setError(null);
     try {
-      const file = await reportsApi.quarterlyCompliancePacketOfficialFormDownload(year, quarter, formType, fields);
+      const file = await forPurpose('save', () => reportsApi.quarterlyCompliancePacketOfficialFormDownload(year, quarter, formType, fields));
       triggerDownload(file.blob, file.filename || `${formType}_${year}_q${quarter}.pdf`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -3413,12 +3414,15 @@ function QuarterlyOfficialFormModal({
   function downloadPreview() {
     if (!previewBlob) return;
     triggerDownload(previewBlob, previewFilename || `${formType}_${year}_q${quarter}.pdf`);
+    recordFileUse(previewBlob, 'save');
   }
 
   function printPreview() {
     if (!previewUrl) return;
     const printWindow = window.open(previewUrl, '_blank');
-    printWindow?.addEventListener('load', () => printWindow.print());
+    if (!printWindow) return;
+    printWindow.addEventListener('load', () => printWindow.print());
+    recordFileUse(previewBlob, 'print');
   }
 
   return createPortal(
@@ -3586,7 +3590,7 @@ export function Form941GuPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.form941GuXlsx(year, quarter);
+      const { blob, filename } = await forPurpose('save', () => reportsApi.form941GuXlsx(year, quarter));
       triggerDownload(blob, filename || `federal_form_941_${year}_q${quarter}.xlsx`);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -3599,7 +3603,7 @@ export function Form941GuPanel() {
     setExportingPdf(true);
     setError(null);
     try {
-      const { blob, filename } = await reportsApi.form941GuPdf(year, quarter);
+      const { blob, filename } = await forPurpose('view', () => reportsApi.form941GuPdf(year, quarter));
       previewPdf({ blob, filename: filename || `federal_form_941_draft_${year}_q${quarter}.pdf`, title: 'Draft Form 941 preview' });
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -4011,7 +4015,7 @@ function Form1099NecPanel() {
   const downloadPdf = async () => {
     setExportingPdf(true);
     try {
-      const blobData = await reportsApi.form1099NecPdf(year);
+      const blobData = await forPurpose('view', () => reportsApi.form1099NecPdf(year));
       previewPdf({ blob: blobData.blob, filename: blobData.filename || `1099-NEC_${year}.pdf`, title: '1099-NEC preview' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to export PDF');
@@ -4024,7 +4028,7 @@ function Form1099NecPanel() {
     setExportingXlsx(true);
     setError(null);
     try {
-      const blobData = await reportsApi.form1099NecXlsx(year);
+      const blobData = await forPurpose('save', () => reportsApi.form1099NecXlsx(year));
       triggerDownload(blobData.blob, blobData.filename || `1099-NEC_${year}.xlsx`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to export Excel');
@@ -4037,7 +4041,7 @@ function Form1099NecPanel() {
     setExportingCsv(true);
     setError(null);
     try {
-      const blobData = await reportsApi.form1099NecCsv(year);
+      const blobData = await forPurpose('save', () => reportsApi.form1099NecCsv(year));
       triggerDownload(blobData.blob, blobData.filename || `1099-NEC_${year}.csv`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to export CSV');

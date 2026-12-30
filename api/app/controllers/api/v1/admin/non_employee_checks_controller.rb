@@ -503,6 +503,7 @@ module Api
           end
 
           verify_live_checks!(rendered, reviewed:)
+          @printed_checks = checks
           send_data pdf_data,
             type: "application/pdf",
             disposition: "attachment",
@@ -614,6 +615,16 @@ module Api
         end
 
         private
+
+        # Which checks are in a PDF, and their pay run: ids and a count, never amounts.
+        def audit_record_metadata(_record)
+          return {} unless action_name.in?(%w[check_pdf voucher_pdf batch_pdf]) && document_response?
+
+          checks = @printed_checks || [ @check ].compact
+          pay_period_ids = checks.map(&:pay_period_id).uniq
+          { pay_period_id: (pay_period_ids.first if pay_period_ids.one?), non_employee_check_ids: checks.map(&:id),
+            check_count: checks.size, check_number: (checks.first.check_number if checks.one?) }.compact
+        end
 
         def require_supersession_access!
           require_capability!(:manage_client_configuration)

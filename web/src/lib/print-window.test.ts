@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { openPrintWindow } from './print-window';
+
+const popup = () => ({
+  closed: false, document: { title: '', body: { textContent: '' }, readyState: 'loading' },
+  location: { href: 'about:blank', replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), print: vi.fn(),
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stub');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+});
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it('prints once, after the file has loaded in the window', () => {
+  const target = popup();
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+
+  openPrintWindow()?.print(new Blob(['%PDF']));
+  expect(target.location.replace).toHaveBeenCalledExactlyOnceWith('blob:stub');
+  vi.advanceTimersByTime(300);
+  expect(target.print).not.toHaveBeenCalled();
+
+  target.location.href = 'blob:stub';
+  target.document.readyState = 'complete';
+  vi.advanceTimersByTime(1000);
+  expect(target.print).toHaveBeenCalledOnce();
+});
+
+it('leaves the file on screen when the browser won’t print it', () => {
+  const target = popup();
+  target.location.href = 'blob:stub';
+  target.document.readyState = 'complete';
+  target.print.mockImplementation(() => { throw new Error('blocked'); });
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+
+  openPrintWindow()?.print(new Blob(['%PDF']));
+
+  expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
+  expect(target.print).toHaveBeenCalledOnce();
+  expect(target.close).not.toHaveBeenCalled();
+});
+
+it('does nothing in a window closed while the file loaded', () => {
+  const target = { ...popup(), closed: true };
+  vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+
+  openPrintWindow()?.print(new Blob(['%PDF']));
+
+  expect(target.location.replace).not.toHaveBeenCalled();
+});
+
+it('says when the browser blocked the window', () => {
+  vi.spyOn(window, 'open').mockReturnValue(null);
+  expect(openPrintWindow()).toBeNull();
+});

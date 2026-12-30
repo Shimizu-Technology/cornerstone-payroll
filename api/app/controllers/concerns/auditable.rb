@@ -75,7 +75,7 @@ module Auditable
     elsif record.present? || SAFE_METHODS.include?(request.request_method)
       []
     else
-      safe_changed_fields
+      safe_changed_fields - audit_file_purpose.keys
     end
 
     base_metadata = {
@@ -88,7 +88,7 @@ module Auditable
       response_status: response.status
     }.compact
 
-    AuditLog.record!(
+    log = AuditLog.record!(
       actor: current_audit_actor,
       organization_id: controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense") ? current_organization_id : Current.user&.organization_id,
       company_id: audit_company_id,
@@ -96,12 +96,13 @@ module Auditable
       record_type: record_type,
       record_id: record_id,
       subject_name: AuditRecordSnapshot.subject_name(record).presence || subject_name_from(response_subject),
-      metadata: base_metadata.merge(audit_pay_period_metadata).merge(audit_metadata_for_log(record)),
+      metadata: base_metadata.merge(audit_file_purpose).merge(audit_pay_period_metadata).merge(audit_metadata_for_log(record)),
       ip_address: request.remote_ip,
       user_agent: request.user_agent,
       request_id: request.request_id,
       event_category: audit_event_category
     )
+    offer_file_record(log)
   rescue => e
     Rails.logger.warn("[Auditable] Failed to write audit log: #{e.message}")
   end
@@ -136,6 +137,26 @@ module Auditable
     return "security" if controller_path.match?(/users|organizations|company_assignments|invitations/)
 
     "activity"
+  end
+
+  # Why staff asked for a file: they pressed Print or Save, or only opened it.
+  # The screen sends it with the request that fetches the file. Anything else
+  # is ignored, and a client's own request never records one.
+  def audit_file_purpose
+    purpose = params[:purpose]
+    return {} unless audit_staff_file? && purpose.in?(PrintHistory::PURPOSES)
+
+    { "purpose" => purpose }
+  end
+
+  # Names this access record to the screen, so printing or saving the file
+  # later from an open preview can be recorded against it (PrintHistoryController).
+  def offer_file_record(log)
+    response.set_header(PrintHistory::RECORD_HEADER, log.id.to_s) if audit_staff_file? && PrintHistory.follow_up?(log)
+  end
+
+  def audit_staff_file?
+    document_response? && !controller_path.start_with?("api/v1/client/", "api/v1/employee_portal/")
   end
 
   def safe_changed_fields

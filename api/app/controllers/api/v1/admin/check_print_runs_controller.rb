@@ -146,7 +146,7 @@ module Api
           {
             package_number: @run.package_number,
             access_type: params[:disposition] == "attachment" ? "download" : "view"
-          }
+          }.merge(PrintHistory.package_checks(@run))
         end
 
         def run_payload(run, confirmation_state: nil)

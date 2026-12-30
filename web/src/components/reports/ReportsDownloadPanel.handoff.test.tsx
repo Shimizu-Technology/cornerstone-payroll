@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { ReportsDownloadPanel } from './ReportsDownloadPanel';
-const api = vi.hoisted(() => ({ preview: vi.fn(), defaults: vi.fn(), pdf: vi.fn(), signoff: vi.fn(), formPdf: vi.fn(), signoffPdf: vi.fn(), saved: vi.fn() }));
-vi.mock('@/services/api', () => ({ transmittalApi: { preview: api.preview }, form500Api: { defaults: api.defaults, preview: api.formPdf }, reportsApi: { fullPrintPackagePdf: api.pdf, checkSignoffPreview: api.signoff, checkSignoffPdf: api.signoffPdf, savedDocuments: api.saved } }));
+import { currentFilePurpose, rememberFile } from '@/lib/file-purpose';
+const api = vi.hoisted(() => ({ preview: vi.fn(), defaults: vi.fn(), pdf: vi.fn(), signoff: vi.fn(), formPdf: vi.fn(), signoffPdf: vi.fn(), saved: vi.fn(), retirementPdf: vi.fn(), retirementXlsx: vi.fn(), formDownload: vi.fn() }));
+vi.mock('@/services/api', () => ({ transmittalApi: { preview: api.preview }, form500Api: { defaults: api.defaults, preview: api.formPdf, download: api.formDownload }, reportsApi: { fullPrintPackagePdf: api.pdf, checkSignoffPreview: api.signoff, checkSignoffPdf: api.signoffPdf, savedDocuments: api.saved, retirementPlansPdf: api.retirementPdf, retirementPlansXlsx: api.retirementXlsx } }));
 const preview = { company: { name: 'Synthetic' }, payroll_checks: { numbers: [], count: 0 }, non_employee_checks: [], tax_totals: { fit: 20, total_fica: 10 }, saved_transmittal: { notes: [], report_list: [], payroll_check_numbers: [], custom_entries: [] } };
 beforeEach((): void => {
   api.saved.mockResolvedValue({ transmittal: { generated_at: null }, check_signoff: null });
@@ -123,4 +124,54 @@ it('ignores a summary that arrives after the panel moved to another pay period',
  await waitFor(()=>expect(api.saved).toHaveBeenLastCalledWith(3));
  await act(async (): Promise<void> => { finishSummary({ transmittal: { generated_at: '2026-10-16T09:00:00Z' }, check_signoff: { generated_at: '2026-10-16T09:00:00Z' } }); });
  expect(screen.queryByText(/· Last:/)).toBeNull();
+});
+
+describe('why a report is fetched', () => {
+  const purposes: unknown[] = [];
+  const record = vi.fn();
+  const answer = async () => {
+    purposes.push(currentFilePurpose());
+    const blob = new Blob(['pdf']);
+    rememberFile(blob, record);
+    return { blob, filename: 'file.pdf' };
+  };
+  beforeEach(() => {
+    purposes.length = 0;
+    record.mockReset().mockResolvedValue(undefined);
+    [api.retirementPdf, api.retirementXlsx, api.formPdf, api.formDownload].forEach((request) => request.mockImplementation(answer));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.stubGlobal('open', vi.fn(() => ({ addEventListener: vi.fn(), print: vi.fn() })));
+  });
+
+  it('views a report, then records a print and a save from its preview', async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><ReportsDownloadPanel payPeriodId={2} payPeriodStatus="committed" payDate="2026-10-15" /></MemoryRouter>);
+    const row = (await screen.findByText('Retirement Plans Report')).closest('div.flex.items-center.justify-between') as HTMLElement;
+
+    await user.click(within(row).getByRole('button', { name: /View|Preview/ }));
+    const preview = await screen.findByRole('dialog', { name: 'Retirement Plans Report' });
+    await waitFor(() => expect((within(preview).getByTitle('Print') as HTMLButtonElement).disabled).toBe(false));
+    await user.click(within(preview).getByTitle('Print'));
+    await user.click(within(preview).getByTitle('Download'));
+
+    expect(purposes).toEqual(['view']);
+    expect(record.mock.calls).toEqual([['print'], ['save']]);
+  });
+
+  it('says a Form 500 was opened or saved, and records its print', async () => {
+    const { user, dialog } = await openPackage();
+    await user.click(within(dialog).getByRole('button', { name: 'Open saved Form 500' }));
+    const form = await screen.findByRole('dialog', { name: 'Form 500' });
+    await within(form).findByDisplayValue('Synthetic');
+
+    await user.click(within(form).getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(purposes).toEqual(['save']));
+    await within(form).findByDisplayValue('Synthetic');
+    await user.click(within(form).getByRole('button', { name: 'Preview PDF' }));
+    const preview = await screen.findByRole('dialog', { name: 'Form 500 Preview' });
+    await user.click(within(preview).getByRole('button', { name: /Print/ }));
+
+    expect(purposes).toEqual(['save', 'view']);
+    expect(record.mock.calls).toEqual([['print']]);
+  });
 });

@@ -1,3 +1,4 @@
+import { forPurpose } from '@/lib/file-purpose';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -91,9 +92,9 @@ export function PayrollFinalRecordPanel({ companyId, payPeriodId, refreshToken =
     setExportState({ scope, format });
     setFailure(null);
     try {
-      const result = format === 'xlsx'
-        ? await reportsApi.payrollFinalRecordXlsx(payPeriodId)
-        : await reportsApi.payrollFinalRecordPdf(payPeriodId);
+      const result = await forPurpose('save', () => format === 'xlsx'
+        ? reportsApi.payrollFinalRecordXlsx(payPeriodId)
+        : reportsApi.payrollFinalRecordPdf(payPeriodId));
       if (isCurrent()) download(result.blob, `final_payroll_record.${format}`);
     } catch (cause) {
       if (isCurrent()) setFailure({ scope, message: cause instanceof Error ? cause.message : 'Unable to export the final payroll record' });
