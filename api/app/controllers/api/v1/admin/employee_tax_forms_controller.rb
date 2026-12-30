@@ -17,13 +17,13 @@ module Api
         BLOCKER_MESSAGES = {
           feature_off: "Tax forms are turned off in the employee app for this client, so copies can't be posted yet.",
           unsupported_year: "W-2GU copies can be posted for tax year #{W2GuOfficialCopies::SUPPORTED_TAX_YEARS.to_sentence} only.",
-          not_filed: "Cornerstone does not file this year's W-2s for this client, so there are no copies to post.",
+          not_filed: "%{firm} does not file this year's W-2s for this client, so there are no copies to post.",
           not_final: "The W-2s aren't marked ready on the current figures, so the copies would print as drafts. Mark them ready first."
         }.freeze
         FORM_1099_NEC_BLOCKER_MESSAGES = {
           feature_off: "Tax forms are turned off in the employee app for this client, so copies can't be posted yet.",
           unsupported_year: "1099-NEC copies can be posted for tax year #{Form1099NecOfficialCopies::SUPPORTED_TAX_YEARS.to_sentence} only.",
-          not_filed: "Cornerstone does not file this year's 1099s for this client, so there are no copies to post.",
+          not_filed: "%{firm} does not file this year's 1099s for this client, so there are no copies to post.",
           not_final: "The 1099s aren't marked ready on the current figures, so the copies would print as drafts. Mark them ready first.",
           no_payees: "No contractor gets a 1099-NEC this year, so there are no copies to post."
         }.freeze
@@ -45,7 +45,7 @@ module Api
             tax_form: form,
             can_post: blocker.nil?,
             blocker: blocker,
-            blocker_message: blocker && blocker_messages(form)[blocker],
+            blocker_message: blocker && blocker_message(company, form, blocker),
             w2_delivery: company.w2_delivery,
             available_through: EmployeeDocuments::TaxFormRetention.available_through(year).to_date.iso8601,
             documents: documents.map { |document| document_payload(document) }
@@ -68,7 +68,7 @@ module Api
             posting_state(company, year, form).first
           end
           if blocker
-            return render json: { error: blocker_messages(form).fetch(blocker), blocker: blocker }, status: :unprocessable_entity
+            return render json: { error: blocker_message(company, form, blocker), blocker: blocker }, status: :unprocessable_entity
           end
 
           job = form == EmployeeDocument::FORM_1099_NEC ? PostEmployeeForm1099NecCopiesJob : PostEmployeeW2GuCopiesJob
@@ -158,8 +158,9 @@ module Api
           [ nil, state.fingerprint ]
         end
 
-        def blocker_messages(form)
-          form == EmployeeDocument::FORM_1099_NEC ? FORM_1099_NEC_BLOCKER_MESSAGES : BLOCKER_MESSAGES
+        def blocker_message(company, form, blocker)
+          messages = form == EmployeeDocument::FORM_1099_NEC ? FORM_1099_NEC_BLOCKER_MESSAGES : BLOCKER_MESSAGES
+          messages.fetch(blocker).sub("%{firm}") { YearEnd::Checklist.firm_name(company) }
         end
 
         def tax_form_param

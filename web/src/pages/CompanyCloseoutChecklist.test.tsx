@@ -102,16 +102,24 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect(within(within(table).getByRole('row', { name: /Send client summary/ })).getByText('Company override')).toBeTruthy();
     const add = screen.getByRole('group', { name: 'Add a client item' });
     await user.type(within(add).getByLabelText('Item name'), '401(k) remittance');
+    // No category is picked for them: Add waits until one is chosen.
+    expect((within(add).getByLabelText('Category') as HTMLSelectElement).value).toBe('');
+    expect(within(add).getByRole('button', { name: 'Add item' })).toHaveProperty('disabled', true);
+    await user.selectOptions(within(add).getByLabelText('Category'), 'benefits_remittance');
     await user.click(within(add).getByRole('button', { name: 'Add item' }));
+    expect((within(add).getByLabelText('Category') as HTMLSelectElement).value).toBe('');
     expect(within(screen.getByRole('table')).getByText('Client item')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    const save = screen.getByRole('button', { name: 'Save checklist' });
+    await user.click(save);
 
     // The untouched firm item is left out, so it keeps inheriting (and a firm item added later can't collide with company_ keys).
     expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, [
       { item_key: 'send_client_summary', enabled: false, label: null, category: null, auto_check_signal: null, proof_required: null, due_offset_days_from_payday: null, default_assignee_id: null },
       { item_key: 'company_401_k_remittance', enabled: true, label: '401(k) remittance', category: 'benefits_remittance', auto_check_signal: 'none', proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null, position: 0 },
     ], REVISION);
-    expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+    const saved = await screen.findByText(/Close-out checklist saved/);
+    // The saved message shows below the Save button, where the person is, not at the top of the page.
+    expect(screen.getByRole('button', { name: 'Save checklist' }).compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The saved client item comes back from payroll and stays listed as this client's own.
     expect(within(within(screen.getByRole('table')).getByRole('row', { name: /401\(k\) remittance/ })).getByText('Client item')).toBeTruthy();
   });

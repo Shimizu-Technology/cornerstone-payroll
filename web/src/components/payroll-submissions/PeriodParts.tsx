@@ -90,7 +90,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       : revision.changes_link_url
         ? 'Tips & loans workbook link sent.'
         : hasLinkableSlot
-          ? client ? 'No tips & loans sheet was sent.' : 'Legacy revision: no tips & loans workbook or declaration was included.'
+          ? 'No tips & loans sheet was sent.'
           : null;
   const body = (
     <div className="space-y-3">
@@ -104,7 +104,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       {revision.imported_at && <p className="text-sm font-semibold text-success-800">Imported · {formatGuam(revision.imported_at)}</p>}
       {revision.imports?.map(record => <div key={record.id} className="space-y-1 text-sm">
         <a className="text-primary-800 underline" href={companyId ? `/companies/${companyId}/pay-runs/${record.pay_period_id}` : `/pay-periods/${record.pay_period_id}`}>Import #{record.id} · {record.status}</a>
-        {record.source_route === 'pay_run' && <p className="text-neutral-700">Staff explicitly used this pay-run import for the client’s revision.</p>}
+        {record.source_route === 'pay_run' && <p className="text-neutral-700">Added from the payroll page.</p>}
         {record.staff_workbook && <p className="break-all text-neutral-700">Staff workbook: {record.staff_workbook.filename} · attached by {record.staff_workbook.attached_by_name} · {formatGuam(record.staff_workbook.attached_at)} · SHA-256 {record.staff_workbook.sha256}</p>}
       </div>)}
       <ul className="divide-y divide-neutral-100">
@@ -123,14 +123,14 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
   );
   if (revision.current) {
     return <section aria-labelledby={`revision-${revision.id}`} className="space-y-3">
-      <div className="mb-2 flex flex-wrap items-center gap-2"><h3 id={`revision-${revision.id}`} className="scroll-mt-52 font-semibold text-neutral-950">{client ? `What you sent on ${formatGuam(revision.submitted_at)}` : `Revision ${revision.revision}`}</h3><Badge variant="info">{client ? 'In use' : 'Current'}</Badge></div>
+      <div className="mb-2 flex flex-wrap items-center gap-2"><h3 id={`revision-${revision.id}`} className="scroll-mt-52 font-semibold text-neutral-950">{client ? `What you sent on ${formatGuam(revision.submitted_at)}` : `What the client sent on ${formatGuam(revision.submitted_at)}`}</h3><Badge variant="info">In use</Badge></div>
       {body}
     </section>;
   }
   return <details className="py-3">
     <summary className="cursor-pointer font-semibold text-neutral-800">{client
       ? <>What you sent on {formatGuam(revision.submitted_at)} <Badge variant="outline" className="ml-2">{replacedAt ? `Replaced by your ${formatGuam(replacedAt)} update` : 'Replaced'}</Badge></>
-      : <>Revision {revision.revision} <Badge variant="outline" className="ml-2">Superseded</Badge> <span className="ml-1 text-sm font-normal text-neutral-600">{formatGuam(revision.submitted_at)}</span></>}</summary>
+      : <>What the client sent on {formatGuam(revision.submitted_at)} <Badge variant="outline" className="ml-2">{replacedAt ? `Replaced by the ${formatGuam(replacedAt)} update` : 'Replaced'}</Badge></>}</summary>
     <div className="mt-3">{body}</div>
   </details>;
 }

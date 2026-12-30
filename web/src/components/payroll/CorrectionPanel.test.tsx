@@ -197,7 +197,7 @@ it('requires an exact typed match and explicit acknowledgement when later runs w
   expect(await screen.findByText(/Downloaded PDFs, printed copies, and emails/)).toBeTruthy();
   expect(screen.getByText(/Paid or filed Form 500/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText(/Reason for voiding/), { target: { value: 'Correct duplicate synthetic hours' } });
-  fireEvent.click(screen.getByLabelText(/all active payments/));
+  fireEvent.click(screen.getByLabelText(/none of the payments listed above/));
   const input = screen.getByLabelText(/Type the client and period/);
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Void Pay Period' });
   fireEvent.change(input, { target: { value: 'VOID' } });

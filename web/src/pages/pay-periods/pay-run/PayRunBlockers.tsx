@@ -66,7 +66,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onCho
   const canUse = canEdit && canUsePayRunClientFiles(payPeriod);
   return <section aria-label="Files from the client" className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3 text-sm">
     {!onChooseAnotherFile && <h3 className="font-semibold">Files from the client</h3>}
-    <p>{!onChooseAnotherFile && <>Revision {files.revision} · {CLIENT_FILE_STATUS[files.status] || files.status} · </>}Sent {formatGuam(files.submitted_at)}</p>
+    <p>{!onChooseAnotherFile && <>{CLIENT_FILE_STATUS[files.status] || files.status} · </>}Sent {formatGuam(files.submitted_at)}</p>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
       {onChooseAnotherFile ? canUse && <Button variant="outline" disabled={loading} onClick={onChooseAnotherFile}>Choose another file</Button>

@@ -37,6 +37,14 @@ export function RoleGuide({ roles }: { roles: RoleOption[] }): ReactElement {
             (Managers, Admins, and Accountants with Client management verify or send items back).
           </p>
         </div>
+        {/* Mirrors the server rule: these year-end actions need Client management access (manage_client_administration). */}
+        <div className="mb-5 rounded-xl border border-neutral-200/80 bg-neutral-50 px-4 py-3 text-xs leading-5 text-neutral-700">
+          <p className="font-semibold text-neutral-900">Who can make the year-end e-files</p>
+          <p className="mt-1">
+            Organization Admins, and Managers on their assigned clients, make the W-2 and 1099 e-files (drafts too), mark W-2s and 1099s ready,
+            and download the copies with full SSNs or TINs. An Accountant can do this only for a client where an administrator has granted Client management.
+          </p>
+        </div>
         <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
           {roles.map(role => (
             <section key={role.value} aria-label={role.label}>

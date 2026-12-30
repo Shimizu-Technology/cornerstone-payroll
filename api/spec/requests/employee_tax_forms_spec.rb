@@ -144,7 +144,8 @@ RSpec.describe "Employee tax forms", type: :request do
     it "posts nothing while the W-2s aren't final, and says why" do
       post_copies!
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to include("blocker" => "not_filed")
+      expect(response.parsed_body).to include("blocker" => "not_filed",
+        "error" => "#{YearEnd::Checklist.firm_name(company)} does not file this year's W-2s for this client, so there are no copies to post.")
 
       cornerstone_files!
       post_copies!

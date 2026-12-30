@@ -947,7 +947,7 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
       decide(form_1099: "client")
       download("recipient")
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body["error"]).to include("Cornerstone does not file 2026 1099s")
+      expect(response.parsed_body["error"]).to include("#{company.organization.name} does not file 2026 1099s")
       expect(step("form_1099_ready")).to be_nil
       expect(step("print_and_file")["status"]).to eq("not_needed")
       expect(copy_logs).to be_empty

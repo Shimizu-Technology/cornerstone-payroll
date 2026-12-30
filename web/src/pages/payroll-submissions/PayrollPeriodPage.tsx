@@ -73,8 +73,8 @@ function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?
   };
   return <div className="space-y-4">
     {mode === 'status' && can('acknowledge') && current && <div className="space-y-2">
-      <p className="text-sm text-neutral-700">Confirming tells the client you have revision {current.revision}.</p>
-      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `Receipt of revision ${current.revision} confirmed. The client can see it.`)}>Confirm receipt of revision {current.revision}</Button>
+      <Button type="button" wrap className="max-w-full text-left" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), 'The client can see that you have their files.')}>{`Tell the client we have their files (sent ${formatGuam(current.submitted_at)})`}</Button>
+      <p className="text-sm text-neutral-600">This only tells the client. Using the files in the payroll is a separate step.</p>
     </div>}
     {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref), 'Review started. The client sees this period as in review.')}>Start review</Button>}
   </div>;
@@ -272,7 +272,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </div>}
         {audience === 'client' && !currentDraft && !otherDrafts.length && <p className="text-sm text-neutral-600">No earlier uploaded drafts for this period.</p>}
         {otherDrafts.map(draft => <details key={draft.id} className="py-3">
-          <summary className="cursor-pointer font-semibold text-neutral-800">Draft {draft.revision} {draft.posted ? <Badge variant="outline" className="ml-2">Superseded</Badge> : <Badge variant="warning" className="ml-2">Staff only, not shared</Badge>}</summary>
+          <summary className="cursor-pointer font-semibold text-neutral-800">Draft {draft.revision} {draft.posted ? <Badge variant="outline" className="ml-2">Replaced</Badge> : <Badge variant="warning" className="ml-2">Staff only, not shared</Badge>}</summary>
           <div className="mt-3"><DraftFiles draft={draft} api={api} audience={audience} /></div>
         </details>)}
 

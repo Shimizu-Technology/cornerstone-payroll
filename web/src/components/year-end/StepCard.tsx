@@ -88,7 +88,11 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
   );
 }
 
-export function IssueList({ issues }: { issues: YearEndStep['issues'] }): ReactElement | null {
+export function IssueList({ issues, action }: {
+  issues: YearEndStep['issues'];
+  /** A control shown beside an issue, such as the Edit that fixes it. */
+  action?: (issue: YearEndStep['issues'][number]) => ReactNode;
+}): ReactElement | null {
   if (issues.length === 0) return null;
   return (
     <ul className="mb-4 space-y-1.5 text-sm text-neutral-800">
@@ -96,6 +100,7 @@ export function IssueList({ issues }: { issues: YearEndStep['issues'] }): ReactE
         <li key={`${issue.code}-${issue.employee_id ?? issue.line ?? issue.warning_code ?? index}`} className="flex gap-2">
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning-700" aria-hidden="true" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{issue.message}</span>
+          {action?.(issue)}
         </li>
       ))}
     </ul>

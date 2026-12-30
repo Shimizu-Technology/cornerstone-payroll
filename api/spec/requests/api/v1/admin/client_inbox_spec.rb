@@ -93,7 +93,9 @@ RSpec.describe "Staff Client Inbox", type: :request do
 
     period.transition!("acknowledge", actor: staff, submission: submission)
     expect(period.reload.status).to eq("received")
-    expect(rows(status: "waiting").sole).to include("id" => period.id, "state" => "received", "state_label" => "Received · not in a payroll yet")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state" => "received", "state_label" => ClientInboxQuery::RECEIVED_NOT_IN_PAYROLL_LABEL)
+    # The item says what clears it: confirming receipt doesn't.
+    expect(rows(status: "waiting").sole["state_label"]).to include("To finish this, use these files in the payroll, or record why you won't.")
 
     period.transition!("resolve_source", actor: staff, submission: submission, note: "Entered by hand")
     expect(rows(status: "waiting")).to be_empty
@@ -117,7 +119,7 @@ RSpec.describe "Staff Client Inbox", type: :request do
     run.update_columns(status: "committed", committed_at: Time.current)
     expect(rows(status: "waiting")).to be_empty
     run.update_columns(correction_status: "voided")
-    expect(rows(status: "waiting").sole).to include("id" => period.id, "state_label" => "Received · not in a payroll yet")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state_label" => ClientInboxQuery::RECEIVED_NOT_IN_PAYROLL_LABEL)
   end
 
   it "counts one payday once when its approved payroll's client review is already waiting" do

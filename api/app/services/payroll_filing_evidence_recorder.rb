@@ -1386,7 +1386,7 @@ class PayrollFilingEvidenceRecorder
   def validate_1099_readiness!
     if YearEnd::Checklist.applies_to?(tax_year)
       state = Form1099NecFilingState.call(company: company.reload, year: tax_year)
-      raise Error, "Cornerstone does not file #{tax_year} 1099s for this client" unless state.cornerstone_files
+      raise Error, "#{YearEnd::Checklist.firm_name(company)} does not file #{tax_year} 1099s for this client" unless state.cornerstone_files
       # Nothing is due: there is no sign-off to record and no file to submit.
       # The checklist's filing-evidence panel shows the same message.
       raise Error, "No 1099s to file for #{tax_year}" if state.report && state.payee_rows.empty?

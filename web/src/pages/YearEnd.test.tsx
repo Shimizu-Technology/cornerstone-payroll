@@ -7,7 +7,7 @@ import type { YearEndClientRow, YearEndClientsOverview } from '@/lib/year-end';
 
 const mocks = vi.hoisted(() => ({ clients: vi.fn() }));
 vi.mock('@/services/api', () => ({ yearEndApi: { clients: mocks.clients }, filingSubmitterApi: { get: vi.fn().mockResolvedValue({ profile: {}, missing_fields: [], can_edit: false }) } }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, name: 'Tumon Bakery' }, activeCompanyId: 1 }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, name: 'Tumon Bakery' }, activeCompanyId: 1, activeOrganizationName: 'Harbor Payroll Co' }) }));
 
 function row(overrides: Partial<YearEndClientRow>): YearEndClientRow {
   return {
@@ -110,7 +110,7 @@ describe('Year-end clients list', () => {
     expect(within(ready).getAllByText('Ready').length).toBeGreaterThan(0);
     expect(within(ready).getAllByRole('link', { name: 'Open Dededo Dental' }).length).toBeGreaterThan(0);
 
-    const notFiling = screen.getByRole('region', { name: /Not filed by Cornerstone/ });
+    const notFiling = screen.getByRole('region', { name: /Not filed by Harbor Payroll Co/ });
     expect(within(notFiling).getAllByText('Inactive record').length).toBeGreaterThan(0);
     expect(screen.getByText('Hidden: 2 test workspaces and 1 inactive record with no 2026 payroll.')).toBeTruthy();
     expect(mocks.clients).toHaveBeenCalledWith(2026);

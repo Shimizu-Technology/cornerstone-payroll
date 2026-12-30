@@ -24,6 +24,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { yearEndApi } from '@/services/api';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { yearEndPath } from '@/lib/routes';
 import { clientStatusLabel, isActiveStep, parseYearEndTaxYear, yearEndTaxYears, type ActiveYearEndStep, type YearEndChecklist as Checklist, type YearEndStep } from '@/lib/year-end';
@@ -49,7 +50,7 @@ function form1099EvidenceMessage(checklist: Checklist): string {
   return 'Mark the 1099s ready above before recording the 1099 filing.';
 }
 
-function stepBody(checklist: Checklist, step: YearEndStep, onSaved: (message: string) => Promise<void>, onRefresh: () => Promise<void>): ReactElement | null {
+function stepBody(checklist: Checklist, step: YearEndStep, onSaved: (message: string) => Promise<void>, onRefresh: () => Promise<void>, onFinalFileDownloaded: () => void): ReactElement | null {
   if (!isActiveStep(step)) return null;
   switch (step.key) {
     case 'filing_decision': return <FilingDecisionStep checklist={checklist} step={step} onSaved={onSaved} />;
@@ -68,7 +69,7 @@ function stepBody(checklist: Checklist, step: YearEndStep, onSaved: (message: st
         </div>
       ) : null;
     case 'mark_ready': return <MarkReadyStep checklist={checklist} step={step} onSaved={onSaved} onRefresh={onRefresh} />;
-    case 'print_and_file': return <PrintAndFileStep checklist={checklist} step={step} />;
+    case 'print_and_file': return <PrintAndFileStep checklist={checklist} step={step} onFinalFileDownloaded={onFinalFileDownloaded} />;
     default: return null;
   }
 }
@@ -84,16 +85,18 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
   const next = checklist.steps.find((step) => step.key === checklist.next_step);
   const ready = checklist.status === 'ready';
   const notFiling = checklist.status === 'not_filing';
+  const firmName = useFirmName();
+  const firm = sentenceStart(firmName);
   return (
     <Card className={ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="flex items-start gap-3">
           {ready ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-success-700" aria-hidden="true" /> : <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-warning-700" aria-hidden="true" />}
           <div>
-            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist)}</p>
+            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist, firmName)}</p>
             <p className="text-sm text-neutral-700">
               {ready && `${checklist.company.name}'s ${checklist.tax_year} forms are ready to prepare.`}
-              {notFiling && `Cornerstone files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}
+              {notFiling && `${firm} files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}
               {!ready && !notFiling && next && `Next: step ${next.number}, ${next.title.toLowerCase()}.`}
             </p>
           </div>
@@ -127,6 +130,9 @@ export function YearEndChecklist(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { notify } = useFeedback();
+  // Bumped after a final e-file download, so "Final file uploaded" lists it at once.
+  const [finalFilesKey, setFinalFilesKey] = useState(0);
+  const onFinalFileDownloaded = useCallback(() => setFinalFilesKey((value) => value + 1), []);
   const requestId = useRef(0);
   // The client and year this page shows now. A load or save started for an
   // earlier one is dropped instead of replacing this page's checklist.
@@ -226,7 +232,7 @@ export function YearEndChecklist(): ReactElement {
                     defaultOpen={finalDocumentsReady(step)}
                     keepMounted={step.key === 'print_and_file'}
                   >
-                    {stepBody(checklist, step, onSaved, onRefresh)}
+                    {stepBody(checklist, step, onSaved, onRefresh, onFinalFileDownloaded)}
                   </StepCard>
                 </li>
               ))}
@@ -262,6 +268,7 @@ export function YearEndChecklist(): ReactElement {
                       filingType="w2_gu_w3_ss"
                       taxYear={checklist.tax_year}
                       companyId={checklist.company.id}
+                      filesRefreshKey={finalFilesKey}
                       preparationReady={checklist.steps.some((step) => step.key === 'mark_ready' && step.status === 'done')}
                       readinessMessage="Mark the W-2s ready above before recording delivery to SSA or DRT."
                     />
@@ -272,6 +279,7 @@ export function YearEndChecklist(): ReactElement {
                       agency="drt"
                       taxYear={checklist.tax_year}
                       companyId={checklist.company.id}
+                      filesRefreshKey={finalFilesKey}
                       preparationReady={form1099EvidenceReady(checklist)}
                       readinessMessage={form1099EvidenceMessage(checklist)}
                     />

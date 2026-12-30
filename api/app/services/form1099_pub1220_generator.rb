@@ -18,7 +18,7 @@ class Form1099Pub1220Generator
     "C#{employee.id.to_s.rjust(6, '0')}"
   end
 
-  TCC_PROBLEM = "Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Drafts work without it."
+  TCC_PROBLEM = "Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Add it under e-file details on the Year-end filing page."
   attr_reader :report
 
   def initialize(company:, year:, submitter:, draft:, report: nil)
