@@ -45,7 +45,12 @@
 # decoded before matching (`123%2D45%2D6789`). A nine-digit JSON number is
 # masked too, except under ID, count, version, year, sequence, timestamp,
 # and cents keys.
+#
+# `changes` (a client's payroll submission) and `payload` (payroll history and
+# worksheet drafts) carry names and pay, sometimes as one JSON string whose
+# inner values have no key to match, so each is masked whole.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
+  changes payload
   pin pin_confirmation
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
   phone phone_number mobile_phone work_phone home_phone contact_phone main_phone sign_in_phone_e164
