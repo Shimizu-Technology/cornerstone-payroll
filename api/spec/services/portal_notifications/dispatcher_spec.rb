@@ -72,7 +72,7 @@ RSpec.describe PortalNotifications::Dispatcher, :portal_notifications do
       expect(captured_portal_emails.size).to eq(1)
       email = captured_portal_emails.sole
       expect(email).to include(to: "staff.reviewer@example.test", from: %("Cornerstone Payroll" <alerts@example.test>),
-        subject: "Portal update — #{company.name}")
+        subject: "New message from your client — #{company.name}")
       expect(email[:text]).to include("You have a new message in the portal.", "Sign in to view it.",
         "https://payroll.example.test/companies/#{company.id}/client-messages")
       expect(deliveries_for(staff).pluck(:status, :attempts, :batch_key).uniq).to eq([ [ "sent", 1, email[:idempotency_key] ] ])
@@ -92,7 +92,7 @@ RSpec.describe PortalNotifications::Dispatcher, :portal_notifications do
       dispatch_at(3.minutes.from_now)
       links = captured_portal_emails.map { |email| email[:text][%r{https://\S+}] }
       expect(links).to contain_exactly("https://payroll.example.test/companies/#{company.id}/client-messages",
-        "https://payroll.example.test/companies/#{company.id}/payroll-submissions")
+        "https://payroll.example.test/companies/#{company.id}/payroll-submissions/#{period.id}")
       expect(deliveries_for(staff).pluck(:status).uniq).to eq([ "sent" ])
     end
   end
@@ -112,7 +112,7 @@ RSpec.describe PortalNotifications::Dispatcher, :portal_notifications do
       forbidden = [ thread.subject, secret_body, "123-45-6789", "021000021", "9876543210",
         "Jordan", document.title, document.file_name, "document_id", "thread_id" ]
       forbidden.each { |value| expect(content).not_to include(value) }
-      expect(content).to include("You have a new message or update in the portal.", company.name)
+      expect(content).to include("You have a new message in the portal.", "Your client uploaded files in the portal.", company.name)
       (forbidden + [ staff.email, client.name, company.name ]).each { |value| expect(log.string).not_to include(value) }
       expect(log.string).to include("[PortalNotification] accepted")
     end

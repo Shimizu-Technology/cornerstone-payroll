@@ -102,6 +102,22 @@ module PortalNotifications
       ]
     }.freeze
 
+    # What a routine alert is about, in its title and first line. Retest, Dec 31:
+    # "Portal update" didn't say whether payroll was ready or files had arrived.
+    # %{firm} is the payroll firm. Never names, amounts or anyone's own words.
+    ROUTINE_COPY = {
+      "client_message" => [ "New message from your client", MESSAGE_LINE ],
+      "client_upload" => [ "New files from your client", "Your client uploaded files in the portal." ],
+      "payroll_submission_sent" => [ "Payroll files sent", "Your client sent payroll files for this pay period." ],
+      # A later revision can change only a note or an answer, so it doesn't say files.
+      "payroll_submission_updated" => [ "Payroll update sent", "Your client sent an update for this pay period." ],
+      "staff_reply" => [ "New message from %{firm}", MESSAGE_LINE ],
+      # The company's own manager can answer too, so it doesn't say who.
+      "employee_change_decided" => [ "Change request answered", "There's an answer to a change you asked for." ],
+      "payroll_submission_acknowledged" => [ "%{firm} has your payroll files", "%{firm} confirmed your payroll files for this pay period arrived." ],
+      "payroll_submission_imported" => [ "%{firm} is working on your payroll", "%{firm} added your files to this pay period's payroll." ]
+    }.freeze
+
     attr_reader :subject, :lines, :link, :footer
 
     def self.payroll_review_batch?(events)
@@ -310,12 +326,13 @@ module PortalNotifications
       context = "#{company_name}#{context ? " (#{context})" : ""}"
       copies = events.filter_map { |entry| CATALOG_COPY[entry.event_type] }.uniq
       has_generic_updates = events.any? { |entry| !CATALOG_COPY.key?(entry.event_type) }
+      routine = routine_copy(events) unless delivery_mode == "digest"
       heading = if copies.one? && !has_generic_updates
         copies.first.first
       elsif delivery_mode == "digest"
         "Daily portal digest"
       else
-        "Portal update"
+        routine&.first || "Portal update"
       end
       if event.event_type == "payroll_reopened" && event.super_admin_alert? && event.metadata["self_override"] == true
         heading = "Payroll rolled back by its own operator"
@@ -403,7 +420,7 @@ module PortalNotifications
         reason = W4ReviewDecision::INVALID_REASONS[event.metadata["invalid_reason"]]
         details = [ "#{reason}. Your withholding hasn't changed. #{details.first}" ] if reason
       end
-      details << (events.all?(&:message_event?) ? MESSAGE_LINE : UPDATE_LINE) if has_generic_updates
+      details << (routine&.last || (events.all?(&:message_event?) ? MESSAGE_LINE : UPDATE_LINE)) if has_generic_updates
       brand = portal_brand(
         audience: audience,
         events: events,
@@ -427,6 +444,24 @@ module PortalNotifications
         heading: heading, paragraphs: [ context, *details, SIGN_IN_LINE ],
         action: { label: "Open portal", url: portal_url(audience, events) }, footer_lines: footer_lines
       )
+    end
+
+    # The title and first line for a batch about one routine thing. Files that
+    # were confirmed and then used in the same few minutes read as the later
+    # step, but only when they are the same files: staff can use an earlier set.
+    def routine_copy(events)
+      types = events.map(&:event_type).uniq
+      if types.sort == %w[payroll_submission_acknowledged payroll_submission_imported]
+        submissions = events.map { |event| event.metadata["submission_id"] }.uniq
+        types = [ "payroll_submission_imported" ] if submissions.one? && submissions.first
+      end
+      return unless types.one?
+
+      types = [ "payroll_submission_updated" ] if types == %w[payroll_submission_sent] && events.all? { |event| event.metadata["revision"].to_i > 1 }
+      ROUTINE_COPY[types.first]&.map do |line|
+        text = line.gsub("%{firm}") { @delivery_firm || "your payroll firm" }
+        @delivery_firm ? text : text.upcase_first
+      end
     end
 
     # A file request, told plainly: who asked (the firm, by its own name),
@@ -548,7 +583,10 @@ module PortalNotifications
       when :lifecycle_mode_activation_blocked then "settings/operating-profile"
       when :employee_rollout then "employee-app/rollout"
       when :messages, :file_requests then audience == "staff" ? "client-messages" : "messages"
-      when :payroll then audience == "staff" ? "payroll-submissions" : "payroll-files"
+      when :payroll
+        list = audience == "staff" ? "payroll-submissions" : "payroll-files"
+        # The alert is about one pay period, so it opens that one.
+        event.subject.is_a?(PayrollSubmissionPeriod) ? "#{list}/#{event.subject.ref}" : list
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :w4_reviews then "employees/w4-reviews"
       when :w4_renewals then "employees/w4-exempt-renewals"
