@@ -161,6 +161,7 @@ for (const viewport of VIEWPORTS) {
         const panel = page.getByRole('dialog', { name: /^Activity for / });
         await expect(panel).toBeVisible();
         check((await panel.boundingBox())!.width).toBeLessThanOrEqual(672 + 1);
+        await page.waitForTimeout(500);
         await shot(page, 'users-activity', width);
         await page.mouse.click(100, 400);
         await expect(panel).toHaveCount(0);
@@ -273,10 +274,10 @@ for (const viewport of VIEWPORTS) {
       const after = { choice: (await noTips.boundingBox())!.y, send: (await sendButton.boundingBox())!.y };
       check(Math.abs(after.choice - before.choice)).toBeLessThanOrEqual(2);
       check(Math.abs(after.send - before.send)).toBeLessThanOrEqual(2);
+      await shot(page, 'first-file-steady', width);
       // Shift+Tab from Remove goes to something people can see, never the hidden picker.
       await page.keyboard.press('Shift+Tab');
       check(await page.evaluate(() => { const active = document.activeElement as HTMLElement | null; return Boolean(active && active !== document.body && !active.closest('.sr-only') && active.getBoundingClientRect().width > 1); })).toBe(true);
-      await shot(page, 'first-file-steady', width);
     });
 
     test('Send an update goes straight to the changes, promising nothing about files, and says where to say someone left', async ({ page }) => {
