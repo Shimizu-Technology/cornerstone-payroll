@@ -548,6 +548,23 @@ it('shows a rate saved with more than two places at its real precision, and whol
   expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Prep · $20.125/hr', 'Line · $18.00/hr']);
 });
 
+it('sends the regular rate choice and the rate shown for an hourly employee without a job', async () => {
+  mocks.employees.mockResolvedValue([{ id: 181, name: 'Noa Sample', hourly: true, regular_extra_hours_rate: '20.13', wage_rates: [] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  await screen.findByRole('option', { name: 'Noa Sample' });
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
+  expect(screen.getByRole('option', { name: 'Regular pay rate · $20.13/hr' })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: 'regular' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([
+    { kind: 'extra_hours', employee_id: 181, rate_source: 'regular', regular_hours: '4', overtime_hours: '0', shown_rate: '20.13' },
+  ]);
+});
+
 it('says a saved job is no longer there and to choose a current one or use the notes, never to reload', async () => {
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 8, label: 'Prep', rate: '18.0' }] }]);
   const carried = { kind: 'extra_hours' as const, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, wage_rate_label: 'Cook', wage_rate: '17.5', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' as const };
@@ -904,7 +921,7 @@ it('asks which workweek for biweekly computed-overtime periods and auto-selects 
   uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   send();
   expect(mocks.submit).not.toHaveBeenCalled();
-  expect(fieldError().textContent).toMatch(/Choose an employee, a job and a workweek/);
+  expect(fieldError().textContent).toMatch(/Choose an employee, a pay rate and a workweek/);
 
   fireEvent.click(screen.getByRole('button', { name: 'Week 2 (Jun 21–27)' }));
   send();

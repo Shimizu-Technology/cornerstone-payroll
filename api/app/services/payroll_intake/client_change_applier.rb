@@ -52,7 +52,11 @@ module PayrollIntake
 
       period_rates = employee.wage_rates_on(pay_period.end_date)
       resolved_rates = inputs.map do |input|
-        rate = period_rates.find { |candidate| candidate.id.to_s == input[:employee_wage_rate_id].to_s }
+        rate = if PayrollSubmissions::RegularPayRate.regular?(input)
+          PayrollSubmissions::RegularPayRate.for(employee, pay_period.end_date)
+        else
+          period_rates.find { |candidate| candidate.id.to_s == input[:employee_wage_rate_id].to_s }
+        end
         unless rate && rate.rate == input[:rate].to_d
           raise ArgumentError, "Saved job and rate changed for #{employee.full_name}. Review the client change again."
         end
@@ -72,6 +76,7 @@ module PayrollIntake
           primary = employee.primary_wage_rate_on(pay_period.end_date)
           primary if primary && primary.rate == payroll_item.pay_rate && period_rates.map(&:rate).uniq.one?
         end
+        base ||= resolved_rates.first if period_rates.empty? && resolved_rates.first.id.nil?
         unless base
           raise ArgumentError, "Choose a saved job for the existing hours for #{employee.full_name}."
         end
@@ -180,6 +185,10 @@ module PayrollIntake
           applied_allocations: payroll_item.wage_rate_hours,
           applied_hours: client_hours_inputs(payroll_item)
         }
+        unless PayrollSubmissions::ExtraHoursPaycheck.file_row?(row)
+          evidence_patch[:from_workbook_only] = !!row[:workbook_only]
+          evidence_patch[:applied_job_choice] = payroll_item.custom_columns_data.to_h["mosa_wage_rate_choice"]
+        end
         if applied_entries.one?
           evidence_patch.merge!(
             workweek: last_resolved[:workweek],
