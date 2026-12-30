@@ -470,6 +470,13 @@ class PayPeriodCorrectionService
     data.merge("wage_rate_hours" => data["wage_rate_hours"].map { |entry| entry.is_a?(Hash) ? entry.merge("regular_hours" => 0, "overtime_hours" => 0) : entry })
   end
 
+  # A person paid differently from their saved default stays that way in the
+  # redo: without this mark, calculating would switch them back.
+  private_class_method def self.copied_payment_choice(source_item)
+    default = source_item.employee.payment_delivery_method.presence || "paper_check"
+    source_item.effective_payment_delivery_method == default ? {} : { "payment_delivery_method_overridden" => true }
+  end
+
   private_class_method def self.copy_payroll_items!(source:, target:)
     # Copy every payroll row into the correction run, even if the original paper
     # check was voided. Check voiding is an issuance/audit concern, not a payroll
@@ -514,6 +521,7 @@ class PayPeriodCorrectionService
         bonus_source:             source_item.bonus_source,
         imported_bonus:           source_item.imported_bonus,
         payment_delivery_method:  source_item.payment_delivery_method,
+        calculation_context_snapshot: copied_payment_choice(source_item),
         additional_withholding:   source_item.additional_withholding,
         additional_withholding_override: source_item.additional_withholding_override,
         withholding_tax_adjustment: source_item.withholding_tax_adjustment,

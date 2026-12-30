@@ -363,6 +363,13 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
       expect(period.reload).not_to be_voided
     end
 
+    it "doesn't question a payroll that was already voided, once its pay date passes" do
+      commit_direct_deposit
+      reopen!
+      travel_to(Time.utc(2026, 10, 20))
+      expect(PayrollRevisionPaymentPreflight.new(pay_period: period.reload).call[:blockers]).to eq([ "Only a committed, active payroll can be reversed" ])
+    end
+
     it "stops reopening and voiding once a deposit is recorded as sent" do
       commit_direct_deposit
       confirm_deposit!

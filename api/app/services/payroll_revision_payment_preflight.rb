@@ -162,7 +162,8 @@ class PayrollRevisionPaymentPreflight
   # payroll can be reopened or voided through its pay date while no transfer is
   # confirmed: whoever does it must confirm that every payment listed is unpaid
   # (AdminOverrideService). After the pay date the money has normally gone out,
-  # so an unconfirmed deposit counts as sent. Hours linked to a time source stay
+  # so an unconfirmed deposit counts as sent. A payroll already voided was
+  # confirmed unpaid then, so its date no longer matters. Hours linked to a time source stay
   # blocked, because that source has no way to hear that a deposit was undone.
   def direct_deposit_blocker(item)
     name = item.employee_full_name
@@ -170,7 +171,7 @@ class PayrollRevisionPaymentPreflight
       "#{name}: direct-deposit reversal is not supported; verify the external payment first"
     elsif item.direct_deposit_payment_confirmation
       "#{name}: the direct deposit is recorded as sent, so this payroll can't be undone"
-    elsif PayrollBusinessClock.today > pay_period.pay_date
+    elsif !pay_period.voided? && PayrollBusinessClock.today > pay_period.pay_date
       "#{name}: the pay date has passed, so the direct deposit counts as sent and this payroll can't be undone"
     end
   end

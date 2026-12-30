@@ -2134,7 +2134,9 @@ module Api
             hours_source_label: HoursSources::Write.label_for(HoursSources::Write.source_for(item)),
             import_source: item.import_source,
             time_tracking_provenance: time_tracking_provenance_json(item),
-            voided: item.voided,
+            # A deposit has no check to void, so a voided payroll's deposits
+            # say so here; otherwise they would still look ready to send.
+            voided: item.voided || (pay_period.voided? && item.effective_payment_delivery_method == "direct_deposit"),
             voided_at: item.voided_at,
             void_reason: item.void_reason,
             reprint_of_check_number: item.reprint_of_check_number,
