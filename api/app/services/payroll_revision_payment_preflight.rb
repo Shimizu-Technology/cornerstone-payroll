@@ -171,9 +171,21 @@ class PayrollRevisionPaymentPreflight
       "#{name}: direct-deposit reversal is not supported; verify the external payment first"
     elsif item.direct_deposit_payment_confirmation
       "#{name}: the direct deposit is recorded as sent, so this payroll can't be undone"
-    elsif !pay_period.voided? && PayrollBusinessClock.today > pay_period.pay_date
+    elsif !pay_period.voided? && pay_date_passed?
       "#{name}: the pay date has passed, so the direct deposit counts as sent and this payroll can't be undone"
     end
+  end
+
+  # Correcting a pay date after it passed doesn't unsend that day's deposits.
+  # Each correction's append-only liability posting keeps the date it replaced.
+  def pay_date_passed?
+    return @pay_date_passed if defined?(@pay_date_passed)
+
+    @pay_date_passed = PayrollBusinessClock.today > pay_period.pay_date ||
+      pay_period.payroll_liability_postings.where(posting_type: "replacement").any? do |posting|
+        replaced = posting.metadata["old_pay_date"]
+        replaced.present? && PayrollBusinessClock.date_for(posting.created_at) > Date.iso8601(replaced)
+      end
   end
 
   def time_source_linked?(item)

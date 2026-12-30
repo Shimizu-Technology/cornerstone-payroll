@@ -55,6 +55,7 @@ RSpec.describe "Financial correction Source lineage" do
 end
 
 RSpec.describe "Financial correction ownership recovery" do
+  include ActiveSupport::Testing::TimeHelpers
   include_context "exact source correction fixtures"
   let(:original_payment_state) { "unprepared" }
   let(:source) do
@@ -322,6 +323,25 @@ RSpec.describe "Financial correction ownership recovery" do
     expect { salary.ensure_financial_source_payment_ready! }.not_to raise_error
     expect { item.ensure_financial_source_payment_ready! }.to raise_error(ArgumentError)
   end
+
+  it "finishes a source-linked correction after payday when a coworker's deposit was never sent" do
+    worker = create(:employee, :salary, company: company, pay_rate: 26_000, payment_delivery_method: "direct_deposit")
+    deposit = create(:payroll_item, employee: worker, company: company, pay_period: original_period, employment_type: "salary",
+      pay_rate: 26_000, payment_delivery_method: "direct_deposit")
+    PayrollCalculator.for(worker, deposit).calculate
+    deposit.save!
+    worker.ytd_totals_for(2026).add_payroll_item!(deposit)
+    CompanyYtdTotal.find_or_create_by!(company: company, year: 2026).add_payroll_item!(deposit)
+    payday = original_period.pay_date
+    period = nil
+    travel_to(payday.in_time_zone(PayrollBusinessClock::TIME_ZONE).noon) { period, = build_correction(commit: false) }
+    travel_to((payday + 1).in_time_zone(PayrollBusinessClock::TIME_ZONE).noon) do
+      PayPeriodLifecycleService.new(pay_period: period.reload, actor: actor).commit!
+    end
+    expect(period.reload).to be_committed
+    expect(period.payroll_items.find_by!(employee: employee).time_tracking_financial_correction_links).to exist
+  end
+
   it "records one financial-link reversal after retained check retirement and reissue" do
     period, item = build_correction
     link = accept_link(item)

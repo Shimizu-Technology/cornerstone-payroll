@@ -370,6 +370,34 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
       expect(PayrollRevisionPaymentPreflight.new(pay_period: period.reload).call[:blockers]).to eq([ "Only a committed, active payroll can be reversed" ])
     end
 
+    it "stays blocked when a pay date that already passed is corrected to a later day" do
+      commit_direct_deposit
+      period.non_employee_checks.sole.void!(reason: "The pay date is changing")
+      travel_to(Time.utc(2026, 10, 9, 2))
+      PayPeriodPayDateCorrectionService.call(pay_period: period, new_pay_date: Date.new(2026, 10, 12), reason: "Typed wrong", actor: actor)
+      expect(blockers).to be_empty
+      travel_to(Time.utc(2026, 10, 13, 2))
+      PayPeriodPayDateCorrectionService.call(pay_period: period.reload, new_pay_date: Date.new(2026, 10, 20), reason: "Typed wrong again", actor: actor)
+      expect(blockers).to match(/pay date has passed/)
+    end
+
+    it "keeps the original payment method when the profile changed since" do
+      commit_direct_deposit
+      employee.update!(payment_delivery_method: "paper_check", readiness_gate_enforced: true)
+      revised = reopen!.payroll_items.sole
+      revised.sync_payment_delivery_method_for_calculation!
+      expect(revised.payment_delivery_method).to eq("direct_deposit")
+    end
+
+    it "keeps a legacy paper check that never recorded its method" do
+      commit_original
+      item.update_columns(payment_delivery_method: nil)
+      employee.update!(payment_delivery_method: "direct_deposit", readiness_gate_enforced: true)
+      revised = reopen!.payroll_items.sole
+      revised.sync_payment_delivery_method_for_calculation!
+      expect(revised.payment_delivery_method).to eq("paper_check")
+    end
+
     it "stops reopening and voiding once a deposit is recorded as sent" do
       commit_direct_deposit
       confirm_deposit!
