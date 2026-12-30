@@ -119,7 +119,7 @@ const SELF = portalLink(11, 'self', 'self');
 const SPOUSE = portalLink(12, 'spouse', 'joint_return_spouse');
 const VIEW_ONLY = portalLink(13, 'parent', 'form_8821');
 
-function portalReturn(documentsEnabled: boolean): Json {
+function portalReturn(documentsEnabled: boolean, documentsReceived: boolean): Json {
   return {
     id: 71, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', filing_status: 'not_filed', signature_status: 'not_needed',
     documents_enabled: documentsEnabled, received_at: '2026-12-01T00:00:00Z', completed_at: null,
@@ -130,7 +130,11 @@ function portalReturn(documentsEnabled: boolean): Json {
       { id: 3, name: 'In review', color: null, state: 'upcoming' },
       { id: 4, name: 'Ready for pickup', color: null, state: 'upcoming' },
     ],
-    action_items: [{ kind: 'documents_needed', message: 'Upload the documents your tax preparer asked for.', upload_allowed: documentsEnabled }],
+    action_items: [{
+      kind: documentsReceived ? 'documents_received' : 'documents_needed',
+      message: documentsReceived ? 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.' : 'Upload the documents your tax preparer asked for.',
+      upload_allowed: documentsEnabled,
+    }],
     documents: { available_count: 0, processing_count: 0, blocked_count: 0 },
   };
 }
@@ -189,8 +193,8 @@ async function mockPortalApi(page: Page, options: { links?: Json[]; role?: strin
         active_link: chosen, links: active,
       });
     }
-    if (path === '/tax_portal/returns') return json({ returns: state.published && linkId !== 12 ? [portalReturn(state.documentsEnabled)] : [] });
-    if (path === '/tax_portal/returns/71') return json({ return: portalReturn(state.documentsEnabled) });
+    if (path === '/tax_portal/returns') return json({ returns: state.published && linkId !== 12 ? [portalReturn(state.documentsEnabled, state.documents.length > 0)] : [] });
+    if (path === '/tax_portal/returns/71') return json({ return: portalReturn(state.documentsEnabled, state.documents.length > 0) });
     if (path === '/tax_portal/returns/71/documents' && request.method() === 'GET') {
       // The virus check finishes on the second look after an upload.
       if (state.documents.some((doc) => doc.scan_status === 'pending') && ++state.scanChecks >= 2) {
@@ -345,6 +349,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await send.click();
       await expect.poll(() => state.uploads.length).toBe(1);
       expect(state.uploads[0]).toContain('multipart/form-data');
+      await expect(page.getByRole('heading', { name: 'Documents update' })).toBeVisible();
+      await expect(page.getByText('Upload the documents your tax preparer asked for.')).toHaveCount(0);
       const row = page.getByRole('listitem').filter({ hasText: 'photo-of-w2.jpg' });
       await expect(row.getByText('Checking for viruses')).toBeVisible();
       await expect(row.getByRole('button', { name: 'Download' })).toHaveCount(0);

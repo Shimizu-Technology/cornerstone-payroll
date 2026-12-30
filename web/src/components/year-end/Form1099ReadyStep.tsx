@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, yearEndApi } from '@/services/api';
 import { formatCurrency, formatGuamDateTimeShort, formatDate } from '@/lib/utils';
-import { employeeEditPath } from '@/lib/routes';
+import { contractorW9EntryPath, employeeEditPath } from '@/lib/routes';
 import { oneOffPayeeAnchor, personAnchor, type ActiveYearEndStep, type YearEndChecklist, type YearEndIssue } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 
@@ -15,6 +15,7 @@ type StepData = ActiveYearEndStep<'form_1099_ready'>;
 function fixLink(issue: YearEndIssue, companyId: number, returnTo: string): { to: string; label: string; hash: boolean } {
   if (issue.payee_key) return { to: `#${oneOffPayeeAnchor(issue.payee_key)}`, label: 'Go to this payee', hash: true };
   if (issue.code === 'PAYEE_DETAILS_MISSING' && issue.employee_id) return { to: `#${personAnchor('contractor', issue.employee_id)}`, label: 'Go to this contractor', hash: true };
+  if (issue.code === 'PAYEE_W9_MISSING' && issue.employee_id) return { to: contractorW9EntryPath(companyId, issue.employee_id, { returnTo }), label: 'Go to W-9 on file', hash: false };
   if (issue.employee_id) return { to: employeeEditPath(companyId, issue.employee_id, { returnTo }), label: 'Open the contractor', hash: false };
   if (issue.code.startsWith('EMPLOYER_')) return { to: '#step-employer', label: 'Go to employer details', hash: true };
   if (issue.code === 'FORM_1099_FILER_NOT_CHOSEN') return { to: '#step-filing_decision', label: 'Go to step 1', hash: true };

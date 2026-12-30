@@ -358,6 +358,8 @@ export function StaffPaperW4Section({
             <input
               type="checkbox"
               name="w4_paper_entry"
+              aria-invalid={!value.active && Boolean(getFieldError('w4_effective_on'))}
+              aria-describedby={!value.active && getFieldError('w4_effective_on') ? 'w4-paper-entry-error' : undefined}
               checked={value.active}
               onChange={(event) =>
                 update({
@@ -391,6 +393,9 @@ export function StaffPaperW4Section({
           <p className="mt-1 text-xs leading-5 text-neutral-600">
             Leave unchecked when editing other employee details. {awaitingReview ? 'Check this box to submit a signed paper Form W-4 for review.' : 'Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.'}
           </p>
+        )}
+        {!value.active && getFieldError('w4_effective_on') && (
+          <p id="w4-paper-entry-error" className="mt-1 text-sm text-danger-600">{getFieldError('w4_effective_on')}</p>
         )}
       </div>
 

@@ -28,6 +28,8 @@ export interface W2cLinkedAgencyNotice {
 }
 
 export interface W2cBatchSummary {
+  ssa_original_filing_record_id?: number | null;
+  drt_original_filing_record_id?: number | null;
   id: number;
   tax_year: number;
   sequence_number: number;
@@ -309,6 +311,8 @@ export interface CreateW2cBatchInput {
   tax_year: number;
   target_agencies: W2cAgency[];
   reason_summary?: string;
+  ssa_original_filing_record_id?: number;
+  drt_original_filing_record_id?: number;
 }
 
 export interface UpdateW2cBatchInput {

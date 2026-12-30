@@ -33,7 +33,8 @@ module Api
           employee_names = AuditLogPresenter.preload_employee_names(logs)
 
           render json: {
-            data: logs.map { |log| AuditLogSerializer.call(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names) },
+            data: logs.map { |log| AuditLogSerializer.call(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names,
+              staff_organization_id: current_user.organization_id) },
             meta: {
               current_page: page,
               per_page: per_page,
@@ -256,6 +257,7 @@ module Api
         # ordering stable when multiple events share a timestamp.
         def audit_csv_stream(scope)
           staging = StagingOutboundPolicy.staging?
+          staff_organization_id = current_user.organization_id
           Enumerator.new do |stream|
             stream << CSV.generate_line([ StagingOutboundPolicy::LABEL ]) if staging
             stream << CSV.generate_line([ "Time", "Person", "Activity", "Actor email", "Role", "Category", "Affected record", "Technical action", "Record type", "Record ID", "Organization", "Client", "IP address", "Request ID", "Advanced details" ])
@@ -263,7 +265,7 @@ module Api
 
             loop do
               lines, cursor = TenantScope.as_system(reason: "Stream an authorized audit export batch") do
-                audit_csv_batch(scope, cursor)
+                audit_csv_batch(scope, cursor, staff_organization_id: staff_organization_id)
               end
               break if lines.empty?
 
@@ -272,14 +274,14 @@ module Api
           end
         end
 
-        def audit_csv_batch(scope, cursor)
+        def audit_csv_batch(scope, cursor, staff_organization_id:)
           batch = export_batch(scope, cursor)
           return [ [], nil ] if batch.empty?
 
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(batch)
           employee_names = AuditLogPresenter.preload_employee_names(batch)
           lines = batch.map do |log|
-            presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names)
+            presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names, staff_view: true)
             CSV.generate_line([
               log.created_at&.iso8601,
               log.actor_name.presence || log.user&.name || "System",
@@ -295,7 +297,7 @@ module Api
               log.company&.name,
               log.ip_address,
               log.request_id,
-              FilingFileDigest.redact_audit_metadata(log.action, log.metadata).to_json
+              FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id)).to_json
             ].map { |value| csv_safe(value) })
           end
           last = batch.last

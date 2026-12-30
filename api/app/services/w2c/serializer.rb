@@ -22,6 +22,8 @@ module W2c
         ssa_original_complete_verified: batch.ssa_original_complete_verified,
         ssa_submission_channel: batch.ssa_submission_channel,
         manual_ssa_review_required: batch.manual_ssa_review_required,
+        ssa_original_filing_record_id: batch.ssa_original_filing_record_id,
+        drt_original_filing_record_id: batch.drt_original_filing_record_id,
         ssa_filing_record_id: batch.ssa_filing_record_id,
         drt_filing_record_id: batch.drt_filing_record_id,
         baseline_verified: batch.baseline_verified_at.present?,

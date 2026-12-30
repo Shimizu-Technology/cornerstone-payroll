@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
 import type { PayrollFilingRecord } from '@/services/api';
 import { FilingEvidencePanel } from './FilingEvidencePanel';
 
@@ -9,7 +10,12 @@ const apiMocks = vi.hoisted(() => ({
   payrollFilingRecord: vi.fn(),
   recordPayrollFilingEvent: vi.fn(),
   download: vi.fn(),
+  w2cList: vi.fn(),
+  auth: null as null | { isClient: boolean; hasCapability: (capability: string) => boolean },
 }));
+
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => apiMocks.auth }));
+vi.mock('@/services/w2c-corrections', () => ({ w2cCorrectionsApi: { list: apiMocks.w2cList } }));
 
 vi.mock('@/services/api', () => ({
   reportsApi: {
@@ -62,7 +68,83 @@ describe('FilingEvidencePanel', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.auth = null;
+    apiMocks.w2cList.mockResolvedValue({ meta: { switch_on: true, batch_count: 0 } });
     vi.stubGlobal('crypto', { randomUUID: () => 'filing-event-key-1' });
+  });
+
+  it('links a wage correction to the exact client, year, agency and filing when the workspace is available', async () => {
+    apiMocks.auth = { isClient: false, hasCapability: (capability) => capability === 'payroll_operations' };
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: { ...submitted, filing_type: 'w2_gu_w3_ss', agency: 'drt', quarter: null, status: 'needs_correction' },
+    });
+    render(<MemoryRouter><FilingEvidencePanel filingType="w2_gu_w3_ss" companyId={7} taxYear={2026} agency="drt" preparationReady readinessMessage="Ready" /></MemoryRouter>);
+    expect((await screen.findByRole('link', { name: 'Open W-2c corrections' })).getAttribute('href'))
+      .toBe('/app/w2c-corrections?company_id=7&tax_year=2026&filing_id=14&agency=drt');
+    expect(apiMocks.w2cList).toHaveBeenCalledWith(7, expect.any(AbortSignal));
+  });
+
+  it.each([
+    { filingType: 'form_1099_nec', isClient: false, payroll: true, available: true },
+    { filingType: 'w2_gu_w3_ss', isClient: true, payroll: true, available: true },
+    { filingType: 'w2_gu_w3_ss', isClient: false, payroll: false, available: true },
+    { filingType: 'w2_gu_w3_ss', isClient: false, payroll: true, available: false },
+  ] as const)('hides links when filing type or access prevents W-2c ($filingType, $isClient, $payroll, $available)', async ({ filingType, isClient, payroll, available }) => {
+    apiMocks.auth = { isClient, hasCapability: () => payroll };
+    apiMocks.w2cList.mockResolvedValue({ meta: { switch_on: available, batch_count: 0 } });
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: { ...submitted, filing_type: filingType, quarter: null, status: 'needs_correction' } });
+    render(<MemoryRouter><FilingEvidencePanel filingType={filingType} companyId={7} taxYear={2026} agency="drt" preparationReady readinessMessage="Ready" /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Record resubmission' });
+    expect(screen.queryByRole('link', { name: 'Open W-2c corrections' })).toBeNull();
+  });
+
+  it('uses the accepted resubmission receipt and still requires a reference and notes', async () => {
+    const resubmission = { ...submitted.events[0], id: 22, event_type: 'resubmitted', reference_number: 'RESUBMISSION-RECEIPT' };
+    const acceptance = { ...submitted.events[0], id: 23, event_type: 'accepted', reference_number: 'AGENCY-ACCEPTANCE' };
+    const filing = {
+      ...submitted, filing_type: 'w2_gu_w3_ss', quarter: null, status: 'accepted',
+      confirmation_number: acceptance.reference_number, events: [...submitted.events, resubmission, acceptance],
+    };
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing });
+    apiMocks.recordPayrollFilingEvent.mockResolvedValue({ filing: { ...filing, status: 'needs_correction' } });
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" preparationReady readinessMessage="Ready" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record correction needed' }));
+    const reference = screen.getByLabelText('Agency reference or accepted filing receipt number') as HTMLInputElement;
+    expect(reference.required).toBe(true);
+    expect(reference.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Use the accepted filing’s receipt number' }));
+    expect(reference.value).toBe(resubmission.reference_number);
+    expect(document.activeElement).toBe(reference);
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Demo reviewer' } });
+    fireEvent.change(screen.getByLabelText('Notes (required)'), { target: { value: 'Client called about a mistake.' } });
+    fireEvent.submit(reference.form!);
+    const data = apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData;
+    expect(data.get('event_type')).toBe('correction_needed');
+    expect(data.get('reference_number')).toBe(resubmission.reference_number);
+    expect(data.get('notes')).toBe('Client called about a mistake.');
+    await screen.findByText(/A correction is required/);
+  });
+
+  it('carries the upload receipt into the annual result form and saves only the result entry', async () => {
+    const filing = { ...submitted, filing_type: 'w2_gu_w3_ss', quarter: null };
+    const acceptance = { ...filing.events[0], id: 22, event_type: 'accepted', reference_number: 'AGENCY-RESULT' };
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing });
+    apiMocks.recordPayrollFilingEvent.mockResolvedValue({ filing: { ...filing, status: 'accepted', events: [...filing.events, acceptance] } });
+    render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" preparationReady readinessMessage="Ready" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record acceptance' }));
+    const reference = screen.getByLabelText('Agency reference number') as HTMLInputElement;
+    expect(reference.value).toBe(submitted.confirmation_number);
+    expect((screen.getByLabelText('Event date and time (Guam)') as HTMLInputElement).max).toBe('9999-12-31T23:59:59.999');
+    fireEvent.change(reference, { target: { value: 'AGENCY-RESULT' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Demo reviewer' } });
+    fireEvent.submit(reference.form!);
+    expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(1);
+    const data = apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData;
+    expect(data.get('event_type')).toBe('accepted');
+    expect(data.get('filing_record_id')).toBe('14');
+    expect(data.get('reference_number')).toBe('AGENCY-RESULT');
+    expect(await screen.findByText('Accepted · AGENCY-RESULT')).toBeTruthy();
+    expect(screen.getByText(`Submitted · ${submitted.confirmation_number}`)).toBeTruthy();
   });
 
   it('uses the receipt path for prior years without an agency selector or final file', async () => {

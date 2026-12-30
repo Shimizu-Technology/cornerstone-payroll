@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { employeesApi } from '@/services/api';
-import { employeeEditPath } from '@/lib/routes';
+import { contractorW9EntryPath, employeeEditPath } from '@/lib/routes';
 import { personAnchor, type YearEndChecklist, type YearEndPerson, type ActiveYearEndStep, type YearEndIssue, type YearEndEmployeeAddressChanges, ADDRESS_LINE_LABELS } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 import { LinkedChecksList, OneOffPayeeList, SmallerOneOffPayeeList } from './OneOffPayees';
@@ -339,7 +339,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
       {w9Missing.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-neutral-900">W-9 not on file ({w9Missing.length})</h3>
-          <p className="text-sm text-neutral-600">Get each payee&rsquo;s W-9, then open the contractor and tick W-9 on file.</p>
+          <p className="text-sm text-neutral-600">Once you have a signed W-9, check W-9 on file and save the contractor&rsquo;s record.</p>
           <ul className="divide-y divide-neutral-200">
             {w9Missing.map((person) => (
               <li key={person.employee_id} id={`w9-${person.employee_id}`} className="flex scroll-mt-28 flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -348,11 +348,11 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
                   <Badge variant="warning" className="mt-1">W-9 not on file</Badge>
                 </div>
                 <Link
-                  to={employeeEditPath(checklist.company.id, person.employee_id, { returnTo })}
-                  aria-label={`Open ${person.name}`}
+                  to={contractorW9EntryPath(checklist.company.id, person.employee_id, { returnTo })}
+                  aria-label={`Go to W-9 on file for ${person.name}`}
                   className="inline-flex min-h-11 items-center justify-center gap-1 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9 sm:shrink-0"
                 >
-                  Open contractor<ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  Go to W-9 on file<ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </li>
             ))}

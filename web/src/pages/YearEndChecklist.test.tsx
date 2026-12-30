@@ -1251,10 +1251,10 @@ describe('Year-end checklist: 1099 payees and sign-off', () => {
 
     const region = await screen.findByRole('region', { name: /Employees and payees/ });
     expect(within(region).getByText('W-9 not on file (1)')).toBeTruthy();
-    expect(within(region).getByRole('link', { name: 'Open Ana Cruz' }).getAttribute('href')).toContain('/companies/7/employees/21/edit');
+    expect(within(region).getByRole('link', { name: 'Go to W-9 on file for Ana Cruz' }).getAttribute('href')).toMatch(/\/companies\/7\/employees\/21\/edit.*#employee-w9-on-file$/);
     const signOff = screen.getByRole('region', { name: /Mark 1099s ready/ });
     expect(within(signOff).getByText(w9Issue.message)).toBeTruthy();
-    expect(within(signOff).getByRole('link', { name: 'Open the contractor' }).getAttribute('href')).toContain('/companies/7/employees/21/edit');
+    expect(within(signOff).getByRole('link', { name: 'Go to W-9 on file' }).getAttribute('href')).toMatch(/\/companies\/7\/employees\/21\/edit.*#employee-w9-on-file$/);
     expect(within(signOff).queryByRole('button', { name: /Mark 2026 1099s ready/ })).toBeNull();
   });
 
