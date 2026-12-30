@@ -437,16 +437,53 @@ RSpec.describe PayStubGenerator do
       expect(PayrollStatementYtdSources.new(item).totals[:gross] - 300).to eq(11_100)
     end
 
-    # Tips and salary have lines of their own, and "Signing Bonus" may be another
-    # bonus: a wrong amount is worse than a dash. An unclassified total proves nothing.
-    [
-      { "Salary" => "8000", "Signing Bonus" => "1000", "Rent - Sample" => "300" },
-      { PriorProviderHistory::SourceAdapter::UNCLASSIFIED_EARNINGS => "9000", "Rent - Sample" => "300" }
-    ].each do |earnings|
-      it "prints a dash when the opening balance holds #{earnings.keys.first(2).to_sentence}" do
-        carry_in(earnings)
-        expect(printed(owner_item(Date.new(2026, 3, 15)))).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
-      end
+    def correct_by(amount, earlier)
+      period = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
+        run_purpose_source: "system_correction", includes_base_salary: false, includes_recurring_items: false,
+        corrects_pay_period_id: earlier.pay_period_id, start_date: Date.new(2026, 3, 16), end_date: Date.new(2026, 3, 18),
+        pay_date: Date.new(2026, 3, 20))
+      create(:payroll_item, company: company, employee: owner, pay_period: period, employment_type: "salary",
+        correction_for_payroll_item: earlier, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: amount, net_pay: amount)
+    end
+
+    def check_stub(item) = CheckGenerator.new(item.reload).send(:pay_rows)[0..-2].map { |row| row.values_at(0, 3, 4) }
+
+    it "prints the same whole-year bonus on the check stub" do
+      carry_in({ "Salary" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
+      expect(check_stub(owner_item(Date.new(2026, 3, 15))).map { |row| row.drop(1) }).to eq([ [ "1,000.00", "9,000.00" ], [ "50.00", "1,050.00" ] ])
+    end
+
+    it "keeps an opening bonus with another name on its own line, on both stubs" do
+      carry_in({ "Salary" => "8000", "Signing Bonus" => "1000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      expect(printed(item)).to eq([ [ "Salary", "$1,000.00", "$9,000.00" ], [ "Bonus", "$50.00", "$50.00" ], [ "Signing Bonus", "$0.00", "$1,000.00" ] ])
+      expect(check_stub(item).map(&:last)).to eq([ "9,000.00", "50.00", "1,000.00" ])
+    end
+
+    it "never adds an opening bonus to a one-time bonus with another name" do
+      carry_in({ "Salary" => "8000", "Bonus" => "500", "Signing Bonus" => "500", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      item.update!(custom_earnings: [ { "label" => "Referral Bonus", "amount" => "100" } ], gross_pay: 1150)
+      item.payroll_item_earnings.create!(category: "other", label: "Referral Bonus", amount: 100)
+      expect(printed(item.reload)).to contain_exactly([ "Salary", "$1,000.00", "$9,000.00" ], [ "Bonus", "$50.00", "$550.00" ],
+        [ "Referral Bonus", "$100.00", "$100.00" ], [ "Signing Bonus", "$0.00", "$500.00" ])
+    end
+
+    it "prints a dash when the field and the wages share the opening pay's name" do
+      carry_in({ "Regular Pay" => "9000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      item.payroll_item_field_entries.update_all(label: "Regular Pay")
+      item.payroll_item_earnings.where(label: "Bonus").update_all(label: "Regular Pay")
+      item.payroll_item_earnings.where(label: "Salary").update_all(label: "Regular Pay", category: "regular")
+      expect(printed(item.reload).map(&:last)).to eq([ "—", "—" ])
+      expect(check_stub(item).map(&:last)).to eq([ "-", "-" ])
+    end
+
+    it "prints dashes when the opening balance is one unclassified total" do
+      carry_in({ PriorProviderHistory::SourceAdapter::UNCLASSIFIED_EARNINGS => "9000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      expect(printed(item)).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
+      expect(check_stub(item).map(&:last)).to eq([ "-", "-" ])
     end
 
     it "never gives a field the opening balance's tips, even when it is named like tips" do
@@ -460,14 +497,13 @@ RSpec.describe PayStubGenerator do
     it "prints a dash after a correction saved as one unclassified amount" do
       carry_in({ "Salary" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
       earlier = owner_item(Date.new(2026, 3, 15))
-      period = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
-        run_purpose_source: "system_correction", includes_base_salary: false, includes_recurring_items: false,
-        corrects_pay_period_id: earlier.pay_period_id, start_date: Date.new(2026, 3, 16), end_date: Date.new(2026, 3, 18),
-        pay_date: Date.new(2026, 3, 20))
-      create(:payroll_item, company: company, employee: owner, pay_period: period, employment_type: "salary",
-        correction_for_payroll_item: earlier, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: -30, net_pay: -30)
-      item = owner_item(Date.new(2026, 3, 29))
-      expect(printed(item)).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
+      correct_by(-30, earlier)
+      expect(printed(owner_item(Date.new(2026, 3, 29)))).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
+    end
+
+    it "prints a dash after an unclassified correction with no opening balance" do
+      correct_by(-30, owner_item(Date.new(2026, 3, 15)))
+      expect(printed(owner_item(Date.new(2026, 3, 29)))).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
     end
 
     it "prints a dash, never the part since the switch, when the opening balance was not itemized" do

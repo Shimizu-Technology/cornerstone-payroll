@@ -779,9 +779,9 @@ class PayStubGenerator
   end
 
   # Only reached when the year can't be itemized. Nil prints "—", as the check
-  # stub does: with an opening balance, these paychecks may not be the whole year.
+  # stub does: an opening balance or a correction may hold part of this field's year.
   def ytd_payroll_field_amount(entry)
-    return if ytd_sources.historical_balance
+    return if ytd_sources.historical_balance || ytd_sources.items.any?(&:correction_entry?)
 
     ytd_payroll_field_totals.fetch([ entry.label, entry.tax_treatment, entry.category ], 0.to_d)
   end

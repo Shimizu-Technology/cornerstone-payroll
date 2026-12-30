@@ -138,8 +138,8 @@ class PayrollEarningsYtdBreakdown
   # Field mirrors are saved by label alone. Print one only when its row holds
   # exactly that field's own amounts under a single label/treatment/category,
   # besides an opening balance's bonus or other earning of the very same name.
-  # Anything matched by meaning alone ("Signing Bonus" to "Referral Bonus") or
-  # that has a line of its own (salary, tips) is not evidence about the field.
+  # Salary or tips have a line of their own, and when wages print under the
+  # field's name too, the opening pay could belong to either.
   def payroll_field_rows_attributable?(rows)
     entries = ytd_source_items.flat_map { |item| item.payroll_field_entries_for_calculation.select { |entry| entry.active? && entry.taxable_addition? } }
     entries.group_by(&:label).all? do |label, same_label|
@@ -147,7 +147,13 @@ class PayrollEarningsYtdBreakdown
 
       total = same_label.sum(0.to_d) { |entry| entry.amount.to_d }.round(2)
       matching = rows.select { |row| row.source_label == label && row.category.to_s == "other" }
-      matching.empty? ? total.zero? : matching.one? && matching.first.opening_same_name && matching.first.ytd - matching.first.opening_ytd == total
+      next total.zero? if matching.empty?
+      next false unless matching.one?
+
+      row = matching.first
+      next false if row.opening_ytd.nonzero? && (!row.opening_same_name || rows.many? { |other| other.source_label == label })
+
+      row.ytd - row.opening_ytd == total
     end
   end
 
@@ -322,9 +328,16 @@ class PayrollEarningsYtdBreakdown
     return nil if semantic == :other
 
     semantic_matches = targets.select { |target| target.fetch(:semantic) == semantic }
+    # Two bonuses with different names are different pay, so the opening one keeps
+    # its own year-to-date row. "BONUS [1522/1]" is still the opening "Bonus".
+    semantic_matches.select! { |target| bonus_name(target.fetch(:component)) == bonus_name(component) } if semantic == :bonus
     return semantic_matches.first if semantic_matches.one?
 
     nil
+  end
+
+  def bonus_name(component)
+    component.label.to_s.sub(/\s*\[[^\]]*\]\s*\z/, "").strip.downcase
   end
 
   def append_ytd_only_target!(targets, component, historical: false)
