@@ -335,7 +335,7 @@ it('shows sentence-case client navigation including Pay period files to every po
   actor.role = 'client';
   const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Pay period files' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Contact details' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Employee contact details' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Pay periods' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Change requests' })).toBeTruthy();
   actor.mosa = true;

@@ -1690,6 +1690,17 @@ function ClockActionControls({
       clockOutButtonRef.current?.focus();
     }
   }, [stopCheck]);
+  // On a phone the message lands under the tabs, so a refused punch looked like
+  // a button that did nothing (retest, M3). Bring it into view.
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const message = errorRef.current;
+    if (!errorNotice || submitting || !message) return;
+    // On a slow connection they may already be typing in another form on the page: leave them there.
+    const focused = document.activeElement;
+    if (focused?.matches('input, select, textarea') && !message.parentElement?.contains(focused)) return;
+    message.scrollIntoView?.({ block: 'nearest' });
+  }, [errorNotice, submitting]);
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
   const [selectedWorkCategoryId, setSelectedWorkCategoryId] = useState('');
@@ -2163,6 +2174,7 @@ function ClockActionControls({
       {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
 
       {!submitting && (errorNotice || (pending && canSubmit)) && (
+        <div ref={errorRef} className="emp-clear-tabbar">
         <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
             <p>{words(errorNotice ?? pendingRecoveryMessage(pending!))}</p>
@@ -2190,6 +2202,7 @@ function ClockActionControls({
             )}
           </div>
         </FormMessage>
+        </div>
       )}
 
       {/* Straight to the list of shifts, not the top of another clock screen (round 1, M2). */}

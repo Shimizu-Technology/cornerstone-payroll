@@ -468,6 +468,27 @@ it('clears the employee search on commit, since it would also hide every check o
   for (const box of screen.queryAllByRole('textbox', { name: 'Search employees', hidden: true })) expect((box as HTMLInputElement).value).toBe('');
 });
 
+it('keeps the hours sheet open while a full name is typed in its search, and still folds from the keyboard', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  const item = { id: 1, employee_id: 30, employee_name: 'Ana Cruz', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 44, withholding_tax: 20, effective_payment_delivery_method: 'direct_deposit' };
+  const period = { ...initialPayPeriod, status: 'calculated', payroll_items: [item] } as unknown as PayPeriod;
+  apiMocks.get.mockResolvedValue({ pay_period: period });
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  const sheet = await screen.findByRole('group', { name: 'Hours worksheet', hidden: true });
+  const header = within(sheet).getAllByRole('button', { name: /Adjust Hours/, hidden: true })[0];
+  const searchBox = () => within(sheet).queryByRole('textbox', { name: 'Search employees', hidden: true }) as HTMLInputElement | null;
+  if (!searchBox()) fireEvent.click(header);
+  await user.type(searchBox()!, 'Ana Cruz{Enter}');
+  expect(searchBox()?.value).toBe('Ana Cruz');
+
+  fireEvent.keyDown(header, { key: 'Enter' });
+  expect(searchBox()).toBeNull();
+  fireEvent.keyDown(header, { key: ' ' });
+  expect(searchBox()?.value).toBe('Ana Cruz');
+});
+
 it('sends the change request it unapproves for, and reloads when the client took it back meanwhile', async (): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();

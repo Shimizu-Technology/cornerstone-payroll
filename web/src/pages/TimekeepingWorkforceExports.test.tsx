@@ -102,6 +102,22 @@ describe('TimekeepingWorkforceExports', () => {
     expect(vi.mocked(api.preview).mock.calls.length).toBe(calls);
   });
 
+  it('lights up only the range picked when this pay period and this week are the same dates', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      audience: 'supervisor', pay_periods: [], quick_pay_periods: { current: { start_date: '2026-12-13', end_date: '2026-12-26' } },
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+    const thisPeriod = await screen.findByRole('button', { name: /This pay period/ });
+    const thisWeek = screen.getByRole('button', { name: 'This week' });
+    const pressed = () => [thisPeriod, thisWeek].map((button) => button.getAttribute('aria-pressed'));
+
+    fireEvent.click(thisPeriod);
+    await waitFor(() => expect(pressed()).toEqual(['true', 'false']));
+    fireEvent.click(thisWeek);
+    await waitFor(() => expect(pressed()).toEqual(['false', 'true']));
+  });
+
   it('offers this and last pay period with their dates to a supervisor, and puts the rounding note beside the total', async () => {
     const api = fakeApi();
     vi.mocked(api.preview).mockResolvedValue(preview({

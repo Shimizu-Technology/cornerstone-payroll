@@ -13,6 +13,7 @@ import { parseScheduleWindow, parseWorkerScheduleState, type WorkerScheduledShif
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   sessionStorage.clear();
 });
 
@@ -449,9 +450,37 @@ describe('ClockScreen schedule window', () => {
         </EmployeeSessionContext.Provider>
       </MemoryRouter>,
     );
+    const scrolled: { text: string | null; options: unknown }[] = [];
+    Element.prototype.scrollIntoView = function scroll(this: Element, options?: unknown) { scrolled.push({ text: this.textContent, options }); };
     await user.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText(message)).toBeTruthy();
+    // It shows under the button, below a phone's fold: the page brings it into view.
+    expect(scrolled).toContainEqual({ text: message, options: { block: 'nearest' } });
     expect(screen.queryByText('Clock out')).toBeNull();
+  });
+
+  it('leaves someone who moved on to another form where they are when a refusal comes late', async () => {
+    const user = userEvent.setup();
+    let refuse: (error: Error) => void = () => undefined;
+    const clockStatus = vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window, workChoices: undefined }));
+    const clockIn = vi.fn().mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/clock']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ClockScreen />
+          <input aria-label="Another form" />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    const scroll = vi.fn();
+    await user.click(await screen.findByRole('button', { name: 'Clock in' }));
+    await waitFor(() => expect(clockIn).toHaveBeenCalled());
+    Element.prototype.scrollIntoView = scroll;
+    await user.click(screen.getByLabelText('Another form'));
+    refuse(new EmployeeApiError('clock_in_too_early', 409));
+    expect(await screen.findByText(/^It is too early to clock in/)).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
   });
 
   it('clears the pending punch on a window refusal, offers no Retry, and uses a fresh key for the next punch', async () => {

@@ -102,6 +102,7 @@ import {
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import type { CompanyListItem } from '@/services/api';
 import { coworkerAccessBlock } from '@/lib/coworker-access';
+import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
@@ -157,7 +158,7 @@ export interface NavigationGroup {
   foldable?: boolean;
 }
 
-export interface NavigationCompany {
+export interface NavigationCompany extends Partial<Pick<CompanyListItem, 'portal_payroll_files_enabled' | 'payroll_intake_adapters' | 'payroll_intake_source_types'>> {
   id: number;
   active?: boolean;
   demo?: boolean;
@@ -626,6 +627,19 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff'],
   },
   {
+    id: 'portal-payday-changes',
+    label: 'Owner pay and other changes for a payday',
+    description: 'Open the pay period that is taking files and say what changed: owner pay, wages, new hires and deductions.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/payroll-files',
+    // Only for someone who can really send them: the change form isn't there otherwise.
+    visible: (ctx) => ctx.isClient && ctx.user?.client_access_level !== 'viewer' && !ctx.supportSession && permitsPortals(ctx) && hasPortalSubmittableAdapter(ctx.activeCompany),
+    icon: FileSpreadsheet,
+    keywords: ['owner', 'owner pay', 'same every payday', 'every payday', 'repeat', 'recurring'],
+    searchOnly: true,
+  },
+  {
     id: 'portal-messages',
     label: 'Messages',
     description: 'Message your payroll team and share files.',
@@ -634,7 +648,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/messages',
     visible: (ctx) => ctx.isClient,
     icon: MessagesSquare,
-    keywords: ['messages', 'chat', 'conversations', 'payroll team'],
+    keywords: ['messages', 'chat', 'conversations', 'payroll team', 'bookkeeper', 'accountant', 'contact', 'ask', 'question', 'help'],
     count: (ctx) => ctx.counts?.unread_count,
   },
   {
@@ -751,7 +765,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'portal-contact-details',
-    label: 'Contact details',
+    label: 'Employee contact details',
     description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
     group: 'people',
     scope: 'client',
@@ -1432,7 +1446,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/settings/users',
     visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
     icon: UserCog,
-    keywords: ['users', 'user management', 'staff', 'permissions', 'invites'],
+    // "Team" found only Departments, and a helper's new phone found nothing (retest, Q3).
+    keywords: ['users', 'user management', 'staff', 'team', 'helper', 'coworker', 'permissions', 'invites', 'new phone', 'sign-in code'],
   },
   {
     id: 'organization-package',

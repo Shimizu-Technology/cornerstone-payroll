@@ -811,6 +811,18 @@ it('sends a new hire’s hours on the New hire row and tells the client where ho
   expect(changeSummary({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.00', wage_unit: 'hourly', hours: '14' })).toBe('Paul Sample, starting at $15.00 per hour · 14 hours worked this payday');
 });
 
+it('says when Stop takes effect on a deduction, and how to ask for one last payment', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'deduction' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.queryByText(/^Stop asks /)).toBeNull();
+  fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'stop' } });
+  const note = screen.getByText(/^Stop asks .+ to take nothing out this payday or after\. If it should come out one last time this payday, write/);
+  expect(screen.getByLabelText('Action').getAttribute('aria-describedby')).toBe(note.id);
+});
+
 it('never drops a change typed now when the client answers No, and keeps every word', async () => {
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);

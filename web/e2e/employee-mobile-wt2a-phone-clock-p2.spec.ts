@@ -157,6 +157,23 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: 'Clock out' })).toBeFocused();
     });
 
+    test('a clock-in refused as too early says why on screen, above the bottom menu', async ({ page }) => {
+      // A phone with its browser bars showing: Clock in sits just above the bottom menu.
+      await page.setViewportSize({ width, height: 720 });
+      const nextShift = { id: '7', work_date: '2026-12-07', starts_at: '2026-12-07T09:00:00+10:00', ends_at: '2026-12-07T17:00:00+10:00', earliest_clock_in_at: '2026-12-07T08:55:00+10:00', early_clock_in_minutes: 5, state: 'upcoming' };
+      await mockClock(page, '2026-12-07T08:10:00+10:00', { state: { schedule_window: { state: 'open', message: 'You can clock in for your 9:00 AM shift.', flexible_hours: false, today_shifts: [nextShift], next_shift: nextShift, matched_shift: null } } });
+      await page.route('**/api/v1/employee/clock/in**', (route) => json(route, { error: 'clock_in_too_early', code: 'clock_in_too_early' }, 409));
+      await page.goto(`/clock?${tenantQuery}`);
+      await page.getByRole('button', { name: 'Prep line' }).click();
+      await page.getByRole('button', { name: 'Clock in' }).click();
+      const why = page.getByText('It is too early to clock in for your shift.');
+      await expect(why).toBeInViewport({ ratio: 1 });
+      const box = (await why.boundingBox())!;
+      const onTop = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent ?? '', [box.x + box.width / 2, box.y + box.height - 2]);
+      expect(onTop).toContain('It is too early to clock in');
+      await shot(page, 'too-early-message');
+    });
+
     test('#2 an under-an-hour check keeps its amber warning tint', async ({ page }) => {
       const active = shift({ status: 'working', clocked_in_at: '2026-12-07T08:40:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-07', clock_out_work_date: null, worked_seconds: null, punches: [] });
       await mockClock(page, '2026-12-07T09:00:00+10:00', { state: { status: 'working', active_shift: active, recent_shifts: [active] } });
