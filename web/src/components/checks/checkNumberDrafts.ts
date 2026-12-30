@@ -30,13 +30,35 @@ export function checkNumberIdentity(value: string): string {
   return value.trim().replace(/^0+(?=\d+$)/, '');
 }
 
-export function putBackCheckNumbersLabel(numbers: string[]): string {
+/** "22063–22066" for a run of numbers, "1100, 1102" for a few, or null when there are too many to name. */
+function namedNumbers(numbers: string[]): string | null {
   const sorted = numbers.map((number) => number.trim()).sort((a, b) => Number(a) - Number(b));
-  if (sorted.some((number) => !number)) return 'Put back saved numbers';
-  const first = sorted[0];
-  if (sorted.length === 1) return `Put back ${first}`;
-  if (sorted.every((number, index) => Number(number) === Number(first) + index)) {
-    return `Put back ${first}–${sorted.at(-1)}`;
+  if (sorted.length > 1 && sorted.every((number, index) => Number(number) === Number(sorted[0]) + index)) {
+    return `${sorted[0]}–${sorted.at(-1)}`;
   }
-  return 'Put back saved numbers';
+  return sorted.length <= 4 ? sorted.join(', ') : null;
+}
+
+export function putBackCheckNumbersLabel(numbers: string[]): string {
+  if (numbers.every((number) => !number.trim())) return numbers.length === 1 ? 'Clear this number' : 'Clear these numbers';
+  if (numbers.some((number) => !number.trim())) return 'Put back saved numbers';
+  const named = namedNumbers(numbers);
+  return named ? `Put back ${named}` : 'Put back saved numbers';
+}
+
+export function nextFreeNumbersLabel(numbers: string[]): string {
+  const named = namedNumbers(numbers);
+  return named ? `Use ${named}` : `Use the next free numbers, from ${numbers[0]}`;
+}
+
+/** Whose number was typed, and what to do now. A voided or replaced check's number is never offered again. */
+export function checkNumberConflictHelp(
+  conflict: { number: string; description: string; live: boolean },
+  { canPutBack, canUseNext }: { canPutBack: boolean; canUseNext: boolean },
+): string {
+  const reason = conflict.live
+    ? `Check #${conflict.number} is already used by ${conflict.description}.`
+    : `Check #${conflict.number} can't be used again. It belongs to ${conflict.description}.`;
+  const next = canUseNext ? 'use the next free numbers' : 'type a different number';
+  return `${reason} ${canPutBack ? `Put back the saved numbers, or ${next}` : `${next[0].toUpperCase()}${next.slice(1)}`}.`;
 }

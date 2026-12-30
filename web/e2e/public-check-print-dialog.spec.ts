@@ -67,7 +67,7 @@ for (const width of [390, 1280]) {
     await employeeNumber.fill('0999');
     await taxNumber.fill('999');
     for (const field of [employeeNumber, taxNumber]) {
-      await expect(field).toHaveAccessibleDescription(/Check #999 is used on more than one row/);
+      await expect(field).toHaveAccessibleDescription(/Check #999 is also on (Test Employee|Example tax office)'s check/);
       await expect(field).toHaveAttribute('aria-invalid', 'true');
     }
     await expect(save).toBeDisabled();
@@ -75,8 +75,10 @@ for (const width of [390, 1280]) {
 
     await taxNumber.fill('0998');
     await save.click();
-    await expect(dialog.getByRole('alert')).toContainText('Check #0999 belongs to voided check #999');
+    await expect(dialog.getByRole('alert')).toContainText("Check #0999 can't be used again. It belongs to voided check #999. Put back the saved numbers, or use the next free numbers.");
     const putBack = dialog.getByRole('button', { name: 'Put back 1001–1002' });
+    await putBack.scrollIntoViewIfNeeded();
+    if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/after-${width}.png`, animations: 'disabled' });
     await putBack.focus();
     await page.keyboard.press('Enter');
     await expect(employeeNumber).toHaveValue('1001');
@@ -87,7 +89,7 @@ for (const width of [390, 1280]) {
     await employeeNumber.fill('0999');
     await taxNumber.fill('0998');
     await save.click();
-    await dialog.getByRole('button', { name: 'Use the next free numbers' }).click();
+    await dialog.getByRole('button', { name: 'Use 1100, 1102' }).click();
     await expect(employeeNumber).toHaveValue('1100');
     await expect(taxNumber).toHaveValue('1102');
     await expect(save).toBeFocused();

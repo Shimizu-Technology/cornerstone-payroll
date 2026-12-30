@@ -29,7 +29,7 @@ import { PdfPreviewPlaceholder } from './PdfPreviewPlaceholder';
 import { PdfDocumentView } from '@/components/documents/PdfPreview';
 import { PrinterProfileManagerDialog } from './PrinterProfileManagerDialog';
 import { saveQuickPrinter } from './saveQuickPrinter';
-import { checkNumberIdentity, checkNumberNamedInError, checkNumberValidationError, putBackCheckNumbersLabel, sequentialCheckNumbers } from './checkNumberDrafts';
+import { checkNumberIdentity, checkNumberNamedInError, checkNumberValidationError, checkNumberConflictHelp, nextFreeNumbersLabel, putBackCheckNumbersLabel, sequentialCheckNumbers } from './checkNumberDrafts';
 import { CheckPrintingSetupLink } from './CheckPrintingSetupLink';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
 import { changedChecksFromError, checkChangedMessage } from './checkChanged';
@@ -735,18 +735,26 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   ), [draftNumbers, queue]);
   const numberErrors = useMemo(() => {
     const errors: Record<string, string> = {};
-    const numberOwners = new Map<string, string[]>();
+    const numberOwners = new Map<string, { item: CheckPrintQueueItem; value: string }[]>();
     (queue?.items || []).forEach((item) => {
       const value = (draftNumbers[item.key] ?? item.check_number ?? '').trim();
       const validationError = checkNumberValidationError(value, item.source_type === 'non_employee_check');
       if (validationError) errors[item.key] = validationError;
       if (value && !validationError) {
         const identity = checkNumberIdentity(value);
-        numberOwners.set(identity, [...(numberOwners.get(identity) || []), item.key]);
+        numberOwners.set(identity, [...(numberOwners.get(identity) || []), { item, value }]);
       }
     });
-    numberOwners.forEach((keys, number) => {
-      if (keys.length > 1) keys.forEach((key) => { errors[key] = `Check #${number} is used on more than one row.`; });
+    numberOwners.forEach((owners, number) => {
+      if (owners.length < 2) return;
+      // Two saved spellings of one number (03128 and 3128) that nobody has touched don't lock the list.
+      const touched = owners.some(({ item, value }) => value !== (item.check_number || '').trim());
+      if (!touched && new Set(owners.map(({ value }) => value)).size === owners.length) return;
+      // Names the other check, which a search may be hiding.
+      owners.forEach(({ item }) => {
+        const [other, ...more] = owners.filter((owner) => owner.item.key !== item.key);
+        errors[item.key] = `Check #${number} is also on ${other.item.payee}'s check${more.length > 0 ? ` and ${more.length} more` : ''}.`;
+      });
     });
     return errors;
   }, [draftNumbers, queue]);
@@ -775,7 +783,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   }, [draftNumbers, numberChanges, numberConflict, numberSaveError]);
   const fieldError = (key: string): string | undefined => numberErrors[key] ?? savedNumberFieldErrors[key];
   const numberedChanges = numberChanges.filter((item) => draftNumbers[item.key]?.trim());
-  const suggestedNumbers = numberConflict?.suggestedNumbers;
+  const suggestedNumbers = numberConflict?.suggestedNumbers ?? [];
+  const offerNextNumbers = numberedChanges.length > 0 && suggestedNumbers.length === numberedChanges.length;
   const fillCandidates = visibleItems.filter((item) => !NUMBER_LOCKED.includes(item.status) && (selected.size === 0 || selected.has(item.key)));
   const fillTargets = fillCandidates.filter((item) => !printedNonEmployeeCheck(item));
   const fillSkippedPrinted = fillCandidates.length - fillTargets.length;
@@ -1453,15 +1462,18 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                     <div className="mb-4 space-y-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3">
                       {counterChanged && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {counterChanged}</p>}
                       {numberSaveError && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberConflict
-                        ? `Check #${numberConflict.number} belongs to ${numberConflict.description}. Put back the saved numbers or change them to match your check paper.`
+                        ? checkNumberConflictHelp(numberConflict, { canPutBack: numberChanges.some((item) => item.check_number), canUseNext: offerNextNumbers })
                         : `${numberSaveError.replace(/\.\s*$/, '')}. ${Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}`}</p>}
                       {numberSaveError && numberConflict && numberChanges.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                           <Button variant="outline" onClick={() => { discardNumberChanges(); checksStatusRef.current?.focus(); }} disabled={savingNumbers || worksheetLocked}>{putBackCheckNumbersLabel(numberChanges.map((item) => item.check_number ?? ''))}</Button>
-                          {suggestedNumbers?.length === numberedChanges.length && numberedChanges.length > 0 && (
-                            <Button variant="outline" onClick={() => applySuggestedNumbers(suggestedNumbers)} disabled={savingNumbers || worksheetLocked}>Use the next free numbers</Button>
+                          {offerNextNumbers && (
+                            <Button variant="outline" onClick={() => applySuggestedNumbers(suggestedNumbers)} disabled={savingNumbers || worksheetLocked}>{nextFreeNumbersLabel(suggestedNumbers)}</Button>
                           )}
                         </div>
+                      )}
+                      {numberConflict && offerNextNumbers && (
+                        <p className="text-sm leading-5 text-red-900">{numberedChanges.length > 1 ? `The next free numbers replace the ${numberedChanges.length} numbers you changed. ` : ''}Look at your check paper first: the numbers must match it.</p>
                       )}
                       {numberSaveError && <CheckNumberConflictLink link={numberConflict?.link ?? null} onOpen={() => onOpenChange(false)} />}
                     </div>
