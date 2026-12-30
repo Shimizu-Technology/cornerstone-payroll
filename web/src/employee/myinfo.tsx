@@ -25,8 +25,9 @@ import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems,
 import { securityLinkState } from './routing';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
-import { isSessionError, useEmployeeData, type EmployeeData } from './useEmployeeData';
-import { useProfile } from './useProfile';
+import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { useProfile, type ProfileData } from './useProfile';
+import { HideAmountsToggle, ReviewerNote } from './HideAmounts';
 import { useWhoToTell } from './helpContacts';
 import { Link, useLocation } from 'react-router';
 import { focusHeadingOnNextScreen } from './focus';
@@ -313,13 +314,21 @@ function AddressBlock({ address }: { address: Address | null }): ReactElement {
   return <address className="not-italic">{addressLines(address).map((line, index) => <span key={index} className="block">{line}</span>)}</address>;
 }
 
-function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Address; requestId?: string; onSaved: ProfileProps['onSaved']; onClose: () => void }): ReactElement {
+function AddressForm({ initial, requestId, onSaved, onAnswered, onClose }: {
+  initial: Address;
+  requestId?: string;
+  onSaved: ProfileProps['onSaved'];
+  /** The server says the request being edited is no longer waiting. */
+  onAnswered?: () => void;
+  onClose: () => void;
+}): ReactElement {
   const { api, state } = useReadySession();
   const brand = useBrand();
   const [address, setAddress] = useState(initial);
   const streetId = useId();
   const [problems, setProblems] = useState<Partial<Record<keyof Address, string>>>({});
   const change = useChange();
+  const [answered, setAnswered] = useState(false);
   const contractor = useIsContractor();
   const set = (field: keyof Address) => (event: { target: { value: string } }): void => setAddress((a) => ({ ...a, [field]: event.target.value }));
   const submit = async (event: FormEvent): Promise<void> => {
@@ -332,7 +341,14 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
     if (!ZIP.test(address.zip.trim())) next.zip = 'Enter a 5-digit ZIP code.';
     setProblems(next);
     if (Object.keys(next).length > 0) return;
-    const saved = await change.run('address', () => api.requestAddressChange(state.link.id, { ...address, state: normalizedState }, requestId));
+    setAnswered(false);
+    const saved = await change.run('address', () => api.requestAddressChange(state.link.id, { ...address, state: normalizedState }, requestId).catch((failure: unknown) => {
+      if (requestId && failure instanceof EmployeeApiError && failure.kind === 'resource_not_found') {
+        setAnswered(true);
+        onAnswered?.();
+      }
+      throw failure;
+    }));
     if (saved) {
       onSaved(saved, requestId ? 'Request updated.' : `Request sent to ${companyFor(brand, contractor)}.`);
       onClose();
@@ -367,7 +383,9 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
       <Field label="ZIP code" autoComplete="postal-code" inputMode="numeric" value={address.zip} onChange={set('zip')} error={problems.zip} className="emp-field-short" />
       <p className="emp-hint">{companyFor(brand, contractor, true)} checks the new address before it's used.</p>
       <StepUpNote />
-      <ChangeProblem change={change} />
+      {answered
+        ? <FormMessage tone="bad">This request was already answered or cancelled, so your edit wasn't sent. Tap Cancel to see your address now. You can ask for another change there.</FormMessage>
+        : <ChangeProblem change={change} />}
       <FormButtons saving={change.saving} label={requestId ? 'Save request' : 'Send request'} onCancel={onClose} />
     </form>
   );
@@ -380,15 +398,17 @@ function RequestStatus({ request }: { request: AddressRequest }): ReactElement {
   return <Chip tone="bad">Not approved</Chip>;
 }
 
-function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): ReactElement {
+function AddressCard({ profile, onSaved, editable, notice, onAnswered }: ProfileProps & { onAnswered: () => void }): ReactElement {
   const { api, state } = useReadySession();
   const brand = useBrand();
-  const [mode, setMode] = useState<'view' | 'new' | 'edit'>('view');
+  // The request being edited is kept as it was: an answer that arrives meanwhile must not take the form away.
+  const [form, setForm] = useState<'new' | AddressRequest | null>(null);
   const cancel = useChange();
   const request = profile.addressRequest;
   const pending = request?.status === 'pending' ? request : null;
   const contractor = state.info.workerType === '1099';
   const company = companyFor(brand, contractor);
+  const note = !form && (request?.status === 'approved' || request?.status === 'rejected') ? request.decisionNote : null;
 
   const cancelRequest = async (): Promise<void> => {
     if (!pending) return;
@@ -406,15 +426,15 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
   }, [hash, visit]);
 
   return (
-    <Card ref={card} id={HOME_ADDRESS_ANCHOR} tabIndex={-1} title="Home address" className="scroll-mt-4">
+    <Card ref={card} id={HOME_ADDRESS_ANCHOR} tabIndex={-1} title="Home address" className="scroll-mt-4" action={note ? <HideAmountsToggle /> : undefined}>
       <div className="space-y-4">
         <p className="emp-hint">{state.info.workerType === '1099'
           ? 'Used for payments, your 1099-NEC and other tax and work documents.'
           : 'Used for paychecks, W-2s and other tax and work documents.'}</p>
-        {mode === 'view' && <SavedNotice notice={notice} />}
-        {mode === 'new' && <AddressForm initial={profile.address ? { ...profile.address } : EMPTY_ADDRESS} onSaved={onSaved} onClose={() => setMode('view')} />}
-        {mode === 'edit' && pending && <AddressForm initial={pending.requested} requestId={pending.id} onSaved={onSaved} onClose={() => setMode('view')} />}
-        {mode === 'view' && (
+        {!form && <SavedNotice notice={notice} />}
+        {form === 'new' && <AddressForm initial={profile.address ? { ...profile.address } : EMPTY_ADDRESS} onSaved={onSaved} onClose={() => setForm(null)} />}
+        {form && form !== 'new' && <AddressForm initial={form.requested} requestId={form.id} onSaved={onSaved} onAnswered={onAnswered} onClose={() => setForm(null)} />}
+        {!form && (
           pending ? (
             <div className="space-y-4">
               <div className="emp-compare-grid">
@@ -434,7 +454,7 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
               <p className="text-neutral-700">{company} will review it. You'll see the decision here.</p>
               {editable && (
                 <div className="emp-form-buttons">
-                  <EmpButton variant="secondary" onClick={() => setMode('edit')}>Edit request</EmpButton>
+                  <EmpButton variant="secondary" onClick={() => setForm(pending)}>Edit request</EmpButton>
                   <EmpButton variant="quiet" onClick={() => { void cancelRequest(); }} disabled={cancel.saving}>{cancel.saving ? 'Cancelling…' : 'Cancel request'}</EmpButton>
                 </div>
               )}
@@ -448,7 +468,7 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
                   {request.decidedAt ? `Your new address was approved on ${longDate(request.decidedAt)}.` : 'Your new address was approved.'} {state.info.workerType === '1099'
                     ? 'This is the address on file for your tax documents.'
                     : state.info.w2Delivery === 'mailed' ? 'Your W-2 will be mailed here.' : 'This is the address on file for your W-2.'}
-                  {request.decisionNote && <p className="mt-1 whitespace-pre-wrap break-words">{request.decisionNote}</p>}
+                  {note && <div className="mt-1"><ReviewerNote note={note} /></div>}
                 </FormMessage>
               )}
               {request?.status === 'superseded' && (
@@ -460,12 +480,12 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
               {request?.status === 'rejected' && (
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2"><RequestStatus request={request} />{request.decidedAt && <span className="emp-hint">{longDate(request.decidedAt)}</span>}</div>
-                  <p className="text-neutral-700">{request.decisionNote ?? `Your request to change it to ${addressLines(request.requested).join(', ')} wasn't approved. ${askManager(brand, 'Questions? Ask your manager', contractor)}`}</p>
+                  <div className="text-neutral-700">{note ? <ReviewerNote note={note} /> : <p>{`Your request to change it to ${addressLines(request.requested).join(', ')} wasn't approved. ${askManager(brand, 'Questions? Ask your manager', contractor)}`}</p>}</div>
                 </div>
               )}
               {editable && (profile.otherRequestPending
                 ? <OtherRequestNote request={profile.otherRequest} brand={brand} contractor={contractor} />
-                : <EmpButton variant="secondary" className="emp-narrow-button" block onClick={() => setMode('new')}>Request a change</EmpButton>)}
+                : <EmpButton variant="secondary" className="emp-narrow-button" block onClick={() => setForm('new')}>Request a change</EmpButton>)}
             </div>
           )
         )}
@@ -889,7 +909,7 @@ export function KioskPinCard(): ReactElement | null {
   );
 }
 
-function ProfileCards({ loaded: { state, reload, update } }: { loaded: EmployeeData<EmployeeProfile> }): ReactElement {
+function ProfileCards({ loaded: { state, reload, update, recheck } }: { loaded: ProfileData }): ReactElement {
   const { readOnly, isFormer, isViewOnly, state: session } = useReadySession();
   const brand = useBrand();
   const [saved, setSaved] = useState<{ card: 'contact' | 'address' | 'emergency'; message: string } | null>(null);
@@ -917,7 +937,7 @@ function ProfileCards({ loaded: { state, reload, update } }: { loaded: EmployeeD
         <div className="emp-notice-inline emp-span-all" role="note"><p className="text-neutral-700">View only. Changes are turned off.</p></div>
       )}
       <ContactCard {...props('contact')} />
-      <AddressCard {...props('address')} />
+      <AddressCard {...props('address')} onAnswered={recheck} />
       <EmergencyCard {...props('emergency')} />
       <LegalCard profile={state.data} />
       {/* My job says how they're paid while the job is current. */}

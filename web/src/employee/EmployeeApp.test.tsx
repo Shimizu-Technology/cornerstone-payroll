@@ -533,7 +533,9 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByText(`Your new address was approved. ${expectedMessage}`)).toBeTruthy();
-    expect(screen.getByText('Thanks for updating your address.')).toBeTruthy();
+    const card = within(screen.getByRole('region', { name: 'Home address' }));
+    await userEvent.click(card.getByRole('button', { name: 'Show amounts' }));
+    expect(card.getByText('They said: Thanks for updating your address.')).toBeTruthy();
     expect(screen.getByText('To change these, ask your manager to put you in touch with Example Payroll Firm.')).toBeTruthy();
     expect(screen.queryByText('Contact Cornerstone')).toBeNull();
     expect(screen.queryByText(/0001/)).toBeNull();

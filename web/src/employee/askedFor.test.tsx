@@ -210,6 +210,55 @@ describe('What you asked for on My info', () => {
     expect(card.textContent).not.toContain(note);
   });
 
+  it.each(['approved', 'rejected'])('keeps the note back in Home address too (%s), and one button shows both', async (status) => {
+    const note = 'We took 40 dollars off for the old one';
+    app('/my-info', { table: { '/employee/profile': () => Response.json(addressRequest({ status, decided_at: '2026-12-29T10:00:00+10:00', decision_note: note })) } });
+    const list = await askedCard();
+    const home = screen.getByRole('region', { name: 'Home address' });
+    expect(document.body.textContent).not.toMatch(/40 dollars/);
+    expect(home.textContent).toContain('They left a note. Tap Show amounts to read it.');
+    await userEvent.click(within(list).getByRole('button', { name: 'Show amounts' }));
+    expect(home.textContent).toContain(`They said: ${note}`);
+    await userEvent.click(within(home).getByRole('button', { name: 'Hide amounts' }));
+    expect(document.body.textContent).not.toMatch(/40 dollars/);
+  });
+
+  it('keeps someone\'s edit when the answer arrives while they type, and says so when they save', async () => {
+    let read: () => Response | Promise<Response> = () => Response.json(addressRequest());
+    app('/', { table: { '/employee/profile': () => read(), '/employee/address_requests/8': () => new Response(null, { status: 404 }) } });
+    await askedCard();
+    let answer: (response: Response) => void = () => undefined;
+    read = () => new Promise((resolve) => { answer = resolve; });
+    await userEvent.click(screen.getAllByRole('link', { name: 'My info' })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit request' }));
+    const street = screen.getByLabelText<HTMLInputElement>('Street address');
+    await userEvent.clear(street);
+    await userEvent.type(street, '14 Sample Road');
+    const approved = addressRequest({ status: 'approved', decided_at: '2026-12-30T09:00:00+10:00' });
+    await act(async () => { answer(Response.json(approved)); });
+    expect(row(await askedCard(), 'New home address').textContent).toContain('Approved');
+    expect(screen.getByLabelText<HTMLInputElement>('Street address').value).toBe('14 Sample Road');
+    read = () => Response.json(approved);
+    await userEvent.click(screen.getByRole('button', { name: 'Save request' }));
+    expect(await screen.findByText(/This request was already answered or cancelled, so your edit wasn't sent\./)).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Street address').value).toBe('14 Sample Road');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByText(/Your new address was approved on Dec 30, 2026/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Request a change' })).toBeTruthy();
+  });
+
+  it('shows the answer after a refused edit, even when nothing had read it yet', async () => {
+    let body = addressRequest();
+    app('/my-info', { table: { '/employee/profile': () => Response.json(body), '/employee/address_requests/8': () => new Response(null, { status: 404 }) } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit request' }));
+    body = addressRequest({ status: 'rejected', decided_at: '2026-12-30T09:00:00+10:00' });
+    await userEvent.click(screen.getByRole('button', { name: 'Save request' }));
+    expect(await screen.findByText(/already answered or cancelled/)).toBeTruthy();
+    await waitFor(() => expect(row(screen.getByRole('region', { name: 'What you asked for' }), 'New home address').textContent).toContain('Not approved'));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Request a change' })).toBeTruthy();
+  });
+
   it('names the company, never a manager or a W-4, to a contractor', async () => {
     const { paths } = app('/my-info', { context: { worker_type: '1099' }, features: { phone_clock: true, withholding: true }, table: {
       ...clockRoutes(changes(shift('2', '2026-12-24', { status: 'rejected', decided_at: '2026-12-28T09:00:00+10:00' }))),
@@ -308,6 +357,48 @@ describe('the line on Home', () => {
     expect(screen.queryByRole('region', { name: 'What you asked for' })).toBeNull();
     await act(async () => { answer(Response.json(addressRequest())); });
     expect((await askedCard()).textContent).toContain('You asked for 2 changes: 2 waiting.');
+  });
+
+  const go = async (link: string, heading: string): Promise<void> => {
+    await userEvent.click(screen.getAllByRole('link', { name: link })[0]);
+    expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeTruthy();
+  };
+
+  it('tries once while people go back and forth before the read is in, and still shows its answer', async () => {
+    const answers: ((response: Response) => void)[] = [];
+    const slow = (): Promise<Response> => new Promise((resolve) => { answers.push(resolve); });
+    const { count } = openHome({ features: { phone_clock: true, profile_requests: false }, table: { '/employee/clock/entry_changes': slow } });
+    await waitFor(() => expect(count('/employee/clock/entry_changes')).toBe(1));
+    for (let trip = 0; trip < 3; trip += 1) {
+      await go('Pay', 'Pay stubs');
+      await go('Home', 'Hi, Tala');
+    }
+    // It answers while they're on Pay: nothing is lost, and Home doesn't ask again.
+    await go('Pay', 'Pay stubs');
+    await act(async () => { answers.forEach((answer) => answer(Response.json(changes(waitingChange)))); });
+    await go('Home', 'Hi, Tala');
+    expect((await askedCard()).textContent).toContain(WAITING);
+    expect(count('/employee/clock/entry_changes')).toBe(1);
+  });
+
+  it('never puts its older read over what My info has since', async () => {
+    let read: () => Response | Promise<Response> = () => Response.json(addressRequest());
+    openHome({ table: { '/employee/profile': () => read(), '/employee/address_requests/8': () => Response.json(PROFILE) } });
+    await askedCard();
+    let answer: (response: Response) => void = () => undefined;
+    read = () => new Promise((resolve) => { answer = resolve; });
+    later(61);
+    comeBack();
+    const lateForHome = answer;
+    read = () => Response.json(addressRequest());
+    await go('My info', 'My info');
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel request' }));
+    expect(await screen.findByText('Request cancelled.')).toBeTruthy();
+    await act(async () => { lateForHome(Response.json(addressRequest())); });
+    expect(screen.queryByRole('button', { name: 'Edit request' })).toBeNull();
+    await go('Home', 'Hi, Tala');
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(screen.queryByRole('region', { name: 'What you asked for' })).toBeNull();
   });
 
   it('stays quiet when the reads fail, and when nothing was asked for', async () => {

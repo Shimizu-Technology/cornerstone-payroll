@@ -4,11 +4,11 @@ import { MessageCircleQuestion } from 'lucide-react';
 import { Link, useLocation } from 'react-router';
 import { ASKED_FOR_ANCHOR, askedItems, homeAskedLine, type AskedItem, type AskedSources, type AskedStatus } from './askedFor';
 import { today } from './config';
-import { useBrand, useHideAmounts, useIsContractor, useReadySession } from './contexts';
+import { useBrand, useIsContractor, useReadySession } from './contexts';
 import type { EmployeeProfile } from './contracts';
 import type { EntryChangesState } from './entry-changes-contracts';
 import { focusHeadingOnNextScreen } from './focus';
-import { HideAmountsToggle } from './HideAmounts';
+import { HideAmountsToggle, ReviewerNote } from './HideAmounts';
 import { Card, Chip, EmpButton } from './ui';
 import { useEmployeeData, type DataState } from './useEmployeeData';
 import { useHomeAnswers, useTimeChangesOn } from './useHomeAnswers';
@@ -34,7 +34,6 @@ function useAskedItems(sources: AskedSources): AskedItem[] {
 }
 
 function AskedRow({ item }: { item: AskedItem }): ReactElement {
-  const { hidden } = useHideAmounts();
   const chip = CHIPS[item.status];
   return (
     <li className="space-y-1 [overflow-wrap:anywhere]">
@@ -43,9 +42,7 @@ function AskedRow({ item }: { item: AskedItem }): ReactElement {
         <Chip tone={chip.tone}>{chip.label}</Chip>
       </div>
       {item.answer && <p className="text-neutral-900">{item.answer}</p>}
-      {item.note && (hidden
-        ? <p className="text-neutral-900">They left a note. Tap Show amounts to read it.</p>
-        : <p className="whitespace-pre-wrap text-neutral-900">They said: {item.note}</p>)}
+      {item.note && <div className="text-neutral-900"><ReviewerNote note={item.note} /></div>}
       {item.detail && <p className="text-neutral-700">{item.detail}</p>}
       <p className="emp-hint">{item.when}</p>
       <Link
