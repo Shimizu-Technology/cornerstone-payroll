@@ -1,5 +1,5 @@
 import { sentenceStart } from '@/lib/firmName';
-import { useCallback, useState, type ReactElement } from 'react';
+import { useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { Navigate } from 'react-router';
 import { Download } from 'lucide-react';
 import { usePayrollFirmName, useHideAmounts, useReadySession } from './contexts';
@@ -33,8 +33,10 @@ const filingLabels: Record<string, string> = {
   head_of_household: 'Head of household',
 };
 
-export function W4Selections({ entries, ssnLast4, hideAmounts = false }: {
+export function W4Selections({ entries, ssnLast4, hideAmounts = false, addressNote }: {
   entries: W4Entries; ssnLast4?: string; hideAmounts?: boolean;
+  /** Shown under the mailing address: a new one is waiting for approval. */
+  addressNote?: ReactNode;
 }): ReactElement {
   const rows: [string, string][] = [];
   const string = (key: string): string => typeof entries[key] === 'string' ? entries[key] : '';
@@ -59,7 +61,7 @@ export function W4Selections({ entries, ssnLast4, hideAmounts = false }: {
   return <dl className="divide-y divide-neutral-200">
     {rows.map(([label, value]) => <div key={label} className="py-2">
       <dt className="text-sm font-semibold text-neutral-700">{label}</dt>
-      <dd className="mt-0.5 break-words">{value}</dd>
+      <dd className="mt-0.5 break-words">{value}{label === 'Mailing address' && addressNote}</dd>
     </div>)}
   </dl>;
 }

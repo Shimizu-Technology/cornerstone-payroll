@@ -1,5 +1,5 @@
 import type { ReactElement, RefObject } from 'react';
-import { w4PageLayout, type W4Copy, type W4Entries } from '@/employee/w4-contracts';
+import { w4PageLayout, w4Step2WhoFor, type W4Copy, type W4Entries } from '@/employee/w4-contracts';
 import { AMOUNT_FIELDS, textValue } from '@/employee/w4-standalone-entries';
 import { IrsText } from '@/employee/w4-worksheets';
 
@@ -179,6 +179,7 @@ export function StepFields({
       )}
       {screen === 'jobs' && (
         <>
+          {!exempt && <p className="text-base font-semibold leading-6 text-neutral-900">{w4Step2WhoFor(nra)}</p>}
           <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.intro)}</p>
           <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.a)}</p>
           <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.b)}</p>
