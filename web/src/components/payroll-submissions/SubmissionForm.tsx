@@ -269,9 +269,11 @@ const HOURS_REPORT_ROLE = 'revel_payroll';
 // replace: the latest Replace the client pressed. The form stays the same
 // form, so files already chosen, notes and answers are kept; it moves to that
 // file's field and leaves the old file out of what is sent.
-export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
+export function SubmissionForm({ period, current, onSent, onCancel, replace, onBusyChange }: {
   period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
   replace?: ReplaceRequest;
+  /** Told when the form locks and unlocks, so the page can hold its own controls (Replace) too. */
+  onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
   const firm = useFirmName();
   const { activeCompany } = useCompany();
@@ -350,6 +352,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     if (lastError.current) dismiss({ tone: 'error', message: lastError.current });
     lastError.current = null;
   };
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => { onBusyChangeRef.current?.(busy); }, [busy]);
+  useEffect(() => () => onBusyChangeRef.current?.(false), []);
   // Unlocked with focus still on the status line: back to where it was, or to Send.
   useEffect(() => {
     if (busy || document.activeElement !== sendingStatusRef.current) return;
@@ -361,8 +367,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     if (busy || !focusRequest || !form) return;
     if (focusRequest.kind === 'input') {
       const input = Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).find(item => item.getAttribute('aria-label') === focusRequest.label);
+      // A slot that already has a new file shows it in the picker's place: go to its Remove button.
+      const shown = input?.tabIndex === -1
+        ? Array.from(form.querySelectorAll<HTMLUListElement>('ul[data-chosen-for]')).find(list => list.dataset.chosenFor === focusRequest.label)?.querySelector<HTMLButtonElement>('button')
+        : input;
       if (focusRequest.scroll) input?.closest(GROUP)?.scrollIntoView?.({ block: 'center' });
-      input?.focus({ preventScroll: focusRequest.scroll });
+      shown?.focus({ preventScroll: focusRequest.scroll });
     } else if (focusRequest.kind === 'remove') {
       // The chosen file takes the picker's place, so focus goes to its Remove button.
       Array.from(form.querySelectorAll<HTMLUListElement>('ul[data-chosen-for]')).find(list => list.dataset.chosenFor === focusRequest.label)
@@ -847,7 +857,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
       {/* "Sent again as it was" only while it's true; otherwise name the files that won't go, on every way in (Replace too). */}
-      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}.{dropped.length === 0 && <> Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</>}</p>}
+      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}.{dropped.length === 0 && <> Files you don’t change are sent again as they were.</>}</p>}
       {current && dropped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm text-neutral-800" aria-label="Sent files that won’t go again">
         {dropped.map(({ doc, reason }, at) => <li key={doc.document?.id ?? `old-${at}`} className="break-words"><span className="font-medium">{doc.file_name}</span> won’t be sent again{reason ? `: ${reason}` : ''}.</li>)}
       </ul>}

@@ -340,9 +340,9 @@ it('Replace on the workbook keeps the hours report', async () => {
   // Says what is true: the new files replace the old ones; staff still choose which to bring in.
   expect(await screen.findByText('Update sent to Tasa Bookkeeping. It replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
   expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
-  // The old workbook won't go again, so the form names it instead of "sent again as it was".
+  // The old workbook won't go again, so the form names it instead of "sent again as they were".
   expect(screen.getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('old.xlsx won’t be sent again: the new file you chose replaces it.');
-  expect(screen.queryByText(/sent again as it was/)).toBeNull();
+  expect(screen.queryByText(/sent again as they were/)).toBeNull();
   expect(document.body.textContent).not.toMatch(/will use/);
 });
 
@@ -861,14 +861,16 @@ it('still lets No take back a carried change left as it was', async () => {
   // Typing a value and putting it back leaves the change as it was.
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '5' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
-  expect(screen.getByText(/Anything you don’t change is sent again as it was\./)).toBeTruthy();
+  // About files only: changes have their own line when No takes them back.
+  expect(screen.getByText(/Files you don’t change are sent again as they were\./)).toBeTruthy();
+  expect(screen.queryByText(/Anything you don’t change/)).toBeNull();
   expect(screen.queryByRole('list', { name: 'Changes taken back' })).toBeNull();
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
   // Before Send, the form says plainly which changes No takes back.
   expect(screen.getByText('You answered No, so this change you sent last time is taken back:')).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Changes taken back' })).getAllByRole('listitem').map(item => item.textContent))
     .toEqual([`Extra or manual hours: ${changeSummary(carried)} · ${carried.wage_rate_label}`]);
-  expect(screen.getByText(/Anything you don’t change is sent again as it was, except the changes listed above Send: answering No takes them back\./)).toBeTruthy();
+  expect(screen.getByText(/Files you don’t change are sent again as they were\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
   expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([]);
@@ -1594,7 +1596,7 @@ it('drops a job the form picked by itself when the person has more than one by S
 it('names only the sent files that won’t go again, and nothing when none are dropped', () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
   const list = (): HTMLElement | null => screen.queryByRole('list', { name: 'Sent files that won’t go again' });
-  const sentAgain = () => screen.queryByText(/Anything you don’t change is sent again as it was/);
+  const sentAgain = () => screen.queryByText(/Files you don’t change are sent again as they were/);
   expect(list()).toBeNull();
   expect(sentAgain()).toBeTruthy();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
@@ -1615,7 +1617,7 @@ it('keeps the files that won’t go again in view when the update starts from Re
   render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
   expect(screen.queryByText('Adding hours or another change?')).toBeNull();
   expect(screen.getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('revel.pdf won’t be sent again: choose its replacement below.');
-  expect(screen.queryByText(/Anything you don’t change is sent again as it was/)).toBeNull();
+  expect(screen.queryByText(/sent again as they were/)).toBeNull();
 });
 
 it('names a sent file from an earlier version of the form, which can’t go again', () => {

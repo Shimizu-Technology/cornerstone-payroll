@@ -102,6 +102,16 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   if (editing && editing.belongsTo !== editingFor) setEditing(null);
   const firm = useFirmName();
   const [notice, setNotice] = useState<string | null>(null);
+  // While the form sends, the Replace buttons above it are held too.
+  const [formBusy, setFormBusy] = useState(false);
+  // After a send the form closes; focus goes to the receipt, or to what was sent.
+  const [sentCount, setSentCount] = useState(0);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const revisionsHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!sentCount) return;
+    (noticeRef.current || revisionsHeadingRef.current)?.focus();
+  }, [sentCount]);
   const [staffBusy, setStaffBusy] = useState(false);
   const hasConfigurationAccess = useOptionalSelectedCompanyCapability('manage_client_configuration');
   const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
@@ -216,7 +226,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             <p className="text-sm text-neutral-700">{period.status_label}</p>
           )}
           {audience === 'staff' && <StaffActions mode="status" busy={staffBusy} setBusy={setStaffBusy} period={period} onDone={detail => { setNotice(null); accept(detail); }} />}
-          {notice && <p role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800">{notice}</p>}
+          {notice && <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500">{notice}</p>}
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
         </section>
 
@@ -235,17 +245,17 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="revisions" className="text-base font-semibold text-neutral-950">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
+            <h2 id="revisions" ref={revisionsHeadingRef} tabIndex={-1} className="text-base font-semibold text-neutral-950 focus:outline-none">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
             {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} />)
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} replaceDisabled={formBusy} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
             {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
-            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)}
-              onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)} onBusyChange={setFormBusy}
+              onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); setSentCount(count => count + 1); }} />
           </div>}
         </section>
 
@@ -279,7 +289,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>
 
         {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
-          <SubmissionForm period={period} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+          <SubmissionForm period={period} onBusyChange={setFormBusy} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); setSentCount(count => count + 1); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

@@ -46,6 +46,11 @@ async function newHireFixture(page: Page, onCreate?: (employee: Record<string, u
   } }));
   await page.route('**/api/v1/companies', (route) => json(route, { companies: [company], current_company_id: companyId }));
   await page.route('**/api/v1/client/employee_intake_settings**', (route) => json(route, { data: { enabled: false } }));
+  // The new hire's request, which Change requests opens after the save.
+  await page.route('**/api/v1/client/employee_change_requests/77', (route) => json(route, { data: {
+    id: 77, status: 'pending', request_kind: 'create', employee_id: staff[0].id, employee_name: 'Wren Okabe',
+    requested_by_id: 51, requested_by_name: 'Sloane Fixture', created_at: '2026-12-30T00:00:00Z', updated_at: '2026-12-30T00:00:00Z',
+  } }));
   await page.route('**/api/v1/client/employees**', (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === 'POST') {
