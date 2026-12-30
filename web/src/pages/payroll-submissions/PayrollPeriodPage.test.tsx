@@ -536,6 +536,10 @@ describe('says plainly when nothing is owed for a payday', () => {
     expect(screen.queryByRole('heading', { name: /^Send-by/ })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Approve-by days' })).toBeTruthy();
     cleanup();
+    // The preview is out for approval: still nothing to ask about files.
+    await shows(period({ status: 'in_review', client_state: 'pending', client_payroll_status: 'pending' }));
+    expect(screen.getByRole('heading', { name: 'Approve-by days' })).toBeTruthy();
+    cleanup();
     await shows(period({ status: 'in_review', client_state: 'approved', client_payroll_status: 'approved' }));
     expect(screen.queryByRole('heading', { name: /by days$/ })).toBeNull();
   });

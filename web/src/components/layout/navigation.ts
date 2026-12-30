@@ -629,12 +629,12 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   {
     id: 'portal-payday-changes',
     label: 'Owner pay and other changes for a payday',
-    description: 'Open a pay period and answer what changed: owner pay, wages, new hires and deductions.',
+    description: 'Open the pay period that is taking files and say what changed: owner pay, wages, new hires and deductions.',
     group: 'client_portal',
     scope: 'client',
     href: () => '/payroll-files',
     // Only for someone who can really send them: the change form isn't there otherwise.
-    visible: (ctx) => ctx.isClient && ctx.user?.client_access_level !== 'viewer' && !ctx.supportSession && hasPortalSubmittableAdapter(ctx.activeCompany),
+    visible: (ctx) => ctx.isClient && ctx.user?.client_access_level !== 'viewer' && !ctx.supportSession && permitsPortals(ctx) && hasPortalSubmittableAdapter(ctx.activeCompany),
     icon: FileSpreadsheet,
     keywords: ['owner', 'owner pay', 'same every payday', 'every payday', 'repeat', 'recurring'],
     searchOnly: true,

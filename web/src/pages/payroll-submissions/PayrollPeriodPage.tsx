@@ -198,6 +198,9 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const state = clientPeriodState(period, firm);
+  // Nothing owed, or the preview is waiting for approval: either way the files are in.
+  const filesDone = nothingOwedForPayday(period, questionWaiting)
+    || (Boolean(current) && [period.client_state, period.client_payroll_status].includes('pending') && !period.file_requests?.some(request => request.status === 'requested'));
   const headerDescription = audience === 'client'
     ? period.pay_date
       ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · ${state.payDateLabel} ${formatDate(period.pay_date)}`
@@ -230,7 +233,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
         </section>
 
-        {audience === 'client' && !period.firm_schedule && !paydayIsFinished(period) && <NoSendByDaysNote filesDone={nothingOwedForPayday(period, questionWaiting)} />}
+        {audience === 'client' && !period.firm_schedule && !paydayIsFinished(period) && <NoSendByDaysNote filesDone={filesDone} />}
         {period.firm_schedule && <section aria-labelledby="firm-schedule" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Dates for this payday</h2>
           <FirmScheduleDatesList dates={period.firm_schedule} payDateExpected={period.pay_date_expected} />
