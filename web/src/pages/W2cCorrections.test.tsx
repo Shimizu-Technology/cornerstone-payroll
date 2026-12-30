@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyValues, type W2cValues } from '@/lib/w2c-corrections';
 import type { W2cAccessMeta, W2cBatchDetail, W2cBatchSummary, W2cItem } from '@/services/w2c-corrections';
@@ -147,10 +147,16 @@ const detail = (overrides: Partial<W2cBatchDetail> = {}): W2cBatchDetail => ({
   ...overrides,
 });
 
+function CurrentAddress() {
+  const { search } = useLocation();
+  return <output data-testid="current-address">{search}</output>;
+}
+
 function renderPage(initialEntries?: string[]) {
   return render(
     <MemoryRouter initialEntries={initialEntries}>
       <W2cCorrections />
+      <CurrentAddress />
     </MemoryRouter>,
   );
 }
@@ -197,6 +203,36 @@ describe('W2cCorrections', () => {
     await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(7, {
       tax_year: 2026, target_agencies: ['drt'], reason_summary: 'Client reported an incorrect name', drt_original_filing_record_id: 52,
     }));
+    await waitFor(() => expect(screen.getByTestId('current-address').textContent).toBe(''));
+  });
+
+  it('opens an existing batch on a filing link after reload and keeps other years and manual creation available', async () => {
+    const matching = { ...summary, id: 65, tax_year: 2026, display_name: 'W-2c batch 2026-1', drt_original_filing_record_id: 52 };
+    apiMocks.list.mockResolvedValue({ data: [matching, summary], meta: meta() });
+    apiMocks.show.mockResolvedValue({ data: detail(matching), meta: meta() });
+    renderPage(['/app/w2c-corrections?company_id=7&tax_year=2026&filing_id=52&agency=drt']);
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(7, 65, expect.any(AbortSignal)));
+    expect(screen.getByTestId('current-address').textContent).toBe('');
+    expect(screen.queryByRole('dialog', { name: 'New W-2c batch' })).toBeNull();
+    expect(screen.getByRole('button', { name: /W-2c batch 2025-1/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New W-2c batch' }));
+    const dialog = screen.getByRole('dialog', { name: 'New W-2c batch' });
+    expect((within(dialog).getByLabelText('Tax year') as HTMLInputElement).readOnly).toBe(false);
+    expect((within(dialog).getByLabelText('Agencies') as HTMLSelectElement).value).toBe('ssa,drt');
+  });
+
+  it('clears the filing link on close without treating another agency or year as a match', async () => {
+    apiMocks.list.mockResolvedValue({ data: [
+      { ...summary, drt_original_filing_record_id: 52 },
+      { ...summary, id: 65, tax_year: 2026, ssa_original_filing_record_id: 52 },
+    ], meta: meta() });
+    renderPage(['/app/w2c-corrections?company_id=7&tax_year=2026&filing_id=52&agency=drt']);
+    const dialog = await screen.findByRole('dialog', { name: 'New W-2c batch' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByTestId('current-address').textContent).toBe(''));
+    expect(screen.queryByRole('dialog', { name: 'New W-2c batch' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New W-2c batch' }));
+    expect((screen.getByLabelText('Tax year') as HTMLInputElement).readOnly).toBe(false);
   });
 
   it('previews a name change and the on-file SSN without showing the full previously reported number', async () => {
@@ -206,10 +242,11 @@ describe('W2cCorrections', () => {
     fireEvent.change(within(dialog).getByLabelText('Previously Reported SSN'), { target: { value: '000-00-6789' } });
     fireEvent.change(within(dialog).getByLabelText('Correct SSN'), { target: { value: 'on_file' } });
     expect(within(dialog).getByText(/SSN: XXX-XX-6789 → XXX-XX-3456 on file/)).toBeTruthy();
-    expect(within(dialog).getByTestId('w2c-change-count').textContent).toBe('SSN selected for correction.');
+    expect(within(dialog).getByTestId('w2c-change-count').textContent).toBe('1 item will print as corrections.');
     expect(dialog.textContent).not.toContain('000-00-6789');
     fireEvent.change(within(dialog).getByLabelText('Last name previously reported'), { target: { value: 'Previous' } });
     expect(within(dialog).getByText(/Last name: Previous/)).toBeTruthy();
+    expect(within(dialog).getByTestId('w2c-change-count').textContent).toBe('2 items will print as corrections.');
     await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save correction' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
     await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ use_employee_ssn_for_after: true })));

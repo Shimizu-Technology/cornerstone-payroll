@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { ApiError } from '@/services/api';
 import { EmployeeForm } from './EmployeeForm';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), create: vi.fn(), departments: vi.fn(), fields: vi.fn(), assignments: vi.fn() }));
@@ -37,6 +38,15 @@ function view(path: string) {
 function w4EffectiveDate() { return document.querySelector<HTMLInputElement>('[name="w4_effective_on"]')!; }
 function w4SignedDate() { return screen.getByLabelText(/Signed date on source W-4/) as HTMLInputElement; }
 function hireDate() { return document.querySelector<HTMLInputElement>('[name="hire_date"]')!; }
+
+function fillNewHire() {
+  fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
+  fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
+  fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
+  const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
+  for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
+  fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+}
 
 beforeEach(() => {
   vi.clearAllMocks(); mocks.get.mockResolvedValue({ data: employee });
@@ -86,12 +96,7 @@ describe('Adding a new hire', () => {
     mocks.create.mockResolvedValue({ data: { ...employee, id: 31, compensation_history: { revision: 1 } } });
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
-    fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
-    fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
-    fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
-    const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
-    for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
-    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    fillNewHire();
     fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
     fireEvent.submit(document.getElementById('employee-form')!);
 
@@ -106,12 +111,7 @@ describe('Adding a new hire', () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
     expect(w4EffectiveDate().required).toBe(true);
-    fireEvent.change(screen.getByLabelText(/First Name/), { target: { value: 'Juniper' } });
-    fireEvent.change(screen.getByLabelText(/Last Name/), { target: { value: 'Moss' } });
-    fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '18' } });
-    const fields = { ssn: '900-70-1234', ssn_confirmation: '900-70-1234', address_line1: '1 Example Way', city: 'Hagatna', state: 'GU', zip: '96910' };
-    for (const [name, value] of Object.entries(fields)) fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
-    fireEvent.change(hireDate(), { target: { value: '2026-11-02' } });
+    fillNewHire();
     // The W-4 date stays the person's own to type, or to set with Use hire date.
     expect(w4EffectiveDate().value).toBe('');
     fireEvent.submit(document.getElementById('employee-form')!);
@@ -132,6 +132,21 @@ describe('Adding a new hire', () => {
     await waitFor(() => expect(document.activeElement).toBe(firstName));
   });
 
+  it.each([
+    { field: 'hire_date', focusedId: 'employee-field-7' },
+    { field: 'base', focusedId: 'employee-form-errors' },
+  ])('focuses the field or summary after the server rejects $field', async ({ field, focusedId }) => {
+    mocks.create.mockRejectedValueOnce(new ApiError('Check the new hire details.', 422, { [field]: ['Please check this value.'] }));
+    view('/companies/1/employees/new');
+    await screen.findByText('W-4 Tax Withholding');
+    fillNewHire();
+    fireEvent.click(screen.getByRole('button', { name: 'Use hire date (Nov 2, 2026)' }));
+    expect(screen.queryByText(/things? to fix before you can save/)).toBeNull();
+    fireEvent.submit(document.getElementById('employee-form')!);
+    expect(await screen.findByText('1 thing to fix before you can save.')).toBeTruthy();
+    await waitFor(() => expect((document.activeElement as HTMLElement).id).toBe(focusedId));
+  });
+
   it('keeps the hire date year to 4 digits and refuses a half-typed date in words beside the box', async () => {
     view('/companies/1/employees/new');
     await screen.findByText('W-4 Tax Withholding');
@@ -145,6 +160,7 @@ describe('Adding a new hire', () => {
     const message = 'This isn’t a full, real date. Enter the month, day and a 4-digit year.';
     expect(screen.getByText(message).id).toBe(hireDate().getAttribute('aria-describedby'));
     expect(hireDate().getAttribute('aria-invalid')).toBe('true');
+    expect(screen.queryByText(/things? to fix before you can save/)).toBeNull();
 
     fireEvent.submit(document.getElementById('employee-form')!);
     await waitFor(() => expect(screen.getAllByText(message).length).toBeGreaterThan(0));

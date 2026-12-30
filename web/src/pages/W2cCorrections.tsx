@@ -103,6 +103,17 @@ export function W2cCorrections() {
     && (filingAgency === 'ssa' || filingAgency === 'drt' || (filingAgency === 'legacy' && filingYear < 2026))
     ? { id: filingId, year: filingYear, agency: filingAgency } satisfies FilingLink : null;
   const hasLinkedFiling = linkedFiling !== null;
+  const clearDeepLinkParams = useCallback(() => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('company_id');
+      next.delete('batch_id');
+      next.delete('filing_id');
+      next.delete('tax_year');
+      next.delete('agency');
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
   const [pendingDeepLink, setPendingDeepLink] = useState<{ companyId: number; batchId: number } | null>(null);
   const handledDeepLinkRef = useRef<string | null>(null);
 
@@ -114,16 +125,6 @@ export function W2cCorrections() {
 
     const deepLinkKey = searchParams.toString();
     if (handledDeepLinkRef.current === deepLinkKey) return;
-
-    const clearDeepLinkParams = () => {
-      const next = new URLSearchParams(searchParams);
-      next.delete('company_id');
-      next.delete('batch_id');
-      next.delete('filing_id');
-      next.delete('tax_year');
-      next.delete('agency');
-      setSearchParams(next, { replace: true });
-    };
 
     if (requestedCompanyId) {
       if (requestedCompanyId === activeCompanyId) {
@@ -150,6 +151,7 @@ export function W2cCorrections() {
     }
   }, [
     activeCompanyId,
+    clearDeepLinkParams,
     companies,
     companiesLoading,
     hasBatchParam,
@@ -158,7 +160,6 @@ export function W2cCorrections() {
     requestedBatchId,
     requestedCompanyId,
     searchParams,
-    setSearchParams,
     switchCompany,
   ]);
 
@@ -188,15 +189,17 @@ export function W2cCorrections() {
       companyName={activeCompany?.name ?? 'this client'}
       initialBatchId={initialBatchId}
       filing={requestedCompanyId === activeCompanyId ? linkedFiling : null}
+      onFilingLinkHandled={clearDeepLinkParams}
     />
   );
 }
 
-function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
+function W2cWorkspace({ companyId, companyName, initialBatchId, filing, onFilingLinkHandled }: {
   companyId: number;
   companyName: string;
   initialBatchId: number | null;
   filing: FilingLink | null;
+  onFilingLinkHandled: () => void;
 }) {
   const [batches, setBatches] = useState<W2cBatchSummary[]>([]);
   const [meta, setMeta] = useState<W2cAccessMeta | null>(null);
@@ -204,14 +207,26 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialBatchId);
   const [creating, setCreating] = useState(false);
-  const [dismissedFilingId, setDismissedFilingId] = useState<number | null>(null);
-  const filingForNewBatch = filing?.id !== dismissedFilingId ? filing : null;
-  const filingYear = filing?.year;
-  const shownBatches = filingYear ? batches.filter((batch) => batch.tax_year === filingYear) : batches;
+  const matchingBatch = filing && batches.find((batch) => batch.tax_year === filing.year && (
+    (filing.agency !== 'drt' && batch.ssa_original_filing_record_id === filing.id) ||
+    (filing.agency !== 'ssa' && batch.drt_original_filing_record_id === filing.id)
+  ));
+  const matchingBatchId = matchingBatch ? matchingBatch.id : null;
+  const showLinkedDialog = filing && !loading && !error && meta?.writable && matchingBatchId === null && !creating;
+
+  useEffect(() => {
+    if (!filing || loading || error || !meta) return;
+    if (matchingBatchId !== null) {
+      setSelectedId(matchingBatchId);
+      onFilingLinkHandled();
+    } else if (!meta.writable) {
+      onFilingLinkHandled();
+    }
+  }, [filing, loading, error, matchingBatchId, meta, onFilingLinkHandled]);
 
   function closeNewBatch() {
     setCreating(false);
-    setDismissedFilingId(filing?.id ?? null);
+    if (filing) onFilingLinkHandled();
   }
 
   useEffect(() => {
@@ -248,7 +263,10 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
         title="W-2c corrections"
         description="Record W-2c / W-3c corrections with verified Previously Reported values, SSA and Guam DRT originals, and employee copy tracking."
         actions={meta?.writable ? (
-          <Button onClick={() => setCreating(true)}>
+          <Button onClick={() => {
+            if (filing) onFilingLinkHandled();
+            setCreating(true);
+          }}>
             <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
             New W-2c batch
           </Button>
@@ -268,7 +286,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
 
         <section aria-labelledby="w2c-batches-heading" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
           <div className="flex items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
-          <h2 id="w2c-batches-heading" className="text-sm font-semibold text-neutral-900">{filingYear ? `${filingYear} batches` : 'Batches'}</h2>
+            <h2 id="w2c-batches-heading" className="text-sm font-semibold text-neutral-900">Batches</h2>
             <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => void load()} disabled={loading}>
               <RefreshCw className="mr-1 h-4 w-4" aria-hidden="true" />
               Refresh
@@ -276,7 +294,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
           </div>
           {loading && batches.length === 0 ? (
             <p role="status" className="px-4 py-6 text-sm text-neutral-600">Loading W-2c batches…</p>
-          ) : shownBatches.length === 0 ? (
+          ) : batches.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <FileText className="mx-auto h-8 w-8 text-neutral-400" aria-hidden="true" />
               <p className="mt-2 text-sm font-medium text-neutral-900">No W-2c batches yet</p>
@@ -286,7 +304,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
             </div>
           ) : (
             <ul className="divide-y divide-neutral-100">
-              {shownBatches.map((batch) => (
+              {batches.map((batch) => (
                 <li key={batch.id}>
                   <button
                     type="button"
@@ -318,12 +336,12 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing }: {
         )}
       </div>
 
-      {meta?.writable && (creating || filingForNewBatch) && (
+      {meta?.writable && (creating || showLinkedDialog) && (
         <NewBatchDialog
-          key={filing?.id ?? 'new'}
+          key={showLinkedDialog ? filing.id : 'new'}
           companyId={companyId}
-          defaultYear={filingYear ?? Number(meta.guam_today.slice(0, 4)) - 1}
-          filing={filing}
+          defaultYear={showLinkedDialog ? filing.year : Number(meta.guam_today.slice(0, 4)) - 1}
+          filing={showLinkedDialog ? filing : null}
           onClose={closeNewBatch}
           onCreated={(batch) => {
             closeNewBatch();

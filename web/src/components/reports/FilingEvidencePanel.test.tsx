@@ -98,24 +98,29 @@ describe('FilingEvidencePanel', () => {
     expect(screen.queryByRole('link', { name: 'Open W-2c corrections' })).toBeNull();
   });
 
-  it('uses the original confirmation without dropping the correction reference or notes requirement', async () => {
-    const filing = { ...submitted, filing_type: 'w2_gu_w3_ss', quarter: null, status: 'accepted', confirmation_number: 'AGENCY-ACCEPTANCE' };
+  it('uses the accepted resubmission receipt and still requires a reference and notes', async () => {
+    const resubmission = { ...submitted.events[0], id: 22, event_type: 'resubmitted', reference_number: 'RESUBMISSION-RECEIPT' };
+    const acceptance = { ...submitted.events[0], id: 23, event_type: 'accepted', reference_number: 'AGENCY-ACCEPTANCE' };
+    const filing = {
+      ...submitted, filing_type: 'w2_gu_w3_ss', quarter: null, status: 'accepted',
+      confirmation_number: acceptance.reference_number, events: [...submitted.events, resubmission, acceptance],
+    };
     apiMocks.payrollFilingRecord.mockResolvedValue({ filing });
     apiMocks.recordPayrollFilingEvent.mockResolvedValue({ filing: { ...filing, status: 'needs_correction' } });
     render(<FilingEvidencePanel filingType="w2_gu_w3_ss" taxYear={2026} agency="ssa" preparationReady readinessMessage="Ready" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Record correction needed' }));
-    const reference = screen.getByLabelText('Agency reference or original filing confirmation number') as HTMLInputElement;
+    const reference = screen.getByLabelText('Agency reference or accepted filing receipt number') as HTMLInputElement;
     expect(reference.required).toBe(true);
     expect(reference.value).toBe('');
-    fireEvent.click(screen.getByRole('button', { name: 'Use original filing confirmation' }));
-    expect(reference.value).toBe(submitted.confirmation_number);
+    fireEvent.click(screen.getByRole('button', { name: 'Use the accepted filing’s receipt number' }));
+    expect(reference.value).toBe(resubmission.reference_number);
     expect(document.activeElement).toBe(reference);
     fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Demo reviewer' } });
     fireEvent.change(screen.getByLabelText('Notes (required)'), { target: { value: 'Client called about a mistake.' } });
     fireEvent.submit(reference.form!);
     const data = apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData;
     expect(data.get('event_type')).toBe('correction_needed');
-    expect(data.get('reference_number')).toBe(submitted.confirmation_number);
+    expect(data.get('reference_number')).toBe(resubmission.reference_number);
     expect(data.get('notes')).toBe('Client called about a mistake.');
     await screen.findByText(/A correction is required/);
   });

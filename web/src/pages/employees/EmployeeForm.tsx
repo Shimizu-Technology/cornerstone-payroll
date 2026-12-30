@@ -374,6 +374,8 @@ export function EmployeeForm() {
   const canReactivateLoadedWorker = canChangeEmployeeStatus && (employeeStatus !== 'terminated' || canManageClientConfiguration);
   const [terminationDate, setTerminationDate] = useState<string | null>(null);
   const [errors, setErrors] = useState<FormErrors>({});
+  const [hasPressedSave, setHasPressedSave] = useState(false);
+  const [errorFocusFields, setErrorFocusFields] = useState<string[]>([]);
   const [pendingAddressRequestId, setPendingAddressRequestId] = useState<number | null>(null);
   const [generalError, setGeneralError, generalErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -616,6 +618,8 @@ export function EmployeeForm() {
     setEmployeeStatus('active');
     setTerminationDate(null);
     setErrors({});
+    setHasPressedSave(false);
+    setErrorFocusFields([]);
     setGeneralError(null);
     setIsLoading(false);
     setShowQuickPayrollField(false);
@@ -1001,23 +1005,32 @@ export function EmployeeForm() {
 
   const focusFirstInvalidField = (fieldNames: string[]) => {
     if (!fieldNames.length) return;
-    requestAnimationFrame(() => {
-      const formElement = document.getElementById('employee-form');
-      const controls = Array.from(formElement?.querySelectorAll<HTMLElement>('input[name]:not([type="hidden"]):enabled, select[name]:enabled, textarea[name]:enabled') ?? []);
-      const names = new Set(fieldNames);
-      if (names.has('w4_effective_on') && w4DigitalEnabled && !staffPaperW4.active) names.add('w4_paper_entry');
-      const targets = controls.filter((control) => names.has(control.getAttribute('name') ?? ''));
-      const fallback = document.getElementById('employee-form-errors');
-      if (fallback) targets.push(fallback);
-      for (const target of targets) {
+    const usePaperEntry = fieldNames.includes('w4_effective_on') && w4DigitalEnabled && !staffPaperW4.active;
+    setErrorFocusFields(usePaperEntry ? [...fieldNames, 'w4_paper_entry'] : fieldNames);
+  };
+
+  useLayoutEffect(() => {
+    if (!errorFocusFields.length) return;
+    const formElement = document.getElementById('employee-form');
+    const controls = Array.from(formElement?.querySelectorAll<HTMLElement>('input[name]:not([type="hidden"]):enabled, select[name]:enabled, textarea[name]:enabled') ?? []);
+    const targets = controls.filter((control) => errorFocusFields.includes(control.getAttribute('name') ?? ''));
+    const moveFocus = () => {
+      const fallback = document.getElementById('employee-form-errors') ?? document.getElementById('employee-save-error');
+      for (const target of fallback ? [...targets, fallback] : targets) {
         target.focus({ preventScroll: true });
         if (document.activeElement === target) {
           target.scrollIntoView?.({ block: 'center' });
-          break;
+          return true;
         }
       }
-    });
-  };
+      return false;
+    };
+
+    if (moveFocus()) return;
+    // Server feedback may be rendered by the notifications portal after the form commits.
+    const frame = requestAnimationFrame(moveFocus);
+    return () => cancelAnimationFrame(frame);
+  }, [errorFocusFields]);
 
   const toggleReceivedWithholding = (received: boolean) => {
     setW4ElectionReceived(received);
@@ -1842,6 +1855,7 @@ export function EmployeeForm() {
       } else {
         const message = err instanceof Error ? err.message : 'Failed to save employee';
         setGeneralError(clientManaged ? maskLifecycleNote(message) : message);
+        focusFirstInvalidField(['base']);
       }
     } finally {
       if (isCurrentSubmission()) setIsSaving(false);
@@ -1850,6 +1864,7 @@ export function EmployeeForm() {
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
+    setHasPressedSave(true);
     await saveEmployee();
   };
 
@@ -1979,14 +1994,14 @@ export function EmployeeForm() {
       )}
 
       <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 sm:p-6 lg:p-8${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
-        {!isEditing && formErrorCount > 0 && (
+        {!isEditing && hasPressedSave && formErrorCount > 0 && (
           <Alert tone="error" id="employee-form-errors" tabIndex={-1} className="mb-4">
             {formErrorCount} {formErrorCount === 1 ? 'thing' : 'things'} to fix before you can save.
           </Alert>
         )}
         {generalError && (
           <ActionFeedback retryKey={generalErrorFeedbackAttempt} tone="error" message={generalError}><AlertCircle className="w-5 h-5 text-danger-600 shrink-0 mt-0.5" />
-            <p className="text-danger-700">
+            <p id="employee-save-error" tabIndex={-1} className="text-danger-700">
               {generalError}{pendingAddressRequestId && (
                 <> <Link className="font-medium underline" to={`/change-requests?request_id=${pendingAddressRequestId}`}>View address request</Link></>
               )}

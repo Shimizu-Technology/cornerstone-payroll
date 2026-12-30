@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { YearEnd } from './YearEnd';
 import type { YearEndClientRow, YearEndClientsOverview } from '@/lib/year-end';
 
-const mocks = vi.hoisted(() => ({ clients: vi.fn() }));
+const mocks = vi.hoisted(() => ({ clients: vi.fn(), userId: 0 }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: mocks.userId } }) }));
 vi.mock('@/services/api', () => ({ yearEndApi: { clients: mocks.clients }, filingSubmitterApi: { get: vi.fn().mockResolvedValue({ profile: {}, missing_fields: [], can_edit: false }) } }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, name: 'Tumon Bakery' }, activeCompanyId: 1, activeOrganizationName: 'Harbor Payroll Co' }) }));
 
@@ -41,6 +42,7 @@ describe('Year-end clients list', () => {
   afterEach(cleanup);
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.userId++;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-19T12:00:00+10:00'));
   });
@@ -110,6 +112,7 @@ describe('Year-end clients list', () => {
     expect(within(toDo).getAllByRole('link', { name: 'Open Dededo Dental' }).length).toBeGreaterThan(0);
 
     expect(within(toDo).getAllByText('Inactive record').length).toBeGreaterThan(0);
+    expect(within(toDo).getAllByText(/nothing to do unless that changes/).length).toBeGreaterThan(0);
     expect(screen.getByText('Hidden: 2 test workspaces and 1 inactive record with no 2026 payroll.')).toBeTruthy();
     expect(mocks.clients).toHaveBeenCalledWith(2026);
   });
@@ -137,20 +140,35 @@ describe('Year-end clients list', () => {
     expect(await screen.findByText('No clients to show for 2026')).toBeTruthy();
   });
 
-  it('keeps client positions when refreshing changes their status and priority', async () => {
-    const first = row({ company_id: 1, name: 'First fixture client' });
-    const second = row({ company_id: 2, name: 'Second fixture client' });
-    mocks.clients.mockResolvedValueOnce(overview([first, second])).mockResolvedValueOnce(overview([
-      second, { ...first, status: 'ready', issue_count: 0 }, row({ company_id: 3, name: 'New fixture client' }),
-    ]));
-    renderPage();
-    await screen.findAllByRole('link', { name: 'Fix First fixture client' });
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  it('flags a worsened status in place, sorts on request, and starts a new visit freshly sorted', async () => {
+    const first = row({ company_id: 1, name: 'First fixture client', status: 'ready' });
+    const second = row({ company_id: 2, name: 'Second fixture client', status: 'ready' });
+    const needsAction = { ...second, status: 'needs_action' as const };
+    const current = overview([needsAction, first]);
+    mocks.clients.mockResolvedValueOnce(overview([first, second])).mockResolvedValueOnce(current)
+      .mockResolvedValueOnce(overview([first, second]));
+    render(<MemoryRouter initialEntries={['/year-end?year=2026']}><Routes>
+      <Route path="/year-end" element={<><Link to="/elsewhere">Elsewhere</Link><YearEnd /></>} />
+      <Route path="/elsewhere" element={<Link to="/year-end?year=2026">Year-end filing</Link>} />
+    </Routes></MemoryRouter>);
     await screen.findAllByRole('link', { name: 'Open First fixture client' });
-    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
-    expect(rows.map((element) => within(element).getByRole('link').getAttribute('aria-label'))).toEqual([
-      'Open First fixture client', 'Fix Second fixture client', 'Fix New fixture client',
-    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findAllByRole('link', { name: 'Fix Second fixture client' });
+    const tableRows = () => within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    const actions = () => tableRows().map((element) => within(element).getByRole('link').getAttribute('aria-label'));
+    expect(actions()).toEqual(['Open First fixture client', 'Fix Second fixture client']);
+    expect(within(tableRows()[1]).getByText('Needs attention now')).toBeTruthy();
+    expect(within(tableRows()[0]).queryByText('Needs attention now')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sort by what’s left' }));
+    expect(actions()).toEqual(['Fix Second fixture client', 'Open First fixture client']);
+    expect(within(tableRows()[0]).getByText('Needs attention now')).toBeTruthy();
+    expect(mocks.clients).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Elsewhere' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Year-end filing' }));
+    await screen.findAllByRole('link', { name: 'Open Second fixture client' });
+    expect(actions()).toEqual(['Open First fixture client', 'Open Second fixture client']);
+    expect(screen.queryByText('Needs attention now')).toBeNull();
   });
 
   it('shows the error and retries', async () => {

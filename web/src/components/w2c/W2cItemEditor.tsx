@@ -117,6 +117,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
     : correctSsnMode === 'enter' && isValidSsnInput(afterSsn)
       ? (originalSsn === enteredSsn && !baselineAgency ? null : `XXX-XX-${enteredSsn.slice(-4)}`)
       : correctSsnMode === 'enter' && !afterSsn && item?.ssn_changed ? item.after_ssn_masked : null;
+  const correctionCount = preview.length + (correctedSsnMask ? 1 : 0);
   const invalidMoney = preview.some((row) => row.invalid);
   const duplicateCodes = useMemo(() => duplicateBox12Codes(rows.map((row) => row.code)), [rows]);
 
@@ -547,9 +548,9 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
 
           <div className="text-sm text-neutral-700" aria-live="polite">
             <p data-testid="w2c-change-count">
-              {preview.length === 0
-                ? (correctedSsnMask ? 'SSN selected for correction.' : 'No changes yet.')
-                : `${preview.length} item${preview.length === 1 ? '' : 's'} will print as corrections.`}
+              {correctionCount === 0
+                ? 'No changes yet.'
+                : `${correctionCount} item${correctionCount === 1 ? '' : 's'} will print as corrections.`}
             </p>
             {(nameChanges.length > 0 || correctedSsnMask) && <ul className="mt-1 list-disc pl-5">
               {nameChanges.map((row) => <li key={row.key}>{row.label}: {row.before} → {row.after}</li>)}

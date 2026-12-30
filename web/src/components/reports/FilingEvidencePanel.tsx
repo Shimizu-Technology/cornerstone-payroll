@@ -507,7 +507,7 @@ function FilingEvidencePanelContent({
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-neutral-600">
-                {isPayment ? 'Payment confirmation number' : correctionReference ? 'Agency reference or original filing confirmation number' : 'Agency reference number'}
+                {isPayment ? 'Payment confirmation number' : correctionReference ? 'Agency reference or accepted filing receipt number' : 'Agency reference number'}
                 <input ref={referenceInput} name="reference_number" required defaultValue={receiptReference} className="mt-1 h-11 w-full rounded-md border border-neutral-300 px-3 text-sm text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-1" />
               </label>
               {receiptReference && <p className="mt-1 text-xs text-neutral-600">Filled from the upload receipt. Change it if the agency gave you a different number for the result.</p>}
@@ -517,7 +517,7 @@ function FilingEvidencePanelContent({
                     referenceInput.current.value = correctionReference;
                     referenceInput.current.focus();
                   }
-                }}>Use original filing confirmation</Button>}
+                }}>Use the accepted filing’s receipt number</Button>}
             </div>
             <Input label="Event date and time (Guam)" name="occurred_at" type="datetime-local" required defaultValue={guamDateTimeLocalValue()} />
             <label className="text-xs font-semibold text-neutral-600">

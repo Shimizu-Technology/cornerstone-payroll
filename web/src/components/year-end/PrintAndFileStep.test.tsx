@@ -6,9 +6,10 @@ import { PrintAndFileStep } from './PrintAndFileStep';
 import { ApiError } from '@/services/api';
 import type { ActiveYearEndStep, YearEndChecklist, YearEndDocument } from '@/lib/year-end';
 
-const mocks = vi.hoisted(() => ({ downloadDocument: vi.fn() }));
+const mocks = vi.hoisted(() => ({ downloadDocument: vi.fn(), profile: vi.fn() }));
 vi.mock('@/services/api', () => ({
   yearEndApi: { downloadDocument: mocks.downloadDocument },
+  apiClient: { get: mocks.profile },
   ApiError: class ApiError extends Error {
     status: number;
     data: unknown;
@@ -49,6 +50,7 @@ describe('PrintAndFileStep', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.profile.mockResolvedValue({ exists: true, missing_fields: ['bso_user_id'] });
     Object.assign(URL, { createObjectURL, revokeObjectURL });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
@@ -57,7 +59,7 @@ describe('PrintAndFileStep', () => {
     vi.restoreAllMocks();
   });
 
-  it('explains the missing DRT transmitter code beside the unavailable final file and offers the draft', () => {
+  it('explains the missing DRT transmitter code beside the unavailable final file and offers the draft', async () => {
     const title = '1099 e-file for GuamTax';
     const final = document('form_1099_pub1220', { title, format: 'txt', draft: false, available: false, missing_transmitter_code: true });
     const draft = document('form_1099_pub1220', { title: `Draft ${title}`, draft_confirmation: 'Test file only.' });
@@ -67,6 +69,24 @@ describe('PrintAndFileStep', () => {
     expect(within(row(title)).getByRole('button', { name: 'Download e-file' })).toHaveProperty('disabled', true);
     fireEvent.click(within(row(draft.title)).getByRole('checkbox', { name: 'Test file only.' }));
     expect(within(row(draft.title)).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', false);
+    await waitFor(() => expect(mocks.profile).toHaveBeenCalledWith('/admin/filing_submitter', undefined, expect.objectContaining({ companyId: 7 })));
+  });
+
+  it.each([
+    { exists: false, missing_fields: [] },
+    { exists: true, missing_fields: ['contact_name'] },
+  ])('keeps the 1099 draft visible and explains missing firm details ($exists)', async (profile) => {
+    mocks.profile.mockResolvedValue(profile);
+    const draft = document('form_1099_pub1220', {
+      title: 'Draft 1099 e-file for GuamTax', format: 'txt', draft_confirmation: 'Test file only.',
+    });
+    render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(false, [draft])} /></MemoryRouter>);
+    const filing = row(draft.title);
+    expect(await within(filing).findByText('Finish your firm’s e-file details first.')).toBeTruthy();
+    expect(within(filing).getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
+      .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
+    expect(within(filing).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', true);
+    expect(within(filing).queryByRole('checkbox')).toBeNull();
   });
 
   it('marks the 1099 payer record as holding full TINs and downloads the recipient copies from their endpoint', async () => {
