@@ -162,6 +162,18 @@ export function HideAmountsToggle(): ReactElement {
   );
 }
 
+/**
+ * What a reviewer wrote about a request. It can hold an amount in any wording
+ * ("40 dollars"), so it shows only while amounts do. The card it's in needs a
+ * HideAmountsToggle, or there's no way to read it.
+ */
+export function ReviewerNote({ note }: { note: string }): ReactElement {
+  const { hidden } = useHideAmounts();
+  return hidden
+    ? <p>They left a note. Tap Show amounts to read it.</p>
+    : <p className="whitespace-pre-wrap break-words">They said: {note}</p>;
+}
+
 /** Any amount on screen. Shows "$•••" while amounts are hidden, and says so to screen readers. */
 export function Amount({ children }: { children: ReactNode }): ReactElement {
   const { hidden } = useHideAmounts();

@@ -1,0 +1,138 @@
+// "What you asked for" on My info, and its one line on Home (askedFor.ts has the list itself).
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { MessageCircleQuestion } from 'lucide-react';
+import { Link, useLocation } from 'react-router';
+import { ASKED_FOR_ANCHOR, askedItems, homeAskedLine, type AskedItem, type AskedSources, type AskedStatus } from './askedFor';
+import { today } from './config';
+import { useBrand, useIsContractor, useReadySession } from './contexts';
+import type { EmployeeProfile } from './contracts';
+import type { EntryChangesState } from './entry-changes-contracts';
+import { focusHeadingOnNextScreen } from './focus';
+import { HideAmountsToggle, ReviewerNote } from './HideAmounts';
+import { Card, Chip, EmpButton } from './ui';
+import { useEmployeeData, type DataState } from './useEmployeeData';
+import { useHomeAnswers, useTimeChangesOn } from './useHomeAnswers';
+import { WITHHOLDING_PATH } from './withholding';
+
+const CHIPS: Record<AskedStatus, { label: string; tone: 'good' | 'warn' | 'bad' | 'neutral' }> = {
+  waiting: { label: 'Waiting', tone: 'warn' },
+  approved: { label: 'Approved', tone: 'good' },
+  refused: { label: 'Not approved', tone: 'bad' },
+  replaced: { label: 'Replaced', tone: 'neutral' },
+};
+
+/** The list starts this long; the rest open with a button. */
+const SHOWN_AT_FIRST = 3;
+
+function ready<T>(state: DataState<T>): T | null {
+  return state.status === 'ready' ? state.data : null;
+}
+
+function useAskedItems(sources: AskedSources): AskedItem[] {
+  const words = { brand: useBrand(), contractor: useIsContractor(), today: today() };
+  return askedItems(sources, words);
+}
+
+function AskedRow({ item }: { item: AskedItem }): ReactElement {
+  const chip = CHIPS[item.status];
+  return (
+    <li className="space-y-1 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <h3 className="emp-h3">{item.title}</h3>
+        <Chip tone={chip.tone}>{chip.label}</Chip>
+      </div>
+      {item.answer && <p className="text-neutral-900">{item.answer}</p>}
+      {item.note && <div className="text-neutral-900"><ReviewerNote note={item.note} /></div>}
+      {item.detail && <p className="text-neutral-700">{item.detail}</p>}
+      <p className="emp-hint">{item.when}</p>
+      <Link
+        to={item.link.to}
+        className="emp-link"
+        // A link to a part of this page moves focus there itself.
+        onClick={item.link.to.includes('#') ? undefined : focusHeadingOnNextScreen}
+        aria-label={`${item.link.label}: ${item.title}`}
+      >
+        {item.link.label}
+      </Link>
+    </li>
+  );
+}
+
+/**
+ * On My info. Shown only once every part has been checked, so it doesn't grow
+ * while someone reads it, and only when something was asked for. `profile` is
+ * the copy My info already loaded.
+ */
+export function AskedForCard({ profile }: { profile: DataState<EmployeeProfile> }): ReactElement | null {
+  const { state: session } = useReadySession();
+  const contractor = useIsContractor();
+  const timesOn = useTimeChangesOn();
+  const { state: times } = useEmployeeData<EntryChangesState>(
+    timesOn ? 'entry-changes' : null,
+    (api, linkId, signal) => api.entryChanges(linkId, signal),
+    { refreshOnEntry: true, keepCachedWhileRefreshing: true },
+  );
+  const items = useAskedItems({ entryChanges: ready(times), profile: ready(profile) });
+  const [showAll, setShowAll] = useState(false);
+  const card = useRef<HTMLElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const { hash, key: visit } = useLocation();
+
+  const parts = [
+    { on: timesOn, status: times.status },
+    { on: session.info.features.profileRequests, status: profile.status },
+  ].filter((part) => part.on);
+  const shown = parts.every((part) => part.status !== 'loading') && items.length > 0;
+  const incomplete = parts.some((part) => part.status === 'error');
+
+  useEffect(() => {
+    if (!shown || hash !== `#${ASKED_FOR_ANCHOR}`) return;
+    // First on the page, so this usually leaves the page's own heading in view.
+    card.current?.scrollIntoView?.({ block: 'nearest' });
+    card.current?.focus({ preventScroll: true });
+  }, [shown, hash, visit]);
+
+  if (!shown) return null;
+  const visible = showAll ? items : items.slice(0, SHOWN_AT_FIRST);
+  return (
+    <Card ref={card} id={ASKED_FOR_ANCHOR} tabIndex={-1} title="What you asked for" className="emp-span-all scroll-my-4"
+      action={items.some((item) => item.note) ? <HideAmountsToggle /> : undefined}>
+      <div className="space-y-4">
+        <ul ref={list} className="emp-details-list">
+          {visible.map((item) => <AskedRow key={item.key} item={item} />)}
+        </ul>
+        {visible.length < items.length && (
+          <EmpButton
+            variant="secondary"
+            className="emp-btn-small"
+            onClick={() => {
+              setShowAll(true);
+              // The button goes away: keep keyboard users at the first one it opened.
+              window.requestAnimationFrame(() => list.current?.querySelectorAll<HTMLElement>('a')[SHOWN_AT_FIRST]?.focus());
+            }}
+          >
+            Show all {items.length}
+          </EmpButton>
+        )}
+        {incomplete && <p className="emp-hint">Some answers couldn't load. Open My info again in a minute.</p>}
+        {session.info.features.withholding && !contractor && <Link to={WITHHOLDING_PATH} className="emp-link" onClick={focusHeadingOnNextScreen}>See your W-4 history</Link>}
+      </div>
+    </Card>
+  );
+}
+
+/** One line on Home, only while a time change or a new address is waiting or was answered this week. */
+export function AskedForHomeLine(): ReactElement | null {
+  const line = homeAskedLine(useAskedItems(useHomeAnswers()), today());
+  if (!line) return null;
+  return (
+    <section className="emp-notice-inline flex items-start gap-3" aria-label="What you asked for">
+      <MessageCircleQuestion aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-[var(--action)]" />
+      <div className="min-w-0 flex-1">
+        <p className="text-balance font-semibold text-neutral-900">{line}</p>
+        {/* My info brings focus to the list instead of its heading. */}
+        <Link to={`/my-info#${ASKED_FOR_ANCHOR}`} className="emp-link">See what you asked for</Link>
+      </div>
+    </section>
+  );
+}
