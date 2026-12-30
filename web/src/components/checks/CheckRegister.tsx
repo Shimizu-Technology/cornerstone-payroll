@@ -1,3 +1,4 @@
+import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
 import { payRunPath } from '@/lib/routes';
 import { formatDate } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -270,7 +271,8 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                 className={`grid gap-4 p-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center${openPath ? ' cursor-pointer hover:bg-neutral-50' : ''}`}>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>
+                    {row.number_release ? <ReleasedCheckNumber history={row.number_release} />
+                      : <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>}
                     <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
                     {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
                     {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}

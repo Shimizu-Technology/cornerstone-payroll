@@ -11,7 +11,7 @@ class CheckEvent < ApplicationRecord
   # when the original check was uncashed (operator has it in hand or it was
   # never given out). The void of the old check # is logged separately as a
   # `voided` event for backwards compatibility with existing reports.
-  VALID_EVENT_TYPES = %w[assigned prepared printed delivered voided reprinted batch_downloaded replaced renumbered].freeze
+  VALID_EVENT_TYPES = %w[assigned prepared printed delivered voided reprinted batch_downloaded replaced renumbered number_released].freeze
   DELIVERY_EVIDENCE_TYPES = %w[hand_delivery mail courier other].freeze
 
   validates :event_type, inclusion: { in: VALID_EVENT_TYPES }
@@ -21,6 +21,8 @@ class CheckEvent < ApplicationRecord
   validate :financial_source_payment_ready
   validate :effective_date_is_not_in_the_future
   validate :user_belongs_to_payroll_organization
+
+  validate :valid_number_release, if: -> { event_type == "number_released" }
 
   before_validation :default_effective_on
   before_create :guard_pending_payment_resolution
@@ -58,6 +60,28 @@ class CheckEvent < ApplicationRecord
   end
 
   private
+
+  def valid_number_release
+    return errors.add(:payroll_item, "is required") unless payroll_item
+
+    CheckWriteLock.require_held!(company_id: payroll_item.company_id, pay_period_id: payroll_item.pay_period_id)
+    if user.nil? || !(payroll_item.pay_period.voided? || payroll_item.payroll_reversed_at.present?) || payroll_item.check_number.present?
+      errors.add(:base, "A number can be released only from a retired paycheck with no current number and a recorded confirmer")
+    end
+    return errors.add(:details, "must describe the release") unless details.is_a?(Hash)
+
+    void_id = details["void_event_id"].to_s
+    voids = payroll_item.check_events.where(event_type: "voided", check_number:)
+    unless void_id.match?(/\A[1-9]\d*\z/) && voids.where("check_events.id::text = ?", void_id).exists?
+      errors.add(:base, "A release must name the void event for this check number")
+    end
+    if CheckNumberReleaseHistory.releases.where(payroll_item_id:).where("details ->> 'void_event_id' = ?", void_id).exists?
+      errors.add(:base, "This void event already has a number release")
+    end
+    unless details["confirmation"] == CheckNumberReleaseHistory::CONFIRMATION && details["reviewed"].is_a?(Hash)
+      errors.add(:base, "Record the confirmation and what was reviewed")
+    end
+  end
 
   def financial_source_payment_ready
     return unless event_type.in?(%w[prepared printed delivered reprinted batch_downloaded]) && payroll_item

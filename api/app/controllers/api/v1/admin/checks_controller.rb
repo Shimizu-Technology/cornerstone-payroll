@@ -52,13 +52,13 @@ module Api
             return render json: { error: "Checks are only available for committed pay periods" }, status: :unprocessable_entity
           end
 
-          items = @pay_period.payroll_items
+          items = CheckNumberReleaseHistory.with_check_history(@pay_period.payroll_items.reportable)
                              .includes(:time_tracking_entry_allocations, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations, { check_events: :user }, employee: :department)
                              .left_outer_joins(:employee)
-                             .reportable.with_check_number
                              .order("employees.last_name ASC, employees.first_name ASC, payroll_items.id ASC")
 
           loaded_items = items.to_a
+          histories = CheckNumberReleaseHistory.for_items(loaded_items, company_id: @pay_period.company_id)
           packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: @pay_period.company_id, checks: loaded_items)
           statement_items = @pay_period.payroll_items.financially_reportable.reportable
             .includes(:employee, :direct_deposit_payment_confirmation, :payroll_item_earnings, :payroll_item_deductions, :payroll_item_field_entries, :check_events, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations)
@@ -69,7 +69,11 @@ module Api
           end
 
           render json: {
-            checks: loaded_items.map { |item| check_item_json(item, packaged_numbers:) },
+            checks: loaded_items.map do |item|
+              payload = check_item_json(item, packaged_numbers:)
+              payload[:number_release] = histories[item.id] if histories.key?(item.id)
+              payload
+            end,
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
                 source_payment_blocker: source_payment_hold(item).first,

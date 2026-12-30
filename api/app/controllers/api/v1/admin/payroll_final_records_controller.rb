@@ -69,7 +69,22 @@ module Api
             liabilities_sheet(payload),
             ytd_sheet(payload),
             evidence_sheet(payload)
-          ]
+          ].tap do |sections|
+            history = payload[:released_check_history]
+            sections << released_check_history_sheet(history) if history.present?
+          end
+        end
+
+        def released_check_history_sheet(history)
+          {
+            name: "Released Check Numbers",
+            rows: [
+              [ "Employee", "Check number", "Status", "Reused by" ],
+              *history.map do |row|
+                [ row[:employee_name], row[:number], row[:reused_path] ? "Reused" : "Released", row[:reused_path] ]
+              end
+            ]
+          }
         end
 
         def overview_sheet(payload)
