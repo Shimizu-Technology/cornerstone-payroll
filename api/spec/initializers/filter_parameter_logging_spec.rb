@@ -277,3 +277,43 @@ RSpec.describe "SSA filing address request log filtering" do
                                                     "ssa_address_line2" => "[FILTERED]", "lock_version" => "1")
   end
 end
+
+RSpec.describe "JSON string request log filtering" do
+  let(:changes) { [ { type: "new_hire", name: "Synthetic Newhire", hourly_wage: "19.75", hours: "41" } ].to_json }
+
+  def request_for(url, params = nil)
+    options = params ? { method: "POST", params: params } : {}
+    ActionDispatch::Request.new(Rails.application.env_config.merge(Rack::MockRequest.env_for(url, options)))
+  end
+
+  it "masks payroll changes sent as one string in a multipart form without altering the parsed value" do
+    file = Rack::Multipart::UploadedFile.new(io: StringIO.new("synthetic"), filename: "hours.txt")
+    request = request_for("/api/v1/client/payroll_submission_periods/w1/submissions",
+      { "changes" => changes, "no_changes" => "false", "attachments" => [ file ] })
+
+    expect(request.media_type).to eq("multipart/form-data")
+    expect(request.filtered_parameters.except("attachments").to_s).not_to include("Synthetic Newhire", "19.75")
+    expect(request.filtered_parameters).to include("changes" => "[FILTERED]", "no_changes" => "false")
+    expect(JSON.parse(request.request_parameters["changes"]).first["name"]).to eq("Synthetic Newhire")
+  end
+
+  it "masks a JSON object sent as one string" do
+    request = request_for("/api/v1/test", { "payload" => " { \"employees\": [ { \"label\": \"Synthetic Newhire\" } ] }", "step" => "2" })
+
+    expect(request.filtered_parameters).to include("payload" => "[FILTERED]", "step" => "2")
+  end
+
+  it "masks percent-encoded JSON in the request-start line" do
+    request = request_for("/api/v1/test?changes=#{ERB::Util.url_encode(changes)}&page=3")
+
+    expect(request.filtered_path).not_to include("Synthetic", "19.75")
+    expect(request.filtered_path).to include("changes=[FILTERED]", "page=3")
+  end
+
+  it "keeps ordinary bracketed text and parsed lists readable" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+
+    expect(filter.filter("title" => "[Payroll] Import finished", "kind" => "{period}", "ids" => [ "4", "5" ], "list" => "[]"))
+      .to eq("title" => "[Payroll] Import finished", "kind" => "{period}", "ids" => [ "4", "5" ], "list" => "[]")
+  end
+end

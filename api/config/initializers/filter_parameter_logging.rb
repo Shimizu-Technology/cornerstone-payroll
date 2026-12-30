@@ -137,6 +137,15 @@ module SsnShapedParamFilter
 end
 ActiveSupport::ParameterFilter.prepend(SsnShapedParamFilter::NumberMask)
 
+# Upload forms send nested details as one JSON string (a client's payroll
+# `changes`, a payroll history `payload`), so the names and pay inside have no
+# key for the filters above to match. Mask any string that holds a JSON object,
+# or a list of objects, lists or text, plain or percent-encoded. The quote or
+# bracket after the opening one keeps tagged text ("[Payroll] ...") readable,
+# because error reports run through these filters too.
+JSON_STRING_GAP = '(?:\s|\+|%20|%0A|%0D|%09)*'
+JSON_STRING_PARAM_PATTERN = /\A#{JSON_STRING_GAP}(?:(?:\{|%7B)#{JSON_STRING_GAP}(?:"|%22)|(?:\[|%5B)#{JSON_STRING_GAP}(?:[\[{"]|%5B|%7B|%22))/i
+
 SENSITIVE_NAME_PARENTS = %w[
   user emergency_contact emergency_contacts help_contacts entries actor dependent dependents
 ].freeze
@@ -211,6 +220,7 @@ Rails.application.config.filter_parameters += [
   /\Apayroll_liability_obligation#{PARAM_BRACKET_OPEN}reason#{PARAM_BRACKET_CLOSE}/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
   /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i,
+  ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) && value.match?(JSON_STRING_PARAM_PATTERN) },
   ->(_key, value) { value.replace("[FILTERED]") if SsnShapedParamFilter.string?(value) }
 ]
 
