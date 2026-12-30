@@ -31,6 +31,16 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect(response.body).not_to include(*dashboard_details.values)
   end
 
+  def clear_shared_email_under_dashboard
+    email = "shared-fixture@example.test"
+    employees = create_list(:employee, 2, company: company, email: email)
+    EmployeePlaceholderEmail.create!(organization: company.organization, email: email, marked_by: staff)
+
+    post "/api/v1/admin/employee_contact_hygiene/clear_shared_emails", params: { email: email }, as: :json, headers: dashboard_headers(staff)
+    expect(response).to have_http_status(:ok)
+    employees
+  end
+
   def headers_for(user, **claims)
     company_header.merge(bearer(user.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true, **claims))
   end
@@ -224,18 +234,39 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect_no_dashboard_ids
   end
 
-  it "attributes the per-employee rows written through insert_all" do
-    email = "shared-fixture@example.test"
-    create_list(:employee, 2, company: company, email: email)
-    EmployeePlaceholderEmail.create!(organization: company.organization, email: email, marked_by: staff)
+  it "stores dashboard attribution for every bulk-cleared employee and returns the IDs in Activity history" do
+    employees = clear_shared_email_under_dashboard
 
-    post "/api/v1/admin/employee_contact_hygiene/clear_shared_emails", params: { email: email }, as: :json, headers: dashboard_headers(staff)
-
-    expect(response).to have_http_status(:ok)
     logs = AuditLog.where(action: "employees#clear_shared_email").to_a
-    expect(logs.size).to eq(2)
+    expect(logs.map(&:record_id)).to match_array(employees.map(&:id))
     expect(logs).to all(have_attributes(actor_type: "staff_user", user_id: staff.id, real_user_id: nil,
       metadata: hash_including("clerk_sign_in_as" => dashboard_snapshot, "bulk_clear" => true)))
+
+    get "/api/v1/admin/audit_logs", params: { event_action: "employees#clear_shared_email" }, headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    activity = response.parsed_body.fetch("data")
+    expect(activity.pluck("id")).to match_array(logs.map(&:id))
+    expect(activity).to all(include("metadata" => hash_including("clerk_sign_in_as" => dashboard_details)))
+  end
+
+  it "limits an employee record's Clerk IDs to staff with audit history access" do
+    employee = clear_shared_email_under_dashboard.first
+    log = AuditLog.find_by!(action: "employees#clear_shared_email", record_id: employee.id)
+    path = "/api/v1/admin/record_activities/employees/#{employee.id}"
+
+    get path, headers: headers_for(staff)
+    expect(response).to have_http_status(:ok)
+    event = response.parsed_body.fetch("data").find { |row| row["id"] == log.id }
+    expect(event).to include("metadata" => hash_including("clerk_sign_in_as" => dashboard_details, "bulk_clear" => true))
+
+    manager = create(:user, company: company, role: :manager, clerk_id: "user_audit_manager")
+    create(:company_assignment, user: manager, company: company)
+    get path, headers: headers_for(manager)
+    expect(response).to have_http_status(:ok)
+    event = response.parsed_body.fetch("data").find { |row| row["id"] == log.id }
+    expect(event.fetch("metadata")).to include("bulk_clear" => true)
+    expect(event.fetch("metadata")).not_to have_key("clerk_sign_in_as")
+    expect_no_dashboard_ids
   end
 
   it "still refuses an employee login in the client namespace" do

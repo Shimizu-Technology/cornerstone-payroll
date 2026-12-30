@@ -31,6 +31,7 @@ class ClerkSignInAs < Data.define(:claims, :staff_id, :staff_name, :staff_organi
       snapshot["name"] = staff_name
       real_user_id = staff_id
     end
+    # Preserve a legacy non-object payload while adding the attribution key.
     event_metadata = metadata.is_a?(Hash) ? metadata : { "event_metadata" => metadata }.compact
     { real_user_id: real_user_id, metadata: event_metadata.merge(METADATA_KEY => snapshot) }
   end
