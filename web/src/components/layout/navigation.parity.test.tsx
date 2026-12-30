@@ -596,7 +596,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
       section: 'People',
       items: [
         item('Employees', companyPath('/employees', '/employees'), 'lucide-users'),
-        item('Contact details', companyPath('/employees/contact-details', '/contact-details'), 'lucide-mail'),
+        item('Employee contact details', companyPath('/employees/contact-details', '/contact-details'), 'lucide-mail'),
         item('Departments', '/departments', 'lucide-building'),
         ...(showEmployeeApp
           ? [
@@ -1758,7 +1758,19 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     expect(readCommandTitles(dialog)[0]).toBe('Harbor Bakery LLC');
   });
 
-  it('restores client-portal keywords so "portal" finds Documents, "shared inbox" finds Contact details, and "run payroll" finds Pay periods', async () => {
+  it.each(['team', 'helper', 'new phone'])('finds Users & access for "%s" (retest, Q3)', async (words) => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    await userEvent.setup().type(screen.getByRole('textbox', { name: 'Find a page or client' }), words);
+    expect(readCommandTitles(dialog)).toContain('Users & access');
+  });
+
+  it('restores client-portal keywords so "portal" finds Documents, "shared inbox" finds Employee contact details, and "run payroll" finds Pay periods', async () => {
     configureScenario('client', 'normal');
     const user = userEvent.setup();
     render(
@@ -1774,7 +1786,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
 
     await user.clear(input);
     await user.type(input, 'shared inbox');
-    expect(readCommandTitles(dialog)).toContain('Contact details');
+    expect(readCommandTitles(dialog)).toContain('Employee contact details');
 
     await user.clear(input);
     await user.type(input, 'run payroll');

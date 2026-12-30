@@ -1162,6 +1162,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                   </>}
                   {row.kind === 'deduction' && <>
                     <Select label="Action" value={row.deduction_action || ''} onChange={e => update(row.key, { deduction_action: (e.target.value || undefined) as ChangeRow['deduction_action'] })}><option value="">Choose</option><option value="start">Start</option><option value="continue">Continue</option><option value="stop">Stop</option></Select>
+                    {/* Retest: "does Stop mean now, or after Thursday?" */}
+                    {row.deduction_action === 'stop' && <p data-stop-means className="text-sm text-neutral-700 sm:col-span-2">
+                      Stop means nothing is taken out this payday or after. If it should come out one last time this payday, write “take it this payday, then stop” in the note.
+                    </p>}
                     <Input label="Deduction" placeholder="e.g. Auto insurance" value={row.description || ''} onChange={e => update(row.key, { description: e.target.value })} />
                     <Input label="Amount per paycheck ($, optional)" inputMode="decimal" value={row.amount || ''} onChange={e => update(row.key, { amount: e.target.value })} />
                   </>}

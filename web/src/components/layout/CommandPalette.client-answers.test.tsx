@@ -53,6 +53,17 @@ it.each(['W-2', 'w2', 'W-2GU'])('answers "%s" with where the staff W-2s are, in 
   expect(screen.getByText('Reports page')).toBeTruthy();
 });
 
+it.each([
+  ['bookkeeper', 'Messages'], ['accountant', 'Messages'], ['contact', 'Messages'],
+  ['owner', 'Pay period files'], ['recurring', 'Pay period files'], ['same every payday', 'Pay period files'],
+])('finds something for a client typing "%s"', async (query, page) => {
+  const user = userEvent.setup();
+  renderPalette();
+  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  const found = screen.getAllByRole('button').filter((button) => button.closest('.space-y-1')).map((button) => button.textContent);
+  expect(found.some((text) => text?.includes(page))).toBe(true);
+});
+
 it('suggests words that find something for a client', async () => {
   const user = userEvent.setup();
   renderPalette();

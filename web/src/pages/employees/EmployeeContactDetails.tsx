@@ -890,7 +890,7 @@ export function EmployeeContactDetails({
   return (
     <div>
       <Header
-        title="Contact details"
+        title="Employee contact details"
         description="Set and update every employee's own email, mobile number, and mailing address in one place."
         actions={
           <Link

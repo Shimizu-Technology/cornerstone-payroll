@@ -25,6 +25,12 @@ type Payday = {
 const isDeposit = (item: PayrollItem): boolean => item.payment_method === 'direct_deposit';
 const voided = (item: PayrollItem): boolean => item.payment_method === 'paper_check' && item.check_state === 'voided';
 
+/** Says who gets a check, so the reader needn't know it by heart. Everyone stays listed: a deposit can go missing too. */
+function personOption(item: PayrollItem): string {
+  const how = item.payment_method === 'paper_check' ? 'paper check' : isDeposit(item) ? 'bank deposit' : null;
+  return [item.employee_name, how].filter(Boolean).join(' · ');
+}
+
 /** The day the money is due: a check's own date, or the payday for a deposit. */
 function dueDate(item: PayrollItem, payday: Payday): string {
   return (!isDeposit(item) && item.effective_check_date) || payday.pay_date;
@@ -138,7 +144,7 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
           Who?
           <Select id={selectId} className="mt-1 w-full" value={chosenId ?? ''} onChange={event => setChosenId(Number(event.target.value) || null)}>
             <option value="">Choose a person</option>
-            {people.map(item => <option key={item.id} value={item.id}>{item.employee_name}</option>)}
+            {people.map(item => <option key={item.id} value={item.id}>{personOption(item)}</option>)}
           </Select>
         </label>
         {chosen && lines && (

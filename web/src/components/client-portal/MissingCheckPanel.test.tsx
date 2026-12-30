@@ -67,6 +67,13 @@ it('says a person gets a paper check, and its date, without saying it was paid',
   expect(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' })).toBeTruthy();
 });
 
+it('says beside each name who gets a paper check and who gets a deposit', () => {
+  renderPanel();
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
+    'Choose a person', 'Ana Voided · paper check', 'Kai Replaced · paper check', 'Leo Example · bank deposit', 'Mia Sample · paper check', 'Noa Nothing',
+  ]);
+});
+
 it('says a person gets a bank deposit, and its date', () => {
   renderPanel();
   choose('Leo Example');

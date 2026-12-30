@@ -528,6 +528,14 @@ describe('says plainly when nothing is owed for a payday', () => {
     expect(await shows(period())).toBe(true);
   });
 
+  it('asks which day to send files only while something is still owed', async () => {
+    await shows(period({ status: 'waiting_for_files', status_label: 'Waiting for files', client_state: 'waiting_for_files', current_revision: null, submissions: [] }));
+    expect(screen.getByRole('heading', { name: /^Send-by/ })).toBeTruthy();
+    cleanup();
+    expect(await shows(period())).toBe(true);
+    expect(screen.queryByRole('heading', { name: /^Send-by/ })).toBeNull();
+  });
+
   it('says it for a paid payday', async () => {
     expect(await shows(period({ status: 'paid', status_label: 'Paid', client_state: 'committed', client_payroll_status: 'committed', current_revision: null, submissions: [], allowed_actions: ['message'] }))).toBe(true);
   });

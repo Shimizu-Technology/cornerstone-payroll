@@ -173,11 +173,11 @@ for (const viewport of VIEWPORTS) {
       // A check didn't arrive? on the finished payday.
       const panel = page.locator('#missing-check');
       await panel.scrollIntoViewIfNeeded();
-      await panel.getByLabel('Who?').selectOption({ label: 'Ana Voided' });
+      await panel.getByLabel('Who?').selectOption({ label: 'Ana Voided · paper check' });
       await expect(panel).toContainText('Paper check');
       await expect(panel).toContainText('Check date: Dec 31, 2026');
       await expect(panel).toContainText(`This check shows as voided. Don't cash it. Ask ${FIRM} whether a new check is coming.`);
-      await panel.getByLabel('Who?').selectOption({ label: 'Mia Sample' });
+      await panel.getByLabel('Who?').selectOption({ label: 'Mia Sample · paper check' });
       await expect(panel).toContainText('Paper check');
       await expect(panel).not.toContainText('Paid by');
       // Forward is still returning the page to its place for a moment; a person's own scroll would stop it.
@@ -243,7 +243,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: /A check didn't arrive\?/ }).click();
       await expect(page).toHaveURL(/\/missing-check$/);
       await expect(page.getByLabel('Which payday?')).toBeVisible();
-      await page.getByLabel('Who?').selectOption({ label: 'Leo Example' });
+      await page.getByLabel('Who?').selectOption({ label: 'Leo Example · bank deposit' });
       await expect(page.locator('#missing-check')).toContainText('Bank deposit');
       await expect(page.locator('#missing-check')).toContainText('Deposit date: Dec 31, 2026');
       await shot(page, 'find-missing-check-page', viewport.width);

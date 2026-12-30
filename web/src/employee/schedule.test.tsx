@@ -13,6 +13,7 @@ import { parseScheduleWindow, parseWorkerScheduleState, type WorkerScheduledShif
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   sessionStorage.clear();
 });
 
@@ -449,8 +450,12 @@ describe('ClockScreen schedule window', () => {
         </EmployeeSessionContext.Provider>
       </MemoryRouter>,
     );
+    const scrolled: { text: string | null; options: unknown }[] = [];
+    Element.prototype.scrollIntoView = function scroll(this: Element, options?: unknown) { scrolled.push({ text: this.textContent, options }); };
     await user.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText(message)).toBeTruthy();
+    // It shows under the button, below a phone's fold: the page brings it into view.
+    expect(scrolled).toContainEqual({ text: message, options: { block: 'nearest' } });
     expect(screen.queryByText('Clock out')).toBeNull();
   });
 

@@ -326,6 +326,29 @@ describe('PayPeriods test workspaces', () => {
   });
 });
 
+it('says when a client never sends files here, and only on a draft regular payday', async () => {
+  const note = 'This client doesn’t send files here';
+  const rows = [
+    { ...editablePeriod, status: 'draft' as const },
+    { ...editablePeriod, key: 'native:13', id: 13, start_date: '2026-09-07', end_date: '2026-09-20', status: 'committed' as const },
+    { ...editablePeriod, key: 'native:14', id: 14, status: 'draft' as const, run_purpose: 'bonus' as const },
+  ];
+  apiMocks.payrollHistoryList.mockResolvedValue(historyResponse(rows));
+  apiMocks.activeCompany = { id: 11, portal_payroll_files_enabled: false };
+  const view = render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+  // One payday, in the phone card and the desktop row.
+  expect(await screen.findAllByText(note)).toHaveLength(2);
+  view.unmount();
+
+  // A client that does send files gets its files' status, never this note.
+  const sending: PayrollHistoryRecord & { client_files_status: string } = { ...rows[0], client_files_status: 'not_sent' };
+  apiMocks.activeCompany = { id: 11, portal_payroll_files_enabled: true };
+  apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([sending, rows[2]]));
+  render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+  expect(await screen.findAllByText('Files not sent yet')).toHaveLength(2);
+  expect(screen.queryByText(note)).toBeNull();
+});
+
 it('warns at eight days in the pay-period forms and skips off-cycle runs', async () => {
   apiMocks.activeCompany = { id: 11 };
   apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([editablePeriod]));

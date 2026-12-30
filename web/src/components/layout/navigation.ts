@@ -623,7 +623,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isClient,
     icon: FileSpreadsheet,
     // Clients ask "when is it due?" in their own words (wave 6 retest).
-    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff'],
+    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads', 'deadline', 'deadlines', 'due', 'due date', 'schedule', 'when', 'send by', 'approve by', 'cutoff',
+      'owner', 'owner pay', 'same every payday', 'every payday', 'repeat', 'recurring'],
   },
   {
     id: 'portal-messages',
@@ -634,7 +635,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/messages',
     visible: (ctx) => ctx.isClient,
     icon: MessagesSquare,
-    keywords: ['messages', 'chat', 'conversations', 'payroll team'],
+    keywords: ['messages', 'chat', 'conversations', 'payroll team', 'bookkeeper', 'accountant', 'contact', 'ask', 'question', 'phone number', 'help'],
     count: (ctx) => ctx.counts?.unread_count,
   },
   {
@@ -751,7 +752,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'portal-contact-details',
-    label: 'Contact details',
+    label: 'Employee contact details',
     description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
     group: 'people',
     scope: 'client',
@@ -1432,7 +1433,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/settings/users',
     visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
     icon: UserCog,
-    keywords: ['users', 'user management', 'staff', 'permissions', 'invites'],
+    // "Team" found only Departments, and a helper's new phone found nothing (retest, Q3).
+    keywords: ['users', 'user management', 'staff', 'team', 'helper', 'coworker', 'permissions', 'invites', 'new phone', 'sign-in code'],
   },
   {
     id: 'organization-package',
