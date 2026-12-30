@@ -1484,3 +1484,23 @@ it('shows nothing about loans when nobody has one, and says so plainly when they
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(await screen.findByText('Couldn’t load who has a loan taken out of pay. Reload the page to try again.')).toBeTruthy();
 });
+
+it('says beside Notes, before sending, that a note alone isn’t a change and what to choose instead', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  const notes = screen.getByLabelText('Notes for Tasa Bookkeeping (optional)');
+  expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
+  fireEvent.change(notes, { target: { value: 'Pay Ken his vacation, 16 hours' } });
+  const hint = screen.getByText(/A note alone doesn’t count as a change/);
+  expect(hint.textContent).toContain('choose “Yes, add what changed” above and add it with Add a change');
+  expect(hint.textContent).toContain('choose “No, nothing else changed”: Tasa Bookkeeping still gets your note');
+  expect(notes.getAttribute('aria-describedby')).toBe(hint.id);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(screen.getByText(/A note alone doesn’t count as a change/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Remove change 1/ }));
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
+  expect(notes.getAttribute('aria-describedby')).toBeNull();
+});

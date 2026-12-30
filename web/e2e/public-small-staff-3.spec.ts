@@ -1,0 +1,207 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+// Small staff fixes 3. Every name, amount and company here is made up.
+// CAPTURE_EVIDENCE=1 writes screenshots to EVIDENCE_DIR with CAPTURE_PREFIX
+// (default after-). "before-" runs against the old screens only to take
+// pictures, so checks there are soft.
+const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? 'test-results/evidence';
+const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
+const check = PREFIX === 'before-' ? expect.soft : expect;
+const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
+
+async function shot(page: Page, name: string, width: number, fullPage = false): Promise<void> {
+  if (process.env.CAPTURE_EVIDENCE !== '1') return;
+  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage });
+}
+
+function json(route: Route, body: unknown, status = 200): Promise<void> {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+}
+
+const PEOPLE = ['Casey Example', 'Jordan Sample', 'Riley Placeholder'];
+const items = PEOPLE.map((name, index) => ({
+  id: 30 + index, employee_id: 70 + index, employee_name: name, company_id: 1, employment_type: 'hourly', pay_rate: 12,
+  hours_worked: 80, overtime_hours: 0, gross_pay: 960 + index * 10, net_pay: 860 + index * 9, total_deductions: 100, withholding_tax: 50,
+  check_number: index === 0 ? '2001' : null, check_status: index === 0 ? 'prepared' : null,
+  effective_payment_delivery_method: index === 0 ? 'paper_check' : 'direct_deposit',
+}));
+const committedRun = {
+  id: 2, company_id: 1, start_date: '2026-11-30', end_date: '2026-12-13', pay_date: '2026-12-18', status: 'committed',
+  cycle: 'regular', run_purpose: 'regular', payroll_items: items, can_issue_corrective_paycheck: true, can_void: true,
+};
+const checkRow = {
+  id: 30, pay_period_id: 2, employee_id: 70, employee_name: 'Casey Example', check_number: '2001', check_status: 'prepared',
+  reconciliation_status: 'prepared', check_print_count: 0, check_printed_at: null, check_prepared_at: '2026-12-15T08:00:00Z',
+  voided: false, voided_at: null, void_reason: null, reprint_of_check_number: null, gross_pay: 960, net_pay: 860, events: [],
+};
+const checksMeta = { total: 1, unprinted: 0, prepared: 1, printed: 0, delivered: 0, voided: 0, direct_deposit_count: 2, check_stock_type: 'bottom_check' };
+const preflight = {
+  eligible: true, blockers: [], requires_unpaid_acknowledgement: true, later_committed_run_ids: [],
+  employee_checks: items.map(item => ({ id: item.id, check_number: item.check_number, payee: item.employee_name, amount: item.net_pay, status: item.check_status, already_voided: false })),
+  other_payments: [{ id: 5, check_number: '2004', payee: 'Treasurer of Guam', amount: 150, status: 'prepared', already_voided: false }],
+};
+
+type Extra = (path: string, route: Route) => Promise<boolean> | boolean;
+async function baseRoutes(page: Page, extra?: Extra) {
+  page.on('console', message => { if (message.type() === 'error') console.log(`console error: ${message.text()}`); });
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
+    if (extra && await extra(path, route)) return;
+    if (path.endsWith('/client_inbox/pay_period_readiness')) return json(route, { data: [], meta: { lead_days: 5 } });
+    if (path.endsWith('/cable_ticket')) return json(route, { error: 'Live updates unavailable in this fixture' }, 403);
+    if (path.endsWith('/comparison')) return json(route, { error: 'No earlier payday in this fixture' }, 404);
+    if (path.endsWith('/tax_year_readiness')) return json(route, { verified_years: [2026, 2027], warnings: [] });
+    if (path.endsWith('/auth/me')) {
+      return json(route, { user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'org_admin', organization_id: 1, company_id: 1,
+        capabilities: ['payroll_operations', 'manage_users', 'break_glass'] } });
+    }
+    if (path.endsWith('/companies')) {
+      return json(route, { companies: [{ id: 1, organization_id: 1, name: 'First client', active: true, payroll_environment: 'live', pay_frequency: 'biweekly',
+        client_portal_enabled: true, portal_payroll_files_enabled: true, payroll_intake_source_types: ['cornerstone_workbook'] }],
+      can_manage_clients: true, can_switch_company: true, current_company_id: 1 });
+    }
+    if (/\/companies\/\d+$/.test(path)) return json(route, { company: { id: 1, name: 'First client' } });
+    if (path === '/admin/pay_periods/2') return json(route, { pay_period: committedRun });
+    if (path === '/admin/pay_periods/2/checks') return json(route, { checks: [checkRow], direct_deposit_items: [], earnings_statement_items: [], meta: checksMeta });
+    if (path === '/admin/pay_periods/2/correction_preflight') return json(route, { correction_preflight: preflight, void_preflight: preflight, confirmation: 'First client / 2026-11-30 to 2026-12-13' });
+    if (path.endsWith('/non_employee_checks')) return json(route, { non_employee_checks: [] });
+    if (path.endsWith('/supplemental_pay_periods')) return json(route, { supplemental_pay_periods: [] });
+    if (path.endsWith('/timecards')) return json(route, []);
+    if (path.endsWith('/payroll_field_inputs')) return json(route, { payroll_field_inputs: { fields: [], assignments: [] } });
+    return json(route, { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 50 } });
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  const { width } = viewport;
+  test.describe(`small staff fixes 3 at ${width}px`, () => {
+    test.beforeEach(async ({ page }) => { await page.setViewportSize(viewport); });
+
+    test('Paychecks names the Payroll tab search that hides its checks', async ({ page }) => {
+      await baseRoutes(page);
+      await page.goto('/companies/1/pay-runs/2/work');
+      const search = page.getByRole('textbox', { name: 'Search employees' }).filter({ visible: true }).first();
+      await search.fill('Nobody');
+      await page.getByRole('link', { name: 'Paychecks' }).filter({ visible: true }).first().click();
+      await check(page.getByText('No checks match “Nobody”, the search on the Payroll tab.')).toBeVisible();
+      await page.getByText(/No checks match/).scrollIntoViewIfNeeded();
+      await shot(page, 'paychecks-search', width);
+    });
+
+    test('corrections point to Reopen first, and the reopen window names each direct deposit', async ({ page }) => {
+      await baseRoutes(page);
+      await page.goto('/companies/1/pay-runs/2/activity');
+      const corrections = page.locator('#payroll-corrections');
+      await check(corrections.getByText(/before anyone is paid, choose Reopen unpaid payroll below/)).toBeVisible();
+      await corrections.getByRole('heading', { name: 'Payroll corrections' }).scrollIntoViewIfNeeded();
+      await shot(page, 'corrections-text', width);
+      await corrections.getByRole('button', { name: 'Reopen unpaid payroll' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Reopen unpaid payroll' });
+      await check(dialog.getByText(/Direct deposit to Jordan Sample · \$869\.00/)).toBeVisible();
+      await check(dialog.getByText(/Check #2001 · Casey Example/)).toBeVisible();
+      await dialog.getByText(/Jordan Sample/).scrollIntoViewIfNeeded();
+      await shot(page, 'reopen-payments', width);
+    });
+
+    test('the import window calls the client’s files by plain names', async ({ page }) => {
+      const submission = { id: 20, revision: 2, current: true, superseded: false, submitted_at: '2026-12-14T02:00:00Z', submitted_by_name: 'Pat Manager',
+        acknowledged_at: '2026-12-14T03:00:00Z', acknowledged_by_name: 'Review Admin', imports: [], workbook_choice: 'none', no_changes: false,
+        notes: null, changes: [{ kind: 'extra_hours', label: 'Extra hours', employee_name: 'Jordan Sample', hours: '6' }], documents: [] };
+      const periodDetail = {
+        ref: '88', id: 88, start_date: '2026-11-30', end_date: '2026-12-13', label: 'Nov 30 – Dec 13, 2026', pay_date: '2026-12-18',
+        accepts_files: true, status: 'received', status_label: 'Received', open_for_files: true, opens_on: '2026-12-13',
+        current_revision: 2, last_submitted_at: '2026-12-14T02:00:00Z', status_changed_at: '2026-12-14T03:00:00Z', source: 'pay_period', pay_period_id: 2,
+        schedule_note: '', thread_id: null, allowed_actions: ['start_review'], file_requests: [], standing_changes: [], submissions: [submission], drafts: [], history: [],
+      };
+      const preview = {
+        import_id: 30,
+        pending_portal_source: { submission_id: 20, revision: 2, period_id: 88, no_changes: false, workbook_choice: 'none', changes: submission.changes },
+        source_package: { id: 1, package_id: 'synthetic-package', package_revision: 1, package_schema_version: '1', current: true, verified_source_count: 1, source_count: 1, disposition_targets: [], documents: [] },
+        preview: { matched: [], unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [], pdf_count: 0, excel_count: 0, matched_count: 0, can_apply: false, tips_paid_out_from_tips: false, source_rows: [] },
+      };
+      await baseRoutes(page, (path, route) => {
+        if (path === '/admin/payroll_submission_periods/88') return json(route, { data: periodDetail }).then(() => true);
+        if (path === '/admin/pay_periods/2/preview_import') return json(route, preview).then(() => true);
+        return false;
+      });
+      await page.goto('/companies/1/payroll-submissions/88');
+      await page.getByRole('button', { name: 'Use the client’s files' }).click();
+      const waiting = page.getByRole('region', { name: /Client’s files waiting|Pending client revision/ });
+      await check(waiting.getByRole('heading', { name: 'The client’s updated files · changes for this period' })).toBeVisible();
+      await check(waiting).not.toContainText(/revision/i);
+      await waiting.scrollIntoViewIfNeeded();
+      await shot(page, 'import-client-files', width);
+    });
+
+    test('Users & access on a phone keeps Edit and Resend out and the rest under More', async ({ page }) => {
+      const userRow = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
+        id, name, email: `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.test`, role: 'accountant', active: true, invitation_pending: true,
+        can_reset_two_step: true, can_recover_clerk_invitation: true, assigned_company_ids: [1], assigned_companies: [{ id: 1, name: 'First client' }],
+        last_active_at: '2026-12-28T05:00:00Z', created_at: '2026-01-01', updated_at: '2026-01-01', ...extra,
+      });
+      await baseRoutes(page, (path, route) => path === '/admin/users'
+        ? json(route, { data: [userRow(11, 'Jordan Sample'), userRow(12, 'Riley Example'), userRow(13, 'Quinn Fixture', { role: 'manager', invitation_pending: false })] }).then(() => true)
+        : false);
+      await page.goto('/settings/users');
+      await expect(page.getByText('Riley Example').filter({ visible: true }).first()).toBeVisible();
+      await shot(page, 'users-cards', width, true);
+      if (width !== 390) return;
+      const more = page.getByLabel('More actions for Riley Example').filter({ visible: true });
+      await check(more).toBeVisible();
+      await check(page.getByRole('button', { name: 'Reset two-step sign-in' }).filter({ visible: true })).toHaveCount(0);
+      await more.focus();
+      await page.keyboard.press('Enter');
+      const menu = page.locator('details[data-user-more][open]');
+      await check(menu.getByRole('button', { name: 'Reset two-step sign-in' })).toBeVisible();
+      await check(menu.getByRole('button', { name: 'Delete user Riley Example (riley.example@example.test)' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await menu.scrollIntoViewIfNeeded();
+      await shot(page, 'users-more-open', width);
+      await page.keyboard.press('Escape');
+      await check(page.locator('details[data-user-more][open]')).toHaveCount(0);
+      await check(more).toBeFocused();
+    });
+  });
+}
+
+// The client's payday form: a note alone is not a change, and the form says what to choose instead.
+const clientCompany = {
+  id: 97, organization_id: 4, organization_name: 'Cornerstone', name: 'Harbor Finch Kitchen', active: true,
+  active_employees: 2, total_employees: 2, pay_frequency: 'biweekly', payroll_intake_source_types: ['mosa_revel'],
+  portal_payroll_files_enabled: true, historical_payroll_enabled: false, client_capabilities: [], client_management: true,
+  payroll_environment: 'live', test_workspace: false, practice_portal: false, workspace_can_write: true, workspace_write_permissions: null,
+};
+const clientPeriod = {
+  ref: '9', id: 9, start_date: '2026-11-30', end_date: '2026-12-13', label: 'Nov 30 – Dec 13, 2026', pay_date: '2026-12-18',
+  status: 'waiting_for_files', status_label: 'Waiting for files', open_for_files: true, opens_on: '2026-12-13', accepts_files: true,
+  current_revision: null, last_submitted_at: null, status_changed_at: null, schedule_note: '', thread_id: null,
+  allowed_actions: ['submit', 'message'], submissions: [], drafts: [], history: [], standing_changes: [],
+};
+async function mockClient(page: Page): Promise<void> {
+  await page.route('**/api/v1/auth/me', route => json(route, { user: {
+    id: 41, email: 'manager@harborfinch.example', name: 'Client Manager', role: 'client', client_access_level: 'manager',
+    organization_id: 4, organization_name: 'Cornerstone', company_id: 97, company_name: clientCompany.name, home_company_id: 97, assigned_company_ids: [97],
+  } }));
+  await page.route('**/api/v1/companies', route => json(route, {
+    companies: [clientCompany], can_manage_clients: false, can_view_client_management: false, can_switch_company: false, billing_company_ids: [], current_company_id: 97,
+  }));
+  await page.route('**/api/v1/client/employees**', route => json(route, { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 100 } }));
+  await page.route('**/api/v1/client/payroll_submission_periods/9', route => json(route, { data: clientPeriod }));
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`a note alone says, beside the box, what to choose before sending at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await mockClient(page);
+    await page.goto('/payroll-files/9');
+    await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
+    await page.getByLabel('Yes, add what changed').check();
+    const notes = page.getByLabel(/^Notes for .* \(optional\)$/);
+    await notes.fill('Pay Jordan his vacation, 16 hours');
+    const hint = page.getByText(/A note alone doesn’t count as a change/);
+    await check(hint).toBeVisible();
+    await check(notes).toHaveAttribute('aria-describedby', 'notes-only-hint');
+    await notes.scrollIntoViewIfNeeded();
+    await shot(page, 'notes-only', viewport.width);
+  });
+}

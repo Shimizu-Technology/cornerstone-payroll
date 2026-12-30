@@ -43,10 +43,10 @@ import { controlClassName } from '@/components/ui/field-styles';
 import { useCompany } from '@/contexts/CompanyContext';
 import { FinancialCorrectionSourcePanel } from './FinancialCorrectionSourcePanel';
 import { Badge } from '@/components/ui/badge';
-import { payPeriodsApi, type PayrollCorrectionPreflight } from '@/services/api';
+import { payPeriodsApi, type PayrollCorrectionPayment, type PayrollCorrectionPreflight } from '@/services/api';
 import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { correctionRunPath } from '@/lib/routes';
-import type { PayPeriod, PayPeriodCorrectionEvent } from '@/types';
+import type { PayPeriod, PayPeriodCorrectionEvent, PayrollItem } from '@/types';
 
 // ----------------------------------------------------------------
 // Constants & config
@@ -597,7 +597,7 @@ export function CorrectionPanel({
           dangerLevel="high"
           description={
             <>
-            <PaymentPreflight preflight={preflight} loading={preflightLoading} acknowledged={unpaidAcknowledgement} onAcknowledged={setUnpaidAcknowledgement} disabled={voidLoading} />
+            <PaymentPreflight preflight={preflight} payrollItems={payPeriod.payroll_items} loading={preflightLoading} acknowledged={unpaidAcknowledgement} onAcknowledged={setUnpaidAcknowledgement} disabled={voidLoading} />
             <VoidModalBody
               isCorrection={isCorrection}
               voidReasonId={voidReasonId}
@@ -637,6 +637,7 @@ export function CorrectionPanel({
               </p>
               <PaymentPreflight
                 preflight={preflight}
+                payrollItems={payPeriod.payroll_items}
                 loading={preflightLoading}
                 acknowledged={unpaidAcknowledgement}
                 onAcknowledged={setUnpaidAcknowledgement}
@@ -1240,10 +1241,21 @@ function RollbackConfirmation({ id, expected, value, onChange, disabled }: {
   </div>;
 }
 
-function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, disabled }: { preflight: PayrollCorrectionPreflight | null; loading: boolean; acknowledged: boolean; onAcknowledged: (value: boolean) => void; disabled: boolean }) {
+// An employee's payment with no check number is usually a direct deposit; the
+// run's own payroll items say which, so the list never guesses.
+function paymentLabel(payment: PayrollCorrectionPayment, employeePayment: boolean, methods: Map<number, string | undefined>): string {
+  if (payment.check_number) return `Check #${payment.check_number} · ${payment.payee}`;
+  const method = employeePayment ? methods.get(payment.id) : undefined;
+  if (method === 'direct_deposit') return `Direct deposit to ${payment.payee}`;
+  if (method === 'paper_check') return `Paper check for ${payment.payee} (no check number yet)`;
+  return `Payment · ${payment.payee}`;
+}
+
+function PaymentPreflight({ preflight, payrollItems, loading, acknowledged, onAcknowledged, disabled }: { preflight: PayrollCorrectionPreflight | null; payrollItems?: PayrollItem[]; loading: boolean; acknowledged: boolean; onAcknowledged: (value: boolean) => void; disabled: boolean }) {
   if (loading) return <p role="status" className="mb-3 text-sm">Checking associated payments…</p>;
   if (!preflight) return null;
-  const payments = [...preflight.employee_checks, ...preflight.other_payments];
+  const methods = new Map((payrollItems ?? []).map(item => [item.id, item.effective_payment_delivery_method]));
+  const payments = [...preflight.employee_checks.map(payment => ({ payment, employeePayment: true })), ...preflight.other_payments.map(payment => ({ payment, employeePayment: false }))];
   return <div className="mb-4 space-y-3">
     <p className="text-sm font-semibold">Associated payments</p>
     <details open className="text-sm">
@@ -1257,7 +1269,7 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
       <p className="mt-2">For individual checks, consider a corrective paycheck or a single-paycheck reversal after verifying payment and filing requirements.</p>
     </details>
     <p className="text-sm">Downloaded PDFs, printed copies, and emails already sent cannot be recalled. Destroy any unpaid printed checks, including Guam income tax deposit checks, before confirming.</p>
-    <ul className="max-h-48 space-y-2 overflow-y-auto text-sm">{payments.map((payment, index) => <li key={`${payment.id}-${index}`} className="rounded-md border border-slate-200 p-2">{payment.check_number ? `Check #${payment.check_number}` : 'Payment'} · {payment.payee} · {formatCurrency(payment.amount)}<span className="block text-xs text-slate-600">{payment.already_voided ? 'Already voided — retained in history' : payment.status}</span></li>)}</ul>
+    <ul className="max-h-48 space-y-2 overflow-y-auto text-sm">{payments.map(({ payment, employeePayment }, index) => <li key={`${payment.id}-${index}`} className="rounded-md border border-slate-200 p-2">{paymentLabel(payment, employeePayment, methods)} · {formatCurrency(payment.amount)}<span className="block text-xs text-slate-600">{payment.already_voided ? 'Already voided — retained in history' : payment.status}</span></li>)}</ul>
     {preflight.blockers.length > 0 && <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800"><p className="font-semibold">Payroll cannot be reopened or voided</p><ul className="list-inside list-disc">{preflight.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul></div>}
     {preflight.eligible && <label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={acknowledged} onChange={event => onAcknowledged(event.target.checked)} disabled={disabled} /><span>I confirm that none of the payments listed above has been issued, paid, cleared, or sent to the bank, including deposits scheduled for later, and that any printed copies will be destroyed.</span></label>}
   </div>;

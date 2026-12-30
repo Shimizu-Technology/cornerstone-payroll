@@ -302,6 +302,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   );
   const [link, setLink] = useState(current?.changes_link_url || '');
   const [notes, setNotes] = useState(current?.notes || '');
+  const notesOnlyHint = notes.trim() !== '' && anythingElse !== 'no' && !rows.some(row => !row.skipped);
   const [addKind, setAddKind] = useState<ChangeKind>('extra_hours');
   const [busy, setBusy] = useState(false);
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
@@ -1037,7 +1038,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       </fieldset>
 
       <FieldError messages={changeErrors} />
-      <LabeledTextarea label={`Notes for ${firm} (optional)`} value={notes} onChange={e => setNotes(e.target.value)} rows={3} data-firm-notes />
+      <LabeledTextarea label={`Notes for ${firm} (optional)`} value={notes} onChange={e => setNotes(e.target.value)} rows={3} data-firm-notes aria-describedby={notesOnlyHint ? 'notes-only-hint' : undefined} />
+      {/* The send needs a No, or a Yes with a change added; a note alone is neither (create_revision.rb). */}
+      {notesOnlyHint && <p id="notes-only-hint" className="text-sm text-neutral-700">
+        A note alone doesn’t count as a change. If it changes anyone’s pay, choose “Yes, add what changed” above and add it with Add a change.
+        If it’s only a message, choose “No, nothing else changed”: {firm} still gets your note.
+      </p>}
       <FieldError messages={details.notes} />
 
       {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}

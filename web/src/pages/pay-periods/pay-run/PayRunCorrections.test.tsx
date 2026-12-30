@@ -38,12 +38,17 @@ describe('PayRunCorrections', () => {
       .toBe('/companies/7/pay-runs/12/checks?return_to=%2Fcompanies%2F7%2Fpay-runs');
     expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
-    expect(screen.getByText(/To redo the whole payroll, void it below/)).toBeTruthy();
+    expect(screen.getByText(/redo the whole payroll before anyone is paid, choose Reopen unpaid payroll below/)).toBeTruthy();
+    // Reopen comes first; voiding is for a payroll someone has been paid from.
+    const redo = screen.getByText(/redo the whole payroll before anyone is paid/).textContent ?? '';
+    expect(redo.indexOf('Reopen unpaid payroll')).toBeLessThan(redo.indexOf('void it below'));
+    expect(redo).toMatch(/already been paid, void it below and start a correction run/);
   });
 
   it('says an admin redoes the whole payroll when this person cannot void it', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false }))} /></MemoryRouter>);
     expect(screen.queryByText(/void it below/)).toBeNull();
+    expect(screen.queryByText(/Reopen/)).toBeNull();
     expect(screen.getByText(/ask an admin to void it and start a correction run/)).toBeTruthy();
   });
 

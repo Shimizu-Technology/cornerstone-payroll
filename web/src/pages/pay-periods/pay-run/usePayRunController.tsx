@@ -1360,6 +1360,9 @@ export function usePayRunController({
       if (!isCurrentRoute()) return;
       setCommitPeriodId(null);
       setPayPeriod(response.pay_period);
+      // The employee search also filters Paychecks, which has no search box of
+      // its own, so a name typed before committing would hide every check there.
+      setSearchTerm('');
       notify({ tone: 'success', message: 'Payroll committed. This pay run is now final.' });
       await loadPayPeriod(confirmedPeriodId, true);
     } catch (err) {

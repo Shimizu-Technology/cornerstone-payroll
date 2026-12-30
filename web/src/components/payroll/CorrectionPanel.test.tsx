@@ -207,3 +207,19 @@ it('requires an exact typed match and explicit acknowledgement when later runs w
   fireEvent.click(screen.getByLabelText(/later committed payrolls will be flagged/));
   expect(submit.disabled).toBe(false);
 });
+it('names the person on a direct deposit with no check number, from the run’s own payment method', async () => {
+  vi.clearAllMocks();
+  const deposits = { ...preflight, employee_checks: [
+    { id: 10, check_number: null, payee: 'Example Employee', amount: 812.5, status: null, already_voided: false },
+    { id: 12, check_number: null, payee: 'Sample Worker', amount: 640, status: null, already_voided: false },
+  ], other_payments: [{ id: 10, check_number: null, payee: 'Treasurer of Guam', amount: 50, status: 'assigned', already_voided: false }] };
+  mocks.preflight.mockResolvedValue({ correction_preflight: deposits, void_preflight: deposits, confirmation });
+  const withItems = { ...period, payroll_items: [{ id: 10, effective_payment_delivery_method: 'direct_deposit' }, { id: 12, effective_payment_delivery_method: 'paper_check' }] } as unknown as PayPeriod;
+  render(<MemoryRouter><CorrectionPanel payPeriod={withItems} returnTo="/companies/2/pay-runs" onPayPeriodChange={vi.fn()} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen unpaid payroll' }));
+  expect(await screen.findByText(/Direct deposit to Example Employee · \$812\.50/)).toBeTruthy();
+  expect(screen.getByText(/Paper check for Sample Worker \(no check number yet\) · \$640\.00/)).toBeTruthy();
+  // A tax payment that shares an id with an employee row is not called a deposit.
+  expect(screen.getByText(/Payment · Treasurer of Guam · \$50\.00/)).toBeTruthy();
+  expect(screen.queryByText(/^Payment · Example Employee/)).toBeNull();
+});

@@ -29,8 +29,10 @@ export function PayRunCorrections({
   const employeeItems = (payPeriod.payroll_items ?? []).filter(item => item.employment_type !== 'contractor');
   const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
   const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
+  // can_void is the server's flag for both Reopen unpaid payroll and Void
+  // below; Reopen checks on opening that nobody has been paid.
   const redoText = !isCommitted || isVoided || !regularRun ? null
-    : payPeriod.can_void ? 'To redo the whole payroll, void it below and start a correction run.'
+    : payPeriod.can_void ? 'To redo the whole payroll before anyone is paid, choose Reopen unpaid payroll below. It makes a new draft with the same people and hours, ready to change and commit, and keeps this payroll in history. If someone has already been paid, void it below and start a correction run.'
       : 'To redo the whole payroll, ask an admin to void it and start a correction run.';
   const resultsPath = companyId ? `${payRunPath(companyId, payRunId, 'work', { returnTo })}#payroll-results` : '';
   return (<>
