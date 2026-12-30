@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 
 import { Card } from '@/components/ui/card';
+import { REOPEN_UNPAID_LABEL, voidRunLabel } from '@/components/payroll/correctionLabels';
 
 import { CorrectionPanel } from '@/components/payroll/CorrectionPanel';
 import { payRunPath } from '@/lib/routes';
@@ -34,7 +35,7 @@ export function PayRunCorrections({
   // Void) or on Results (Correct). Which is possible is the preflight's to
   // say, so nothing here promises or rules one out.
   const buttonLines = redoes ? [
-    ...(payPeriod.can_void ? ['Reopen unpaid payroll: change this payroll before it’s paid.', 'Void This Pay Period: cancel this whole payroll.'] : []),
+    ...(payPeriod.can_void ? [`${REOPEN_UNPAID_LABEL}: change this payroll before it’s paid.`, `${voidRunLabel(payPeriod.correction_status === 'correction')}: cancel this whole payroll.`] : []),
     ...(fixesOnePerson ? ['Correct, on Results: fix just one person’s pay.'] : []),
   ] : [];
   const redoText = !redoes ? null
@@ -54,7 +55,7 @@ export function PayRunCorrections({
                   <p className="mt-1">
                     If someone was paid wrong, for example 10 hours short, go to Results and choose <strong>Correct</strong> for that person. It’s
                     a button on their row when tax detail is shown, or in the <span aria-hidden="true">⋯</span> menu on their row (“More actions”)
-                    when it isn’t. That pays the difference on a separate check and leaves this payroll as it is.
+                    when it isn’t. The preview shows what changes and how it’s paid.
                   </p>
                   {replacesCheck && <p className="mt-1">For an uncashed paper check with the wrong amount, choose <strong>Replace check</strong> the same way. A lost, stolen or damaged check with the right amount goes to <Link className="font-semibold text-primary-800 underline" to={payRunPath(companyId, payRunId, 'checks', { returnTo })}>Lost check on the Paychecks tab</Link>.</p>}
                   <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>

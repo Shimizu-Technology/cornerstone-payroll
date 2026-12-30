@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { flushSync } from 'react-dom';
 import { Download, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { formatFileSize } from '@/components/client-portal/portalFiles';
@@ -203,7 +204,8 @@ function ChosenFile({ file, problems, onRemove, disabled }: { file: File; proble
   return <li data-chosen-file className="min-w-0 space-y-1">
     <div className={`inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl py-1 pl-3 pr-1 text-sm ${problems.length ? 'bg-danger-50 text-danger-900' : 'bg-neutral-100 text-neutral-800'}`}>
       <Paperclip className="h-4 w-4 shrink-0" aria-hidden />
-      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{file.name}<span className="text-neutral-600"> · {formatFileSize(file.size) || '0 B'}</span></span>
+      {/* One line, so a long name never pushes what's below; the full name is in the title and on Remove. */}
+      <span className="flex min-w-0 items-baseline" title={file.name}><span data-file-name className="truncate">{file.name}</span><span className="shrink-0 whitespace-pre text-neutral-600"> · {formatFileSize(file.size) || '0 B'}</span></span>
       <button type="button" onClick={onRemove} disabled={disabled} aria-label={`Remove ${file.name}`}
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-50">
         <X className="h-4 w-4" aria-hidden />
@@ -217,15 +219,17 @@ function ChosenFile({ file, problems, onRemove, disabled }: { file: File; proble
  * One file slot's picker. While a file from the last send is kept, the
  * browser's own "No file chosen" would say the opposite, so the button
  * and the kept file's name are ours; the native input stays for keyboard,
- * screen readers and tests. It's the same input before and after a file is
- * chosen, so it keeps its focus and shows the new file's name.
+ * screen readers and tests. It stays mounted, hidden, while a chosen file is
+ * shown in its place, so the file stays chosen.
  */
-function SlotFileInput({ label, describedBy, accept, keptName, onFile }: {
+function SlotFileInput({ label, describedBy, accept, keptName, onFile, hidden }: {
   label: string; describedBy?: string; accept: string; keptName: string | null; onFile: (file: File | null) => void;
+  /** A file is chosen and shown in its place: out of the Tab order, so focus stays on what people see. */
+  hidden?: boolean;
 }): ReactElement {
   const id = useId();
   return <div className={keptName ? 'relative flex flex-wrap items-center gap-3' : undefined}>
-    <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} onChange={e => onFile(e.target.files?.[0] || null)}
+    <input id={id} aria-label={label} aria-describedby={describedBy} type="file" accept={accept} tabIndex={hidden ? -1 : undefined} onChange={e => onFile(e.target.files?.[0] || null)}
       className={keptName ? 'peer sr-only' : 'block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium'} />
     {keptName && <><label htmlFor={id} aria-hidden="true" className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-neutral-300 bg-white px-3 text-sm font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300">
       Choose a different file
@@ -233,6 +237,9 @@ function SlotFileInput({ label, describedBy, accept, keptName, onFile }: {
     <span className="min-w-0 break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">Kept: {keptName}</span></>}
   </div>;
 }
+
+/** A group of fields inside the form, not the fieldset that locks the whole form. */
+const GROUP = 'fieldset:not([data-form-lock])';
 
 function FieldError({ messages }: { messages?: string[] }): ReactElement | null {
   if (!messages?.length) return null;
@@ -326,6 +333,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   const { notify, dismiss } = useFeedback();
   const retry = useRef<{ identity: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  // The press that locked the form, and the latest press.
+  const sending = useRef<object | null>(null);
+  const press = useRef<object | null>(null);
+  const sendingStatusRef = useRef<HTMLParagraphElement>(null);
+  const focusBeforeSend = useRef<HTMLElement | null>(null);
   // The form's last error toast, withdrawn once a file it describes is removed.
   const lastError = useRef<string | null>(null);
   // After a blocked send, bring the first problem into view; after a Remove, keep focus nearby.
@@ -338,12 +350,18 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     if (lastError.current) dismiss({ tone: 'error', message: lastError.current });
     lastError.current = null;
   };
+  // Unlocked with focus still on the status line: back to where it was, or to Send.
+  useEffect(() => {
+    if (busy || document.activeElement !== sendingStatusRef.current) return;
+    const back = focusBeforeSend.current;
+    (back?.isConnected && !back.matches(':disabled') ? back : formRef.current?.querySelector<HTMLElement>('button[type="submit"]'))?.focus({ preventScroll: true });
+  }, [busy]);
   useEffect(() => {
     const form = formRef.current;
-    if (!focusRequest || !form) return;
+    if (busy || !focusRequest || !form) return;
     if (focusRequest.kind === 'input') {
       const input = Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).find(item => item.getAttribute('aria-label') === focusRequest.label);
-      if (focusRequest.scroll) input?.closest('fieldset')?.scrollIntoView?.({ block: 'center' });
+      if (focusRequest.scroll) input?.closest(GROUP)?.scrollIntoView?.({ block: 'center' });
       input?.focus({ preventScroll: focusRequest.scroll });
     } else if (focusRequest.kind === 'remove') {
       // The chosen file takes the picker's place, so focus goes to its Remove button.
@@ -365,10 +383,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       const problem = form.querySelector<HTMLElement>('[data-field-error]');
       if (problem) {
         const focusable = 'input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
-        // A chosen file's problem goes back to its file input; otherwise the field in
-        // the same group, or the field just before the message (notes, changes).
-        const field = (problem.closest('[data-chosen-file]') ? problem.closest('fieldset')?.querySelector<HTMLElement>('input[type="file"]') : null)
-          ?? problem.closest('fieldset')?.querySelector<HTMLElement>(focusable)
+        // A chosen file's problem goes to its Remove button (the picker is hidden
+        // while a file is chosen); otherwise the field in the same group, or the
+        // field just before the message (notes, changes).
+        const field = problem.closest('[data-chosen-file]')?.querySelector<HTMLElement>('button')
+          ?? problem.closest(GROUP)?.querySelector<HTMLElement>(focusable)
           ?? problem.previousElementSibling?.querySelector<HTMLElement>(focusable)
           ?? (problem.previousElementSibling?.matches(focusable) ? problem.previousElementSibling as HTMLElement : null);
         problem.scrollIntoView?.({ block: 'center' });
@@ -381,7 +400,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     }
     // Clear only the request just handled: a Remove clicked before this ran has already queued a newer one.
     setFocusRequest(latest => latest === focusRequest ? null : latest);
-  }, [focusRequest]);
+  }, [focusRequest, busy]);
   // Validation that stops a send: the message shows by its field, the toast says nothing was sent.
   const block = (problems: Record<string, string[]>): void => {
     setDetails(problems);
@@ -593,9 +612,29 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     return reason ? [{ doc, reason }] : [];
   });
 
+  // While the form waits for an answer, the whole form is locked (one
+  // disabled fieldset), so what's sent is what's on screen. Focus waits on the
+  // status line, then goes back to where it was, or to a problem.
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (busy) return;
+    if (sending.current) return;
+    const token = {};
+    press.current = token;
+    const active = document.activeElement;
+    focusBeforeSend.current = active instanceof HTMLElement && formRef.current?.contains(active) ? active : null;
+    try { await send(); } finally {
+      // Only the press that locked the form unlocks it.
+      if (sending.current === token) { sending.current = null; setBusy(false); }
+    }
+  };
+  // Called before the first wait (the job re-check or the send itself); a send
+  // the form blocks at once never locks.
+  const lock = (): void => {
+    sending.current = press.current;
+    flushSync(() => setBusy(true));
+    if (focusBeforeSend.current) sendingStatusRef.current?.focus({ preventScroll: true });
+  };
+  const send = async (): Promise<void> => {
     setRecheckFailed(null);
     const fileProblems = [
       ...portalSlots.flatMap(slot => {
@@ -723,9 +762,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
     // one: look at the list again, and ask when there's now a choice to make.
     const picked = hourRows.filter(row => autoPicked.current.has(row.key));
     if (picked.length) {
-      setBusy(true);
+      lock();
       const fresh = await clientPayrollSubmissionsApi.employees(period.end_date || undefined).catch(() => null);
-      setBusy(false);
       if (!fresh) {
         setRecheckFailed(employees.find(employee => employee.id === picked[0].employee_id)?.name || 'this person');
         return;
@@ -751,7 +789,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       block({ changes: [missingJobText(unrated, employees, firm)] });
       return;
     }
-    setBusy(true);
+    lock();
     try {
       const slotIdentities = await Promise.all(portalSlots.map(async (slot) => [
         slot.portal_role,
@@ -798,23 +836,24 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
       const shownInline = Object.entries(returned).some(([key, messages]) => Array.isArray(messages) && messages.length > 0 && rendersInline(key));
       reportError(shownInline ? 'Your files were not sent. Fix the items marked in the form, then send again.' : err instanceof Error ? err.message : 'Your files were not sent. Try again.');
       if (shownInline) setFocusRequest({ kind: 'problem' });
-    } finally { setBusy(false); }
+    }
   };
 
   // One-off changes from the last send, left as they were: answering No takes them back.
   const takenBack = current && noChanges ? rows.filter(row => !row.standing_change_id && carriedRows.get(row.key) === rowContent(row)) : [];
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
-    <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
+    <form ref={formRef} onSubmit={submit} aria-labelledby="send-files-title" noValidate>
+      <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
       <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
-      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</p>}
+      {/* "Sent again as it was" only while it's true; otherwise name the files that won't go, on every way in (Replace too). */}
+      {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}.{dropped.length === 0 && <> Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</>}</p>}
+      {current && dropped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm text-neutral-800" aria-label="Sent files that won’t go again">
+        {dropped.map(({ doc, reason }, at) => <li key={doc.document?.id ?? `old-${at}`} className="break-words"><span className="font-medium">{doc.file_name}</span> won’t be sent again{reason ? `: ${reason}` : ''}.</li>)}
+      </ul>}
       {/* An update opens on the file boxes, which reads as "send a new PDF"; say first that files are only for a changed file. */}
       {current && replacedDocs.length === 0 && <div data-update-choices className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
         <p className="font-semibold">Adding hours or another change?</p>
-        {/* Name only the sent files that won't go again; say nothing about the rest. */}
-        {dropped.length > 0 && <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Sent files that won’t go again">
-          {dropped.map(({ doc, reason }, at) => <li key={doc.document?.id ?? `old-${at}`} className="break-words"><span className="font-medium">{doc.file_name}</span> won’t be sent again{reason ? `: ${reason}` : ''}.</li>)}
-        </ul>}
         <button type="button" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" onClick={() => setFocusRequest({ kind: 'question' })}>Go to the changes</button>
         <p>Choose a file below only if that file changed.</p>
       </div>}
@@ -862,7 +901,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
                 {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
                 {/* The chosen file takes the picker's line, so nothing below it moves. */}
                 <div className="min-h-[3.25rem]">
-                  <div className={chosen ? 'sr-only' : undefined}><SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={acceptStringForSlot(slot)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
+                  <div className={chosen ? 'sr-only' : undefined} aria-hidden={chosen ? true : undefined}><SlotFileInput hidden={Boolean(chosen)} key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={acceptStringForSlot(slot)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
                   {chosen && <ul aria-label={`${label}: chosen file`} data-chosen-for={label}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
                 </div>
                 {!chosen && <FieldError messages={details[slot.portal_role]} />}
@@ -888,7 +927,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
             {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
             {/* The chosen file takes the picker's line, so nothing below it moves. */}
             <div className="min-h-[3.25rem]">
-              <div className={chosen ? 'sr-only' : undefined}><SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
+              <div className={chosen ? 'sr-only' : undefined} aria-hidden={chosen ? true : undefined}><SlotFileInput hidden={Boolean(chosen)} key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
               {chosen && <ul aria-label={`${label}: chosen file`} data-chosen-for={label}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
             </div>
             {!chosen && <FieldError messages={details[slot.portal_role]} />}
@@ -1162,12 +1201,15 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
         <p>We couldn’t check {recheckFailed}’s jobs. Try again.</p>
         <Button type="button" variant="outline" disabled={busy} onClick={() => formRef.current?.requestSubmit()}>Try again</Button>
       </div>}
-      {/* Here, not under the file, so it arrives without moving the choices. */}
-      {hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
       </div>
+      {/* Below Send, so its arrival moves neither the choices nor Send. */}
+      {hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
+      </fieldset>
+      {/* Holds focus while the form is locked, so it never falls to the page. */}
+      <p ref={sendingStatusRef} tabIndex={-1} role="status" className={busy ? 'mt-2 text-sm text-neutral-700 focus:outline-none' : 'sr-only'}>{busy ? 'Sending… The form is locked until it’s done.' : ''}</p>
     </form>
   );
 }

@@ -339,7 +339,10 @@ it('Replace on the workbook keeps the hours report', async () => {
   expect(form.get('revel_payroll')).toBeNull();
   // Says what is true: the new files replace the old ones; staff still choose which to bring in.
   expect(await screen.findByText('Update sent to Tasa Bookkeeping. It replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
-  expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM ChST. Anything you don’t change is sent again as it was.')).toBeTruthy();
+  expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
+  // The old workbook won't go again, so the form names it instead of "sent again as it was".
+  expect(screen.getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('old.xlsx won’t be sent again: the new file you chose replaces it.');
+  expect(screen.queryByText(/sent again as it was/)).toBeNull();
   expect(document.body.textContent).not.toMatch(/will use/);
 });
 
@@ -1424,7 +1427,7 @@ it('on a blocked send, says so in a toast and moves to the first missing field',
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)')));
 });
 
-it('on a blocked send, focuses the file input for a chosen file, or the notes for a notes problem', async () => {
+it('on a blocked send, focuses the chosen file’s Remove button, or the notes for a notes problem', async () => {
   mocks.submit.mockRejectedValueOnce({ message: 'Invalid', data: { details: { notes: ['Keep notes under 5,000 characters'] } } });
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   uploadPdf();
@@ -1432,7 +1435,7 @@ it('on a blocked send, focuses the file input for a chosen file, or the notes fo
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.change(screen.getByLabelText('Other files'), { target: { files: [new File(['# notes'], 'AGENTS.md')] } });
   send();
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Other files')));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove AGENTS.md' })));
 
   fireEvent.click(screen.getByRole('button', { name: 'Remove AGENTS.md' }));
   send();
@@ -1590,18 +1593,29 @@ it('drops a job the form picked by itself when the person has more than one by S
 
 it('names only the sent files that won’t go again, and nothing when none are dropped', () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
-  const box = (): HTMLElement => screen.getByText('Adding hours or another change?').closest('[data-update-choices]') as HTMLElement;
-  const list = (): HTMLElement | null => within(box()).queryByRole('list', { name: 'Sent files that won’t go again' });
+  const list = (): HTMLElement | null => screen.queryByRole('list', { name: 'Sent files that won’t go again' });
+  const sentAgain = () => screen.queryByText(/Anything you don’t change is sent again as it was/);
   expect(list()).toBeNull();
+  expect(sentAgain()).toBeTruthy();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   expect(list()!.textContent).toBe('old.xlsx won’t be sent again: you chose No tips or loans this period.');
-  expect(box().textContent).not.toContain('revel.pdf');
+  expect(list()!.textContent).not.toContain('revel.pdf');
+  // "Sent again as it was" isn't true now, so it goes.
+  expect(sentAgain()).toBeNull();
+  expect(screen.getByText(/What you send now replaces what you sent/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText('Send a link instead'));
   expect(list()!.textContent).toBe('old.xlsx won’t be sent again: you chose Send a link instead.');
   fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
   expect(list()!.textContent).toContain('revel.pdf won’t be sent again: the new file you chose replaces it.');
   fireEvent.click(screen.getByLabelText('Attach the Excel file'));
   expect(list()!.textContent).toBe('revel.pdf won’t be sent again: the new file you chose replaces it.');
+});
+
+it('keeps the files that won’t go again in view when the update starts from Replace', () => {
+  render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
+  expect(screen.queryByText('Adding hours or another change?')).toBeNull();
+  expect(screen.getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('revel.pdf won’t be sent again: choose its replacement below.');
+  expect(screen.queryByText(/Anything you don’t change is sent again as it was/)).toBeNull();
 });
 
 it('names a sent file from an earlier version of the form, which can’t go again', () => {
@@ -1633,6 +1647,66 @@ it('doesn’t send when it can’t look again at a job it picked by itself, keep
   fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Try again' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   expect(screen.queryByText(/We couldn’t check/)).toBeNull();
+});
+
+it('locks the whole form from Send until the answer, so what goes is what was on screen', async () => {
+  const user = userEvent.setup();
+  mocks.employees.mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  await screen.findByRole('option', { name: 'Ken Sample' });
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  // The second look at the employee list takes a while.
+  let answer: (list: unknown) => void = () => {};
+  mocks.employees.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  const sendButton = screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' });
+  sendButton.focus();
+  fireEvent.click(sendButton);
+  const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
+  await waitFor(() => expect(hours.matches(':disabled')).toBe(true));
+  for (const control of screen.getByRole('button', { name: 'Sending…' }).closest('form')!.querySelectorAll('fieldset input, fieldset button, fieldset select, fieldset textarea')) {
+    expect(control.matches(':disabled')).toBe(true);
+  }
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement?.textContent).toContain('Sending…');
+  await user.type(hours, '9');
+  expect(hours.value).toBe('4');
+  answer([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const [sent] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+  expect(sent.regular_hours).toBe(hours.value);
+});
+
+it('unlocks with everything still there when a send fails, with focus back where it was', async () => {
+  mocks.submit.mockRejectedValueOnce(new Error('Network down'));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  const sendButton = screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' });
+  sendButton.focus();
+  fireEvent.click(sendButton);
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }).matches(':disabled')).toBe(false));
+  expect(screen.getByRole('button', { name: /^Remove / })).toBeTruthy();
+  expect((screen.getByLabelText('No tips or loans this period') as HTMLInputElement).checked).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' })));
+});
+
+it('sends a wrong file’s problem to its Remove button and keeps the hidden picker out of the Tab order', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  const input = screen.getByLabelText('Revel hours report (PDF)');
+  fireEvent.change(input, { target: { files: [new File(['x'], 'payroll.exe', { type: 'application/octet-stream' })] } });
+  expect(input.tabIndex).toBe(-1);
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  screen.getByLabelText('No, nothing else changed').focus();
+  send();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove payroll.exe' })));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove payroll.exe' }));
+  await waitFor(() => expect(screen.getByLabelText('Revel hours report (PDF)').tabIndex).toBe(0));
 });
 
 it('puts a chosen file on the picker’s line and moves focus to its Remove button', async () => {

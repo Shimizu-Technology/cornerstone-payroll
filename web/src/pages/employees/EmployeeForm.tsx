@@ -1611,7 +1611,7 @@ export function EmployeeForm() {
           if (response.change_request?.request_kind === 'create' && response.change_request.status === 'pending') {
             hireForReview = true;
             const name = [form.first_name, form.last_name].map(part => part.trim()).filter(Boolean).join(' ') || 'This person';
-            portalNotice = `${name} was saved for ${firmName} to review. If they worked, send their hours too: open the payday in Pay period files, answer “Yes, add what changed”, choose New hire under Add a change, then tap Add change.`;
+            portalNotice = `${name} was saved for ${firmName} to review. If they already worked, their hours still need to be sent.`;
           }
           w4ReviewRequestId = response.w4_request?.id;
           paperW4Rejected = response.w4_request?.status === 'rejected';
@@ -1718,7 +1718,8 @@ export function EmployeeForm() {
         }
       }
       // A rejected paper W-4 says only that (below), never that the save succeeded.
-      if (!paperW4Rejected) notify(!portalNotice && !isEditing && createdMissingDocuments.length
+      // A new hire for review is said once, in the Change requests page.
+      if (!paperW4Rejected && !hireForReview) notify(!portalNotice && !isEditing && createdMissingDocuments.length
         ? { tone: 'success', message: createdDocumentsMessage, children: <>
           {createdDocumentsMessage}{' '}
           <Link className="font-semibold text-primary-700" to={employeeDocumentsPath(companyId, savedEmployeeId, { returnTo })}>Open documents</Link>

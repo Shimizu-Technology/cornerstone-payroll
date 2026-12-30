@@ -149,11 +149,24 @@ for (const viewport of VIEWPORTS) {
       });
       await baseRoutes(page, (path, route) => path === '/admin/users'
         ? json(route, { data: [userRow(11, 'Jordan Sample'), userRow(12, 'Riley Example'), userRow(13, 'Quinn Fixture', { role: 'manager', invitation_pending: false })] }).then(() => true)
+        : path.includes('audit_logs') ? json(route, { data: [], meta: { current_page: 1, total_pages: 1 } }).then(() => true)
         : false);
       await page.goto('/settings/users');
       await expect(page.getByText('Riley Example').filter({ visible: true }).first()).toBeVisible();
       await shot(page, 'users-cards', width, true);
-      if (width !== 390) return;
+      if (width !== 390) {
+        // On a wide screen Activity is a side panel with the page showing beside it; a click there closes it.
+        const opener = page.getByRole('button', { name: 'Activity' }).filter({ visible: true }).first();
+        await opener.click();
+        const panel = page.getByRole('dialog', { name: /^Activity for / });
+        await expect(panel).toBeVisible();
+        check((await panel.boundingBox())!.width).toBeLessThanOrEqual(672 + 1);
+        await shot(page, 'users-activity', width);
+        await page.mouse.click(100, 400);
+        await expect(panel).toHaveCount(0);
+        await expect(opener).toBeFocused();
+        return;
+      }
       const more = page.getByLabel('More actions for Riley Example').filter({ visible: true });
       await check(more).toBeVisible();
       await check(page.getByRole('button', { name: 'Reset two-step sign-in' }).filter({ visible: true })).toHaveCount(0);
@@ -238,20 +251,31 @@ for (const viewport of VIEWPORTS) {
   test.describe(`client payday form at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize(viewport); });
 
-    test('choosing the first file keeps the choices below it where they were', async ({ page }) => {
+    test('choosing the first file, even with a long name, moves neither the choices below it nor Send', async ({ page }) => {
       await clientRoutes(page);
       await page.goto('/payroll-files/9');
       const input = page.getByLabel('Revel hours report (PDF)');
       const noTips = page.getByLabel('No tips or loans this period');
+      const sendButton = page.getByRole('button', { name: /^Send to / });
+      const longName = 'revel-hours-report-harbor-finch-kitchen-november-30-to-december-13-2026-final-version-2.pdf';
       await noTips.scrollIntoViewIfNeeded();
-      const before = (await noTips.boundingBox())!.y;
-      await input.setInputFiles(revelPdf);
-      // The file takes the picker's line and focus goes to its Remove button;
-      // the date warning waits by Send. No scrolling code moves anything back.
-      await expect(page.getByRole('button', { name: 'Remove revel.pdf' })).toBeFocused();
-      await expect(page.getByText(/The hours report you chose \(revel\.pdf\) is for Nov 16 – 29, 2026/)).toBeVisible();
-      const after = (await noTips.boundingBox())!.y;
-      check(Math.abs(after - before)).toBeLessThanOrEqual(2);
+      const before = { choice: (await noTips.boundingBox())!.y, send: (await sendButton.boundingBox())!.y };
+      await input.setInputFiles({ ...revelPdf, name: longName });
+      // The file takes the picker's line on one line, focus goes to its Remove
+      // button, and the date warning arrives below Send.
+      const remove = page.getByRole('button', { name: `Remove ${longName}` });
+      await expect(remove).toBeFocused();
+      const warning = page.getByText(/The hours report you chose \(revel-hours-report-.*\.pdf\) is for Nov 16 – 29, 2026/);
+      await expect(warning).toBeVisible();
+      const name = page.locator('[data-chosen-file] [data-file-name]');
+      const line = await name.evaluate(element => ({ height: element.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(element).lineHeight) }));
+      check(line.height).toBeLessThanOrEqual(line.lineHeight + 1);
+      const after = { choice: (await noTips.boundingBox())!.y, send: (await sendButton.boundingBox())!.y };
+      check(Math.abs(after.choice - before.choice)).toBeLessThanOrEqual(2);
+      check(Math.abs(after.send - before.send)).toBeLessThanOrEqual(2);
+      // Shift+Tab from Remove goes to something people can see, never the hidden picker.
+      await page.keyboard.press('Shift+Tab');
+      check(await page.evaluate(() => { const active = document.activeElement as HTMLElement | null; return Boolean(active && active !== document.body && !active.closest('.sr-only') && active.getBoundingClientRect().width > 1); })).toBe(true);
       await shot(page, 'first-file-steady', width);
     });
 
@@ -289,17 +313,17 @@ for (const viewport of VIEWPORTS) {
       await page.addInitScript(() => {
         if (location.pathname === '/change-requests') {
           history.replaceState({ usr: {
-            portalNotice: 'Paul Sample was saved for Cornerstone to review. If they worked, send their hours too: open the payday in Pay period files, answer “Yes, add what changed”, choose New hire under Add a change, then tap Add change.',
+            portalNotice: 'Paul Sample was saved for Cornerstone to review. If they already worked, their hours still need to be sent.',
             noticeInPage: true,
           }, key: 'nh', idx: 0 }, '');
         }
       });
       await page.goto('/change-requests');
       const saved = page.locator('[data-new-hire-saved]');
-      await check(saved).toContainText('If they worked, send their hours too');
+      await check(saved).toContainText('If they already worked, their hours still need to be sent.');
       await check(saved).toBeInViewport();
       await shot(page, 'new-hire-notice', width);
-      await saved.getByRole('link', { name: 'Go to Pay period files' }).click();
+      await saved.getByRole('link', { name: 'Open Pay period files' }).click();
       await expect(page).toHaveURL(/\/payroll-files$/);
     });
   });

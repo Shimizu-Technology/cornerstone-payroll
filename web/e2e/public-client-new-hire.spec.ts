@@ -30,7 +30,7 @@ const staff = [
 
 async function newHireFixture(page: Page, onCreate?: (employee: Record<string, unknown>) => void) {
   const company = { id: companyId, name: 'Harbor Finch Kitchen', organization_name: firm, active: true, pay_frequency: 'biweekly',
-    employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', workspace_can_write: true };
+    employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', workspace_can_write: true, portal_payroll_files_enabled: true };
   await page.route('**/api/v1/**', (route) => json(route, { data: [], pay_stubs: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 50 } }));
   await page.route('**/api/v1/cable_ticket', (route) => json(route, { ticket: 'synthetic-ticket', expires_in: 60 }));
   await page.routeWebSocket(/\/cable\?ticket=/, (socket) => {
@@ -103,9 +103,11 @@ test('an approval-first new hire sends its payment method and says who has it', 
 
   // In the page, in place of the server's "nothing else you need to do": a hire who worked needs their hours sent.
   const saved = page.locator('[data-new-hire-saved]');
-  await expect(saved).toContainText(`Wren Okabe was saved for ${firm} to review. If they worked, send their hours too: open the payday in Pay period files, answer “Yes, add what changed”, choose New hire under Add a change, then tap Add change.`);
+  await expect(saved).toHaveText(`Wren Okabe was saved for ${firm} to review. If they already worked, their hours still need to be sent.Open Pay period files`);
   await expect(page.getByText(/nothing else you need to do/)).toHaveCount(0);
-  await expect(saved.getByRole('link', { name: 'Go to Pay period files' })).toHaveAttribute('href', '/payroll-files');
+  await expect(saved.getByRole('link', { name: 'Open Pay period files' })).toHaveAttribute('href', '/payroll-files');
+  // Said once: no notification with the same words.
+  await expect(page.getByText(/Wren Okabe was saved for/)).toHaveCount(1);
   expect(sent).toMatchObject({ first_name: 'Wren', employment_type: 'hourly', payment_delivery_method: 'paper_check' });
 });
 

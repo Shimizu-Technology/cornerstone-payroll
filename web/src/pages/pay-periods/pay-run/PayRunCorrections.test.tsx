@@ -31,6 +31,8 @@ describe('PayRunCorrections', () => {
     // With tax detail shown, Correct is a button on the row; without it, it's in the More actions menu.
     expect(steps).toMatch(/Correct.*button on their row when tax detail is shown/);
     expect(steps).toMatch(/More actions.*when it isn’t/);
+    expect(steps).toContain('The preview shows what changes and how it’s paid.');
+    expect(steps).not.toMatch(/separate check/);
     const checkSteps = screen.getByText(/For an uncashed paper check with the wrong amount, choose/).textContent ?? '';
     expect(checkSteps).toMatch(/wrong amount, choose Replace check/);
     expect(checkSteps).toMatch(/with the right amount goes to Lost check/);
@@ -46,6 +48,13 @@ describe('PayRunCorrections', () => {
     ]);
     expect(screen.getByText(/The app checks what’s been paid first and tells you if one isn’t possible\./)).toBeTruthy();
     expect(screen.queryByText(/void it below|already gone out|nobody has been paid/)).toBeNull();
+  });
+
+  it('names the void button of a correction run as the button does', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ correction_status: 'correction' }), { isCorrection: true })} /></MemoryRouter>);
+    const lines = within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent);
+    expect(lines).toContain('Void This Correction Run: cancel this whole payroll.');
+    expect(lines.join(' ')).not.toContain('Void This Pay Period');
   });
 
   it('says an admin redoes the whole payroll when this person cannot void it, with no line for buttons they can’t see', () => {
