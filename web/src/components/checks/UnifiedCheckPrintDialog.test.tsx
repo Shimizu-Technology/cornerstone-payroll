@@ -1341,7 +1341,7 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toBe('Not saved. Check number 3129 is already used by the GRT check for November 2026 (#03129). Use a different number. Change the number marked in red, then save again.');
+    expect(alert.textContent).toBe('Not saved. Check #3129 belongs to the GRT check for November 2026 (#03129). Put back the saved numbers or change them to match your check paper.');
     const link = screen.getByRole('link', { name: 'Open that check' });
     expect(link.getAttribute('href')).toBe('/checks-payments?payment=78');
     await user.click(link);

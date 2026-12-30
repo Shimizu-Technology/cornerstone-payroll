@@ -24,3 +24,19 @@ export function sequentialCheckNumbers(start: string, count: number): { numbers:
 export function checkNumberNamedInError(message: string): string | null {
   return message.match(/check number #?(\d+)/i)?.[1] ?? null;
 }
+
+// Match CheckNumberIdentity on the server while keeping the stock's spelling in each field.
+export function checkNumberIdentity(value: string): string {
+  return value.trim().replace(/^0+(?=\d+$)/, '');
+}
+
+export function putBackCheckNumbersLabel(numbers: string[]): string {
+  const sorted = numbers.map((number) => number.trim()).sort((a, b) => Number(a) - Number(b));
+  if (sorted.some((number) => !number)) return 'Put back saved numbers';
+  const first = sorted[0];
+  if (sorted.length === 1) return `Put back ${first}`;
+  if (sorted.every((number, index) => Number(number) === Number(first) + index)) {
+    return `Put back ${first}–${sorted.at(-1)}`;
+  }
+  return 'Put back saved numbers';
+}
