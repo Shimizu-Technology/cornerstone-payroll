@@ -1,4 +1,5 @@
 import { isFlatFeeContractor, payrollResultHours } from './payRunSupport';
+import { canCorrectPaycheck } from '@/lib/correctablePaycheck';
 import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { MoreHorizontal } from 'lucide-react';
@@ -13,6 +14,7 @@ import { priorPeriodHours } from '@/lib/captured-source-worksheet';
 import type { Employee, PayrollItem } from '@/types';
 import type { PayRunSectionProps } from './usePayRunController';
 import { placeResultMenu } from '@/lib/result-menu-placement';
+import { retirementLimitCuts } from '@/lib/retirementLimitCut';
 
 type Props = Pick<PayRunSectionProps<'results'>, 'companyId' | 'currentPath' | 'employeeLookup' | 'isCalculated' | 'isCommitted' | 'payPeriod' | 'payrollItems' | 'sortPayrollItems' | 'registerTotals' | 'payrollItemDisplayedHours' | 'setReviewingItem' | 'setEditingItem' | 'setCorrectingItem' | 'setReplacingItem'> & { filters: ReactNode; fullDetail: ReactNode; primaryAction?: ReactNode };
 const preferenceKey = 'payroll.results.tax-detail';
@@ -85,7 +87,7 @@ export function PayRunResultsView(props: Props) {
     <div data-result-menu-panel className="absolute right-0 z-50 flex w-48 flex-col gap-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-lg" onClick={event => { if ((event.target as HTMLElement).closest('button,a')) { const menu = event.currentTarget.parentElement; menu?.removeAttribute('open'); menu?.querySelector('summary')?.focus(); } }}>
       <Link className="min-h-11 px-3 py-2 text-left text-sm text-primary-700" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>Employee profile</Link>
       {isCalculated && <Button variant="ghost" onClick={() => setEditingItem(item)}>Edit payroll</Button>}
-      {isCommitted && item.employment_type !== 'contractor' && payPeriod.can_issue_corrective_paycheck && <Button variant="ghost" onClick={() => setCorrectingItem(item)}>Correct</Button>}
+      {isCommitted && canCorrectPaycheck(payPeriod, item) && <Button variant="ghost" onClick={() => setCorrectingItem(item)}>Correct</Button>}
       {isCommitted && item.employment_type !== 'contractor' && payPeriod.cycle !== 'supplemental' && !item.voided && item.check_number && <Button variant="ghost" onClick={() => setReplacingItem(item)}>Replace check</Button>}
     </div>
   </details>;
@@ -95,7 +97,7 @@ export function PayRunResultsView(props: Props) {
     if (!count) return null;
     return <Link className="font-semibold text-warning-800 underline" to={employeeDocumentsPath(companyId, item.employee_id, { returnTo: currentPath })} aria-label={`${count} document${count === 1 ? '' : 's'} needed for ${item.employee_name}: open documents`}>{count} document{count === 1 ? '' : 's'} needed</Link>;
   };
-  const otherFlags = (item: PayrollItem) => [item.voided ? 'Voided' : '', item.correction_pay_basis_hold ? 'Pay setup held' : '', item.withholding_tax_override != null ? 'Guam income tax override' : '', Number(item.withholding_tax_adjustment) ? 'Guam income tax adjustment' : '', item.employment_type === 'contractor' ? '1099' : '', item.time_tracking_provenance ? 'Time tracking linked' : '', priorPeriodHours(item) !== 0 ? `${priorPeriodHours(item).toFixed(2)} prior-period hrs` : '', (item.wage_rate_hours || []).length > 1 ? 'Multiple rates' : '', Number(item.net_pay) < 0 ? 'Negative net' : ''].filter(Boolean).join(' · ');
+  const otherFlags = (item: PayrollItem) => [item.voided ? 'Voided' : '', ...(isCommitted ? [] : retirementLimitCuts(item).map(cut => `${cut.label} cut to ${formatCurrency(cut.applied)} by the yearly limit`)), item.correction_pay_basis_hold ? 'Pay setup held' : '', item.withholding_tax_override != null ? 'Guam income tax override' : '', Number(item.withholding_tax_adjustment) ? 'Guam income tax adjustment' : '', item.employment_type === 'contractor' ? '1099' : '', item.time_tracking_provenance ? 'Time tracking linked' : '', priorPeriodHours(item) !== 0 ? `${priorPeriodHours(item).toFixed(2)} prior-period hrs` : '', (item.wage_rate_hours || []).length > 1 ? 'Multiple rates' : '', Number(item.net_pay) < 0 ? 'Negative net' : ''].filter(Boolean).join(' · ');
   const flags = (item: PayrollItem): ReactNode => {
     const documents = documentFlag(item);
     const others = otherFlags(item);

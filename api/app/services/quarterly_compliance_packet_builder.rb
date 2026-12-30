@@ -136,8 +136,7 @@ class QuarterlyCompliancePacketBuilder
     PayrollItem.joins(:pay_period)
       .where(company_id: company.id, pay_period_id: @pay_period_scope.where(company_id: company.id).select(:id))
       .financially_reportable.reportable
-      .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) >= ?", range.begin)
-      .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) #{range.exclude_end? ? '<' : '<='} ?", range.end)
+      .paid_in(range)
   end
 
   def form500_payroll_items

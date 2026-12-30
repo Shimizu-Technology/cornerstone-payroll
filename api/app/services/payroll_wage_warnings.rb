@@ -9,6 +9,10 @@ class PayrollWageWarnings
   CERTIFIED_CONTACT = "certified_contact_missing"
   CERTIFIED_CONFORMANCE = "certified_conformance_pending"
   CERTIFIED_DEADLINE = "certified_report_deadline"
+  # Advisory: the yearly limit cut a 401(k) but the extra pay that matched
+  # the uncut amount stayed full. Staff change it or record a review to keep it.
+  RETIREMENT_LIMIT_ADDITION = "retirement_limit_addition"
+  RETIREMENT_BUCKET_LABELS = { "traditional" => "401(k)", "roth" => "Roth 401(k)" }.freeze
   # Days before a certified report's due date that the reminder appears.
   CERTIFIED_DEADLINE_WARNING_DAYS = 3
   CERTIFIED_TIME_ZONE = "Pacific/Guam"
@@ -84,7 +88,8 @@ class PayrollWageWarnings
     reviews = audit_logs.select { |log| log.action == REVIEW_ACTION }
                         .sort_by { |log| [ log.created_at, log.id ] }
                         .index_by { |log| log.metadata["warning_key"] }
-    [ late_payday, *minimum_wage_warnings, *certified_payroll_warnings, *supplemental_standalone_warnings ].compact.map do |warning|
+    [ late_payday, *minimum_wage_warnings, *certified_payroll_warnings, *supplemental_standalone_warnings,
+      *retirement_limit_addition_warnings ].compact.map do |warning|
       log = reviews[warning.fetch(:key)]
       warning.merge(review: log && { reason: log.metadata.fetch("reason"), owner: log.actor_name, reviewed_at: log.created_at })
     end
@@ -246,6 +251,109 @@ class PayrollWageWarnings
         item.withholding_tax.to_d.to_s("F") ],
         "#{item.employee.full_name}: no regular pay in #{@period.pay_date.year} to combine this payment with, so it was taxed " \
         "on its own and withholds \$#{money(withheld)} income tax. Review the amount or enter a withholding override.")
+    end
+  end
+
+  # Before the run is committed: a person's requested employee contribution
+  # was cut by the yearly limit on this paycheck (no capacity left after it)
+  # and a taxable addition equals the uncut amount. Nothing is changed here.
+  def retirement_limit_addition_warnings
+    return [] if @period.committed? || @period.correction_status == "voided"
+
+    items = @period.payroll_items.reject { |item| item.correction_entry? || item.timekeeping_source == "correction_reference" }
+    ActiveRecord::Associations::Preloader.new(records: items, associations: [ :employee, :payroll_item_field_entries ]).call
+    items.sort_by(&:id).flat_map do |item|
+      snapshot = item.retirement_rule_snapshot.to_h
+      additions = taxable_additions(item)
+      limit_cuts(snapshot).filter_map do |cut|
+        matches = distinct_labels(additions.select { |entry| entry[:amount] == cut[:requested] })
+        next if matches.empty?
+
+        warning(RETIREMENT_LIMIT_ADDITION, [ item.id, cut[:bucket], cut[:requested].to_s("F"), cut[:applied].to_s("F"), *matches.map { |entry| entry[:label] } ],
+          limit_cut_message(item.employee.full_name, cut, matches))
+          .merge(employee_id: item.employee_id, payroll_item_id: item.id)
+      end
+    end
+  rescue ArgumentError, TypeError
+    []
+  end
+
+  # Equal amounts are a hint that a line covers the contribution, not proof,
+  # so the warning asks staff to check rather than saying it does.
+  def limit_cut_message(name, cut, matches)
+    cut_text = "#{name}’s #{cut[:label]} was cut to #{dollars(cut[:applied])} because of the yearly limit."
+    amount = dollars(cut[:requested])
+    if matches.one?
+      label = matches.first[:label]
+      "#{cut_text} This paycheck also has a #{amount} #{label}. If that #{label} is there to cover the #{cut[:label]}, change it to #{dollars(cut[:applied])}."
+    else
+      "#{cut_text} This paycheck also has #{amount} lines called #{matches.map { |entry| entry[:label] }.to_sentence}. " \
+        "If one of them is there to cover the #{cut[:label]}, change that one to #{dollars(cut[:applied])}."
+    end
+  end
+
+  # Each cut source and each cut bucket total the calculator saved as cut by
+  # the yearly deferral limit. Older paychecks didn't save the reason: none.
+  def limit_cuts(snapshot)
+    limited = Array(snapshot["yearly_limit_cut"]).map(&:to_s) & RETIREMENT_BUCKET_LABELS.keys
+    return [] if limited.empty?
+
+    requested = snapshot["requested"].to_h
+    applied = snapshot["applied"].to_h
+    totals = limited.filter_map do |bucket|
+      asked = BigDecimal(requested[bucket].to_s.presence || "0")
+      kept = BigDecimal(applied[bucket].to_s.presence || "0")
+      { bucket: bucket, label: RETIREMENT_BUCKET_LABELS[bucket], requested: asked.round(2), applied: kept.round(2) } if asked > kept
+    end
+    sources = Array(snapshot["sources"]).filter_map do |source|
+      next unless source.is_a?(Hash) && limited.include?(source["bucket"].to_s)
+
+      asked = BigDecimal(source["requested"].to_s.presence || "0")
+      kept = BigDecimal(source["applied"].to_s.presence || "0")
+      next unless asked > kept
+
+      { bucket: source["bucket"].to_s, label: RETIREMENT_BUCKET_LABELS[source["bucket"].to_s], requested: asked.round(2), applied: kept.round(2) }
+    end
+    (totals + sources).uniq { |cut| [ cut[:bucket], cut[:requested] ] }
+  end
+
+  def dollars(amount)
+    ActiveSupport::NumberHelper.number_to_currency(amount)
+  end
+
+  def taxable_additions(item)
+    rows = []
+    rows << { label: "Bonus", kind: "Bonus box", amount: item.bonus.to_d.round(2) } if item.bonus.to_d.positive?
+    item.active_payroll_adjustments.each do |adjustment|
+      next unless adjustment["treatment"] == "taxable_addition"
+
+      rows << { label: adjustment["label"], kind: CorrectivePayLines.adjustment_origin(item), note: adjustment["notes"], amount: adjustment["amount"].to_d.round(2) }
+    end
+    item.payroll_item_field_entries.each do |entry|
+      next unless entry.active? && entry.tax_treatment == "taxable_addition"
+
+      rows << { label: entry.label, kind: CorrectivePayLines.field_origin(entry), note: entry.notes, amount: entry.amount.to_d.round(2) }
+    end
+    Array(item.custom_earnings).each do |earning|
+      next unless earning.is_a?(Hash) && earning["label"].present?
+
+      rows << { label: earning["label"].to_s, kind: "extra earning", amount: earning["amount"].to_d.round(2) }
+    end
+    rows
+  end
+
+  # Two lines with the same name say where each came from (the Bonus box, a
+  # recurring field, a recurring or pay-period adjustment, as the payroll
+  # register says), and the note when that is the same too, so staff can tell
+  # which one to change.
+  def distinct_labels(rows)
+    rows.group_by { |row| row[:label] }.flat_map do |label, same|
+      next same if same.one?
+
+      same.map do |row|
+        detail = same.count { |other| other[:kind] == row[:kind] } > 1 && row[:note].present? ? "#{row[:kind]}, #{row[:note]}" : row[:kind]
+        row.merge(label: "#{label} (#{detail})")
+      end
     end
   end
 

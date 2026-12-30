@@ -160,3 +160,42 @@ it('only shows nonzero leave in a phone tax-detail rate breakdown with string ho
   render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
   expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText('Counter · $15.00/hr · 40 REG / 2 OT +4 PTO')).toBeTruthy();
 });
+
+const limitCutItem = (): PayrollItem => ({ ...props.sortPayrollItems[0], retirement_rule_snapshot: { remaining_after: '0.0', yearly_limit_cut: ['traditional'], requested: { traditional: '1000.0', roth: '0.0' }, applied: { traditional: '500.0', roth: '0.0' } } });
+
+it('flags a contribution the yearly limit cut in the summary before approval, and not after commit', () => {
+  const item = limitCutItem();
+  const { unmount } = render(<MemoryRouter><PayRunResultsView {...props} isCommitted={false} isCalculated payPeriod={{ ...props.payPeriod, status: 'calculated' }} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText(/401\(k\) cut to \$500\.00 by the yearly limit/)).toBeTruthy();
+  unmount();
+
+  render(<MemoryRouter><PayRunResultsView {...props} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(screen.queryByText(/by the yearly limit/)).toBeNull();
+});
+
+it('shows a contribution the yearly limit cut in tax detail before approval, and not after commit', () => {
+  localStorage.setItem('payroll.results.tax-detail', 'true');
+  const item = limitCutItem();
+  const { unmount } = render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} isCommitted={false} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).getByText('401(k) cut to $500.00 by the yearly limit (asked $1,000.00)')).toBeTruthy();
+  expect(within(screen.getByRole('row', { name: /Maya Manual/ })).getByText('401(k) cut to $500.00 by the yearly limit')).toBeTruthy();
+  unmount();
+
+  render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(screen.queryByText(/by the yearly limit/)).toBeNull();
+});
+
+it.each([
+  ['voided', { voided: true }],
+  ['reversed', { payroll_included: false }],
+] as const)('offers no Correct for a %s paycheck in the summary or in tax detail', (_label, state) => {
+  const item: PayrollItem = { ...props.sortPayrollItems[0], ...state };
+  const { unmount } = render(<MemoryRouter><PayRunResultsView {...props} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(within(screen.getByRole('row', { name: /Maya Manual/ })).queryByText('Correct', { exact: true })).toBeNull();
+  unmount();
+
+  localStorage.setItem('payroll.results.tax-detail', 'true');
+  render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
+  expect(screen.queryByRole('button', { name: 'Correct' })).toBeNull();
+  expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).queryByText('Correct', { exact: true })).toBeNull();
+});

@@ -33,6 +33,12 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       corrected_inputs: inputs, pay_date: pay_date, reason: "Verified corrected amount", actor: actor)
   end
 
+  # New pay cuts for someone over the Social Security limit are refused; the
+  # ledger still has to handle ones already on record from before.
+  def cuts_on_record_from_before!
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
+  end
+
   def void!(pay_period)
     PayPeriodCorrectionService.void!(authorization: authorization, pay_period: pay_period, actor: actor,
       reason: "Reverse this correction", acknowledge_later_runs: true)
@@ -96,7 +102,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
 
   def cut_note_for(original, bonus)
     IssueCorrectivePaycheckService.preview(original_pay_period: original.pay_period, employee: employee,
-      corrected_inputs: { bonus: bonus }, pay_date: "2026-07-10")[:meta][:earlier_pay_cut_note]
+      corrected_inputs: { bonus: bonus }, pay_date: "2026-06-26")[:meta][:earlier_pay_cut_note]
   end
 
   # A correction can't move pay into another year, so the year-end message
@@ -107,6 +113,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
   # to the person's year, so voiding it puts back exactly what was there.
   describe "voiding a correction while later pay counted it" do
     it "refuses a cut that a later paycheck counted, and notes the cut when pay is put back (review cases 1 and 2)" do
+      cuts_on_record_from_before!
       big = commit_item(period("2026-05-22"), 186_000)
       cut_period, = correct!(big, { bonus: 182_000 }, "2026-05-29")
       later = commit_item(period("2026-06-05"), 2_000)
@@ -133,6 +140,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
     end
 
     it "names the later correction to void first; voiding B then A puts back the year a wage-base gap hid (review case 3)" do
+      cuts_on_record_from_before!
       original = commit_item(period("2026-06-05"), 180_000)
       raise_period, = correct!(original, { bonus: 186_000 }, "2026-06-12")
       cut_period, = correct!(original, { bonus: 182_000 }, "2026-06-19")
@@ -158,6 +166,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
     end
 
     it "keeps Social Security wages and tips apart: tips moved to wages are undone in order (review case 5)" do
+      cuts_on_record_from_before!
       original = commit_item(period("2026-06-05"), 180_000)
       before = figures
       tips_period, = correct!(original, { reported_tips: 6_000 }, "2026-06-12")
@@ -325,6 +334,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       end
 
       it "allows a corrected paycheck of exactly zero" do
+        cuts_on_record_from_before!
         inputs = { bonus: 1_000, custom_deductions: [ { "label" => "Uniform repayment", "amount" => 861.5 } ] }
         expect(preview(inputs)[:corrected][:net_pay].to_d).to eq(0)
         _, correction = correct!(original, inputs, "2026-03-27")
@@ -332,6 +342,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       end
 
       it "allows the same cut once the deduction leaves room, and negative differences still work" do
+        cuts_on_record_from_before!
         inputs = { bonus: 1_000, custom_deductions: [ { "label" => "Uniform repayment", "amount" => 850 } ] }
         result = preview(inputs)
         expect(result[:corrected][:net_pay].to_d).to eq(11.5)

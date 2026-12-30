@@ -31,13 +31,12 @@ RSpec.describe "PR381 proved additions catch-up probe" do
       expect(first.retirement_rule_snapshot.dig("annual_additions", "current_catch_up").to_d).to eq(4260)
       expect(second.retirement_rule_snapshot.dig("annual_additions", "current_catch_up").to_d).to eq(2780)
       stale = preview(bonus: 95100).dig(:meta, :review_digest)
-      next void_through!(first, second, reason: "Reverse catch-up classification delta") if voided == :first
-
-      removed, retained = [ second, first ]
-      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: removed.pay_period, actor: actor, reason: "Reverse catch-up classification delta", acknowledge_later_runs: true)
+      # Voiding the first means voiding the second before it, so none is left.
+      removed, retained = voided == :first ? [ [ first, second ], [] ] : [ [ second ], [ first ] ]
+      void_through!(*removed, reason: "Reverse catch-up classification delta")
       expect { issue({ bonus: 95100 }, digest: stale) }.to raise_error(IssueCorrectivePaycheckService::StalePreviewError)
       repair = issue(bonus: 96100)
-      expect([ original, retained, repair ].sum { |item| PayrollRetirementCatchUp.for_item(item) }).to eq(2780)
+      expect([ original, *retained, repair ].sum { |item| PayrollRetirementCatchUp.for_item(item) }).to eq(2780)
       expect(employee.ytd_totals_for(2024).reload.retirement).to eq(4850)
       expect(company.payroll_liability_entries.where(category: "retirement_employer").sum(:amount)).to eq(66930)
       employee.update!(employer_retirement_match_rate: 0)

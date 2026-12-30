@@ -63,6 +63,9 @@ RSpec.describe "PR376 independent review edges" do
     post(original)
     later = calc(period("2024-04-12"), 1000)
     post(later)
+    # A tip cut over the Social Security limit is refused now; the ledger
+    # still has to handle ones already on record from before.
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
     reviewed = IssueCorrectivePaycheckService.preview(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { reported_tips: 900 }, pay_date: "2024-04-19")
     _, correction = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,

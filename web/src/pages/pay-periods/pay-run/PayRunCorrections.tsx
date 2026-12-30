@@ -1,4 +1,5 @@
 import { Link } from 'react-router';
+import { anyCorrectablePaycheck } from '@/lib/correctablePaycheck';
 
 import { Card } from '@/components/ui/card';
 import { REOPEN_UNPAID_LABEL, voidRunLabel } from '@/components/payroll/correctionLabels';
@@ -28,7 +29,7 @@ export function PayRunCorrections({
   const regularRun = payPeriod.cycle !== 'supplemental';
   // Results offers Correct and Replace check on employees' rows, never on a contractor's.
   const employeeItems = (payPeriod.payroll_items ?? []).filter(item => item.employment_type !== 'contractor');
-  const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
+  const fixesOnePerson = isCommitted && !isVoided && regularRun && !!companyId && anyCorrectablePaycheck(payPeriod, employeeItems);
   const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
   const redoes = isCommitted && !isVoided && regularRun;
   // One plain line for each button shown here (can_void shows Reopen and

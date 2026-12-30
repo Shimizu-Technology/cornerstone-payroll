@@ -59,6 +59,12 @@ class PayrollRetirementCalculation
     if applied.values.sum(&:to_d) < previous.values.sum(&:to_d)
       snapshot["explanations"] = Array(snapshot["explanations"]) | [ "Employee contributions were reduced because the paycheck did not have enough available pay." ]
     end
+    if snapshot.key?("yearly_limit_cut")
+      # A contribution pay cut further was set by pay, not only the yearly
+      # limit; the others keep their own reason.
+      kept = Array(snapshot["yearly_limit_cut"]).reject { |bucket| applied[bucket.to_sym].to_d < previous.fetch(bucket, 0).to_d }
+      kept.any? ? snapshot["yearly_limit_cut"] = kept : snapshot.delete("yearly_limit_cut")
+    end
     snapshot["sources"] = Array(snapshot["sources"]).map do |saved|
       source = contribution_sources.find { |candidate| candidate[:key] == saved["key"] }
       next saved unless source
@@ -291,11 +297,15 @@ class PayrollRetirementCalculation
 
   def allocate(requested)
     empty = { traditional: 0.to_d, roth: 0.to_d, non_roth_after_tax: 0.to_d }
+    @yearly_limit_cut = []
     return empty unless recurring_items_enabled && active_election?
 
     elective = requested.slice(:traditional, :roth)
     target = [ elective.values.sum, available_employee_deferral, eligible_compensation ].min.round(2)
     allocation = allocate_by_priority(elective, target)
+    # The yearly deferral limit, not this paycheck's pay, set the total.
+    limited_by_year = available_employee_deferral < [ elective.values.sum, eligible_compensation ].min
+    traditional_limited = false
     if target.positive? && attempted_catch_up?(target)
       validate_catch_up_evidence!
       if roth_catch_up_required?
@@ -303,9 +313,17 @@ class PayrollRetirementCalculation
         # catch-up requirement; they do not consume Traditional capacity twice.
         traditional_room = [ [ annual_limit.fetch(:elective_deferral_limit).to_d - ytd_employee_deferral + ytd_before.fetch(:roth_retirement, 0).to_d,
           regular_deferral_limit - ytd_before.fetch(:retirement, 0).to_d ].min, 0.to_d ].max
+        traditional_limited = traditional_room < allocation[:traditional]
         allocation[:traditional] = [ allocation[:traditional], traditional_room ].min
         allocation[:roth] = [ elective[:roth], target - allocation[:traditional] ].min
       end
+    end
+    # Any new calculation the yearly limit cuts says so, whether the rate is a
+    # saved election or the older profile rate. Replaying an old calculation
+    # keeps what it saved.
+    @yearly_limit_cut = %i[traditional roth].select do |bucket|
+      !historical_mode && allocation[bucket].round(2) < elective[bucket] &&
+        (limited_by_year || (bucket == :traditional && traditional_limited))
     end
     allocation[:non_roth_after_tax] = [ requested[:non_roth_after_tax], [ eligible_compensation - allocation.values.sum, 0.to_d ].max ].min
     allocation.transform_values { |amount| amount.round(2) }
@@ -789,7 +807,11 @@ class PayrollRetirementCalculation
       "sources" => sources.map { |entry| entry.except(:record).transform_values { |value| value.is_a?(BigDecimal) ? value.to_s("F") : value } },
       "historical_filing_review_required" => year_input[:historical_retirement_review].present?,
       "explanations" => reasons + (year_input[:historical_retirement_review].present? ? [ "Historical retirement classification was reviewed separately; original source wage/FIT buckets and paid snapshots are unchanged. Review any historical wage/FIT filing correction separately." ] : [])
-    }
+    }.tap do |snapshot|
+      # Contributions the yearly deferral limit cut on this paycheck. Added
+      # only when there are some, so other paychecks keep their exact snapshot.
+      snapshot["yearly_limit_cut"] = @yearly_limit_cut.map(&:to_s) if @yearly_limit_cut.present?
+    end
   end
 
   def serialize_hash(hash)

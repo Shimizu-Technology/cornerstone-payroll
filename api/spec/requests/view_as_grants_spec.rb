@@ -185,6 +185,7 @@ RSpec.describe "View-only support sessions", type: :request do
       [ :post, "/api/v1/admin/employees" ],
       [ :post, "/api/v1/admin/pay_periods/1/override_client_approval" ],
       [ :post, "/api/v1/admin/pay_periods/1/record_client_approval" ],
+      [ :post, "/api/v1/admin/pay_periods/1/corrective_paychecks" ],
       [ :put, "/api/v1/admin/companies/1" ],
       [ :post, "/api/v1/client/employees" ],
       [ :patch, "/api/v1/client/departments/1" ],

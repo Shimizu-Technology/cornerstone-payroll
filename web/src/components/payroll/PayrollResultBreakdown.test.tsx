@@ -54,6 +54,45 @@ describe('saved paycheck explanation', () => {
     expect(html).toContain('Employer match YTD before');
     expect(html).toContain('$900.00');
   });
+  it('says plainly when the yearly limit cut the contribution', () => {
+    const item: PayrollItem = {
+      id: 1, employee_id: 2, employment_type: 'salary', pay_rate: 260000,
+      retirement_rule_snapshot: {
+        election: { plan_name: 'Example 401(k)' }, remaining_after: '0.0', yearly_limit_cut: ['roth'],
+        requested: { traditional: '0.0', roth: '1500.0' }, applied: { traditional: '0.0', roth: '600.0' },
+      },
+    };
+    const html = renderToStaticMarkup(<PaycheckRetirementContext item={item} />);
+    expect(html).toContain('The yearly limit cut this paycheck’s Roth 401(k) from $1,500.00 to $600.00.');
+    expect(html).not.toContain('paycheck’s 401(k) from');
+    // No room left is not the reason: a cut for lack of pay, or an older
+    // paycheck that didn't save why, says nothing.
+    const notSaved = { ...item, retirement_rule_snapshot: { ...item.retirement_rule_snapshot, yearly_limit_cut: [] } };
+    expect(renderToStaticMarkup(<PaycheckRetirementContext item={notSaved} />)).not.toContain('The yearly limit cut');
+  });
+  it('says the yearly limit cut a Traditional 401(k) to $0 while Roth catch-up room remains', () => {
+    const item: PayrollItem = {
+      id: 1, employee_id: 2, employment_type: 'salary', pay_rate: 260000,
+      retirement_rule_snapshot: {
+        election: { plan_name: 'Example 401(k)' }, remaining_after: '7500.0', yearly_limit_cut: ['traditional'],
+        requested: { traditional: '500.0', roth: '0.0' }, applied: { traditional: '0.0', roth: '0.0' },
+      },
+    };
+    expect(renderToStaticMarkup(<PaycheckRetirementContext item={item} />)).toContain('The yearly limit cut this paycheck’s 401(k) from $500.00 to $0.00.');
+  });
+  it('leaves the sentence off a corrective paycheck, whose snapshot is the whole recalculated paycheck', () => {
+    const item: PayrollItem = {
+      id: 1, employee_id: 2, employment_type: 'salary', pay_rate: 260000, correction_for_payroll_item_id: 9,
+      retirement_rule_snapshot: {
+        election: { plan_name: 'Example 401(k)' }, remaining_after: '0.0', yearly_limit_cut: ['traditional'],
+        requested: { traditional: '1000.0', roth: '0.0' }, applied: { traditional: '500.0', roth: '0.0' },
+      },
+    };
+    expect(renderToStaticMarkup(<PaycheckRetirementContext item={item} />)).not.toContain('The yearly limit cut');
+    const fromPage = { ...item, correction_for_payroll_item_id: null };
+    expect(renderToStaticMarkup(<PaycheckRetirementContext item={fromPage} isCorrection />)).not.toContain('The yearly limit cut');
+    expect(renderToStaticMarkup(<PaycheckRetirementContext item={fromPage} />)).toContain('The yearly limit cut this paycheck’s 401(k)');
+  });
   it('explains the saved annual credit and flags a manual override without using current employee setup', () => {
     const item: PayrollItem = { id: 1, employee_id: 1, employment_type: 'hourly', pay_rate: 25, additional_withholding: 0, withholding_tax_override: 0, tax_rule_snapshot: { w4: { filing_status_entered: 'single', step3_dependent_credit: 2000, election_id: 445, effective_on: '2026-09-07', form_version: 2025, step2_multiple_jobs: false } } };
     const html = renderToStaticMarkup(<PaycheckWithholdingContext item={item} />);

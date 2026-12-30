@@ -1131,9 +1131,12 @@ export interface EmployeeFormData {
 export type PayPeriodStatus = 'draft' | 'calculated' | 'approved' | 'committed' | 'retired_history';
 export type PayrollWageWarning = {
   key: string;
-  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone' | 'certified_contact_missing' | 'certified_conformance_pending' | 'certified_report_deadline';
+  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone' | 'certified_contact_missing' | 'certified_conformance_pending' | 'certified_report_deadline' | 'retirement_limit_addition';
   message: string;
   review: { reason: string; owner: string; reviewed_at: string } | null;
+  /** One person's paycheck the warning is about (retirement_limit_addition). */
+  employee_id?: number;
+  payroll_item_id?: number;
 };
 
 export type PayRunPurpose = 'regular' | 'off_cycle_tips' | 'bonus' | 'commission' | 'correction' | 'final' | 'adjustment';
@@ -2526,6 +2529,49 @@ export interface CorrectivePaycheckInputs {
   custom_deductions?: CustomDeduction[];
   custom_columns_data?: Record<string, number>;
   non_taxable_pay?: number;
+  /** New amounts for the original paycheck's own saved extra-pay lines, by key. */
+  pay_lines?: CorrectivePayLineInput[];
+}
+
+export interface CorrectivePayLineInput {
+  key: string;
+  amount: string;
+}
+
+/** A taxable or non-taxable addition the original paycheck saved as its own line. */
+export interface CorrectivePayLine {
+  key: string;
+  label: string;
+  kind: 'taxable_addition' | 'non_taxable_addition';
+  source: 'payroll_adjustment' | 'payroll_field';
+  recorded: number;
+  corrected: number;
+  /** Two saved lines the app can't tell apart; refused if changed. */
+  ambiguous?: boolean;
+  /** A percentage of pay: it moves with pay and can't be set here. */
+  follows_pay?: boolean;
+  /** The line's saved note, to tell two lines with the same name apart. */
+  note?: string | null;
+  /** Where the line came from, in the payroll register's words ("recurring field", "pay-period adjustment"). */
+  origin?: string;
+}
+
+/** The corrected paycheck's quarter, when the app shows its Form 941 as filed. */
+export interface Form941AmendmentNeeded {
+  quarter: string;
+  path: string;
+}
+
+/** The original payroll's Guam income tax, every active correction counted. */
+export interface CorrectionIncomeTaxFigures {
+  /** The client makes Guam income tax deposit checks automatically. */
+  auto_income_tax_deposits?: boolean;
+  /** Guam income tax deposit checks on record for the payroll and its corrections; null when the app made none. */
+  income_tax_checks_on_record?: number | null;
+  /** Guam income tax withheld for the payroll once this correction is in. */
+  income_tax_after_correction?: number | null;
+  /** On record minus after: positive when the checks are now too high. */
+  income_tax_deposit_difference?: number | null;
 }
 
 export interface CorrectivePaycheckSnapshot {
@@ -2585,7 +2631,14 @@ export interface CorrectivePaycheckPreview {
     review_digest?: string;
     will_generate_check: boolean;
     is_zero_change: boolean;
-  };
+    pay_lines?: CorrectivePayLine[];
+    /** Guam income tax (table and extra) this correction adds or takes back. */
+    income_tax_change?: number;
+    /** Set when this correction lowers taxable wages in a quarter whose Form 941 the app shows as filed. */
+    form_941_amendment?: Form941AmendmentNeeded | null;
+    /** The Guam income tax check issuing this correction makes, counted in the figures; null when none. */
+    income_tax_new_check?: number | null;
+  } & CorrectionIncomeTaxFigures;
 }
 
 // ---------------------------------------------------------------------------

@@ -441,6 +441,28 @@ RSpec.describe Form941GuAggregator do
     end
   end
 
+  # A correction asks what the form already counts for one person, so the
+  # answer has to be the form's own math, rebuilt older paychecks included.
+  describe "#wages_for_employee" do
+    it "adds up to the form's lines for everyone, and rebuilds a paycheck saved without its tips figure as the form does" do
+      item_apr_e2.update_columns(gross_pay: 1_000, social_security_taxable_wages: -2_500, social_security_taxable_tips: nil)
+      lines = described_class.new(company, 2025, 2).generate[:lines]
+      first, second = [ employee1, employee2 ].map { |employee| described_class.new(company, 2025, 2).wages_for_employee(employee.id) }
+
+      expect(first).to eq(fit_taxable_wages: 4_000.to_d, social_security_taxable_wages: 3_925.to_d, social_security_taxable_tips: 75.to_d,
+        medicare_taxable_wages: 4_000.to_d, additional_medicare_taxable_wages: 0.to_d)
+      expect(second).to include(social_security_taxable_wages: 1_000.to_d, medicare_taxable_wages: 1_000.to_d)
+      { social_security_taxable_wages: :line5a_ss_wages, social_security_taxable_tips: :line5b_ss_tips,
+        medicare_taxable_wages: :line5c_medicare_wages, additional_medicare_taxable_wages: :line5d_add_medicare_wages }.each do |figure, line|
+        expect(first.fetch(figure) + second.fetch(figure)).to eq(lines.fetch(line).to_d), line.to_s
+      end
+    end
+
+    it "is zero for someone with no pay in the quarter" do
+      expect(described_class.new(company, 2025, 3).wages_for_employee(employee1.id).values.uniq).to eq([ 0.to_d ])
+    end
+  end
+
   describe "Additional Medicare Tax estimation" do
     it "computes excess wages above $200K threshold" do
       high_earner = create(:employee, company: company, department: department)

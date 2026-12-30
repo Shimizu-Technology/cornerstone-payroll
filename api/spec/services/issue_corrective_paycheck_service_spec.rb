@@ -104,7 +104,8 @@ RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
         first_period, = issue_target({ hours_worked: 20 })
         _, second = issue_target({ hours_worked: 1 })
         frozen_second = second.attributes.deep_dup
-        before_void = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 2 })
+        before_void = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 2 },
+          pay_date: Date.new(2024, 1, 26))
         void_before_last_change_rule!(first_period, actor: actor, reason: "Reverse the first positive adjustment")
         expect_ytd_to_match_ledger([ original_item, second ])
         expect(employee.ytd_totals_for(2024).reload.gross_pay).to eq(-9 * original_item.pay_rate)
@@ -118,7 +119,8 @@ RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
         expect(employee.ytd_totals_for(2024).reload.attributes).to eq(ytd_before)
         expect(original_period.supplemental_pay_periods.count).to eq(2)
 
-        preview = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 1 })
+        preview = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 1 },
+          pay_date: Date.new(2024, 1, 26))
         expect(preview[:recorded]).to include(hours_worked: -9, gross_pay: -9 * original_item.pay_rate)
         expect(preview[:corrected]).to include(hours_worked: 1, gross_pay: original_item.pay_rate.to_f)
         expect(preview[:deltas]).to include(hours_worked_delta: 10, gross_pay: 10 * original_item.pay_rate)
@@ -293,7 +295,8 @@ RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
         frozen = original_item.attributes.deep_dup
         earnings = original_item.payroll_item_earnings.map(&:attributes)
         change_wage_rate!(historical_rate, rate: 50, label: "Current renamed rate", active: false)
-        preview = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 9 })
+        preview = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 9 },
+          pay_date: Date.new(2024, 1, 26))
         expect(preview[:corrected]).to include(hours_worked: 9, pay_rate: 25, gross_pay: 225)
         expect(preview[:deltas][:gross_pay]).to eq(-25)
         _, correction = described_class.issue!(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 9 },

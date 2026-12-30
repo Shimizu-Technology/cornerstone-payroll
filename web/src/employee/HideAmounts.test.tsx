@@ -180,6 +180,11 @@ function mockEmployeeRoutes(overrides: Record<string, () => Response> = {}): Ret
   });
 }
 
+/** A slow computer can still be loading a section when the part a test looks for is ready. */
+async function sectionsLoaded(root: HTMLElement): Promise<void> {
+  await waitFor(() => expect(root.querySelectorAll('[aria-busy="true"]').length, 'sections still loading').toBe(0));
+}
+
 /**
  * Scans document.title, visible text, EVERY attribute of EVERY node, inline
  * filter styles, and loading state to verify zero money amounts leak while
@@ -289,6 +294,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(latest.textContent).not.toContain('less than');
 
     // Every screen region (including Recent pay and loaded YearSoFar) leaks no amounts.
+    await sectionsLoaded(container);
     expectMaskedDomClean(container);
 
     // Tapping Show amounts reveals amounts and the full money + hours comparison.
@@ -313,6 +319,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(list.textContent).toContain('38.5 hours');
     expect(list.textContent).toContain('$•••');
     expect(within(list).getAllByText('Amount hidden').length).toBeGreaterThan(0);
+    await sectionsLoaded(container);
     expectMaskedDomClean(container);
   });
 
@@ -321,6 +328,8 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const { container } = render(<EmployeeApp />);
     const stub = await screen.findByRole('article');
     await within(stub).findByRole('region', { name: 'This year so far' });
+    // "Something looks wrong?" loads after the stub does, then its contacts.
+    await within(stub).findByText('Rina Calvo', {}, { timeout: 5_000 });
 
     expect(within(stub).getByText('Guam income tax')).toBeTruthy();
     expect(within(stub).queryByText('Legacy tax row')).toBeNull();
@@ -341,6 +350,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(within(stub).getByRole('button', { name: 'Download earlier PDF (shows amounts)' })).toBeTruthy();
     expect(within(stub).getByRole('button', { name: 'Download original PDF (shows amounts)' })).toBeTruthy();
 
+    await sectionsLoaded(container);
     expectMaskedDomClean(container);
 
     // Unmasking reveals rates, amounts, full comparison and base PDF labels.
@@ -363,6 +373,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(within(stub).getByRole('button', { name: 'View original stub PDF (shows amounts)' })).toBeTruthy();
     // "Something looks wrong?" loads the Help contacts after the stub.
     await within(stub).findByText('Rina Calvo');
+    await sectionsLoaded(first.container);
     expectMaskedDomClean(first.container);
     first.unmount();
 
@@ -386,6 +397,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(stubWithCurrencyText.textContent).toContain('36.5 hrs');
     expect(stubWithCurrencyText.textContent).toContain('2026-08-28');
     await within(stubWithCurrencyText).findByText('Rina Calvo');
+    await sectionsLoaded(second.container);
     expectMaskedDomClean(second.container, ['45.00', '45.67', '.50', '12.50']);
   });
 
@@ -399,6 +411,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expect(screen.getByText("We'll post it here when it's ready. The corrected form replaces the earlier one.")).toBeTruthy();
     expect(screen.queryByText(/tax return|when you file/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Show amounts|Hide amounts/ })).toBeNull();
+    await sectionsLoaded(taxes.container);
     expectMaskedDomClean(taxes.container);
     taxes.unmount();
 
@@ -418,6 +431,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const job = screen.getByRole('region', { name: 'My job' });
     expect(within(job).getByRole('button', { name: 'Show amounts' })).toBeTruthy();
     await screen.findByRole('region', { name: 'Contact details' });
+    await sectionsLoaded(myInfo.container);
     expectMaskedDomClean(myInfo.container);
     myInfo.unmount();
 
@@ -425,6 +439,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const help = render(<EmployeeApp />);
     expect(await screen.findByText('Rina Calvo')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Show amounts|Hide amounts/ })).toBeNull();
+    await sectionsLoaded(help.container);
     expectMaskedDomClean(help.container);
     help.unmount();
 
@@ -584,6 +599,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
       await within(screen.getByRole('region', { name: 'This year so far' })).findByText('2026 through Nov 20');
 
       expect(within(latest).getByRole('button', { name: 'Show amounts' })).toBeTruthy();
+      await sectionsLoaded(first.container);
       expectMaskedDomClean(first.container);
 
       // In-memory toggle still works without throwing.
@@ -597,6 +613,7 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
       await within(latestReloaded).findByRole('link', { name: 'View pay stub' });
       await within(screen.getByRole('region', { name: 'This year so far' })).findByText('2026 through Nov 20');
       expect(within(latestReloaded).getByRole('button', { name: 'Show amounts' })).toBeTruthy();
+      await sectionsLoaded(second.container);
       expectMaskedDomClean(second.container);
     } finally {
       if (originalDescriptor) Object.defineProperty(window, 'localStorage', originalDescriptor);

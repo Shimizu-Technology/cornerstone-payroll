@@ -51,8 +51,10 @@ RSpec.describe "Api::V1::Admin::PayPeriods corrective paychecks", type: :request
     allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user_id).and_return(admin_user.id)
   end
 
-  def review_digest(inputs)
-    IssueCorrectivePaycheckService.preview(original_pay_period: original_period, employee: employee, corrected_inputs: inputs)
+  # The review covers the pay date, so it is the one the issue requests use.
+  def review_digest(inputs = {}, pay_date: Date.new(2024, 1, 26), **fields)
+    IssueCorrectivePaycheckService.preview(original_pay_period: original_period, employee: employee, corrected_inputs: inputs.merge(fields),
+      pay_date: pay_date)
       .fetch(:meta).fetch(:review_digest)
   end
 
@@ -106,6 +108,120 @@ RSpec.describe "Api::V1::Admin::PayPeriods corrective paychecks", type: :request
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+
+  describe "saved pay lines" do
+    let!(:sam) do
+      Employee.create!(company: company, department: department, first_name: "Sam", last_name: "Sample", email: "sam@example.com",
+        employment_type: "hourly", pay_rate: 15.00, pay_frequency: "biweekly", ssn_encrypted: "900-70-0009",
+        filing_status: "single", allowances: 0, status: "active", address_line1: "1 Sample Way", city: "Hagatna",
+        state: "GU", zip: "96910", hire_date: Date.new(2024, 1, 1))
+    end
+    let!(:sam_item) do
+      item = original_period.payroll_items.build(employee: sam, company_id: company.id, employment_type: "hourly", pay_rate: 15.00, hours_worked: 60,
+        payroll_adjustments: [ { "label" => "Bonus", "amount" => 80, "treatment" => "taxable_addition" } ])
+      item.mark_payroll_adjustments_overridden!
+      PayrollCalculator.for(sam, item).calculate
+      item.save!
+      EmployeeYtdTotal.find_or_create_by!(employee_id: sam.id, year: 2024).add_payroll_item!(item)
+      CompanyYtdTotal.find_or_create_by!(company_id: company.id, year: 2024).add_payroll_item!(item)
+      item.reload
+    end
+
+    def preview_lines(lines, employee_id: sam.id)
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paycheck_preview",
+        params: { employee_id: employee_id, corrected_inputs: { pay_lines: lines } }, as: :json
+    end
+
+    it "lists the saved lines with their recorded amounts and previews a new amount" do
+      preview_lines([ { key: "adjustment:0", amount: "30" } ])
+      expect(response).to have_http_status(:ok), response.body
+      json = response.parsed_body
+      expect(json.dig("meta", "pay_lines")).to eq([ { "key" => "adjustment:0", "label" => "Bonus", "kind" => "taxable_addition",
+        "source" => "payroll_adjustment", "recorded" => 80.0, "corrected" => 30.0, "origin" => "pay-period adjustment" } ])
+      expect(json.dig("deltas", "gross_pay")).to eq(-50.0)
+    end
+
+    it "issues the new amount and refuses a renamed line out loud" do
+      digest = IssueCorrectivePaycheckService.preview(original_pay_period: original_period, employee: sam,
+        corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "30" } ] }, pay_date: "2024-01-26").dig(:meta, :review_digest)
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks",
+        params: { employee_id: sam.id, corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "30", label: "Gift" } ] },
+          pay_date: "2024-01-26", expected_review_digest: digest, reason: "Bonus was too high" }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Only the amount of Bonus can change/)
+      expect(original_period.supplemental_pay_periods).to be_empty
+
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks",
+        params: { employee_id: sam.id, corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "30" } ] },
+          pay_date: "2024-01-26", expected_review_digest: digest, reason: "Bonus was too high" }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("corrective_payroll_item", "gross_pay").to_d).to eq(-50)
+      # The payroll's tax as it stands once this correction is in; this
+      # payroll has no tax check on record, so no figures.
+      expect(response.parsed_body["income_tax"]).to include("auto_income_tax_deposits" => false, "income_tax_checks_on_record" => nil)
+    end
+
+    it "returns the payroll's Guam income tax figures counted after issuing" do
+      company.update!(auto_create_fit_check: true)
+      expect(sam_item.withholding_tax).to be_positive
+      create(:non_employee_check, company: company, pay_period: original_period, payable_to: "Treasurer of Guam",
+        amount: original_period.payroll_items.sum(:withholding_tax), check_type: "tax_deposit", tax_year: 2024, tax_month: nil,
+        auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES[:fit_deposit], payment_period_type: "pay_period", payment_date: original_period.pay_date)
+      digest = IssueCorrectivePaycheckService.preview(original_pay_period: original_period, employee: sam,
+        corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "0" } ] }, pay_date: "2024-01-26").dig(:meta, :review_digest)
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks",
+        params: { employee_id: sam.id, corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "0" } ] },
+          pay_date: "2024-01-26", expected_review_digest: digest, reason: "Bonus was not owed" }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      taxes = response.parsed_body["income_tax"]
+      withheld = PayrollItem.where(pay_period_id: [ original_period.id, *original_period.supplemental_pay_periods.ids ]).sum(:withholding_tax)
+      expect(taxes).to include("income_tax_after_correction" => withheld.to_f)
+      expect(taxes.keys).not_to include("income_tax_deposit_state", "income_tax_check_count")
+      expect(taxes["income_tax_deposit_difference"]).to eq((taxes["income_tax_checks_on_record"].to_d - withheld).round(2).to_f)
+    end
+
+    it "refuses a pay cut dated in a later quarter with the date that works" do
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paycheck_preview",
+        params: { employee_id: sam.id, corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "30" } ] }, pay_date: "2024-04-05" }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "pay_date_outside_quarter", "suggested_pay_date" => "2024-03-31", "form_941_amendment" => nil)
+      expect(response.parsed_body["error"]).to start_with("This correction lowers taxable wages")
+
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks",
+        params: { employee_id: sam.id, corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: "30" } ] },
+          pay_date: "2024-04-05", expected_review_digest: "0" * 64, reason: "Bonus was too high" }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "pay_date_outside_quarter", "suggested_pay_date" => "2024-03-31")
+      expect(original_period.supplemental_pay_periods).to be_empty
+    end
+
+    it "refuses a new adjustment list instead of dropping it" do
+      post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paycheck_preview",
+        params: { employee_id: sam.id, corrected_inputs: { payroll_adjustments: [ { label: "Bonus", amount: 30, treatment: "taxable_addition" } ] } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Change the amount on the saved line/)
+    end
+
+    it "does not show another company's person" do
+      other = Company.create!(name: "Other Lines", organization: create(:organization, name: "Other Lines Firm"))
+      other_employee = create(:employee, company: other, department: Department.create!(name: "Y", company: other))
+      preview_lines([ { key: "adjustment:0", amount: "30" } ], employee_id: other_employee.id)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Bonus")
+    end
+
+    { "view-only client" => { role: "client", client_access_level: "viewer" }, "client manager" => { role: "client", client_access_level: "manager" },
+      "employee app" => { role: "portal_employee" }, "employee" => { role: "employee" } }.each do |name, attributes|
+      it "refuses a #{name} login" do
+        user = create(:user, company: company, **attributes)
+        allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user).and_return(user)
+        allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user_id).and_return(user.id)
+        preview_lines([ { key: "adjustment:0", amount: "30" } ])
+        expect(response).to have_http_status(:forbidden)
+        expect(response.body).not_to include("Bonus")
+      end
     end
   end
 
@@ -290,6 +406,17 @@ RSpec.describe "Api::V1::Admin::PayPeriods corrective paychecks", type: :request
         expect(response).to have_http_status(:unprocessable_entity)
         expect(JSON.parse(response.body)["error"]).to match(/preview changed/i)
       end
+    end
+
+    it "refuses to issue on a pay date other than the one reviewed, with the usual review-again answer" do
+      proof = review_digest({ hours_worked: 80 }, pay_date: Date.new(2024, 1, 26))
+      expect {
+        post "/api/v1/admin/pay_periods/#{original_period.id}/corrective_paychecks",
+          params: { employee_id: employee.id, corrected_inputs: { hours_worked: 80 }, pay_date: "2024-01-29",
+            expected_review_digest: proof, reason: "Hours were short" }, as: :json
+      }.not_to change(PayPeriod, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(JSON.parse(response.body)["error"]).to match(/preview changed/i)
     end
 
     it "rejects a stale positive preview after another target was committed and accepts only a refreshed review" do

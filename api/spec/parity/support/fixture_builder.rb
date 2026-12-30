@@ -734,7 +734,8 @@ module Parity
         preview = IssueCorrectivePaycheckService.preview(
           original_pay_period: period1,
           employee: employee,
-          corrected_inputs: { hours_worked: BigDecimal("80.00") }
+          corrected_inputs: { hours_worked: BigDecimal("80.00") },
+          pay_date: CORRECTIVE_PAY_DATE
         )
         IssueCorrectivePaycheckService.issue!(
           original_pay_period: period1,
