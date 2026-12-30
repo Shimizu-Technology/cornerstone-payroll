@@ -6,12 +6,12 @@
 # earnings and withholding on the paychecks are never recalculated. A changed
 # snapshot also makes the paycheck's posted employee stub due for a recheck.
 class PayrollYtdSnapshotRefresh
-  def self.call(pay_period:, employee_ids:)
+  def self.call(pay_period:, employee_ids:, &before_snapshot_write)
     date = pay_period.pay_date
     periods = PayPeriod.reportable_committed.where(company_id: pay_period.company_id,
       pay_date: date..Date.new(date.year, 12, 31))
       .where("pay_date > ? OR id >= ?", date, pay_period.id)
-    refresh!(PayrollItem.financially_reportable.where(employee_id: employee_ids, pay_period_id: periods.select(:id)))
+    refresh!(PayrollItem.financially_reportable.where(employee_id: employee_ids, pay_period_id: periods.select(:id)), &before_snapshot_write)
   end
 
   # Committed periods paid after this one in its tax year, for an earlier-dated
@@ -48,6 +48,7 @@ class PayrollYtdSnapshotRefresh
         snapshot = SNAPSHOT_FIELDS.to_h { |column, field| [ column, before.fetch(field) + own.fetch(field) ] }
         next if snapshot.all? { |column, amount| item.public_send(column)&.to_d&.round(2) == amount.round(2) }
 
+        yield item if block_given?
         item.update_columns(**snapshot, updated_at: Time.current)
       end
     end

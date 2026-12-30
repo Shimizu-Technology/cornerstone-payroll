@@ -19,8 +19,9 @@ class Form1099Readiness
           item.payroll_item_earnings.select { |row| row.category.in?(%w[non_taxable reimbursement]) }.sum(0.to_d, &:amount)
         ]
         message = []
-        if amounts.any?(&:nonzero?)
-          amount = ActiveSupport::NumberHelper.number_to_currency(amounts.find(&:nonzero?), negative_format: "-%u%n")
+        saved_amount = amounts.find(&:nonzero?)
+        if saved_amount&.positive?
+          amount = ActiveSupport::NumberHelper.number_to_currency(saved_amount)
           message << "This check has #{amount} marked as non-taxable. If it was pay for work, it belongs on the 1099. " \
             "If this was a real reimbursement, there's nothing to do."
         end

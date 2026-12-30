@@ -28,6 +28,10 @@ APPLY=0 bin/rails payroll:repair_paycheck_label
 
 Check the before and after figures and confirm that the take-home pay, taxes and payment details match what was issued. Keep the output in the company's private records. For an employee wage repair affecting a past-due quarter, check whether it was filed outside the app. If filed, use the before and after amounts to review the 941-X and any related changes to SWICA, Form 500 and W-1. The repair prepares the figures. Handle amended filings through the filing correction process.
 
+For a prior-year paycheck, confirm whether the W-2 or 1099 was filed outside the app before applying the repair. Follow the annual filing correction process if it was filed.
+
+The preview lists prepared, unprinted checks whose saved figures will change. If any were already handed out, mark them printed before applying the repair. For the others, make a new check package after applying it.
+
 When the figures have been reviewed, run the same command with apply enabled.
 
 ```sh

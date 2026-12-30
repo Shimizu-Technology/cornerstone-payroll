@@ -189,6 +189,13 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
   context "when employee wages were marked as contractor pay" do
     include_examples "a guarded repair"
 
+    it "warns about annual forms filed outside the app when repairing a past year" do
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2027, 1, 10))
+      [ run_repair, run_repair(apply: true) ].each do |result|
+        expect(result.notices).to include("W-2s or 1099s for 2026 may already have been filed outside the app.")
+      end
+    end
+
     it "applies under the runtime role in company scope" do
       actor
       allow(RlsContextGuard).to receive(:mode).and_return("raise")
@@ -203,7 +210,7 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
     it "warns after the 941 due date and includes the before and after amendment figures" do
       due_date = QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(2026, 4))
       allow(PayrollBusinessClock).to receive(:today).and_return(due_date)
-      expect(run_repair.notices).to be_empty
+      expect(run_repair.notices).to eq([ "W-2s or 1099s for 2026 may already have been filed outside the app." ])
       allow(PayrollBusinessClock).to receive(:today).and_return(due_date + 1.day)
 
       preview = run_repair
@@ -272,6 +279,66 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
 
     include_examples "a guarded repair"
 
+    it "warns only about prepared, unprinted checks whose records change and keeps their cancellation protection" do
+      item.update_columns(check_printed_at: nil, check_print_count: 0, updated_at: 1.day.ago)
+      item.mark_package_prepared!(user: actor)
+      changed, stable, printed = [ 1, 2, 3 ].map do |offset|
+        later = create(:pay_period, :committed, company: company, pay_date: period.pay_date + offset.weeks)
+        check = create(:payroll_item, company: company, employee: employee, pay_period: later, employment_type: "contractor",
+          check_number: "20#{offset}", payment_delivery_method: "paper_check", gross_pay: 200, net_pay: 200,
+          ytd_gross: (offset == 2 ? 1075 : 1000) + offset * 200, ytd_net: 1075 + offset * 200,
+          ytd_withholding_tax: 0, ytd_social_security_tax: 0, ytd_medicare_tax: 0, ytd_retirement: 0, ytd_roth_retirement: 0,
+          check_printed_at: (Time.current if offset == 3), check_print_count: offset == 3 ? 1 : 0)
+        if offset != 3
+          # The package alone protects this check, even without a prepared event.
+          check.update_columns(check_prepared_at: Time.current, check_prepared_source_updated_at: check.updated_at)
+        end
+        check
+      end
+      changed.pay_period.check_print_runs.create!(company: company, created_by: actor, status: "prepared",
+        check_stock_type: company.check_stock_type, storage_key: "synthetic-prepared-package", filename: "checks.pdf",
+        sha256: "a" * 64, starting_slot: 1, selected_count: 1, byte_size: 1, generated_at: Time.current,
+        manifest: [ { "source_type" => "payroll_item", "source_id" => changed.id, "check_number" => changed.check_number } ])
+      preview = run_repair
+      expect([ item, changed, stable, printed ].map { |check| check.reload.check_prepared? }).to all(be(true))
+      applied = run_repair(apply: true)
+      expect(applied.notices).to eq(preview.notices)
+      notices = applied.notices.join("\n")
+      expect(notices).to include("These checks will show as not prepared because their pay stub's year-to-date changes.",
+        "If they were already handed out, mark them printed first. Otherwise make a new check package.",
+        "#{period.pay_date} (payroll #{period.id}, check #{item.check_number})",
+        "#{changed.pay_period.pay_date} (payroll #{changed.pay_period_id}, check #{changed.check_number})")
+      expect(notices).not_to include("check #{stable.check_number}", "check #{printed.check_number}")
+
+      [ item, changed ].each do |check|
+        expect(check.reload.check_prepared?).to eq(false)
+        expect(PayrollPaymentMethodEligibility.new(check).call).to include(
+          target_method: "direct_deposit", mode: "retire_check", requires_check_cancellation: true)
+      end
+      expect(stable.reload.check_prepared?).to eq(true)
+      expect(printed.reload.check_printed_at).to be_present
+      expect(printed.ytd_gross).to eq(1675)
+    end
+
+    it "updates only the existing gross totals so a normal payroll void restores their prior balances" do
+      employee_total = EmployeeYtdTotal.create!(employee: employee, year: 2026, gross_pay: 200, net_pay: 150, withholding_tax: 20)
+      company_total = CompanyYtdTotal.create!(company: company, year: 2026, gross_pay: 550, net_pay: 450, withholding_tax: 30)
+      previous_totals = [ employee_total, company_total ].map { |total| total.attributes.except("updated_at") }
+      [ employee_total, company_total ].each { |total| total.add_payroll_item!(item) }
+      department_total = DepartmentYtdTotal.create!(department: employee.department, year: 2026, gross_pay: 300)
+      before_repair = [ employee_total, company_total, department_total ].map { |total| total.reload.gross_pay }
+      run_repair
+      expect([ employee_total, company_total, department_total ].map { |total| total.reload.gross_pay }).to eq(before_repair)
+      run_repair(apply: true)
+      repaired_gross = [ employee_total, company_total, department_total ].map { |total| total.reload.gross_pay }
+
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: period, actor: actor, reason: "Synthetic payroll void")
+      expect(period.reload).to be_voided
+      expect([ employee_total, company_total ].map { |total| total.reload.attributes.except("updated_at") }).to eq(previous_totals)
+      expect(repaired_gross).to eq([ 1275, 1625, 300 ])
+    end
+
     it "applies under the runtime role in company scope" do
       actor
       allow(RlsContextGuard).to receive(:mode).and_return("raise")
@@ -281,6 +348,8 @@ RSpec.describe PaycheckLabelRepair, :check_write_guard do
         expect(item.reload.gross_pay).to eq(1075)
         expect(item.payroll_item_earnings.find_by!(category: "other").amount).to eq(75)
         expect(audit.count).to eq(1)
+        expect(EmployeeYtdTotal.exists?(employee_id: employee.id, year: 2026)).to eq(false)
+        expect(CompanyYtdTotal.exists?(company_id: company.id, year: 2026)).to eq(false)
       end
     end
 

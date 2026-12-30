@@ -88,7 +88,7 @@ class PaycheckLabelRepair
       end
 
       current = report_values
-      return Result.new(status: :already_applied, before: current, after: current, notices: open_payroll_notices)
+      return Result.new(status: :already_applied, before: current, after: current, notices: annual_filing_notices + open_payroll_notices)
     end
 
     validate_paycheck!
@@ -97,12 +97,23 @@ class PaycheckLabelRepair
     before = report_values
     payment = payment_values
     prior_sources = source_values
+    previous_gross = @item.gross_pay.to_d
+    prepared_checks = [ prepared_check_label(@item) ]
     if @repair == "employee_wages"
       restore_employee_wages!
     else
       move_contractor_pay!
+      adjust_saved_ytd_gross!(@item.gross_pay.to_d - previous_gross)
     end
-    PayrollYtdSnapshotRefresh.call(pay_period: @period, employee_ids: [ @employee.id ])
+    PayrollYtdSnapshotRefresh.call(pay_period: @period, employee_ids: [ @employee.id ]) do |check|
+      prepared_checks << prepared_check_label(check)
+    end
+    prepared_checks = prepared_checks.compact.uniq
+    if prepared_checks.any?
+      notices << "These checks will show as not prepared because their pay stub's year-to-date changes. " \
+        "If they were already handed out, mark them printed first. Otherwise make a new check package."
+      notices.concat(prepared_checks)
+    end
     @item.reload
     assert_payment!(payment)
     after = report_values
@@ -124,6 +135,24 @@ class PaycheckLabelRepair
   def previous_repair
     AuditLog.where(company_id: @company_id, action: ACTION, record_type: "PayrollItem", record_id: @item_id)
       .newest_first.pick(:metadata)
+  end
+
+  def prepared_check_label(check)
+    return if check.check_printed_at.present? || !check.check_prepared?
+
+    date = check.check_date || check.pay_period.pay_date
+    "#{date.iso8601} (payroll #{check.pay_period_id}, check #{check.check_number.presence || 'number not assigned'})"
+  end
+
+  def adjust_saved_ytd_gross!(increase)
+    # Match commit and void's employee-then-company aggregate lock order.
+    employee_total = EmployeeYtdTotal.lock.find_by(company_id: @company_id, employee_id: @employee_id, year: @year)
+    company_total = CompanyYtdTotal.lock.find_by(company_id: @company_id, year: @year)
+    # Full add/subtract also rebuilds retirement and changes other totals.
+    # The label repair only changes gross, so apply the exact decimal delta.
+    [ employee_total, company_total ].compact.each do |total|
+      total.update!(gross_pay: total.gross_pay.to_d + increase)
+    end
   end
 
   def record_id(value, label)
@@ -202,7 +231,7 @@ class PaycheckLabelRepair
   end
 
   def filing_notices(filings)
-    notices = []
+    notices = annual_filing_notices
     if filings.any?
       notices << "Acknowledged recorded quarterly filings: #{@filed_quarter_ack}."
     end
@@ -219,6 +248,12 @@ class PaycheckLabelRepair
         "Cover 941 lines 5a and 5c wages and tax, SWICA wages and withholding, and Form 500 and W-1 withholding."
     end
     notices
+  end
+
+  def annual_filing_notices
+    return [] unless @year < PayrollBusinessClock.today.year
+
+    [ "W-2s or 1099s for #{@year} may already have been filed outside the app." ]
   end
 
   def open_payroll_notices

@@ -87,8 +87,13 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
     expect(data["can_mark_ready"]).to eq(true)
 
     below.update!(non_taxable_pay: -75, net_pay: 225)
+    below.payroll_item_earnings.create!(category: "non_taxable", label: "Synthetic amount", amount: 75)
+    warnings = step("form_1099_ready").dig("data", "paycheck_warnings")
+    expect(warnings.map { |entry| entry["payroll_item_id"] }).to eq([ reportable.id ])
+
+    below.update!(social_security_tax: 10)
     negative_warning = step("form_1099_ready").dig("data", "paycheck_warnings").find { |entry| entry["payroll_item_id"] == below.id }
-    expect(negative_warning.fetch("messages").sole).to include("-$75.00 marked as non-taxable")
+    expect(negative_warning.fetch("messages").sole).to include("Social Security or Medicare tax")
   end
 
   %w[other_company client_viewer employee].each do |role|

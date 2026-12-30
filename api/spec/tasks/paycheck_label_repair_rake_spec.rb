@@ -45,10 +45,10 @@ RSpec.describe "payroll:repair_paycheck_label", :check_write_guard do
     expect { task.invoke }.to output(a_string_including(
       "Dry run. No changes saved.", "2026 Q1 is past its 941 due date", "may already have been filed outside the app",
       "Recalculate these before finishing them: #{open_period.pay_date}",
-      "Figure\tBefore\tAfter", "941 Q1 / Line 5a Social Security wages\t0.0\t1000.0", "941 Q1 / Line 5a Social Security tax\t0.0\t124.0",
-      "941 Q1 / Line 5c Medicare wages\t0.0\t1000.0", "941 Q1 / Line 5c Medicare tax\t0.0\t29.0",
-      "SWICA Q1 / Total wages\t0.0\t1000.0", "SWICA Q1 / Total tax withheld\t0.0\t40.0",
-      "Form 500 Q1 / Withholding\t0.0\t40.0", "W-1 Q1 / Withholding\t0.0\t40.0"
+      "Figure\tBefore\tAfter", "941 Q1 / Line 5a Social Security wages\t0.00\t1000.00", "941 Q1 / Line 5a Social Security tax\t0.00\t124.00",
+      "941 Q1 / Line 5c Medicare wages\t0.00\t1000.00", "941 Q1 / Line 5c Medicare tax\t0.00\t29.00",
+      "SWICA Q1 / Total wages\t0.00\t1000.00", "SWICA Q1 / Total tax withheld\t0.00\t40.00",
+      "Form 500 Q1 / Withholding\t0.00\t40.00", "W-1 Q1 / Withholding\t0.00\t40.00", "SWICA Q1 / Employee count\t0\t1\n"
     )).to_stdout
     expect(item.reload.employment_type).to eq("contractor")
     expect(AuditLog.where(action: PaycheckLabelRepair::ACTION, record_id: item.id)).to be_empty
@@ -87,5 +87,21 @@ RSpec.describe "payroll:repair_paycheck_label", :check_write_guard do
     ENV["FILED_QUARTER_ACK"] = "941 2026 Q1"
     expect { task.invoke }.to output(a_string_including("Acknowledged recorded quarterly filings: 941 2026 Q1.", "Repair saved.")).to_stdout
     expect(AuditLog.find_by!(action: PaycheckLabelRepair::ACTION, record_id: item.id).metadata).to include("filed_quarter_ack" => "941 2026 Q1")
+  end
+
+  context "with contractor inputs" do
+    let(:employee) { create(:employee, :contractor, company: company, contractor_pay_type: "hourly") }
+    let(:item) do
+      create(:payroll_item, company: company, employee: employee, pay_period: period, employment_type: "contractor",
+        gross_pay: 1000, net_pay: 1075, non_taxable_pay: 75)
+    end
+
+    it "passes the contractor line label and amount and prints both earnings amounts in cents" do
+      ENV.update("REPAIR" => "contractor_pay", "APPLY" => "1", "LINE_LABEL" => "Non-Taxable Pay", "LINE_AMOUNT" => "75.00")
+      expect { task.invoke }.to output(a_string_including("Repair saved.", "1099 / Total compensation\t1000.00\t1075.00",
+        '["regular","Regular","1000.00"]', '["other","Pay for earlier work — Non-Taxable Pay","75.00"]')).to_stdout
+      expect(item.reload).to have_attributes(gross_pay: 1075, net_pay: 1075, non_taxable_pay: 0)
+      expect(item.payroll_item_earnings.find_by!(category: "other").amount).to eq(75)
+    end
   end
 end

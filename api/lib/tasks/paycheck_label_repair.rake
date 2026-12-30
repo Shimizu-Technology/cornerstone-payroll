@@ -20,14 +20,16 @@ namespace :payroll do
       line5a_ss_wages: "Line 5a Social Security wages", line5a_ss_combined_tax: "Line 5a Social Security tax",
       line5c_medicare_wages: "Line 5c Medicare wages", line5c_medicare_combined_tax: "Line 5c Medicare tax"
     }
+    money_text = ->(value) { ActiveSupport::NumberHelper.number_to_rounded(value, precision: 2, delimiter: "") }
     result.before.each do |section, before|
       after = result.after.fetch(section)
       (before.keys | after.keys).each do |field|
         cells = [ before[field], after[field] ].map do |value|
           case value
-          when BigDecimal then format("%.2f", value)
+          when Numeric then field.to_s.end_with?("employee_count") ? value.to_s : money_text.call(value)
           when NilClass then "—"
-          when Array, String then value.to_json
+          when Array then value.map { |category, label, amount| [ category, label, money_text.call(amount) ] }.to_json
+          when String then value.to_json
           else value.to_s
           end
         end
