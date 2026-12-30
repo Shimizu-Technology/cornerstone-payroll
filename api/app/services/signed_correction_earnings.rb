@@ -34,6 +34,11 @@ class SignedCorrectionEarnings
     generic(gross)
   end
 
+  # A correction saved as one signed total, with no line it belongs to.
+  def self.unclassified?(item)
+    call(item)&.any? { |line| line.source == "correction_total" } || false
+  end
+
   def self.generic(gross)
     return [] if gross.zero?
 

@@ -6,6 +6,8 @@ module PriorProviderHistory
     VERSION = "prior-provider-existing-roster-v1"
     MAX_RUNS = 60
     MAX_PAYCHECKS = 2_000
+    # The whole gross under one line until someone enters what it was made of.
+    UNCLASSIFIED_EARNINGS = "Earnings (verify source classification)"
 
     def self.candidate(period)
       rows = period.payroll_items.includes(:employee, :payroll_item_deductions).order(:employee_id).map do |item|
@@ -29,7 +31,7 @@ module PriorProviderHistory
           "employer_contributions" => employer_contributions(item)
         )
         row.merge(
-          "earnings_breakdown" => component("Earnings (verify source classification)", row["gross_pay"]),
+          "earnings_breakdown" => component(UNCLASSIFIED_EARNINGS, row["gross_pay"]),
           "pretax_deduction_breakdown" => component("401(k) pre-tax retirement", item.retirement_payment) +
             component("Other pre-tax deductions", pretax - item.retirement_payment.to_d),
           "after_tax_deduction_breakdown" => component("Post-tax deductions", aftertax),
