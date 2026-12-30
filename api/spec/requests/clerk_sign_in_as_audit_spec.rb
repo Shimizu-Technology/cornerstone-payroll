@@ -85,7 +85,7 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect(response.parsed_body.fetch("data").pluck("headline")).to include("Fixture Client sent a message in Example payroll notes")
     expect_no_dashboard_ids
 
-    headline = "Fixture Client sent a message in Example payroll notes · signed in as Fixture Client from the Clerk dashboard"
+    headline = "Fixture Client sent a message in Example payroll notes · by someone signed in as Fixture Client from the Clerk dashboard"
     get portal_path.sub("/client/", "/admin/") + "/activity", headers: headers_for(staff)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("data").pluck("headline")).to include(headline)
@@ -220,7 +220,7 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     get "/api/v1/admin/payroll_submission_periods/#{period.ref}/activity", headers: headers_for(staff)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("data").sole.fetch("headline"))
-      .to eq("#{client_headline} · signed in as Fixture Client from the Clerk dashboard")
+      .to eq("#{client_headline} · by someone signed in as Fixture Client from the Clerk dashboard")
     expect_no_dashboard_ids
   end
 

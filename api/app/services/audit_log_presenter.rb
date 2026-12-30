@@ -313,7 +313,7 @@ class AuditLogPresenter
     return unless snapshot
 
     if snapshot["iss"] == ClerkSignInAs::DASHBOARD_ISSUER
-      return "signed in as #{actor_name} from the Clerk dashboard"
+      return "by someone signed in as #{actor_name} from the Clerk dashboard"
     end
 
     # A company can move to another firm while its audit history follows it.
