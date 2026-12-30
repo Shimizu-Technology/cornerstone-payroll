@@ -132,6 +132,7 @@ RSpec.describe "Invoice Center §7216 isolation", type: :request do
       expect(TaxPracticeInvoiceAccess).not_to receive(:payroll_cleared?)
       get "/api/v1/admin/invoices/#{visible_invoice.id}", headers: headers
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("invoice")).not_to have_key("manual_delivery_only")
       post "/api/v1/admin/invoices/#{visible_invoice.id}/preview_pdf", headers: headers
       expect(response).to have_http_status(:ok)
       get "/api/v1/admin/invoice_receivables/statement", params: { recipient_id: customer.id }, headers: headers
@@ -155,6 +156,7 @@ RSpec.describe "Invoice Center §7216 isolation", type: :request do
 
       get "/api/v1/admin/invoices/#{tax_invoice.id}", headers: headers
       expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("invoice", "manual_delivery_only")).to be(true)
       expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success", resource_type: "Invoice",
         resource_id: tax_invoice.id.to_s, organization_id: organization.id, actor_user_id: cleared_admin.id)
 

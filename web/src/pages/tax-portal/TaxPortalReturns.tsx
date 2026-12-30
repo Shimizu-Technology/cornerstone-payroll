@@ -67,7 +67,7 @@ export function TaxPortalReturns(): ReactElement {
                     <span className="mt-0.5 block text-sm text-neutral-600">
                       {JURISDICTION_LABELS[item.jurisdiction] ?? item.jurisdiction} · {item.current_stage?.name ?? 'Not started'}
                     </span>
-                    {action && <span className="mt-2 flex"><Badge variant="warning" wrap>{action.message}</Badge></span>}
+                    {action && <span className="mt-2 flex"><Badge variant={action.kind === 'documents_received' ? 'outline' : 'warning'} wrap>{action.message}</Badge></span>}
                   </span>
                   <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-neutral-500" />
                 </Link>

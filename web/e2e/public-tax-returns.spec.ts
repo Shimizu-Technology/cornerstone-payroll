@@ -108,6 +108,25 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
     if (path === '/companies') {
       return json({ companies: [{ id: 7, name: 'Example Trading Payroll', organization_id: 1, active: true, pay_frequency: 'biweekly' }], current_company_id: 7, can_switch_company: false, can_manage_clients: true });
     }
+    if (path === '/admin/finance_books') return json({
+      finance_books: [
+        { id: 8, organization_id: 1, name: 'Payroll billing', legal_name: 'Example Firm', kind: 'organization', is_default: true },
+        { id: 9, organization_id: 1, name: 'Tax billing', legal_name: 'Example Firm', kind: 'organization', is_default: false },
+      ], effective_finance_book_id: 8,
+    });
+    if (path === '/admin/invoices') return json({ invoices: [] });
+    if (path === '/admin/invoices/401' && request.headers()['x-finance-book-id'] === '9') return json({ invoice: {
+      id: 401, finance_book_id: 9, organization_id: 1, invoice_recipient_id: 501, invoice_billing_profile_id: 21,
+      recipient_name: 'Sample Taxpayer', invoice_number: 'DRAFT-example', invoice_date: '2026-12-01', due_date: '2027-01-01',
+      origin: 'native', status: 'draft', base_status: 'draft', currency: 'USD', discount_type: 'none', total_amount: 250,
+      amount_paid: 0, balance_due: 250, credit_total: 0, artifacts: [], line_items: [], payments: [],
+      credit_notes: [], events: [], deliveries: [], manual_delivery_only: true,
+    } });
+    if (path === '/admin/invoice_recipients') return json({ invoice_recipients: [] });
+    if (path === '/admin/invoice_billing_profiles') return json({ invoice_billing_profiles: [] });
+    if (path === '/admin/invoice_receivables') return json({ totals: {}, aging: {}, by_recipient: [] });
+    if (path === '/admin/invoice_recurrences') return json({ invoice_recurrences: [] });
+    if (path === '/admin/invoice_send_schedules') return json({ invoice_send_schedules: [] });
     if (path === '/tax_practice/context') {
       return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' });
     }
@@ -374,13 +393,20 @@ for (const viewport of VIEWPORTS) {
       await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'New notice response' });
       await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
+      await expect(dialog.getByLabel('Due date')).toHaveCount(0);
       if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
       await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
       await dialog.getByLabel('Tax year').fill('2026');
       await dialog.getByLabel('Notice number (optional)').fill('CP2000');
       await dialog.getByRole('button', { name: 'Create notice response' }).click();
       await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Log it in Payroll Agency Notices, not here');
+      await expect(page).toHaveURL(/\/tax\/returns\/\d+\/documents$/);
+      await expect(page.getByRole('form', { name: 'Upload documents' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
+      await page.getByRole('button', { name: 'Edit notice due date' }).click();
+      const dueDate = page.getByRole('dialog').getByLabel('Due date');
+      await expect(dueDate).toBeFocused();
+      await expect(dueDate).toBeInViewport({ ratio: 1 });
       expect(await horizontalOverflow(page)).toBe(0);
     });
 
@@ -404,7 +430,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/signed or waived signature before it can be filed/)).toHaveCount(0);
       await page.getByRole('button', { name: 'Mark as signed' }).click();
       await expect(page.getByText(/Marked as signed/)).toBeVisible();
-      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency (needs signature)' });
+      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency' });
       await page.getByRole('button', { name: 'Move return' }).click();
       await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
 
@@ -430,10 +456,30 @@ for (const viewport of VIEWPORTS) {
       await expect(panel.getByText(/marked as tax work/)).toBeVisible();
       await panel.getByRole('button', { name: 'Create invoice' }).click();
       await expect(panel.getByText(/Draft invoice INV-0042 was created and linked/)).toBeVisible();
+      await expect(panel.getByRole('link', { name: 'Open invoice' })).toHaveAttribute('href', '/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
       await panel.getByRole('button', { name: 'Sync payments now' }).click();
       await expect(panel.getByText('Payments synced: $250.00 paid on this return.')).toBeVisible();
       expect(state.requests).toContain('POST /tax_practice/returns/71/invoice_link/sync_payment');
       expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('linked tax invoice window uses a temporary book and sends fee changes back to the return', async ({ page }) => {
+      await mockApi(page, { firmOps: true });
+      await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Create invoice' }).click();
+      await page.getByRole('link', { name: 'Open invoice' }).click();
+      const window = page.getByRole('dialog', { name: 'Draft · Sample Taxpayer' });
+      await expect(window.getByRole('button', { name: 'Issue invoice' })).toBeVisible();
+      const evidenceDir = process.env.TAX_INVOICE_EVIDENCE_DIR;
+      const phase = process.env.TAX_INVOICE_EVIDENCE_PHASE ?? 'after';
+      if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${phase}-${viewport.width}-invoice-window.png`, animations: 'disabled' });
+      if (phase === 'before') return;
+
+      await expect(window.getByText('Native invoice · Draft · Tax billing')).toBeVisible();
+      await expect(window.getByRole('button', { name: 'Edit draft' })).toHaveCount(0);
+      expect(await page.evaluate(() => localStorage.getItem('finance-book:v1:3:1'))).toBe('8');
+      await window.getByRole('link', { name: 'Change the fee on the return' }).click();
+      await expect(page).toHaveURL(/\/tax\/returns\/71\/fees$/);
     });
 
     test('J1: the vault blocks unscanned downloads and keeps a consent’s signed copy', async ({ page }) => {

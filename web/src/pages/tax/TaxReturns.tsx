@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { PayrollAgencyLettersLink } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
 import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
@@ -658,6 +659,7 @@ export function TaxReturns(): ReactElement {
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Returns</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
             Every tax return and notice response in your practice, with where it stands and what’s owed. All dates and times are Guam time.
+            {returnType === 'notice' && <> <PayrollAgencyLettersLink /></>}
           </p>
         </div>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
@@ -1131,7 +1133,7 @@ export function TaxReturns(): ReactElement {
         clientId={clientId ?? null}
         clientName={clientId && clientName?.id === clientId ? clientName.name : undefined}
         onClose={() => setParam({ new: null })}
-        onSaved={(saved) => navigate(taxReturnPath(saved.id), { replace: true })}
+        onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined), { replace: true })}
       />
 
       <TaxDialog
