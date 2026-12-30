@@ -429,6 +429,7 @@ export type YearEndStep =
       no_1099_due_count: number;
       smaller_one_off_count?: number;
       smaller_could_reach_count?: number;
+      paycheck_warnings?: { payroll_item_id: number; name: string; pay_date: string; messages: string[] }[];
       payees: YearEnd1099Payee[];
     }>
   | StepBase<'reconciliation', YearEndReconciliation>

@@ -1295,6 +1295,27 @@ describe('Year-end checklist: 1099 payees and sign-off', () => {
     expect(document.getElementById('payee-non_employee_check-41')).toBeTruthy();
   });
 
+  it.each(['action_needed', 'done'] as const)('shows paycheck warnings without blocking sign-off when the step is %s', async (status) => {
+    const nonTaxable = 'This check has $75.00 marked as non-taxable. If it was pay for work, it belongs on the 1099.';
+    const taxes = "Social Security or Medicare tax was taken from this contractor's check. Check whether it was paid as employee wages.";
+    const ready = step('form_1099_ready', 4, 'Mark 1099s ready', status, {
+      data: readyData({ paycheck_warnings: [
+        { payroll_item_id: 51, name: 'Sample Worker 1', pay_date: '2026-10-23', messages: [nonTaxable, taxes] },
+      ] }),
+    });
+    const people = step('people', 3, 'Employees and payees', 'done', { data: peopleData() });
+    mocks.checklist.mockResolvedValue(load(people, ready));
+    renderPage();
+
+    const warnings = await screen.findByRole('region', { name: 'Paychecks to check before filing' });
+    expect(within(warnings).getByText(/Sample Worker 1/)).toBeTruthy();
+    expect(within(warnings).getByText(nonTaxable)).toBeTruthy();
+    expect(within(warnings).getByText(taxes)).toBeTruthy();
+    if (status === 'action_needed') {
+      expect((screen.getByRole('button', { name: 'Mark 2026 1099s ready' }) as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
   it('marks the 1099s ready on the numbers shown, and offers a refresh when they changed', async () => {
     const people = step('people', 3, 'Employees and payees', 'done', { data: peopleData() });
     const ready = step('form_1099_ready', 4, 'Mark 1099s ready', 'action_needed', {

@@ -1,0 +1,251 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "pdf/reader"
+
+RSpec.describe PaycheckLabelRepair, :check_write_guard do
+  include EnforcedRlsHelpers
+
+  let(:connection) { ApplicationRecord.connection }
+  let(:company) { create(:company) }
+  let(:actor) { create(:user, company: company) }
+  let(:period) do
+    create(:pay_period, :committed, company: company, start_date: Date.new(2026, 10, 5),
+      end_date: Date.new(2026, 10, 18), pay_date: Date.new(2026, 10, 23))
+  end
+  let(:repair) { "employee_wages" }
+  let(:employee) { create(:employee, company: company) }
+  let(:audit) { AuditLog.where(action: described_class::ACTION, record_id: item.id) }
+  let(:extras) { {} }
+  let(:amounts) do
+    { gross_pay: 1000, net_pay: 883.50, withholding_tax: 40, social_security_tax: 62, medicare_tax: 14.50,
+      employer_social_security_tax: 62, employer_medicare_tax: 14.50, total_deductions: 116.50 }
+  end
+  let!(:item) do
+    create(:payroll_item, company: company, employee: employee, pay_period: period, employment_type: "contractor",
+      check_number: "104", payment_delivery_method: "paper_check", check_printed_at: Time.current, check_print_count: 1, **amounts)
+  end
+
+  before do
+    create(:information_return_threshold, tax_year: 2026, threshold_amount: 2_000)
+    config = create(:annual_tax_config, tax_year: 2026, ss_wage_base: 184_500)
+    create(:filing_status_config, annual_tax_config: config)
+    item.payroll_item_earnings.create!(category: "regular", label: "Regular", amount: amounts.fetch(:gross_pay))
+  end
+
+  def run_repair(changes = {})
+    described_class.new(**{
+      company_id: company.id, payroll_item_id: item.id, actor_id: actor.id, repair: repair,
+      reason: "Synthetic label repair", expected: described_class::EXPECTED_FIELDS.index_with { |field| item[field].to_d.to_s("F") }
+    }.merge(extras).merge(changes)).call
+  end
+
+  def stub_text
+    pdf = PayStubGenerator.new(item.reload).generate
+    PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join(" ").squish
+  end
+
+  def unchanged_payment
+    before = item.reload.attributes.slice(*described_class::PAYMENT_FIELDS)
+    yield
+    expect(item.reload.attributes.slice(*described_class::PAYMENT_FIELDS)).to eq(before)
+  end
+
+  shared_examples "a guarded repair" do
+    it "previews the same figures as apply without saving anything" do
+      before = item.reload.attributes
+      earnings = item.payroll_item_earnings.pluck(:id, :category, :label, :amount)
+      fields = item.payroll_item_field_entries.pluck(:id, :tax_treatment, :active, :amount)
+      preview = run_repair
+      expect(preview.status).to eq(:dry_run)
+      expect(item.reload.attributes).to eq(before)
+      expect(item.payroll_item_earnings.pluck(:id, :category, :label, :amount)).to eq(earnings)
+      expect(item.payroll_item_field_entries.pluck(:id, :tax_treatment, :active, :amount)).to eq(fields)
+      expect(audit).to be_empty
+      applied = run_repair(apply: true)
+      expect(applied.before).to eq(preview.before)
+      expect(applied.after).to eq(preview.after)
+      expect(audit.sole.metadata).to include("reason" => "Synthetic label repair")
+    end
+
+    it "does nothing on an exact repeat and refuses stale expectations" do
+      expected = described_class::EXPECTED_FIELDS.index_with { |field| item[field].to_d.to_s("F") }
+      run_repair(apply: true, expected: expected)
+      expect { expect(run_repair(apply: true, expected: expected).status).to eq(:already_applied) }
+        .not_to change { item.reload.attributes }
+      expect(audit.count).to eq(1)
+      expect { run_repair(apply: true, expected: expected.merge("net_pay" => "0")) }
+        .to raise_error(described_class::Error, /already has a repair/)
+    end
+
+    %w[gross_pay net_pay withholding_tax additional_withholding social_security_tax medicare_tax
+      additional_medicare_tax employer_social_security_tax employer_medicare_tax].each do |field|
+      it "refuses a mismatch in #{field}" do
+        expected = described_class::EXPECTED_FIELDS.index_with { |name| item[name].to_d.to_s("F") }
+        expect { run_repair(expected: expected.merge(field => "99.99"), apply: true) }
+          .to raise_error(described_class::Error, /differs from the expected amount/)
+        expect(audit).to be_empty
+      end
+    end
+
+    it "refuses a voided paycheck" do
+      item.update_columns(voided: true)
+      expect { run_repair }.to raise_error(described_class::Error, /voided/)
+    end
+
+    it "refuses an open payroll" do
+      period.update_columns(status: "calculated")
+      expect { run_repair }.to raise_error(described_class::Error, /still open/)
+    end
+
+    it "refuses a paycheck with a correction" do
+      later = create(:pay_period, :committed, company: company, pay_date: period.pay_date + 2.weeks)
+      successor = create(:payroll_item, company: company, employee: employee, pay_period: later)
+      successor.update_columns(correction_for_payroll_item_id: item.id)
+      expect { run_repair }.to raise_error(described_class::Error, /has a correction/)
+    end
+
+    { "w2_gu_w3_ss" => nil, "form_1099_nec" => nil, "federal_941" => 4, "swica" => 4, "w1" => 4 }.each do |type, quarter|
+      it "refuses a recorded #{type} filing" do
+        PayrollFilingRecord.create!(company: company, filing_type: type, quarter: quarter,
+          tax_year: 2026, status: "submitted", submitted_at: Time.current, confirmation_number: "SYNTHETIC",
+          source_fingerprint: "a" * 64)
+        expect { run_repair }.to raise_error(described_class::Error, /filing is already recorded/)
+      end
+    end
+
+    it "refuses a filing recorded on the older quarterly checklist" do
+      packet = QuarterlyCompliancePacket.create!(company: company, year: 2026, quarter: 4)
+      packet.quarterly_compliance_tasks.create!(task_type: "swica", filed_at: Time.current)
+      expect { run_repair }.to raise_error(described_class::Error, /filing is already recorded/)
+    end
+
+    it "refuses another company's paycheck and an actor without payroll access" do
+      other = create(:user)
+      expect { run_repair(company_id: other.company_id) }.to raise_error(described_class::Error, /could not be found/)
+      [ other.id, create(:user, company: company, role: "employee").id,
+        create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "viewer").id ].each do |actor_id|
+        expect { run_repair(actor_id: actor_id) }.to raise_error(described_class::Error, /active payroll staff user/)
+      end
+    end
+
+    it "rolls back the repair when the saved net would not foot" do
+      allow_any_instance_of(PayrollItem).to receive(:total_deductions).and_return(5.to_d)
+      before = item.reload.attributes
+      expect { run_repair(apply: true) }.to raise_error(described_class::Error, /does not add up/)
+      expect(item.reload.attributes).to eq(before)
+      expect(audit).to be_empty
+    end
+  end
+
+  context "when employee wages were marked as contractor pay" do
+    include_examples "a guarded repair"
+
+    it "applies under the runtime role in company scope" do
+      actor
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
+      enforce_as_runtime_role!
+      expect(run_repair(apply: true).status).to eq(:applied)
+      TenantScope.with_company(company.id) do
+        expect(item.reload.employment_type).to eq("hourly")
+        expect(audit.count).to eq(1)
+      end
+    end
+
+    it "moves the amounts to employee reports without changing the check or paid liability" do
+      posting = PayrollLiabilityPosting.create!(company: company, pay_period: period, posting_type: "commit",
+        liability_date: period.pay_date, posted_at: Time.current, idempotency_key: "label-repair-test")
+      entry = posting.entries.create!(company: company, payroll_item: item, component_key: "social_security_employee",
+        category: "social_security_employee", authority: "IRS", amount: 62)
+      check = create(:non_employee_check, company: company, check_type: "tax_deposit", amount: 62,
+        payment_method: "eftps", confirmation_number: "SYNTHETIC", paid_at: Time.current, paid_by: actor)
+      allocation = PayrollLiabilityCheckAllocation.create!(company: company, payroll_liability_entry: entry,
+        non_employee_check: check, amount: 62)
+      liability = [ entry.attributes, check.attributes, allocation.attributes ]
+      result = nil
+      unchanged_payment { result = run_repair(apply: true) }
+      expect([ entry.reload.attributes, check.reload.attributes, allocation.reload.attributes ]).to eq(liability)
+      expect(result.before["1099"]).to include(total_compensation: 1000)
+      expect(result.after["1099"]).to be_empty
+      expect(result.after["W-2"]).to include(box1_wages_tips_other_comp: 1000, box2_federal_income_tax_withheld: 40,
+        box3_social_security_wages: 1000, box4_social_security_tax_withheld: 62, box5_medicare_wages_tips: 1000, box6_medicare_tax_withheld: 14.50)
+      expect(result.after["941 Q4"]).to include(line5a_ss_wages: 1000, line5c_medicare_wages: 1000)
+      expect(result.after["SWICA Q4"]).to include(total_wages: 1000, total_tax_withheld: 40)
+      expect(item.attributes).to include("employment_type" => "hourly", "fit_taxable_wages" => 1000,
+        "social_security_taxable_wages" => 1000, "medicare_taxable_wages" => 1000)
+      expect(stub_text).to include("$1,000.00", "$883.50", "$62.00", "$14.50")
+    end
+
+    %i[social_security_tax medicare_tax employer_social_security_tax employer_medicare_tax].each do |field|
+      it "refuses employee wages when #{field} is wrong for the gross" do
+        item.update_columns(field => 1)
+        expect { run_repair }.to raise_error(described_class::Error, /do not match the employee rates/)
+      end
+    end
+  end
+
+  context "when contract pay was marked as non-taxable" do
+    let(:employee) { create(:employee, :contractor, company: company, contractor_pay_type: "hourly") }
+    let(:repair) { "contractor_pay" }
+    let(:label) { "Uncategorized addition" }
+    let(:extras) { { line_label: label, line_amount: "75" } }
+    let(:amounts) { { gross_pay: 1000, net_pay: 1075, total_deductions: 0 } }
+
+    before do
+      item.update!(total_additions: 75, payroll_adjustments: [
+        { "label" => label, "amount" => 75, "treatment" => "non_taxable_addition" }
+      ])
+      item.payroll_item_earnings.create!(category: "non_taxable", label: label, amount: 75)
+    end
+
+    include_examples "a guarded repair"
+
+    it "raises 1099 compensation and the worker's yearly gross by the named line" do
+      later = create(:pay_period, :committed, company: company, start_date: period.start_date + 2.weeks,
+        end_date: period.end_date + 2.weeks, pay_date: period.pay_date + 2.weeks)
+      later_item = create(:payroll_item, company: company, employee: employee, pay_period: later,
+        employment_type: "contractor", gross_pay: 200, net_pay: 200, ytd_gross: 1200)
+
+      result = nil
+      unchanged_payment { result = run_repair(apply: true) }
+      expect(result.before["1099"]).to include(total_compensation: 1200)
+      expect(result.after["1099"]).to include(total_compensation: 1275)
+      expect(result.after["Worker's year"]).to include(gross_pay: 1275, net_pay: 1275)
+      expect(result.after.values_at("W-2", "941 Q4", "SWICA Q4")).to eq(result.before.values_at("W-2", "941 Q4", "SWICA Q4"))
+      expect(item.ytd_gross).to eq(1075)
+      expect(later_item.reload.ytd_gross).to eq(1275)
+      expect(item.non_taxable_payroll_adjustments_total).to eq(0)
+      expect(item.taxable_payroll_adjustments_total).to eq(75)
+      expect(item.payroll_adjustments_overridden?).to eq(true)
+      expect(stub_text).to include("Pay for earlier work", "$75.00", "$1,075.00")
+      expect(stub_text).not_to include("NON-TAXABLE ADDITIONS")
+    end
+
+    it "clears a field entry and replaces it with taxable pay" do
+      item.update!(payroll_adjustments: [])
+      field = item.payroll_item_field_entries.create!(label: label, kind: "addition", category: "other",
+        tax_treatment: "non_taxable_addition", amount: 75, source: "manual", active: true)
+      run_repair(apply: true)
+      expect(field.reload).not_to be_active
+      expect(item.reload.custom_earnings.sole).to include("amount" => 75)
+    end
+
+    it "clears the legacy non-taxable amount when that is the named line" do
+      item.update!(payroll_adjustments: [], non_taxable_pay: 75)
+      item.payroll_item_earnings.find_by!(category: "non_taxable").update!(label: "Non-Taxable Pay", category: "reimbursement")
+      run_repair(apply: true, line_label: "Non-Taxable Pay")
+      expect(item.reload.non_taxable_pay).to eq(0)
+      expect(item.custom_earnings.sole).to include("amount" => 75)
+    end
+
+    it "refuses two non-taxable earnings with the same name" do
+      item.payroll_item_earnings.create!(category: "reimbursement", label: label, amount: 75)
+      expect { run_repair }.to raise_error(described_class::Error, /line is missing, ambiguous/)
+    end
+
+    it "refuses to guess a missing line name or changed amount" do
+      expect { run_repair(line_label: "Different line") }.to raise_error(described_class::Error, /line is missing/)
+      expect { run_repair(line_amount: "76") }.to raise_error(described_class::Error, /differs from the expected amount/)
+    end
+  end
+end

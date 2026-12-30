@@ -9,4 +9,26 @@ class Form1099Readiness
   def self.final?(company:, year:)
     ActiveRecord::Base.uncached { Form1099NecFilingState.call(company: company, year: year).final }
   end
+
+  def self.paycheck_warnings(company:, year:)
+    periods = PayPeriod.reportable_committed.where(company_id: company.id).for_year(year)
+    company.payroll_items.financially_reportable.where(employment_type: "contractor", pay_period_id: periods.select(:id))
+      .includes(:employee, :pay_period, :payroll_item_field_entries, :payroll_item_earnings).order(:id).flat_map do |item|
+        amounts = [
+          item.non_taxable_pay.to_d + item.non_taxable_payroll_adjustments_total.to_d + item.non_taxable_payroll_field_entries_total.to_d,
+          item.payroll_item_earnings.select { |row| row.category.in?(%w[non_taxable reimbursement]) }.sum(0.to_d, &:amount)
+        ]
+        message = []
+        if amounts.any?(&:nonzero?)
+          amount = ActiveSupport::NumberHelper.number_to_currency(amounts.find(&:nonzero?))
+          message << "This check has #{amount} marked as non-taxable. If it was pay for work, it belongs on the 1099."
+        end
+        if item.social_security_tax.to_d.nonzero? || item.medicare_tax.to_d.nonzero?
+          message << "Social Security or Medicare tax was taken from this contractor's check. Check whether it was paid as employee wages."
+        end
+        next [] if message.empty?
+
+        [ { payroll_item_id: item.id, name: item.employee.full_name, pay_date: (item.check_date || item.pay_period.pay_date).iso8601, messages: message } ]
+      end
+  end
 end
