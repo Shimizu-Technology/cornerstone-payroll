@@ -414,38 +414,107 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
         reason: "The deposit bounced; pay by check", confirm_not_paid: true).call
     end
 
+    let(:switched_late) { /was a direct deposit until it was changed to a paper check after the pay date had passed/ }
+
+    def void_attempt!
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: period, actor: actor, reason: "Unsafe reversal rejected")
+    end
+
     it "can't be undone after payday by switching the deposit to a paper check first" do
       commit_direct_deposit
       travel_to(Time.utc(2026, 10, 11, 2))
       expect(blockers).to match(/pay date has passed/)
       switch_to_paper!
       expect(item.reload).to have_attributes(payment_delivery_method: "paper_check", check_number: be_present)
-      expect(blockers).to match(/was a direct deposit until it was changed to a paper check, and the pay date has passed/)
-      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
-      expect {
-        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
-          pay_period: period, actor: actor, reason: "Unsafe reversal rejected")
-      }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+      expect(blockers).to match(switched_late)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, switched_late)
+      expect { void_attempt! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, switched_late)
       expect(period.reload).not_to be_voided
     end
 
-    it "still reopens a deposit switched to paper before payday" do
+    it "still reopens a deposit switched to paper by the pay date, before or after payday, while its check isn't issued" do
       commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 10, 13, 59))
       switch_to_paper!
+      expect(blockers).to be_empty
+      travel_to(Time.utc(2026, 10, 11, 2))
       expect(blockers).to be_empty
       revision = reopen!
       expect(period.reload).to be_voided
       expect(revision.payroll_items.sole.payment_delivery_method).to eq("paper_check")
     end
 
-    it "counts a switch to paper saved before switches were marked" do
+    it "still stops an early switch once its paper check is issued" do
       commit_direct_deposit
+      switch_to_paper!
+      item.reload.check_events.create!(user: actor, event_type: "delivered", check_number: item.check_number,
+        effective_on: PayrollBusinessClock.today, evidence_type: "hand_delivery")
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to match(/has issued or clearing evidence/)
+      expect(blockers).not_to match(switched_late)
+    end
+
+    # Older switches marked nothing on the check; the audit entry the service
+    # has always written with the switch (from, to, committed) dates it.
+    def older_switch!
       item.update!(payment_delivery_method: "paper_check", check_number: company.next_check_number!)
       item.check_events.create!(user: actor, event_type: "assigned", check_number: item.check_number,
         reason: "Assigned after unissued direct deposit was changed to paper check: Older switch")
-      expect(blockers).to be_empty
+      AuditLog.record!(user: actor, company_id: company.id, action: "payroll_item#payment_delivery_method_changed",
+        record_type: "PayrollItem", record_id: item.id,
+        metadata: { pay_period_id: period.id, from: "direct_deposit", to: "paper_check", committed: true, reason: "Older switch" })
+    end
+
+    it "dates an older switch to paper by its audit entry" do
+      commit_direct_deposit
       travel_to(Time.utc(2026, 10, 11, 2))
-      expect(blockers).to match(/was a direct deposit until it was changed to a paper check/)
+      older_switch!
+      expect(item.check_events.where("details ->> 'payment_delivery_change' = 'true'")).to be_empty
+      expect(blockers).to match(switched_late)
+    end
+
+    it "allows an older switch made by the pay date, and ignores a switch that was never committed" do
+      commit_direct_deposit
+      older_switch!
+      AuditLog.record!(user: actor, company_id: company.id, action: "payroll_item#payment_delivery_method_changed",
+        record_type: "PayrollItem", record_id: item.id, metadata: { from: "direct_deposit", to: "paper_check", committed: false })
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to be_empty
+    end
+
+    it "leaves out a paycheck that was already financially reversed" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect(blockers).to match(/pay date has passed/)
+      item.update_columns(payroll_reversed_at: Time.current, payroll_reversed_by_id: actor.id, payroll_reversal_reason: "Reversed earlier")
+      expect(blockers).not_to match(/pay date has passed/)
+    end
+
+    # The switch and the void both lock this paycheck's row, so one always
+    # sees the other's finished result. Pin both orders.
+    it "refuses a void that a late switch to paper lands just before" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 11, 2))
+      switched = false
+      allow(PayrollRevisionPaymentPreflight).to receive(:new).and_wrap_original do |original, **options|
+        if options[:lock] && !switched
+          switched = true
+          switch_to_paper!
+        end
+        original.call(**options)
+      end
+      expect { void_attempt! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, switched_late)
+      expect(period.reload).not_to be_voided
+    end
+
+    it "refuses a void that a late switch to paper follows" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 11, 2))
+      expect { void_attempt! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+      switch_to_paper!
+      expect { void_attempt! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, switched_late)
+      expect(period.reload).not_to be_voided
     end
 
     it "keeps a legacy paper check that never recorded its method" do

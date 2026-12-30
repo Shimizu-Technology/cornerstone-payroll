@@ -576,28 +576,32 @@ RSpec.describe PayrollRetirementCalculation do
   describe "restricted prior compensation with corrected paychecks" do
     let(:paid) { Time.zone.parse("2026-06-01 09:00") }
 
+    let(:plan_compensation) { "gross_excluding_tips" }
+    let(:election_overrides) { {} }
+
     before do
-      create_election(traditional_amount: 0, roth_amount: 0, eligible_compensation: "gross_excluding_tips",
-        employer_match_mode: "compensation_percentage", employer_match_rate: 0.04)
+      create_election({ traditional_amount: 0, roth_amount: 0, eligible_compensation: plan_compensation,
+        employer_match_mode: "compensation_percentage", employer_match_rate: 0.04 }.merge(election_overrides))
       payroll_item.update!(gross_pay: 10_000)
     end
 
-    def prior(gross, eligible, pay_date, period: nil, correction_for: nil)
+    def prior(gross, eligible, pay_date, period: nil, correction_for: nil, catch_up: nil)
       period ||= create(:pay_period, :committed, company: company, start_date: pay_date - 14, end_date: pay_date - 5, pay_date: pay_date)
       item = create(:payroll_item, employee: employee, pay_period: period, company: company, hours_worked: 0,
         gross_pay: gross, correction_for_payroll_item_id: correction_for&.id)
-      item.update_columns(retirement_rule_snapshot: { "election" => { "eligible_compensation" => "gross_excluding_tips" },
-        "eligible_compensation" => eligible.to_d.to_s("F") })
+      item.update_columns(employer_retirement_match: (gross.to_d * "0.04".to_d).round(2),
+        retirement_rule_snapshot: { "election" => { "eligible_compensation" => plan_compensation },
+          "eligible_compensation" => eligible.to_d.to_s("F"), "annual_additions" => { "current_catch_up" => catch_up.to_s } })
       item
     end
 
-    def correction(original, change, whole, issued_at)
+    def correction(original, change, whole, issued_at, catch_up_change: "0.0")
       period = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
         corrects_pay_period_id: original.pay_period_id, start_date: original.pay_period.start_date,
         end_date: original.pay_period.end_date, pay_date: issued_at.to_date, committed_at: issued_at)
       prior(change, whole, issued_at.to_date, period: period, correction_for: original).tap do |item|
         item.update_columns(calculation_context_snapshot: { "corrective_paycheck" => { "version" => 1,
-          "component_ledger_version" => 1, "catch_up_ledger_version" => 1, "catch_up_classification_delta" => "0.0" } })
+          "component_ledger_version" => 1, "catch_up_ledger_version" => 1, "catch_up_classification_delta" => catch_up_change } })
       end
     end
 
@@ -641,6 +645,35 @@ RSpec.describe PayrollRetirementCalculation do
 
     it "is unchanged with no corrections" do
       expect(match_with(355_000)).to eq(200)
+    end
+
+    context "when the match goes to Roth" do
+      let(:election_overrides) { { employer_match_destination: "roth" } }
+
+      it "pays the same corrected match as a Roth match" do
+        correction(original, -500, 9_500, paid + 10.days)
+        expect(match_with(354_500)).to eq(0)
+        expect(payroll_item.employer_roth_retirement_match).to eq(220)
+      end
+    end
+
+    context "with a gross-wage plan and a year-to-date true-up" do
+      let(:plan_compensation) { "gross_wages" }
+      let(:election_overrides) { { true_up_policy: "year_to_date" } }
+
+      it "trues up to the plan limit using the corrected year" do
+        correction(original, -500, 9_500, paid + 10.days)
+        # 4% of the 360,000 limit, less the 13,800 + 400 - 20 already matched.
+        expect(match_with(354_500)).to eq(220)
+        expect(payroll_item.retirement_rule_snapshot.dig("employer_match", "prior_ytd")).to eq("14180.0")
+      end
+    end
+
+    it "counts a correction's catch-up change, not its whole, after corrections" do
+      original.update_columns(retirement_rule_snapshot: original.retirement_rule_snapshot.merge("annual_additions" => { "current_catch_up" => "500" }))
+      correction(original, -500, 9_500, paid + 10.days, catch_up_change: "-100.0")
+      match_with(354_500)
+      expect(payroll_item.retirement_rule_snapshot.dig("annual_additions", "prior_catch_up")).to eq("400.0")
     end
   end
 end

@@ -3,25 +3,28 @@
 # A corrective paycheck's Social Security and Additional Medicare are figured
 # on top of the whole year as it stood, later corrections included. Voiding an
 # earlier correction after a later one moved the wage base or the threshold
-# would leave the later one's taxes wrong (p2.33). Before a correction is
-# voided, check what remains for each person against the annual rule. When it
-# held before and the void would leave more Social Security or Additional
-# Medicare taxed than the year's wages allow, refuse and name the later
-# payroll to void first; otherwise that tax stays on the year's totals and
-# forms until later pay happens to absorb it. A void that leaves too little
-# taxed still works as today: the later runs are flagged for review and the
-# next paycheck or a repair correction collects the rest. A year this check can't verify
-# (legacy bases, or a year that already differs from the rule, such as
-# FICA-exempt pay) is also left to work as it does today.
+# would leave the year's taxes wrong (p2.33). A correction may be voided only
+# when each of those taxes, checked on its own, comes out exactly right for
+# what remains that year: too much and too little are both refused. A year
+# that was already off before this change may still be voided when the void
+# leaves each tax's gap the same or smaller. Away from the yearly limits both
+# taxes are always exact, so nothing changes there. A year whose bases can't
+# be verified (legacy rows without them) is held for every new paycheck
+# already, and is left to void as it does today.
+#
+# Every refusal ends with a step that works: void the newest later correction
+# first when it can itself be voided (checked, not assumed), otherwise leave
+# this correction in place and issue a new one that puts the pay back.
 class CorrectionVoidAnnualFicaGuard
-  def self.check!(pay_period:, items:, error_class:)
-    messages = new(pay_period: pay_period, items: items).messages
-    raise error_class, messages.join(" ") if messages.any?
-  end
+  TAXES = {
+    social_security: [ "Social Security", "social_security_rate", "for the employee and the employer" ],
+    additional_medicare: [ "Additional Medicare", "additional_medicare_rate", "for the employee" ]
+  }.freeze
 
-  def initialize(pay_period:, items:)
+  def initialize(pay_period:, items:, suggest_next_step: true)
     @pay_period = pay_period
-    @corrections = items.select { |item| item.correction_entry? && item.employment_type != "contractor" }
+    @corrections = items.select { |item| item.correction_entry? && item.employment_type != "contractor" && item.payroll_reversed_at.nil? }
+    @suggest_next_step = suggest_next_step
   end
 
   def messages
@@ -29,12 +32,12 @@ class CorrectionVoidAnnualFicaGuard
 
     employees = Employee.where(id: @corrections.map(&:employee_id).uniq).order(:id).to_a
     before = EmployeeYearFicaContext.batch(company: company, employees: employees, year: year)
-    after = EmployeeYearFicaContext.batch(company: company, employees: employees, year: year, excluding_pay_period_id: @pay_period.id)
+    after = EmployeeYearFicaContext.batch(company: company, employees: employees, year: year, excluding_pay_period_id: pay_period.id)
     employees.filter_map do |employee|
       rows = @corrections.select { |item| item.employee_id == employee.id }
-      next unless breaks_annual_rule?(before.fetch(employee.id), after.fetch(employee.id), rows.first.tax_rule_snapshot.to_h)
-
-      message(employee, rows)
+      rules = rows.first.tax_rule_snapshot.to_h
+      wrong = worsened_gaps(before.fetch(employee.id), after.fetch(employee.id), rules)
+      message(employee, rows, wrong, rules) if wrong.any?
     end
   end
 
@@ -50,39 +53,41 @@ class CorrectionVoidAnnualFicaGuard
     pay_period.pay_date.year
   end
 
-  def breaks_annual_rule?(before, after, rules)
-    return false unless rules.key?("social_security_wage_base")
+  # Each tax on its own: a gap the void creates, or one it makes larger.
+  def worsened_gaps(before, after, rules)
+    return {} unless rules.key?("social_security_wage_base")
 
-    before.annual_rule_gap(rules).values.all?(&:zero?) && after.annual_rule_gap(rules).values.any?(&:positive?)
+    was = before.annual_rule_gap(rules)
+    will = after.annual_rule_gap(rules)
+    will.select { |tax, gap| gap.abs > was.fetch(tax).abs }
   rescue EmployeeYearFicaContext::UnreconciledLedgerError, KeyError
-    false
+    {}
   end
 
-  def message(employee, rows)
-    later = EmployeeYearFicaContext.reportable_items(company: company, employee_ids: [ employee.id ], year: year,
-      excluding_pay_period_id: pay_period.id).where("payroll_items.id > ?", rows.map(&:id).max).includes(:pay_period).order(:id).to_a
-    # Name the later paychecks whose taxes the wage base or threshold changed;
-    # those were figured on top of this correction.
-    moved = later.select do |item|
-      item.social_security_taxable_wages.to_d + item.social_security_taxable_tips.to_d != item.medicare_taxable_wages.to_d ||
-        item.additional_medicare_taxable_wages.to_d.nonzero?
+  def message(employee, rows, wrong, rules)
+    effects = wrong.map do |tax, gap|
+      name, rate, who = TAXES.fetch(tax)
+      amount = ActiveSupport::NumberHelper.number_to_currency((gap.abs * rules.fetch(rate).to_d).round(2, BigDecimal::ROUND_HALF_UP))
+      "#{name} would be #{amount} too #{gap.positive? ? 'high' : 'low'} #{who}"
     end
-    periods = (moved.presence || later).map(&:pay_period).uniq.sort_by { |period| [ period.pay_date, period.id ] }.reverse
-    lead = "Voiding this correction would leave too much #{year} Social Security or Medicare taxed for #{employee.full_name}"
-    if periods.empty?
-      return "#{lead}. Review the year's paychecks with payroll support before voiding it."
-    end
-
-    names = periods.map { |period| label(period) }.to_sentence
-    if periods.one?
-      "#{lead}, because #{names} was figured on top of it. Void that one first, then void this one."
-    else
-      "#{lead}, because later paychecks were figured on top of it: #{names}. Void those first, newest first, then void this one."
-    end
+    "Voiding this correction would leave #{employee.full_name}'s #{year} taxes wrong: #{effects.to_sentence}. #{next_step(employee, rows)}"
   end
 
-  def label(period)
-    kind = period.supplemental? && period.corrects_pay_period_id.present? ? "the corrective paycheck" : "the payroll"
-    "#{kind} paid #{period.pay_date.strftime('%b %-d, %Y')}"
+  def next_step(employee, rows)
+    newest = newest_later_correction(employee, rows)
+    if newest && @suggest_next_step &&
+        PayrollRevisionPaymentPreflight.new(pay_period: newest.pay_period, suggest_void_order: false).call[:eligible]
+      period = newest.pay_period
+      return "Void the corrective paycheck run ##{period.id} paid #{period.pay_date.strftime('%b %-d, %Y')} first, then void this one."
+    end
+
+    "Leave this correction in place and issue a new correction that puts the pay back."
+  end
+
+  def newest_later_correction(employee, rows)
+    EmployeeYearFicaContext.reportable_items(company: company, employee_ids: [ employee.id ], year: year, excluding_pay_period_id: pay_period.id)
+      .where.not(correction_for_payroll_item_id: nil).where("payroll_items.id > ?", rows.map(&:id).max)
+      .joins(:pay_period).where(pay_periods: { cycle: "supplemental" }).where.not(pay_periods: { corrects_pay_period_id: nil })
+      .includes(:pay_period).order(id: :desc).first
   end
 end

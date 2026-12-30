@@ -61,5 +61,25 @@ RSpec.describe "Corrective paycheck liability payee" do
       expect(rows_for(correction, "garnishment").sole).to have_attributes(authority: "First County Court", amount: -3.75)
       expect(payees("garnishment")).to eq("First County Court" => "41.25".to_d)
     end
+
+    it "still reduces the original payee after the field's payee is removed" do
+      original!
+      field.update!(payee_name: nil)
+      correction = issue(hours_worked: 55)
+      expect(rows_for(correction, "garnishment").sole).to have_attributes(authority: "First County Court", amount: -3.75)
+    end
+
+    it "keeps two fields with the same name on their own payees" do
+      own = PayrollFieldDefinition.create!(company: company, owner_employee: employee, name: field.name, kind: "deduction",
+        tax_treatment: "post_tax_deduction", category: "garnishment", amount_type: "percentage", default_percentage: 2,
+        payee_name: "Second County Court", active: true)
+      employee.employee_payroll_fields.create!(payroll_field_definition: own, active: true)
+      original = original!
+      expect(rows_for(original, "garnishment").pluck(:authority, :amount).sort).to eq([ [ "First County Court", 45 ], [ "Second County Court", 18 ] ])
+      field.update!(payee_name: "Third County Court")
+      own.update!(payee_name: "Fourth County Court")
+      correction = issue(hours_worked: 55)
+      expect(rows_for(correction, "garnishment").pluck(:authority, :amount).sort).to eq([ [ "First County Court", -3.75.to_d ], [ "Second County Court", -1.5.to_d ] ])
+    end
   end
 end

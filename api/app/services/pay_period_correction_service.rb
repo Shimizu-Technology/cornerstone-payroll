@@ -69,8 +69,6 @@ class PayPeriodCorrectionService
         raise InvalidStateError, "This payroll has an exact source accounting correction. Voiding is held until the correction disposition and source receipt can be reversed together; review the linked correction with payroll support."
       end
       payments = PayrollRevisionPaymentPreflight.new(pay_period: locked, lock: true).ensure_eligible!
-      CorrectionVoidAnnualFicaGuard.check!(pay_period: locked, items: locked.payroll_items.financially_reportable.to_a,
-        error_class: InvalidStateError)
       later_ids = payments.result.fetch(:later_committed_run_ids)
       if later_ids.any? && acknowledge_later_runs != true
         raise InvalidStateError, "Acknowledge that later committed payrolls must be reviewed before voiding"

@@ -524,18 +524,30 @@ class IssueCorrectivePaycheckService
   # The calculator fits deductions to the corrected pay before the year's
   # Social Security and Medicare are settled. If the year's FICA then takes
   # more than that, the corrected paycheck (not just its difference) would
-  # pay below zero. Refuse rather than silently move a deduction.
+  # pay below zero. Refuse rather than silently move a deduction, and name
+  # only what staff can change on this correction: its custom deductions and
+  # extra withholding. Garnishments, child support and loans are fixed.
+  FIXED_DEDUCTION_CATEGORIES = %w[garnishment child_support loan].freeze
+
   def refuse_negative_corrected_net!(item)
     return unless item.net_pay.to_d.negative?
 
-    deductions = [ *Array(item.custom_deductions).map { |row| row["label"] || row[:label] },
-      *item.payroll_item_deductions.map(&:label),
-      *item.payroll_item_field_entries.select { |row| row.kind == "deduction" }.map(&:label) ].compact_blank.uniq
-    example = deductions.any? ? " (#{deductions.to_sentence(two_words_connector: ' or ', last_word_connector: ', or ')})" : ""
     short = ActiveSupport::NumberHelper.number_to_currency(-item.net_pay.to_d)
-    raise InvalidInputError,
-      "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's Social Security and Medicare " \
-      "don't go down by as much as the pay does. Lower a deduction on this correction#{example} by at least #{short}, then preview again."
+    changeable = Array(item.custom_deductions).select { |row| (row["amount"] || row[:amount]).to_d.positive? }
+      .map { |row| row["label"] || row[:label] }
+    changeable << "extra withholding" if item.additional_withholding.to_d.positive?
+    fixed = item.payroll_item_deductions.select { |row| row.amount.to_d.positive? && row.deduction_type&.sub_category.in?(FIXED_DEDUCTION_CATEGORIES) }.map(&:label) +
+      item.payroll_item_field_entries.select { |row| row.kind == "deduction" && row.amount.to_d.positive? && row.category.in?(FIXED_DEDUCTION_CATEGORIES) }.map(&:label)
+    changeable, fixed = [ changeable, fixed ].map { |labels| labels.compact_blank.uniq }
+    message = "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's Social Security " \
+      "and Medicare don't go down by as much as the pay does."
+    fixed_note = fixed.any? ? " #{fixed.to_sentence} #{fixed.one? ? 'is a' : 'are'} fixed #{fixed.one? ? 'amount' : 'amounts'} (garnishments, child support and loans can't be lowered on a correction)." : ""
+    message += if changeable.any?
+      " Lower #{changeable.to_sentence(two_words_connector: ' or ', last_word_connector: ', or ')} on this correction by at least #{short}, then preview again.#{fixed_note}"
+    else
+      "#{fixed_note} Nothing on this correction can be lowered to cover it, so it needs a review by your firm's admin before it can be issued."
+    end
+    raise InvalidInputError, message
   end
 
   def annual_fica_context
