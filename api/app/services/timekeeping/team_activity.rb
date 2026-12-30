@@ -7,6 +7,11 @@ module Timekeeping
   # and every worker, shift and refused clock-in shown is filtered through the
   # same review-group resolution the queue uses, so a reviewer never sees a
   # worker outside their groups or another company.
+  #
+  # One exception, on the live board only: a firm owner or admin
+  # (whole_team_viewer?) also sees people outside their groups. Those rows carry
+  # "view_only" and just VIEW_ONLY_FIELDS, and nothing can be done from them:
+  # every write and Team Activity still ask for the review group.
   class TeamActivity
     include ManagementAudience
 
@@ -17,6 +22,15 @@ module Timekeeping
 
     REFUSALS_LIMIT = 50
 
+    # All a view-only row says about someone clocked in. The work site, the
+    # attendance evidence and the categories a reviewer could switch them to
+    # are left out; add a field here only on purpose.
+    VIEW_ONLY_FIELDS = %w[
+      employee_id full_name shift_id status clocked_in_at elapsed_seconds
+      worked_seconds_so_far worked_seconds_before_break on_break_since break_elapsed_seconds
+      break_type break_type_label work_category_name stale stale_reason
+    ].freeze
+
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
     ValidationError = Timekeeping::ShiftReview::ValidationError
@@ -26,19 +40,29 @@ module Timekeeping
       Timekeeping::ClockRules.available?(company) ? WINDOW_REFUSAL_CODES + CLOCK_RULE_REFUSAL_CODES : WINDOW_REFUSAL_CODES
     end
 
+    # A firm owner or admin looking at a company they already passed
+    # ShiftReview.can_review_company? for. Never in a support session.
+    def self.whole_team_viewer?(actor)
+      actor.is_a?(User) && !Current.impersonated_session? &&
+        StaffRolePolicy.allowed?(actor, :view_whole_team_clocked_in)
+    end
+
     def whos_working_payload(company:, actor:)
-      assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working")
-      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids)
+      whole_team = @audience == :staff && self.class.whole_team_viewer?(actor)
+      assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working", group_required: !whole_team)
+      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids, whole_team: whole_team)
     end
 
     # Live, uncached Who's Working board for a caller's already-authorized
     # review groups. Shared by staff Team Activity, Today attention, and the
-    # company-scoped time supervisor workspace (#881).
-    def whos_working_for_groups(company:, assigned_group_ids:, now: Time.current.floor(6))
+    # company-scoped time supervisor workspace (#881). `whole_team` adds
+    # everyone outside those groups as view-only rows; the caller decides it
+    # with whole_team_viewer?.
+    def whos_working_for_groups(company:, assigned_group_ids:, whole_team: false, now: Time.current.floor(6))
       today = PayrollBusinessClock.date_for(now)
       group_ids = Array(assigned_group_ids).uniq
 
-      if group_ids.empty? && !client_manager_company_scope?
+      if group_ids.empty? && !whole_team && !client_manager_company_scope?
         return empty_whos_working_payload(company: company, now: now, today: today, review_groups_assigned: false)
       end
 
@@ -48,7 +72,9 @@ module Timekeeping
             work_choice_record: :schedule, clock_subject: :employee)
           .order(:clocked_in_at, :id)
           .to_a
-        active_shifts = visible_shifts(company, active_shifts, group_ids)
+        reviewable_shifts = visible_shifts(company, active_shifts, group_ids)
+        reviewable_shift_ids = reviewable_shifts.to_set(&:id)
+        active_shifts = reviewable_shifts unless whole_team
 
         # Yesterday's overnight shifts still running count as today's.
         todays_scheduled = TimekeepingScheduledShift.scheduled
@@ -57,7 +83,9 @@ module Timekeeping
           .ordered
           .to_a
           .select { |row| row.work_date == today || row.ends_at > now }
-        todays_scheduled = visible_scheduled(company, todays_scheduled, group_ids)
+        reviewable_scheduled = visible_scheduled(company, todays_scheduled, group_ids)
+        reviewable_scheduled_ids = reviewable_scheduled.to_set(&:id)
+        todays_scheduled = reviewable_scheduled unless whole_team
         covered_ids = covered_scheduled_shift_ids(company, todays_scheduled)
         rules = Timekeeping::ClockRules.for(company)
         policy = Timekeeping::PolicySettings.for(company)
@@ -74,7 +102,7 @@ module Timekeeping
             "full_name" => row.employee.full_name,
             "state" => scheduled_state(row, now, rules),
             "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row, rules)
-          }
+          }.merge(reviewable_scheduled_ids.include?(row.id) ? {} : { "view_only" => true })
         end
 
         # Category switches (p3.02): wherever clock rules are available, the
@@ -87,7 +115,8 @@ module Timekeeping
           assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
         end
         working = active_shifts.map do |shift|
-          serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
+          row = serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
+          reviewable_shift_ids.include?(shift.id) ? row : row.slice(*VIEW_ONLY_FIELDS).merge("view_only" => true)
         end
         {
           **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
@@ -98,7 +127,8 @@ module Timekeeping
           "timezone" => PayrollBusinessClock::TIME_ZONE,
           "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
           "work_date" => today.iso8601,
-          "review_groups_assigned" => true,
+          "review_groups_assigned" => group_ids.any? || client_manager_company_scope?,
+          "whole_team" => whole_team,
           "working" => working,
           "scheduled_not_clocked_in" => not_clocked_in,
           "summary" => {
@@ -221,7 +251,7 @@ module Timekeeping
 
     private
 
-    def authorize_reader!(company:, actor:, action_name:)
+    def authorize_reader!(company:, actor:, action_name:, group_required: true)
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
 
       unless Timekeeping::ShiftReview.can_review_company?(
@@ -233,7 +263,7 @@ module Timekeeping
       end
 
       group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
-      if group_ids.empty? && !client_manager_company_scope?
+      if group_ids.empty? && group_required && !client_manager_company_scope?
         raise ForbiddenError.new("reviewer_scope_required", "You are not assigned to any timekeeping review group for this company.")
       end
 
@@ -515,6 +545,7 @@ module Timekeeping
         "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
         "work_date" => today.iso8601,
         "review_groups_assigned" => review_groups_assigned,
+        "whole_team" => false,
         "working" => [],
         "scheduled_not_clocked_in" => [],
         "summary" => {

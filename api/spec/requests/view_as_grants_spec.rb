@@ -176,6 +176,22 @@ RSpec.describe "View-only support sessions", type: :request do
     expect(AuditLog.where(action: "authentication#signed_in").count).to eq(0)
   end
 
+  it "keeps staff viewing as a view-only client from writing in their conversations" do
+    client.update!(client_access_level: "viewer")
+    thread = create(:client_portal_thread, company: company, created_by: client)
+    headers = viewing(token_for)
+    get "/api/v1/client/portal_threads", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    %W[
+      /api/v1/client/portal_threads /api/v1/client/portal_threads/#{thread.id}/messages
+      /api/v1/client/portal_threads/#{thread.id}/mark_read /api/v1/client/payroll_submission_periods/1/messages
+    ].each do |path|
+      expect { post path, params: { subject: "Hello", body: "Hello" }, headers: headers }.not_to change(ClientPortalMessage, :count)
+      expect(response).to have_http_status(:forbidden), "POST #{path} returned #{response.status}"
+      expect(response.parsed_body).to include("code" => "view_as_read_only")
+    end
+  end
+
   it "refuses writes across payroll, client, signup and employee account controllers" do
     token = token_for
     headers = viewing(token)

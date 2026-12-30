@@ -23,6 +23,7 @@ import { useFirmName } from '@/hooks/useFirmName';
 import { Badge } from '@/components/ui/badge';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { appScroller } from '@/lib/app-scroll';
+import { useSupportSession } from '@/lib/support-session';
 import { supportToken } from '@/support/grant';
 import { WhoToCall } from './WhoToCall';
 import type { BoundedListMeta, ClientDocument, ClientPortalMessage, ClientPortalThread, PortalFileRequest, PortalReadDisplay } from '@/services/api';
@@ -108,8 +109,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
 }): ReactElement {
   const panelRef = useRef<HTMLDivElement>(null);
   const { user, isClientViewer } = useAuth();
-  // A Client viewer, or staff in View As, reads conversations but can't start or answer them.
-  const viewOnly = audience === 'client' && (isClientViewer === true || Boolean(supportToken));
+  const supportSession = useSupportSession();
+  // A Client viewer starts and answers conversations in words; sending files is a manager's.
+  const textOnly = audience === 'client' && isClientViewer === true;
+  // Staff in View As, or signed in as a viewer, read conversations but can't write in them.
+  const readOnly = audience === 'client' && (Boolean(supportToken) || (textOnly && supportSession));
   // Drafts belong to one person and one client.
   const draftScope = messageDraftScope(user?.id, companyId);
   // A question asked on another page ("Ask …") becomes a draft here, before anything below reads drafts.
@@ -675,7 +679,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // The client answers each open request outside the scrolling conversation,
   // one form at a time: a request's form or the reply box, never both, so
   // there is one upload button and Send stays in view.
-  const clientRequests: PortalFileRequest[] = !staff && !viewOnly && selectedThread
+  const clientRequests: PortalFileRequest[] = !staff && !textOnly && !readOnly && selectedThread
     ? (selectedThread.messages || []).flatMap(message => (message.kind === 'file_request' && message.file_request
       && (message.file_request.status === 'requested' || message.file_request.status === 'responded') ? [message.file_request] : []))
     : [];
@@ -710,7 +714,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
           <div>
             <CardTitle>Portal Messages <span className="text-sm font-normal text-neutral-500">{unreadCount === null ? null : `${unreadCount} unread`}</span></CardTitle>
             <CardDescription>{description}</CardDescription>
-            {audience === 'client' && !viewOnly && <WhoToCall quiet className="mt-1" />}
+            {audience === 'client' && !readOnly && <WhoToCall quiet className="mt-1" />}
           </div>
           <div className="flex items-center gap-2 rounded-full bg-neutral-100 px-3 py-1 text-xs text-neutral-600">
             <Wifi className="h-3.5 w-3.5" aria-hidden />
@@ -729,7 +733,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
         </div>}
         <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
           <div className={`${mobileConversationOpen ? 'hidden lg:block' : 'block'} min-w-0 space-y-4`}>
-            {!viewOnly && <>
+            {!readOnly && <>
             <div className="flex flex-wrap gap-2 lg:hidden">
               <Button type="button" variant={newFormOpen ? 'outline' : 'primary'} aria-expanded={newFormOpen} aria-controls="portal-new-conversation" onClick={() => setNewFormOpen(open => !open)}>
                 <Plus className="mr-2 h-4 w-4" aria-hidden />{newFormOpen ? 'Hide new conversation' : 'New conversation'}
@@ -761,6 +765,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               {!(urlPeriodRef && periodApi && loadingLinkedPeriod) && <MessageComposer
                 draftKey={linkedPeriod ? `${draftScope}:period:${linkedPeriod.id ? String(linkedPeriod.id) : linkedPeriod.ref}` : `${draftScope}:new`}
                 documentsApi={documentsApi}
+                textOnly={textOnly}
                 withSubject={!linkedPeriod}
                 label={`Message ${audienceLabel}`}
                 placeholder={`Message ${audienceLabel}`}
@@ -772,7 +777,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               />}
             </div>
             </>}
-            {viewOnly && <WhoToCall question="Questions about anything here?" />}
+            {readOnly && <WhoToCall question="Questions about anything here?" />}
 
             <label className="block text-xs font-medium text-neutral-600">Show
               <Select value={filter} onChange={event => changeFilter(event.target.value)}>
@@ -832,7 +837,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                     <div className="min-w-0 break-words">
                     <p ref={conversationHeading} tabIndex={-1} className="font-semibold text-neutral-900 focus:outline-none [overflow-wrap:anywhere]">{selectedThread.subject}</p>
                     <p className="text-xs text-neutral-500">
-                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}.${viewOnly ? '' : ' A new message reopens it.'}` : 'Open conversation'}
+                      {selectedThread.status === 'resolved' ? `Resolved ${formatDateTime(selectedThread.resolved_at)}.${readOnly ? '' : ' A new message reopens it.'}` : 'Open conversation'}
                       {openRequests ? ` · ${openRequests === 1 ? '1 file requested' : `${openRequests} files requested`}` : ''}
                     </p>
                     </div>
@@ -876,16 +881,16 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   </div>
                 )}
                 <ResourceActivity key={selectedThread.id} id={selectedThread.id} api={api} revision={selectedThread.updated_at} />
-                {/* A login that can only look gets who to call here instead of a
+                {/* Support staff who can only read get who to call here instead of a
                     reply box. On a wide screen the list beside it already shows it. */}
-                <div className={`border-t border-neutral-200 p-4${viewOnly ? ' lg:hidden' : ''}`}>
-                  {viewOnly && <WhoToCall question="Questions about this conversation?" />}
-                  {!viewOnly && (answeringId ? (
+                <div className={`border-t border-neutral-200 p-4${readOnly ? ' lg:hidden' : ''}`}>
+                  {readOnly && <WhoToCall question="Questions about this conversation?" />}
+                  {!readOnly && (answeringId ? (
                     <Button type="button" variant="ghost" onClick={() => chooseAnswer(null)}>
                       <MessageSquare className="mr-2 h-4 w-4" aria-hidden />Write a message instead
                     </Button>
                   ) : (
-                    <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi}
+                    <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi} textOnly={textOnly}
                       label={`Reply ${audienceLabel}`} placeholder={`Reply ${audienceLabel}`} submitLabel="Send" disabled={unavailable}
                       autoFocus={composeOnce.current && selectedThread.id === urlThreadId}
                       onSend={payload => sendReply(selectedThread, payload)} />
@@ -894,7 +899,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               </>
             ) : (
               <div className="p-10 text-center text-sm text-neutral-500">
-                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />{viewOnly ? 'Select a conversation.' : 'Select or start a conversation.'}
+                <MessageSquare className="mx-auto mb-2 h-5 w-5" aria-hidden />{readOnly ? 'Select a conversation.' : 'Select or start a conversation.'}
               </div>
             )}
           </div>

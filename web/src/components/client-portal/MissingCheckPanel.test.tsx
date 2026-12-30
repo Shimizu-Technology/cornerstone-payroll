@@ -105,13 +105,14 @@ it("writes into the payday's own conversation when it has one, keeping text alre
   expect(readDraft('7:3:thread:44').body).toBe("Also a question about tips.\n\nLeo Example's bank deposit from the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) hasn't arrived. Can you look into it?");
 });
 
-it('tells a view-only person who can write, and offers no message', () => {
+it('lets a view-only person write to the firm about a missing check', () => {
   auth.isClientViewer = true;
   renderPanel();
   choose('Mia Sample');
   expect(screen.getByText('Paper check')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /^Tell / })).toBeNull();
-  expect(screen.getByText(/A manager at your company \(someone who can send files and approve payroll\) can tell Tasa Bookkeeping from Messages\./)).toBeTruthy();
+  expect(screen.queryByText(/view-only/i)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' }));
+  expect(screen.getByTestId('where').textContent).toContain('/messages');
 });
 
 it("says a check or deposit isn't due yet before its date, and still lets them write", () => {

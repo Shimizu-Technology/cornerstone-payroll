@@ -9,6 +9,7 @@ import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { messageDraftScope, startDraft } from '@/components/client-portal/messageDrafts';
+import { AskFirm } from '@/components/client-portal/AskFirm';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { WhoToCall } from '@/components/client-portal/WhoToCall';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
@@ -20,7 +21,7 @@ export const GIVE_COWORKER_ACCESS_PATH = '/give-coworker-access';
 
 const CAN_DO = {
   manager: 'Send payroll files, approve payroll and send messages',
-  viewer: 'Only look (no sending or approving)',
+  viewer: 'Look and send messages (no sending files or approving)',
 } as const;
 type CanDo = keyof typeof CAN_DO;
 
@@ -75,7 +76,7 @@ export function GiveCoworkerAccess(): ReactElement {
             {blocked === 'view_only' ? (
               <div className="space-y-3">
                 <ViewOnlyNotice does="asks for a coworker's login" />
-                <WhoToCall question="Want a coworker added?" />
+                <AskFirm question="Questions about logins?" subject="Logins for our payroll site" body="I have a question about who can sign in to our payroll site." />
               </div>
             ) : blocked === 'support_session' ? (
               <SupportSessionNote />

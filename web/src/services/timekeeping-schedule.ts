@@ -121,15 +121,18 @@ export interface WorkingRow {
   work_category_name: string | null;
   /** What the worker's assignment lets them switch to. */
   allowed_work_categories?: { id: string; name: string }[];
-  site_name: string | null;
+  site_name?: string | null;
   stale?: boolean;
   stale_reason?: string | null;
-  attendance: AttendanceSummary | null;
+  attendance?: AttendanceSummary | null;
+  /** Outside this person's review groups: they may look, nothing more. The work site and attendance are left out. */
+  view_only?: boolean;
 }
 
 export interface NotClockedInRow {
   employee_id: number;
   full_name: string;
+  view_only?: boolean;
   state: 'starting' | 'late' | 'missed' | 'upcoming';
   scheduled_shift: ScheduledShiftSummary;
 }
@@ -145,6 +148,9 @@ export interface WhosWorking {
   timezone: string;
   as_of: string;
   work_date: string;
+  review_groups_assigned?: boolean;
+  /** A firm owner or admin: everyone at the company is listed, whatever the review group. */
+  whole_team?: boolean;
   working: WorkingRow[];
   scheduled_not_clocked_in: NotClockedInRow[];
   summary: {

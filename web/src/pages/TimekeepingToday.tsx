@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
+import { ReviewerNeeded } from '@/components/timekeeping/ReviewerNeeded';
 import { WhosWorkingBoard } from '@/components/timekeeping/WhosWorkingBoard';
 import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
@@ -223,11 +224,7 @@ export default function TimekeepingToday({
         </Button>
       </div>
 
-      {!data.review_groups_assigned && (
-        <Alert tone="info">
-          You are not assigned to a timekeeping review group for this company yet. Team shift queues and Who&apos;s Working appear once a review group is assigned.
-        </Alert>
-      )}
+      {!data.review_groups_assigned && <ReviewerNeeded canSeeTeam={data.whos_working.whole_team === true} companyId={data.company_id} />}
 
       <WhosWorkingBoard
         data={data.whos_working}

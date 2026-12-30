@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ReviewerNeeded } from '@/components/timekeeping/ReviewerNeeded';
 import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
 import { LiveDuration } from '@/components/timekeeping/LiveDuration';
 import { Alert } from '@/components/ui/alert';
@@ -60,7 +61,6 @@ function errorCode(err: unknown): string | null {
 
 function accessMessage(err: unknown, fallback: string): string {
   const code = errorCode(err);
-  if (code === 'reviewer_scope_required') return 'Team activity shows the timekeeping review groups you belong to. A firm administrator can add you under Assignments → Review groups. Administrators can’t add themselves, so ask another one.';
   if (code === 'review_unauthorized') return 'You are not authorized to view team timekeeping activity for this company.';
   return err instanceof Error ? err.message : fallback;
 }
@@ -262,6 +262,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const [loading, setLoading] = useState(true);
   const [switchedOff, setSwitchedOff] = useState(false);
   const [error, setError] = useState('');
+  // In none of this company's review groups, and not a firm owner or admin: nothing to show yet.
+  const [reviewerNeeded, setReviewerNeeded] = useState(false);
+  // An owner or admin in no review group sees the live board only, so later refreshes don't ask for the week.
+  const boardOnlyRef = useRef(false);
   const [feedback, setFeedback] = useState('');
 
   const [recordTarget, setRecordTarget] = useState<RecordTarget | null>(null);
@@ -310,19 +314,35 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     const seq = ++seqRef.current;
     if (!quiet) setLoading(true);
     try {
-      const [who, week] = await Promise.all([
+      const [who, firstWeek] = await Promise.all([
         workspaceApi.getWhosWorking().then((answer) => ({ answer, receivedAtMs: monotonicNowMs() })),
-        workspaceApi.getActivity(targetWeek),
+        boardOnlyRef.current ? null : workspaceApi.getActivity(targetWeek).catch((err: unknown) => {
+          // Settled below: only someone who may see the whole board goes on without the week.
+          if (errorCode(err) === 'reviewer_scope_required') return null;
+          throw err;
+        }),
       ]);
       if (seq !== seqRef.current) return;
+      const boardOnly = who.answer.whole_team === true && who.answer.review_groups_assigned === false;
+      // Added to a review group since the last answer: the week was skipped, so ask for it now.
+      const week = firstWeek ?? (boardOnly ? null : await workspaceApi.getActivity(targetWeek));
+      if (seq !== seqRef.current) return;
+      boardOnlyRef.current = boardOnly;
       setWorking(who.answer);
       setWorkingReceivedAtMs(who.receivedAtMs);
       setActivity(week);
       setSwitchedOff(false);
+      setReviewerNeeded(false);
       setError('');
     } catch (err) {
       if (seq !== seqRef.current) return;
-      if (err instanceof ApiError && err.status === 404 && errorCode(err) === 'module_switched_off') {
+      if (errorCode(err) === 'reviewer_scope_required') {
+        // Also when someone is taken out of their last group while the page is open: hide the names.
+        setReviewerNeeded(true);
+        setWorking(null);
+        setActivity(null);
+        setError('');
+      } else if (err instanceof ApiError && err.status === 404 && errorCode(err) === 'module_switched_off') {
         setSwitchedOff(true);
       } else {
         setError(accessMessage(err, 'Failed to load team activity.'));
@@ -777,7 +797,17 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     );
   }
 
-  if (!working || !activity) {
+  if (reviewerNeeded) {
+    return (
+      <div className="space-y-4 p-6">
+        <h1 className="text-2xl font-semibold">Who&apos;s working</h1>
+        <ReviewerNeeded />
+      </div>
+    );
+  }
+
+  const boardOnly = working?.whole_team === true && working.review_groups_assigned === false;
+  if (!working || (!activity && !boardOnly)) {
     return (
       <div className="p-6">
         <Alert tone="error">{error || 'Unable to load team activity.'}</Alert>
@@ -785,11 +815,11 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     );
   }
 
-  const recordableWorkers: RecordableWorker[] = activity.recordable_workers
-    ?? activity.workers.map((worker): RecordableWorker => ({ employee_id: worker.employee_id, full_name: worker.full_name }));
+  const recordableWorkers: RecordableWorker[] = activity?.recordable_workers
+    ?? activity?.workers.map((worker): RecordableWorker => ({ employee_id: worker.employee_id, full_name: worker.full_name })) ?? [];
   // The weekly report only includes scheduled or worked shifts. Use the
   // server's current reviewer scope for actions, even in an empty week.
-  const reportedIds = new Set(activity.workers.map((row) => row.employee_id));
+  const reportedIds = new Set(activity?.workers.map((row) => row.employee_id));
   const liveIds = new Set(working.working.map((row) => row.employee_id));
   const otherWorkers = recordableWorkers.filter((row) => !reportedIds.has(row.employee_id));
   const selectableWorkers: RecordableWorker[] = (() => {
@@ -799,10 +829,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   })();
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
   const offeredBreakTypes: readonly StaffAssistedBreakType[] =
-    working.break_types ?? activity.break_types ?? ['unpaid_meal'];
+    working.break_types ?? activity?.break_types ?? ['unpaid_meal'];
   const startBreakOptions = offeredBreakOptions(
-    working.break_options ?? activity.break_options,
-    working.break_types ?? activity.break_types,
+    working.break_options ?? activity?.break_options,
+    working.break_types ?? activity?.break_types,
   );
   const workerAllowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
   const workerAllowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
@@ -815,10 +845,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       <div>
         <h1 className="text-2xl font-semibold">Who&apos;s working</h1>
         <p className="mt-1 text-sm text-neutral-600">
-          Workers in your review groups. Who&apos;s working refreshes every 30 seconds. Times are Guam time.
+          {working.whole_team
+            ? `Everyone at this company.${boardOnly ? '' : ' You can change time for people in your review groups only.'}`
+            : 'Workers in your review groups.'} Who&apos;s working refreshes every 30 seconds. Times are Guam time.
         </p>
       </div>
 
+      {boardOnly && <ReviewerNeeded canSeeTeam companyId={working.company_id} />}
       {error && <Alert tone="error">{error}</Alert>}
       <div ref={statusRef} tabIndex={-1} className="outline-none">
         {feedback && <Alert tone="success">{feedback}</Alert>}
@@ -884,7 +917,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   <span className="flex flex-wrap items-center gap-2">
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
-                    {row.status === 'working' && startBreakOptions.length > 0 && (
+                    {!row.view_only && row.status === 'working' && startBreakOptions.length > 0 && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -900,7 +933,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         Start break
                       </Button>
                     )}
-                    {row.status === 'on_break' && (
+                    {!row.view_only && row.status === 'on_break' && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -918,7 +951,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         End break
                       </Button>
                     )}
-                    {row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
+                    {!row.view_only && row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -930,13 +963,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         Switch work
                       </Button>
                     )}
-                    <Button
+                    {!row.view_only && <Button
                       variant="outline"
                       size="sm"
                       onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
                     >
                       Clock out
-                    </Button>
+                    </Button>}
                   </span>
                 </li>
               ))}
@@ -962,7 +995,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         </CardContent>
       </Card>
 
-      <Card>
+      {activity && <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Team activity, week of {formatBoardDay(activity.week_start)}</CardTitle>
@@ -1077,9 +1110,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </div>
           )}
         </CardContent>
-      </Card>
+      </Card>}
 
-      <Card>
+      {activity && <Card>
         <CardHeader>
           <CardTitle>Refused clock-ins this week</CardTitle>
           <p className="text-sm text-neutral-600">
@@ -1118,7 +1151,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </ul>
           )}
         </CardContent>
-      </Card>
+      </Card>}
 
       <Dialog
         open={recordTarget !== null}

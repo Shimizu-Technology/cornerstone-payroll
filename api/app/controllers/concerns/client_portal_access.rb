@@ -6,7 +6,13 @@
 #
 # A client viewer (User#client_viewer?) is read-only: every write in the
 # client namespace is refused here, in one place, whatever the controller.
-# Only read receipts (opening a document, reading a thread) still write.
+# Two short lists are the only exceptions:
+# - VIEWER_WRITES: read receipts (opening a document, reading a thread).
+# - VIEWER_MESSAGE_WRITES: starting a conversation with the firm, answering
+#   one, and writing about a payday (which does one or the other). Text only:
+#   a message naming a file is refused. Closing, reopening and renaming a
+#   conversation, uploading, and answering a file request stay refused, and so
+#   does everything here for staff in View As or Sign in as.
 # Notification settings (/api/v1/notification_settings) stay open to viewers
 # by design: they are the viewer's own alert preferences, not a company
 # change, and that route is outside the client namespace.
@@ -22,7 +28,13 @@ module ClientPortalAccess
   class CompanyWriteAccessChanged < StandardError; end
 
   VIEW_ONLY = "Your access is view-only. Ask your account manager for changes."
+  VIEW_ONLY_NO_FILES = "Your login can send messages, but not files. A manager at your company can send the file."
   VIEWER_WRITES = %w[api/v1/client/documents#opened api/v1/client/portal_threads#mark_read].freeze
+  VIEWER_MESSAGE_WRITES = %w[
+    api/v1/client/portal_threads#create
+    api/v1/client/portal_messages#create
+    api/v1/client/payroll_submission_periods#messages
+  ].freeze
   CLIENT_PORTAL_MODULE = "company.portals_and_hr"
 
   included do
@@ -62,7 +74,23 @@ module ClientPortalAccess
     return unless current_user&.client_viewer?
     return if read_or_receipt_request?
 
-    render json: { error: VIEW_ONLY, code: "client_view_only" }, status: :forbidden
+    error = VIEW_ONLY
+    if viewer_message_request?
+      return unless message_files_requested?
+
+      error = VIEW_ONLY_NO_FILES
+    end
+    render json: { error: error, code: "client_view_only" }, status: :forbidden
+  end
+
+  # A viewer writing to the firm themselves. Staff signed in as a viewer (View
+  # As, or Clerk's Sign in as) still can't write as them.
+  def viewer_message_request?
+    VIEWER_MESSAGE_WRITES.include?("#{controller_path}##{action_name}") && !Current.impersonated_session?
+  end
+
+  def message_files_requested?
+    params[:document_ids].present? || params[:document_id].present?
   end
 
   # Left to the access checks when the user or company isn't resolved yet,

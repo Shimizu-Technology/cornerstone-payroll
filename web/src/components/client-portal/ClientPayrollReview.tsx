@@ -251,7 +251,9 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
       {decisionOpen && supportSession && <SupportSessionNote className="max-w-3xl" />}
       {viewOnly && canReview && review?.status === 'pending' && <div className="max-w-3xl space-y-3">
         <ViewOnlyNotice does="approves this payroll or asks for a change" />
-        <WhoToCall question="Questions about this draft?" />
+        {supportSession
+          ? <WhoToCall question="Questions about this draft?" />
+          : <p className="text-sm text-neutral-700">Have a question about this draft? <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={questionHref}>Send {firm} a message</Link></p>}
       </div>}
       {error && <ActionFeedback tone="error" message={error} />}
       {!!payPeriod.payroll_review_history?.length && <details>

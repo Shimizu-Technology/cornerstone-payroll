@@ -39,15 +39,18 @@ export interface WhosWorkingShiftRow {
   break_type: string | null;
   /** The company's name for the break, when it has one (W-B1). */
   break_type_label?: string | null;
-  work_category_id: string | null;
+  work_category_id?: string | null;
   work_category_name: string | null;
-  site_name: string | null;
+  site_name?: string | null;
   stale: boolean;
   stale_reason: string | null;
-  attendance: AttendanceSummary | null;
+  attendance?: AttendanceSummary | null;
+  /** Outside this person's review groups: they may look, nothing more. The work site and attendance are left out. */
+  view_only?: boolean;
 }
 
 export interface WhosWorkingScheduledRow {
+  view_only?: boolean;
   employee_id: number;
   full_name: string;
   state: 'starting' | 'late' | 'missed' | 'upcoming';
@@ -66,6 +69,8 @@ export interface WhosWorkingBoardData {
   as_of: string;
   work_date: string;
   review_groups_assigned?: boolean;
+  /** A firm owner or admin: everyone at the company is listed, whatever the review group. */
+  whole_team?: boolean;
   /** The company's long-break limits in seconds, by break type. */
   long_break_limits?: Record<string, number>;
   /** The company asks workers whether they worked through lunch. */

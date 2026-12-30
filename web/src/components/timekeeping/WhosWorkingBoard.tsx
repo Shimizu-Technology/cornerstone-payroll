@@ -77,7 +77,8 @@ interface ClockedInRowProps {
 }
 
 /** One row; `receivedAtMs` is when the answer (made at `asOf`) arrived, so its times count on from there. */
-function ClockedInRow({ row, asOf, receivedAtMs, onClockOut }: ClockedInRowProps) {
+function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut }: ClockedInRowProps) {
+  const onClockOut = row.view_only ? undefined : clockOut;
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
   const onBreak = row.status === 'on_break';
   return (
@@ -183,10 +184,8 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        {data.review_groups_assigned === false ? (
-          <p className="text-sm text-neutral-600">
-            You are not assigned to a timekeeping review group for this company yet, so live team shifts are hidden.
-          </p>
+        {data.review_groups_assigned === false && !data.whole_team ? (
+          <p className="text-sm text-neutral-600">Names show here once you&apos;re a reviewer.</p>
         ) : (
           <>
             <dl className="grid grid-cols-3 gap-2 lg:gap-6">

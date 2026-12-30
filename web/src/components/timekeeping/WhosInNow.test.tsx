@@ -43,6 +43,14 @@ describe("Who's in now", () => {
     expect(strip.textContent).not.toContain('Ben Santos');
   });
 
+  it('shows a firm owner in no review group who is in, and nothing to anyone else in none', async () => {
+    const owner = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(board([{ ...row('1', 'Ana Cruz'), view_only: true }], { review_groups_assigned: false, whole_team: true }))} todayPath="/today" /></MemoryRouter>);
+    expect((await screen.findByTestId('whos-in-now-strip')).textContent).toContain('Ana Cruz');
+    owner.unmount();
+    const other = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(board([], { review_groups_assigned: false }))} todayPath="/today" /></MemoryRouter>);
+    await waitFor(() => expect(other.container.textContent).toBe(''));
+  });
+
   it.each([404, 403])('shows nothing when the board is not available here (%s)', async (status) => {
     const load = vi.fn().mockRejectedValue(new ApiError('No', status, undefined, { code: 'module_switched_off' }));
     const view = render(<MemoryRouter><WhosInNowStrip load={load} /></MemoryRouter>);

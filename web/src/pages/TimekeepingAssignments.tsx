@@ -104,6 +104,12 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
+  // "See where reviewers are added" (ReviewerNeeded) links straight to the review groups.
+  const workspaceLoaded = workspace !== null;
+  useEffect(() => {
+    if (workspaceLoaded && window.location.hash === '#review-groups') document.getElementById('review-groups')?.scrollIntoView?.({ block: 'start' });
+  }, [workspaceLoaded]);
+
   // After a save, a failed reload rejects so the caller shows one "saved, reload"
   // warning instead of a separate page error.
   const loadWorkspace = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
@@ -477,7 +483,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="review-groups" className="scroll-mt-24">
           <CardHeader><CardTitle>Review groups</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             {supportSession && <SupportSessionNote />}

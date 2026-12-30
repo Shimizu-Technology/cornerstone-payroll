@@ -9,7 +9,6 @@ import { useDisplayedMessages } from '@/components/client-portal/useDisplayedMes
 import type { ClientPortalThread } from '@/services/api';
 import type { PayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
-import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useReportUnsaved } from '@/hooks/useReportUnsaved';
@@ -107,14 +106,11 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated, 
           </article>
         ))}
       </div>
-      {/* Outside the form, so a viewer still sees a failed load. */}
       {error && <p role="alert" className="mt-3 text-sm text-danger-700">{error}</p>}
-      {viewOnly ? <ViewOnlyNotice className="mt-3" /> : (
-        <form onSubmit={send} className="mt-3 space-y-2">
-          <LabeledTextarea label="Message" value={body} onChange={e => setBody(e.target.value)} rows={3} />
-          <Button type="submit" disabled={busy || !body.trim()}>{busy ? 'Sending…' : 'Send message'}</Button>
-        </form>
-      )}
+      <form onSubmit={send} className="mt-3 space-y-2">
+        <LabeledTextarea label="Message" value={body} onChange={e => setBody(e.target.value)} rows={3} />
+        <Button type="submit" disabled={busy || !body.trim()}>{busy ? 'Sending…' : 'Send message'}</Button>
+      </form>
     </section>
   );
 }

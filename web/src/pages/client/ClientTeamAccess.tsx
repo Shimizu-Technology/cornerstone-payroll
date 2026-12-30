@@ -34,7 +34,7 @@ const REQUEST_TYPE_OPTIONS: Array<{ value: ClientTeamAccessRequestType; label: s
 
 const ROLE_OPTIONS: Array<{ value: ClientAccessLevel; label: string }> = [
   { value: 'manager', label: 'Manager (full portal access)' },
-  { value: 'viewer', label: 'View-only (read-only access)' },
+  { value: 'viewer', label: 'View-only (can look and send messages)' },
 ];
 
 function createIdempotencyKey(): string {
@@ -368,7 +368,7 @@ export function ClientTeamAccess(): ReactElement {
           <strong className="font-semibold text-neutral-900">Managers</strong> {managesOwnStaff
             ? `can send files and messages, approve payroll, and add and update employees, which ${firm} then checks.`
             : 'can send files and messages, approve payroll and ask for employee changes.'}{' '}
-          <strong className="font-semibold text-neutral-900">View-only</strong> people can see payroll, pay stubs and files, but can’t send, approve or change anything, and don’t see birth dates.
+          <strong className="font-semibold text-neutral-900">View-only</strong> people can see payroll, pay stubs and files, and send messages. They can’t send files, approve or change anything, and don’t see birth dates.
         </p>
         {directory && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

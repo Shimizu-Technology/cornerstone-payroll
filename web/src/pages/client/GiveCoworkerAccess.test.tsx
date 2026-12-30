@@ -11,7 +11,10 @@ const support = vi.hoisted(() => ({ on: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth, useAuth: () => auth }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Example Bookkeeping', activeCompany: company.current }) }));
 const portals = vi.hoisted(() => ({ on: true }));
-vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ permitsCompanyModule: (moduleKey: string) => portals.on || moduleKey !== 'company.portals_and_hr' }) }));
+vi.mock('@/hooks/useEntitlements', () => {
+  const useEntitlements = () => ({ permitsCompanyModule: (moduleKey: string) => portals.on || moduleKey !== 'company.portals_and_hr' });
+  return { useEntitlements, useOptionalEntitlements: useEntitlements };
+});
 vi.mock('@/lib/support-session', async (importOriginal) => ({ ...(await importOriginal<object>()), useSupportSession: () => support.on }));
 
 function Where() { const location = useLocation(); return <p data-testid="where">{location.pathname}{location.search}</p>; }
@@ -30,18 +33,19 @@ it('writes a message to the firm with the name, email and what they can do, and 
   expect(screen.getByRole('alert').textContent).toBe('Enter your coworker’s name.');
   fireEvent.change(screen.getByLabelText('Coworker’s name'), { target: { value: 'Noah Example' } });
   fireEvent.change(screen.getByLabelText('Their email'), { target: { value: 'noah@example.test' } });
-  fireEvent.click(screen.getByRole('radio', { name: 'Only look (no sending or approving)' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Look and send messages (no sending files or approving)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Write the message' }));
   expect(screen.getByTestId('where').textContent).toBe('/messages?compose=1');
   const draft = readDraft('5:2:new');
   expect(draft.subject).toBe('Give Noah Example access');
-  expect(draft.body).toContain('Name: Noah Example\nEmail: noah@example.test\nWhat they should be able to do: Only look (no sending or approving)');
+  expect(draft.body).toContain('Name: Noah Example\nEmail: noah@example.test\nWhat they should be able to do: Look and send messages (no sending files or approving)');
 });
 
-it('gives a view-only login no form or button', () => {
+it('gives a view-only login no form, and a message to the firm instead', () => {
   auth.isClientViewer = true;
   view();
-  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Write the message' })).toBeNull();
+  expect(screen.getByRole('button', { name: /Example Bookkeeping/ })).toBeTruthy();
   expect(screen.queryByLabelText('Coworker’s name')).toBeNull();
 });
 

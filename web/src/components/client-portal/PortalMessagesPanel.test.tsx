@@ -9,6 +9,7 @@ import { PortalMessagesPanel } from './PortalMessagesPanel';
 import { clearAllDrafts, clearDraft, EMPTY_DRAFT, offerDraft, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { setClerkImpersonating } from '@/lib/support-session';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 type Callbacks = { onConnected: () => void; onUnavailable: () => void; onError: () => void; onThread: (value: { thread: ClientPortalThread }) => void };
@@ -35,19 +36,32 @@ beforeEach(() => {
   mocks.subscribe.mockImplementation((_company: number, callbacks: Callbacks) => { mocks.callbacks.push(callbacks); return Promise.resolve(vi.fn()); });
   api = { unreadCount: vi.fn().mockResolvedValue({ data: { unread_count: 0 } }), activity: vi.fn().mockResolvedValue({ data: [], meta: {} }), markRead: vi.fn(), list: vi.fn<ThreadsApi['list']>().mockResolvedValue({ data: [] }), get: vi.fn<ThreadsApi['get']>(), create: vi.fn<ThreadsApi['create']>(), update: vi.fn<ThreadsApi['update']>(), createMessage: vi.fn<ThreadsApi['createMessage']>() };
 });
-afterEach(() => { cleanup(); auth.isClientViewer = false; support.token = null; mocks.firm = undefined; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; support.token = null; setClerkImpersonating(false); mocks.firm = undefined; });
 
-it('shows a client viewer conversations without starting or replying', async () => {
+it('lets a client viewer start and answer conversations in words, with no way to send a file', async () => {
   auth.isClientViewer = true;
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
+  api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll question'), messages: [] } });
+  const { container } = render(view());
+  fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.queryByText(/view-only/i)).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Send' }).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', { name: /Upload and attach|Choose existing file/ })).toBeNull();
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+});
+
+it.each([['View As', true], ['Sign in as', false]])('keeps staff in %s as a client viewer reading only', async (_kind, viewAs) => {
+  auth.isClientViewer = true;
+  if (viewAs) support.token = 'grant';
+  else setClerkImpersonating(true);
   api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
   api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll question'), messages: [] } });
   render(view());
   fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
-  expect(screen.queryByText(/Your access is view-only/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
 });
 
 it('opens a new message with the question another page sent here, once', async () => {

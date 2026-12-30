@@ -9,6 +9,7 @@ import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { supportToken } from '@/support/grant';
+import { useSupportSession } from '@/lib/support-session';
 import type { PayrollItem } from '@/types';
 import { messageDraftScope, startDraft } from './messageDrafts';
 import { WhoToCall } from './WhoToCall';
@@ -91,7 +92,7 @@ function paymentLines(item: PayrollItem, payday: Payday, firm: string, today: st
 /**
  * "A check didn't arrive?" on a finished payday: how one person's pay was sent
  * and its date, and a message to the firm already about that person and payday. The
- * message opens in Messages unsent. View-only people are told who can write.
+ * message opens in Messages unsent, for view-only people too.
  * It shows nothing the payday page doesn't already have: no check numbers and
  * no bank details.
  */
@@ -105,7 +106,9 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
   const firm = useFirmName();
   const auth = useOptionalAuth();
   const { activeCompanyId } = useCompany();
-  const viewOnly = auth?.isClientViewer === true || Boolean(supportToken);
+  const supportSession = useSupportSession();
+  // Staff in View As can't write for anyone; signed in as a view-only person, they can't either.
+  const readOnly = Boolean(supportToken) || (supportSession && auth?.isClientViewer === true);
   const selectId = useId();
   const people = [...(payday.payroll_items ?? [])].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
   const [chosenId, setChosenId] = useState<number | null>(null);
@@ -148,9 +151,9 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
               {lines.date && <p className="text-sm text-neutral-700">{lines.date}</p>}
             </div>
             {lines.note && <p className="text-sm text-neutral-800">{lines.note}</p>}
-            {canTell && (viewOnly ? (
+            {canTell && (readOnly ? (
               <p className="text-sm text-neutral-700">
-                Your access is view-only, so you can&apos;t send messages. A manager at your company (someone who can send files and approve payroll) can tell {firm} from Messages.
+                This is a support visit, so you can&apos;t send messages from here.
               </p>
             ) : (
               <div className="space-y-1">

@@ -23,6 +23,7 @@ RSpec.describe StaffRolePolicy do
       manage_own_aire_account_link: %w[super_admin org_admin admin manager accountant],
       manage_historical_time_reconciliation: %w[super_admin org_admin admin manager accountant],
       manage_organization: %w[super_admin org_admin admin],
+      view_whole_team_clocked_in: %w[super_admin org_admin admin],
       manage_organization_modules: %w[super_admin org_admin],
       reveal_hidden_employee_notes: %w[super_admin org_admin],
       manage_platform: %w[super_admin]
