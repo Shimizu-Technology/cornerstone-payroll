@@ -165,10 +165,15 @@ RSpec.describe "Employee-year FICA context" do
     _, second = IssueCorrectivePaycheckService.issue!(original_pay_period: original, employee: employee,
       corrected_inputs: second_inputs, pay_date: original.pay_date, reason: "Repeated tips", actor: actor)
     expect(second.social_security_tax).to eq(0)
-    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void the first correction", acknowledge_later_runs: true)
-    expect(second.pay_period.reload.rollback_review_required?).to be(true)
+    # p2.33: a correction is voided only while it is the last change to the
+    # year, so the later correction is voided instead, as the message says.
+    expect {
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void the first correction", acknowledge_later_runs: true)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /corrective paycheck run ##{second.pay_period_id} paid .* was issued after this one\. Void that one first/)
+    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: second.pay_period, actor: actor, reason: "Void the second correction", acknowledge_later_runs: true)
+    expect(first_period.reload).not_to be_voided
     repair = IssueCorrectivePaycheckService.preview(original_pay_period: original, employee: employee, corrected_inputs: second_inputs)
-    expect(repair[:deltas][:social_security_tax]).to eq("3.10".to_d)
+    expect(repair[:deltas][:social_security_tax]).to eq(0)
     IssueCorrectivePaycheckService.issue!(original_pay_period: original, employee: employee,
       corrected_inputs: second_inputs, pay_date: original.pay_date, reason: "Reconcile after void", actor: actor,
       expected_review_digest: repair[:meta][:review_digest])

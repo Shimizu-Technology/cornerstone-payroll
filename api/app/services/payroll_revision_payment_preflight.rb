@@ -8,9 +8,10 @@ class PayrollRevisionPaymentPreflight
 
   attr_reader :pay_period, :employee_items, :other_payments, :result
 
-  def initialize(pay_period:, lock: false, payroll_item: nil)
+  def initialize(pay_period:, lock: false, payroll_item: nil, suggest_void_order: true)
     @pay_period = pay_period
     @locked = lock
+    @suggest_void_order = suggest_void_order
     @single_paycheck = payroll_item.present?
     items = pay_period.payroll_items.reportable.order(:id)
     items = items.where(id: payroll_item.id) if payroll_item
@@ -34,7 +35,11 @@ class PayrollRevisionPaymentPreflight
       if (pending = TimeTracking::PaymentCancellationBridge.resolution_blocker_for(item))
         blockers << "#{item.employee_full_name}: #{pending}"
       end
-      if item.effective_payment_delivery_method == "direct_deposit" && item.net_pay.to_d.positive?
+      # p2.33: a paycheck already financially reversed is out of this
+      # payroll's money, so its old deposit can't block the rest.
+      if item.payroll_reversed_at.present? || !item.net_pay.to_d.positive?
+        nil
+      elsif item.effective_payment_delivery_method == "direct_deposit"
         blockers.concat(Array(direct_deposit_blocker(item)))
       end
       delivered = item.check_events.where(check_number: item.check_number, event_type: "delivered").exists?
@@ -53,6 +58,13 @@ class PayrollRevisionPaymentPreflight
     # a single-paycheck reversal is held by its own paycheck's void authority.
     unless @single_paycheck
       blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
+    end
+    # p2.33: the void's own holds, and a correction is voided only while it is
+    # the last change to each person's year (checked again under the lock).
+    unless reopen || @single_paycheck || pay_period.voided?
+      blockers.concat(Array(PayPeriodCorrectionService.void_hold(pay_period)))
+      blockers.concat(CorrectionVoidLastChange.new(pay_period: pay_period, items: employee_items,
+        suggest_next_step: @suggest_void_order).messages)
     end
     other_payments.each do |payment|
       next if released_bookkeeping_only?(payment)
@@ -123,7 +135,8 @@ class PayrollRevisionPaymentPreflight
             ((pay_periods.committed_at IS NULL OR CAST(:committed_at AS timestamp) IS NULL OR
               pay_periods.committed_at = :committed_at) AND pay_periods.id > :id)))
       SQL
-      .joins(:payroll_items).where(payroll_items: { employee_id: employee_items.map(&:employee_id) })
+      # p2.33: a paycheck already financially reversed doesn't depend on later pay.
+      .joins(:payroll_items).where(payroll_items: { employee_id: employee_items.reject(&:payroll_reversed_at).map(&:employee_id) })
   end
 
   def retirement_payment_ids

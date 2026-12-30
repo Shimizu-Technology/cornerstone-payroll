@@ -222,6 +222,7 @@ class IssueCorrectivePaycheckService
           review_digest: review_digest,
           will_generate_check: net_delta.positive?,
           is_zero_change: zero_change?,
+          earlier_pay_cut_note: earlier_pay_cut_note,
           pay_lines: pay_lines_meta,
           income_tax_change: income_tax_change.to_f,
           form_941_amendment: (form_941_amendment if lowers_941_wages?),
@@ -677,8 +678,23 @@ class IssueCorrectivePaycheckService
       item = build_and_calculate_item(effective_inputs.merge(@corrected_inputs))
       item.insurance_payment = PayrollInsuranceComponents.scalar_amount(item)
       reconcile_annual_fica!(item)
+      refuse_negative_corrected_net!(item)
       item
     end
+  end
+
+  # The calculator fits deductions to the corrected pay before the year's
+  # Social Security and Medicare are settled. If the year's FICA then takes
+  # more than that, the corrected paycheck (not just its difference) would
+  # pay below zero. Nothing on the correction form (hours, bonus, tips) can
+  # cover that, so refuse and send it to the firm's admin.
+  def refuse_negative_corrected_net!(item)
+    return unless item.net_pay.to_d.negative?
+
+    short = ActiveSupport::NumberHelper.number_to_currency(-item.net_pay.to_d)
+    raise InvalidInputError, "#{@employee.full_name}'s corrected paycheck would come out #{short} below zero, because the year's " \
+      "Social Security and Medicare don't go down by as much as the pay does. Nothing on this form can cover that, so the " \
+      "correction needs a review by your firm's admin before it can be issued."
   end
 
   def annual_fica_context
@@ -1318,6 +1334,19 @@ class IssueCorrectivePaycheckService
     recalculated_original_item.public_send(field).to_d
   end
 
+  # p2.33: a correction that lowered pay may only have been recorded, with
+  # the money never handed back, so a new check putting the pay back could
+  # pay them twice. A note only; the bookkeeping is the same either way.
+  def earlier_pay_cut_note
+    return unless net_delta.positive?
+
+    cut = PayrollItem.financially_reportable.where(company_id: original_item.company_id, employee_id: original_item.employee_id)
+      .where.not(correction_for_payroll_item_id: nil).where("payroll_items.net_pay < 0").joins(:pay_period)
+      .merge(PayPeriod.reportable_committed).merge(PayPeriod.for_year(original_item.pay_period.pay_date.year)).exists?
+    "An earlier correction lowered this person's recorded pay. If they never gave that money back, don't hand them " \
+      "this check, or they're paid twice. Ask your firm's admin first." if cut
+  end
+
   def net_delta
     (corrected_item.net_pay.to_d - recorded_value(:net_pay)).round(2)
   end
@@ -1373,7 +1402,9 @@ class IssueCorrectivePaycheckService
     @legacy_employer_evidence = [ original_item, *active_correctives ].filter_map { |item| PayrollLegacyEmployerComponents.evidence(item) }
     supplemental = PayPeriod.new(company: @original_pay_period.company, cycle: "supplemental", run_purpose: "correction",
       corrects_pay_period_id: @original_pay_period.id, pay_date: @pay_date || @original_pay_period.pay_date)
-    create_corrective_item!(supplemental: supplemental, original_item: original_item, persist: false)
+    PayrollLiabilityPostingService.verify_correction_payees!(
+      create_corrective_item!(supplemental: supplemental, original_item: original_item, persist: false)
+    )
   rescue PayrollInsuranceComponents::AmbiguousHistoryError, PayrollLiabilityPostingService::InvalidStateError, PayrollComponentMirrors::AmbiguousHistoryError => e
     raise MissingHistoricalContextError, e.message
   end

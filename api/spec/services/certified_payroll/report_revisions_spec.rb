@@ -217,6 +217,8 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       expect(revision.calculation_snapshot.dig("revision", "labels")).to eq(CertifiedPayroll::RevisionLabels.empty)
       expect(reports.pending_conversion_sha256(revision)).to be_nil
 
+      # p2.33: issued after the run's commit, so its void can tell the order.
+      travel_to(Time.current + 1.minute)
       supplemental, = IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
         pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
       expect(reports.freshness(revision.reload)).to eq(stale: true)

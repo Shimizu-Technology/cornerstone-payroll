@@ -736,6 +736,11 @@ export function CorrectivePaycheckModal({
                 The corrected inputs match the recorded amounts — nothing to issue.
               </p>
             )}
+            {preview?.meta.earlier_pay_cut_note && (
+              <p role="note" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-gray-900">
+                {preview.meta.earlier_pay_cut_note}
+              </p>
+            )}
 
             {!!preview?.meta.legacy_unposted_employer_component?.length && (
               <div role="note" className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-gray-900">

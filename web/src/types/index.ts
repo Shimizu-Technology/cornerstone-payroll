@@ -2613,6 +2613,7 @@ export interface CorrectivePaycheckPreview {
     employee_id: number;
     employee_name: string;
     active_corrective_count?: number;
+    earlier_pay_cut_note?: string | null;
     legacy_unposted_employer_component?: Array<{
       payroll_item_id: number;
       component_key: string;
