@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, checksApi, payStubsApi } from '@/services/api';
+import api, { checksApi, payStubsApi } from '@/services/api';
 import { currentFilePurpose, forPurpose, onFileRecorded, recordFileUse } from './file-purpose';
 
 const file = (record?: string) => new Response('%PDF', { headers: { 'Content-Type': 'application/pdf', ...(record ? { 'X-File-Record': record } : {}) } });

@@ -53,16 +53,15 @@ export function PrintHistory({ payPeriodId, companyId, refreshToken = 0 }: Print
       </div>
       {history.entries.length > 0 && (
         <details className="mt-1">
-          <summary className="inline-flex min-h-11 cursor-pointer items-center font-semibold text-primary-700 hover:text-primary-900">Print history</summary>
+          <summary className="min-h-11 w-fit cursor-pointer py-3 font-semibold text-primary-700 hover:text-primary-900">Print history</summary>
           <p className="pb-2 text-neutral-500">Files opened, saved or sent to a print window. The app can’t tell if paper came out.</p>
-          <ul aria-label="Print history" className="max-h-96 divide-y divide-neutral-100 overflow-y-auto border-t border-neutral-100">
+          <ul aria-label="Print history" tabIndex={0} className="max-h-96 divide-y divide-neutral-100 overflow-y-auto border-t border-neutral-100">
             {history.entries.map((entry) => (
-              <li key={entry.id} className="grid gap-x-4 gap-y-0.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_11rem_minmax(0,12rem)]">
+              <li key={entry.id} className="grid gap-x-4 gap-y-0.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,11rem)_10rem]">
                 <span className="wrap-anywhere font-medium text-neutral-900">{entry.file}</span>
                 <span>{historyAction(entry)}</span>
-                <span className="wrap-anywhere text-neutral-500 sm:text-right">
-                  {entry.who}{entry.by_client ? ' (client)' : ''} · <time dateTime={entry.at} className="whitespace-nowrap">{historyTime(entry.at)}</time>
-                </span>
+                <span className="wrap-anywhere">{entry.who}{entry.by_client ? ' (client)' : ''}</span>
+                <time dateTime={entry.at} className="text-neutral-500 sm:text-right">{historyTime(entry.at)}</time>
               </li>
             ))}
           </ul>

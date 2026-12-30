@@ -614,7 +614,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
           </div>
         )}
         {payRun.status === 'committed' && !isRehearsal && (
-          <div className="px-4 pb-3 sm:px-6"><PrintHistory payPeriodId={payRun.id} companyId={companyId} refreshToken={effectiveCheckRefreshToken} /></div>
+          <div className="px-4 pt-4 sm:px-6"><PrintHistory payPeriodId={payRun.id} companyId={companyId} refreshToken={effectiveCheckRefreshToken} /></div>
         )}
         <CardContent className="p-0">
           {payRun.status === 'committed' && !isRehearsal ? <details className="border-t border-neutral-100" open={(readOnly && linkedCheck.linkedCheckId !== null) || undefined}>
