@@ -17,7 +17,7 @@ export function ReviewerNeeded({ canSeeTeam = false, companyId }: { canSeeTeam?:
       <p>You can see who&apos;s working. To approve hours, you need to be added as a reviewer.</p>
       <p className="mt-1">
         You can&apos;t add yourself, so ask another owner or admin at your firm.{' '}
-        <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2 sm:min-h-0" to={`/companies/${companyId}/timekeeping-assignments#review-groups`}>
+        <Link className="flex min-h-11 w-fit items-center font-semibold underline underline-offset-2 sm:inline-flex sm:min-h-0" to={`/companies/${companyId}/timekeeping-assignments#review-groups`}>
           See where reviewers are added
         </Link>
       </p>

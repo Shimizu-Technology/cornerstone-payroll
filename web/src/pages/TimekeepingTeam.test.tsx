@@ -324,7 +324,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(screen.queryByText('Ana Cruz')).toBeNull();
   });
   it('shows a firm owner in no review group everyone, with no buttons and no week', async () => {
-    const viewOnly = whosWorking.working.map(({ site_name: _site, attendance: _attendance, ...row }) => ({ ...row, view_only: true }));
+    const viewOnly = whosWorking.working.map((row) => ({ ...row, site_name: undefined, attendance: undefined, view_only: true }));
     const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: viewOnly, whole_team: true, review_groups_assigned: false });
     const getActivity = vi.spyOn(timekeepingScheduleApi, 'getActivity').mockRejectedValue(new ApiError('No group', 403, undefined, { code: 'reviewer_scope_required' }));
     render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);

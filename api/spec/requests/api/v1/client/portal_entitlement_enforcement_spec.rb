@@ -75,6 +75,19 @@ RSpec.describe "Client portal entitlement enforcement", type: :request do
     expect(Department.where(company: company).count).to eq(1)
   end
 
+  it "refuses a view-only client's messages too where the plan has no portal, and takes them where it does" do
+    viewer = create(:user, :with_client_assignment, organization: organization, company: company, role: "client", client_access_level: "viewer")
+    message = { subject: "A question", body: "When is payday?" }
+    assign!("base")
+    post "/api/v1/client/portal_threads", headers: headers(viewer), params: message, as: :json
+    expect_not_entitled("viewer message")
+    expect(ClientPortalThread.where(company: company)).to be_empty
+
+    assign!("base", mode: "advisory")
+    post "/api/v1/client/portal_threads", headers: headers(viewer), params: message, as: :json
+    expect(response).to have_http_status(:created), response.body
+  end
+
   it "refuses thread, message and document writes on real records but keeps reads and read receipts" do
     thread = create(:client_portal_thread, company: company, created_by: manager)
     create(:client_portal_message, client_portal_thread: thread, company: company, author: manager)

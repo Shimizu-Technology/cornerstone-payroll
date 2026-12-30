@@ -79,7 +79,7 @@ const thread = {
   messages: [
     { id: 9, thread_id: 8, body: 'Rosa shows 12 overtime hours. Can you check her Dec 20 shift?', author_id: 51, author_name: 'Wren Example',
       author_audience: 'client', created_at: '2026-12-28T00:00:00Z' },
-    { id: 10, thread_id: 8, kind: 'file_request', body: 'Please send her timesheet for Dec 20.', author_name: 'Dafne Example',
+    { id: 10, thread_id: 8, kind: 'file_request', body: 'Please send her timesheet for Dec 20.', author_name: 'Tess Example',
       author_audience: 'staff', created_at: '2026-12-28T01:00:00Z', file_request: request },
   ],
 };
@@ -90,7 +90,7 @@ const quietThread = {
   messages: [
     { id: 13, thread_id: 12, body: 'Is Dec 31 still the pay date with the holiday?', author_id: 51, author_name: 'Wren Example',
       author_audience: 'client', created_at: '2026-12-27T00:00:00Z' },
-    { id: 14, thread_id: 12, body: 'Yes, Dec 31 stays.', author_name: 'Dafne Example', author_audience: 'staff', created_at: '2026-12-27T01:00:00Z' },
+    { id: 14, thread_id: 12, body: 'Yes, Dec 31 stays.', author_name: 'Tess Example', author_audience: 'staff', created_at: '2026-12-27T01:00:00Z' },
   ],
 };
 const employee = {
@@ -189,7 +189,7 @@ async function mockClient(page: Page, { level = 'viewer', contact = BOTH, practi
 const WRITE_CONTROL = new RegExp('^(new conversation|hide new conversation|start conversation|send( message| the file| requested files| payroll files| it)?|reply|'
   + 'write a message instead|upload.*|choose (the )?file|add( .*)?|new( .*)?|save( .*)?|approve( .*)?|request changes|request a change|ask for a login change|'
   + 'delete|remove|archive|edit( .*)?|invite( .+)?|terminate|rehire|someone.s leaving|mark (as )?resolved|resolve|reopen|ask again|withdraw|accept|'
-  + 'start (this|a) .*conversation.*|send .*files.*)$', 'i');
+  + 'send .*files.*)$', 'i');
 // On Messages a viewer writes and sends words, so these are theirs there.
 const MESSAGE_CONTROL = /^control "(new conversation|hide new conversation|send)"$|^textarea box$/i;
 // Words that invite a viewer to do what only a manager can.
@@ -330,7 +330,7 @@ for (const viewport of VIEWPORTS) {
         await expect(form.getByRole('button', { name: 'Send', exact: true })).toBeFocused();
         await page.keyboard.press('Enter');
         await expect.poll(() => sent.length).toBe(1);
-        expect(sent[0]).toMatchObject({ path: '/api/v1/client/portal_threads', body: { body: 'Is the office open on Friday?', document_ids: [] } });
+        expect(sent[0]).toMatchObject({ path: '/api/v1/client/portal_threads', body: { body: 'Is the office open on Friday?' } });
 
         await page.goto('/messages?thread_id=12');
         await expect(page.getByText('Yes, Dec 31 stays.')).toBeVisible();
@@ -341,7 +341,8 @@ for (const viewport of VIEWPORTS) {
         await page.keyboard.press('Tab');
         await page.keyboard.press('Enter');
         await expect.poll(() => sent.length).toBe(2);
-        expect(sent[1]).toMatchObject({ path: '/api/v1/client/portal_threads/12/messages', body: { body: 'Thank you.', document_ids: [] } });
+        expect(sent[1]).toMatchObject({ path: '/api/v1/client/portal_threads/12/messages', body: { body: 'Thank you.' } });
+        for (const { body } of sent) expect(body).not.toHaveProperty('document_ids');
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       } else {
         await page.getByRole('button', { name: /Is the Dec 31 pay date firm/ }).first().click();
