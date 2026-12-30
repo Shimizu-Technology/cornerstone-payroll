@@ -261,7 +261,7 @@ class PayrollEarningsYtdBreakdown
       amount = entry["amount"].to_d
       components << Component.new(label: entry["label"].presence || "Taxable Adjustment", category: "other", hours: nil, rate: nil, amount: amount) unless amount.zero?
     end
-    item.payroll_item_field_entries.each do |entry|
+    item.ordered_payroll_item_field_entries.each do |entry|
       next unless entry.active? && entry.taxable_addition? && entry.amount.to_d.nonzero?
 
       components << Component.new(label: entry.label, category: "other", hours: nil, rate: nil, amount: entry.amount.to_d)
