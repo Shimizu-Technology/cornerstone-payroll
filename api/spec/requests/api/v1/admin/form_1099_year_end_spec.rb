@@ -65,6 +65,54 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
     step("people").dig("data", "one_off_payees").sole
   end
 
+  it "shows contractor paycheck warnings even below the threshold without adding sign-off blockers" do
+    reportable = pay_contractor(cruz, 2500)
+    other = create(:employee, :contractor, company: company, department: department)
+    below = pay_contractor(other, 300)
+    below.update!(non_taxable_pay: 75, net_pay: 375)
+    reportable.update!(medicare_tax: 25)
+    unrelated = create(:company)
+    outside_period = create(:pay_period, :committed, company: unrelated, pay_date: Date.new(2026, 5, 8))
+    create(:payroll_item, company: unrelated, pay_period: outside_period, employee: create(:employee, company: unrelated),
+      employment_type: "contractor", non_taxable_pay: 100)
+    decide
+
+    data = step("form_1099_ready").fetch("data")
+    warnings = data.fetch("paycheck_warnings").index_by { |entry| entry.fetch("payroll_item_id") }
+    expect(warnings.keys).to contain_exactly(reportable.id, below.id)
+    expect(warnings.fetch(below.id).fetch("messages").sole).to include("$75.00 marked as non-taxable",
+      "If this was a real reimbursement, there's nothing to do.")
+    expect(warnings.fetch(reportable.id).fetch("messages").sole).to include("Social Security or Medicare tax",
+      "Ask your payroll lead to review it.")
+    expect(data["can_mark_ready"]).to eq(true)
+
+    below.update!(non_taxable_pay: -75, net_pay: 225)
+    below.payroll_item_earnings.create!(category: "non_taxable", label: "Synthetic amount", amount: 75)
+    warnings = step("form_1099_ready").dig("data", "paycheck_warnings")
+    expect(warnings.map { |entry| entry["payroll_item_id"] }).to eq([ reportable.id ])
+
+    below.update!(social_security_tax: 10)
+    negative_warning = step("form_1099_ready").dig("data", "paycheck_warnings").find { |entry| entry["payroll_item_id"] == below.id }
+    expect(negative_warning.fetch("messages").sole).to include("Social Security or Medicare tax")
+  end
+
+  %w[other_company client_viewer employee].each do |role|
+    context "when a #{role.humanize.downcase} opens the checklist" do
+      let(:acting_user) do
+        case role
+        when "other_company" then create(:user, role: "accountant")
+        when "client_viewer" then create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "viewer")
+        when "employee" then create(:user, company: company, role: "employee")
+        end
+      end
+
+      it "refuses access to the contractor warnings" do
+        get "/api/v1/admin/year_end/checklist", params: { year: 2026 }
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+  end
+
   def link(payee, employee)
     post "/api/v1/admin/year_end/one_off_payees/link", params: { payee: { tax_year: 2026, code: payee["code"], digest: payee["digest"], employee_id: employee.id } }
   end

@@ -4,7 +4,7 @@ import { CheckCircle2, CircleAlert, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, yearEndApi } from '@/services/api';
-import { formatCurrency, formatGuamDateTimeShort } from '@/lib/utils';
+import { formatCurrency, formatGuamDateTimeShort, formatDate } from '@/lib/utils';
 import { contractorW9EntryPath, employeeEditPath } from '@/lib/routes';
 import { oneOffPayeeAnchor, personAnchor, type ActiveYearEndStep, type YearEndChecklist, type YearEndIssue } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
@@ -60,6 +60,25 @@ function PayeeList({ step }: { step: StepData }): ReactElement | null {
   );
 }
 
+function PaycheckWarnings({ step }: { step: StepData }): ReactElement | null {
+  const warnings = step.data.paycheck_warnings ?? [];
+  if (warnings.length === 0) return null;
+
+  return (
+    <section aria-label="Paychecks to check before filing" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900">
+      <h4 className="font-semibold">Paychecks to check before filing</h4>
+      <ul className="mt-2 space-y-2">
+        {warnings.map((warning) => (
+          <li key={warning.payroll_item_id} className="[overflow-wrap:anywhere]">
+            <p className="font-medium">{warning.name} · {formatDate(warning.pay_date)}</p>
+            {warning.messages.map((message) => <p key={message}>{message}</p>)}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** "Mark 1099s ready": a sign-off on exactly the payees and amounts shown. */
 export function Form1099ReadyStep({ checklist, step, onSaved, onRefresh }: {
   checklist: YearEndChecklist;
@@ -87,14 +106,18 @@ export function Form1099ReadyStep({ checklist, step, onSaved, onRefresh }: {
             Marked ready{readiness.marked_ready_at ? ` ${formatGuamDateTimeShort(readiness.marked_ready_at)}` : ''}{readiness.marked_ready_by ? ` by ${readiness.marked_ready_by}` : ''}{readiness.notes ? `: “${readiness.notes}”` : '.'}
           </span>
         </p>
+        <PaycheckWarnings step={step} />
         <PayeeList step={step} />
       </div>
     );
   }
   if (step.status === 'done') {
-    return step.data.no_1099_due_count > 0
-      ? <p className="text-sm text-neutral-700">{step.data.no_1099_due_count} one-off payee{step.data.no_1099_due_count === 1 ? ' is' : 's are'} marked no 1099 due.</p>
-      : null;
+    return (
+      <div className="space-y-3">
+        <PaycheckWarnings step={step} />
+        {step.data.no_1099_due_count > 0 && <p className="text-sm text-neutral-700">{step.data.no_1099_due_count} one-off payee{step.data.no_1099_due_count === 1 ? ' is' : 's are'} marked no 1099 due.</p>}
+      </div>
+    );
   }
 
   async function markReady() {
@@ -154,6 +177,7 @@ export function Form1099ReadyStep({ checklist, step, onSaved, onRefresh }: {
           </ul>
         </div>
       )}
+      <PaycheckWarnings step={step} />
       <PayeeList step={step} />
       {(step.data.smaller_could_reach_count ?? 0) > 0 && (
         <p className="text-sm text-warning-800">

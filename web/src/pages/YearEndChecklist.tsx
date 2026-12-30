@@ -229,7 +229,8 @@ export function YearEndChecklist(): ReactElement {
                   <StepCard
                     step={step}
                     isNext={checklist.next_step === step.key}
-                    defaultOpen={finalDocumentsReady(step)}
+                    defaultOpen={finalDocumentsReady(step) ||
+                      (step.key === 'form_1099_ready' && isActiveStep(step) && !!step.data.paycheck_warnings?.length)}
                     keepMounted={step.key === 'print_and_file'}
                   >
                     {stepBody(checklist, step, onSaved, onRefresh, onFinalFileDownloaded)}

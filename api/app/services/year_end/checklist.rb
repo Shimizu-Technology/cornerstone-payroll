@@ -757,6 +757,7 @@ module YearEnd
           no_1099_due_count: one_off_payees.count { |payee| payee[:status] == "identified" },
           smaller_one_off_count: state.report.nil? ? 0 : smaller_one_off_payees.length,
           smaller_could_reach_count: could_reach,
+          paycheck_warnings: Form1099Readiness.paycheck_warnings(company: company, year: year),
           payees: form_1099_payee_summaries(rows)
         }
       )
