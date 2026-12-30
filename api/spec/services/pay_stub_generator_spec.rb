@@ -403,6 +403,73 @@ RSpec.describe PayStubGenerator do
     expect(text.scan(/\bBonus\b/).length).to eq(1)
   end
 
+  # An owner's bonus set up as a payroll field, paid before the switch by the
+  # prior provider: its year is the opening balance plus every paycheck since.
+  describe "a payroll field continuing an opening balance's earning" do
+    let(:owner) { create(:employee, company: company, employment_type: "salary", pay_rate: 26_000) }
+
+    def owner_item(pay_date)
+      period = create(:pay_period, :committed, company: company, start_date: pay_date - 14, end_date: pay_date - 1, pay_date: pay_date)
+      item = create(:payroll_item, company: company, employee: owner, pay_period: period, employment_type: "salary",
+        bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: 1050)
+      taxable_bonus_field(item)
+      item.payroll_item_earnings.create!(category: "salary", label: "Salary", amount: 1000)
+      item.payroll_item_earnings.create!(category: "other", label: "Bonus", amount: 50)
+      item
+    end
+
+    def printed(item) = earnings_table(item).map { |row| row.values_at(0, 3, 4) }
+
+    def carry_in(earnings, gross_pay: 9_300, non_taxable_pay: 300)
+      apply_historical_ytd_balance(company: company, employee: owner, through_pay_date: Date.new(2026, 2, 26),
+        gross_pay: gross_pay, non_taxable_pay: non_taxable_pay, source_breakdown: { "earnings_breakdown" => earnings })
+    end
+
+    it "prints the whole year on the bonus and salary lines, footing to gross" do
+      carry_in({ "Salary - Q Vale" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
+      owner_item(Date.new(2026, 3, 15))
+      item = owner_item(Date.new(2026, 3, 29))
+
+      expect(printed(item)).to eq([
+        [ "Salary", "$1,000.00", "$10,000.00" ],
+        [ "Bonus", "$50.00", "$1,100.00" ]
+      ])
+      expect(PayrollStatementYtdSources.new(item).totals[:gross] - 300).to eq(11_100)
+    end
+
+    it "carries the opening bonus into a differently worded bonus field" do
+      carry_in({ "Salary" => "8000", "Owner Bonus" => "1000", "Rent - Sample" => "300" })
+      expect(printed(owner_item(Date.new(2026, 3, 15)))).to eq([
+        [ "Salary", "$1,000.00", "$9,000.00" ],
+        [ "Bonus", "$50.00", "$1,050.00" ]
+      ])
+    end
+
+    it "prints a dash, never the part since the switch, when the opening balance was not itemized" do
+      carry_in({})
+      item = owner_item(Date.new(2026, 3, 15))
+      expect(earnings_table(item).map { |row| [ row.first, row.last ] }).to eq([ [ "Salary", "—" ], [ "Bonus", "—" ] ])
+    end
+
+    it "prints a dash beside an opening bonus when an earlier paycheck cannot be itemized" do
+      carry_in({ "Salary" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
+      earlier = owner_item(Date.new(2026, 3, 15))
+      earlier.payroll_item_earnings.where(label: "Bonus").update_all(amount: 40)
+      item = owner_item(Date.new(2026, 3, 29))
+      expect(earnings_table(item).map { |row| [ row.first, row.last ] }).to eq([ [ "Salary", "—" ], [ "Bonus", "—" ] ])
+    end
+
+    it "still refuses to merge two live fields that share one label" do
+      carry_in({ "Salary" => "9000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      other = create(:payroll_field_definition, company: company, name: "Second bonus", category: "reimbursement")
+      create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: other, label: "Bonus", amount: 20)
+      item.payroll_item_earnings.find_by!(label: "Bonus").update!(amount: 70)
+      item.update!(gross_pay: 1070)
+      expect(printed(item.reload).first).to eq([ "Salary", "$1,000.00", "—" ])
+    end
+  end
+
   it "preserves a separate one-time bonus beside the same-label field mirror" do
     payroll_item.update!(reported_tips: 0, custom_earnings: [], gross_pay: 260)
     taxable_bonus_field(payroll_item)
