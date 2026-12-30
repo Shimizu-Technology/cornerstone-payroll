@@ -778,9 +778,10 @@ class PayStubGenerator
     payroll_item.payroll_field_entries_for_calculation.select { |entry| entry.active? && treatments.include?(entry.tax_treatment) }
   end
 
-  # Nil prints "—": the opening balance holds an unmatched part of this field's year.
+  # Only reached when the year can't be itemized. Nil prints "—", as the check
+  # stub does: with an opening balance, these paychecks may not be the whole year.
   def ytd_payroll_field_amount(entry)
-    return unless earnings_ytd_breakdown.field_ytd_complete?(entry.label)
+    return if ytd_sources.historical_balance
 
     ytd_payroll_field_totals.fetch([ entry.label, entry.tax_treatment, entry.category ], 0.to_d)
   end

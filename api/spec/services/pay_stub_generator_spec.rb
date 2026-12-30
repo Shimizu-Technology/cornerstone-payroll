@@ -437,12 +437,37 @@ RSpec.describe PayStubGenerator do
       expect(PayrollStatementYtdSources.new(item).totals[:gross] - 300).to eq(11_100)
     end
 
-    it "carries the opening bonus into a differently worded bonus field" do
-      carry_in({ "Salary" => "8000", "Owner Bonus" => "1000", "Rent - Sample" => "300" })
-      expect(printed(owner_item(Date.new(2026, 3, 15)))).to eq([
-        [ "Salary", "$1,000.00", "$9,000.00" ],
-        [ "Bonus", "$50.00", "$1,050.00" ]
-      ])
+    # Tips and salary have lines of their own, and "Signing Bonus" may be another
+    # bonus: a wrong amount is worse than a dash. An unclassified total proves nothing.
+    [
+      { "Salary" => "8000", "Signing Bonus" => "1000", "Rent - Sample" => "300" },
+      { PriorProviderHistory::SourceAdapter::UNCLASSIFIED_EARNINGS => "9000", "Rent - Sample" => "300" }
+    ].each do |earnings|
+      it "prints a dash when the opening balance holds #{earnings.keys.first(2).to_sentence}" do
+        carry_in(earnings)
+        expect(printed(owner_item(Date.new(2026, 3, 15)))).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
+      end
+    end
+
+    it "never gives a field the opening balance's tips, even when it is named like tips" do
+      carry_in({ "Salary" => "8000", "Reported Tips" => "1000", "Rent - Sample" => "300" })
+      item = owner_item(Date.new(2026, 3, 15))
+      item.payroll_item_field_entries.update_all(label: "Reported Tips")
+      item.payroll_item_earnings.where(label: "Bonus").update_all(label: "Reported Tips")
+      expect(printed(item.reload)).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Reported Tips", "$50.00", "—" ] ])
+    end
+
+    it "prints a dash after a correction saved as one unclassified amount" do
+      carry_in({ "Salary" => "8000", "Bonus" => "1000", "Rent - Sample" => "300" })
+      earlier = owner_item(Date.new(2026, 3, 15))
+      period = create(:pay_period, :committed, company: company, cycle: "supplemental", run_purpose: "correction",
+        run_purpose_source: "system_correction", includes_base_salary: false, includes_recurring_items: false,
+        corrects_pay_period_id: earlier.pay_period_id, start_date: Date.new(2026, 3, 16), end_date: Date.new(2026, 3, 18),
+        pay_date: Date.new(2026, 3, 20))
+      create(:payroll_item, company: company, employee: owner, pay_period: period, employment_type: "salary",
+        correction_for_payroll_item: earlier, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: -30, net_pay: -30)
+      item = owner_item(Date.new(2026, 3, 29))
+      expect(printed(item)).to eq([ [ "Salary", "$1,000.00", "—" ], [ "Bonus", "$50.00", "—" ] ])
     end
 
     it "prints a dash, never the part since the switch, when the opening balance was not itemized" do

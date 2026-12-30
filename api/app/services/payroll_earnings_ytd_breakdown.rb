@@ -6,9 +6,11 @@
 # only fall back to a semantic bucket when there is a single unambiguous
 # current row for that bucket.
 class PayrollEarningsYtdBreakdown
-  # opening_ytd is the part of ytd carried in from the opening balance.
-  Row = Data.define(:label, :source_label, :category, :hours, :rate, :current, :ytd, :historical_only, :opening_ytd) do
-    def initialize(label:, source_label:, category:, hours:, rate:, current:, ytd:, historical_only: false, opening_ytd: 0.to_d)
+  # opening_ytd is the part of ytd carried in from the opening balance;
+  # opening_same_name says all of it was that same bonus or other earning by name.
+  Row = Data.define(:label, :source_label, :category, :hours, :rate, :current, :ytd, :historical_only, :opening_ytd, :opening_same_name) do
+    def initialize(label:, source_label:, category:, hours:, rate:, current:, ytd:, historical_only: false,
+      opening_ytd: 0.to_d, opening_same_name: true)
       super
     end
   end
@@ -30,6 +32,7 @@ class PayrollEarningsYtdBreakdown
         semantic: semantic_for(component.category, component.label),
         ytd: 0.to_d,
         opening_ytd: 0.to_d,
+        opening_same_name: true,
         historical_only: false
       }
     end
@@ -49,7 +52,8 @@ class PayrollEarningsYtdBreakdown
         current: component.amount.to_d.round(2),
         ytd: target.fetch(:ytd).round(2),
         historical_only: historical_only,
-        opening_ytd: target.fetch(:opening_ytd).round(2)
+        opening_ytd: target.fetch(:opening_ytd).round(2),
+        opening_same_name: target.fetch(:opening_same_name)
       )
     end
   end
@@ -73,23 +77,6 @@ class PayrollEarningsYtdBreakdown
     (gross.to_d - (historical_balance&.non_taxable_pay || 0).to_d).round(2)
   end
 
-  # Whether earlier Cornerstone paychecks alone make up a payroll field's YTD.
-  # An opening balance that paid the same thing, or that was not itemized, holds
-  # part of the year, so a statement without attributable rows prints "—"
-  # rather than a partial amount beside a complete gross.
-  def field_ytd_complete?(label)
-    return true unless historical_balance
-
-    opening = historical_components
-    return false unless opening.sum(0.to_d) { |component| component.amount.to_d }.round(2) == pay_ytd_total(historical_balance.gross_pay)
-
-    semantic = semantic_for("other", label)
-    opening.none? do |component|
-      component.label.to_s.strip.casecmp?(label.to_s.strip) ||
-        (semantic != :other && semantic_for(component.category, component.label) == semantic)
-    end
-  end
-
   # The formatter also needs the evidence for YTD-only earning rows, while
   # retaining the original labels as this breakdown's financial grouping keys.
   def source_items
@@ -102,6 +89,9 @@ class PayrollEarningsYtdBreakdown
 
   def itemized_rows
     return if SignedCorrectionEarnings.call(payroll_item)
+    # One total for all earlier pay, or for a correction, says nothing about its lines.
+    return if historical_components.any? { |component| component.label == PriorProviderHistory::SourceAdapter::UNCLASSIFIED_EARNINGS }
+    return if ytd_source_items.any? { |item| SignedCorrectionEarnings.unclassified?(item) }
 
     rows = call
     return unless rows.sum(0.to_d, &:current) == payroll_item.gross_pay.to_d.round(2)
@@ -147,8 +137,9 @@ class PayrollEarningsYtdBreakdown
 
   # Field mirrors are saved by label alone. Print one only when its row holds
   # exactly that field's own amounts under a single label/treatment/category,
-  # besides what the opening balance carried in: a field "Bonus" continues the
-  # prior provider's "Bonus" just as any other earning row does.
+  # besides an opening balance's bonus or other earning of the very same name.
+  # Anything matched by meaning alone ("Signing Bonus" to "Referral Bonus") or
+  # that has a line of its own (salary, tips) is not evidence about the field.
   def payroll_field_rows_attributable?(rows)
     entries = ytd_source_items.flat_map { |item| item.payroll_field_entries_for_calculation.select { |entry| entry.active? && entry.taxable_addition? } }
     entries.group_by(&:label).all? do |label, same_label|
@@ -156,7 +147,7 @@ class PayrollEarningsYtdBreakdown
 
       total = same_label.sum(0.to_d) { |entry| entry.amount.to_d }.round(2)
       matching = rows.select { |row| row.source_label == label && row.category.to_s == "other" }
-      matching.empty? ? total.zero? : matching.one? && matching.first.ytd - matching.first.opening_ytd == total
+      matching.empty? ? total.zero? : matching.one? && matching.first.opening_same_name && matching.first.ytd - matching.first.opening_ytd == total
     end
   end
 
@@ -299,7 +290,11 @@ class PayrollEarningsYtdBreakdown
     target = target_for(targets, component, semantic_fallback: semantic_fallback)
     target ||= append_ytd_only_target!(targets, component, historical: historical)
     target[:ytd] += component.amount.to_d
-    target[:opening_ytd] += component.amount.to_d if historical
+    return unless historical
+
+    target[:opening_ytd] += component.amount.to_d
+    target[:opening_same_name] &&= target.fetch(:component).label.to_s == component.label.to_s &&
+      semantic_for(component.category, component.label).in?(%i[bonus other])
   end
 
   def target_for(targets, component, semantic_fallback:)
@@ -345,6 +340,7 @@ class PayrollEarningsYtdBreakdown
       semantic: semantic_for(component.category, component.label),
       ytd: 0.to_d,
       opening_ytd: 0.to_d,
+      opening_same_name: true,
       historical_only: historical
     }
     targets << target
