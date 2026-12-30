@@ -50,6 +50,16 @@ async function mockStaff(page: Page, role: 'org_admin' | 'accountant'): Promise<
     },
     roles: { staff: true, client: false, employee_links_count: 0 }, entitlements: { organization_modules: [] },
   })));
+  // What the server gives each role for this client; the reviewers page needs the last one.
+  await page.route('**/api/v1/companies', (route) => route.fulfill(json({
+    companies: [{ id: 1, name: 'Demo Bakery Co', active: true, pay_frequency: 'biweekly', active_employees: 3, total_employees: 3, payroll_environment: 'live',
+      client_capabilities: ['manage_client_configuration', ...(owner ? ['manage_client_administration'] : [])] }],
+    current_company_id: 1, can_switch_company: false, can_manage_clients: true,
+  })));
+  await page.route('**/api/v1/admin/timekeeping_assignments', (route) => route.fulfill(json({
+    company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0, can_manage_reviewers: true,
+    sites: [], review_groups: [], work_categories: [], schedules: [], workers: [],
+  })));
   await page.route('**/api/v1/admin/timekeeping_today', (route) => route.fulfill(json({
     company_id: 1, scope: 'staff', timezone: 'Pacific/Guam', as_of: '2026-12-17T10:00:00+10:00', work_date: '2026-12-17', review_groups_assigned: false,
     attention_count: 0, attention_items: [], categories: [], whos_working: board(owner),
@@ -106,6 +116,7 @@ for (const viewport of VIEWPORTS) {
       await link.focus();
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(/\/companies\/1\/timekeeping-assignments#review-groups$/);
+      await expect(page.getByRole('heading', { name: 'Review groups' })).toBeInViewport();
       expect(writes).toEqual([]);
     });
 
