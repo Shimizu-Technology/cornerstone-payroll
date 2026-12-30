@@ -39,19 +39,39 @@ RSpec.describe PortalNotifications::Email, "routine alert titles", :portal_notif
   end
 
   it "reads as the later step when files were confirmed and used within one email" do
-    mail = email("client", event("payroll_submission_acknowledged"), event("payroll_submission_imported"))
+    mail = email("client", event("payroll_submission_acknowledged", metadata: { "submission_id" => 8 }),
+      event("payroll_submission_imported", metadata: { "submission_id" => 8 }))
 
     expect(mail.subject).to start_with("Tasa Bookkeeping is working on your payroll — ")
     expect(mail.text).not_to include("new message or update")
   end
 
-  it "tells staff that files arrived, or that they changed, and opens that pay period" do
+  it "stays general when the files confirmed are not the files used" do
+    mail = email("client", event("payroll_submission_acknowledged", metadata: { "submission_id" => 9 }),
+      event("payroll_submission_imported", metadata: { "submission_id" => 8 }))
+
+    expect(mail.subject).to start_with("Portal update — ")
+    expect(mail.text).to include("You have a new message or update in the portal.")
+    expect(mail.text).not_to include("working on", "added your files")
+  end
+
+  it "doesn't say the firm answered a change request, because the company's own manager can" do
+    mail = email("client", event("employee_change_decided", subject: nil))
+
+    expect(mail.subject).to eq("Change request answered — Harbor Finch Kitchen")
+    expect(mail.text).to include("There's an answer to a change you asked for.")
+    expect(mail.text).not_to include("Tasa Bookkeeping answered")
+  end
+
+  it "tells staff that files or an update arrived, and opens that pay period" do
     sent = email("staff", event("payroll_submission_sent", metadata: { "revision" => 1 }))
     updated = email("staff", event("payroll_submission_sent", metadata: { "revision" => 2 }))
     both = email("staff", event("payroll_submission_sent", metadata: { "revision" => 1 }), event("payroll_submission_sent", metadata: { "revision" => 2 }))
 
     expect(sent.subject).to eq("Payroll files sent — Harbor Finch Kitchen (Dec 14 – Dec 27, 2026)")
-    expect(updated.subject).to start_with("Payroll files updated — ")
+    expect(updated.subject).to start_with("Payroll update sent — ")
+    expect(updated.text).to include("Your client sent an update for this pay period.")
+    expect(updated.text).not_to include("sent payroll files")
     expect(both.subject).to start_with("Payroll files sent — ")
     expect(sent.link).to eq("https://payroll.example.test/companies/#{company.id}/payroll-submissions/#{period.id}")
   end
@@ -72,11 +92,11 @@ RSpec.describe PortalNotifications::Email, "routine alert titles", :portal_notif
     expect(email("client", event("staff_reply", subject: nil)).subject).to start_with("New message from your payroll firm")
   end
 
-  it "keeps a general title for a digest and for a mix" do
-    thread = create(:client_portal_thread, company: company)
+  it "keeps a digest's general title, and opens the one pay period it is about" do
+    mail = email("client", event("payroll_submission_acknowledged"), mode: "digest")
 
-    expect(email("client", event("payroll_submission_acknowledged"), mode: "digest").subject).to start_with("Daily portal digest — ")
-    expect(email("client", event("staff_reply", subject: thread), event("employee_change_decided", subject: nil)).subject).to start_with("Portal update — ")
+    expect(mail.subject).to eq("Daily portal digest — Harbor Finch Kitchen (Dec 14 – Dec 27, 2026)")
+    expect(mail.link).to eq("https://payroll.example.test/companies/#{company.id}/payroll-files/#{period.id}")
   end
 
   it "escapes a firm's own name and copes with a backslash or percent sign in it" do

@@ -108,11 +108,12 @@ module PortalNotifications
     ROUTINE_COPY = {
       "client_message" => [ "New message from your client", MESSAGE_LINE ],
       "client_upload" => [ "New files from your client", "Your client uploaded files in the portal." ],
-      "employee_change_submitted" => [ "Change request to review", "Your client asked for a change to an employee's record." ],
       "payroll_submission_sent" => [ "Payroll files sent", "Your client sent payroll files for this pay period." ],
-      "payroll_submission_updated" => [ "Payroll files updated", "Your client sent an update to this pay period's payroll files." ],
+      # A later revision can change only a note or an answer, so it doesn't say files.
+      "payroll_submission_updated" => [ "Payroll update sent", "Your client sent an update for this pay period." ],
       "staff_reply" => [ "New message from %{firm}", MESSAGE_LINE ],
-      "employee_change_decided" => [ "Change request answered", "%{firm} answered a change you asked for." ],
+      # The company's own manager can answer too, so it doesn't say who.
+      "employee_change_decided" => [ "Change request answered", "There's an answer to a change you asked for." ],
       "payroll_submission_acknowledged" => [ "%{firm} has your payroll files", "%{firm} confirmed your payroll files for this pay period arrived." ],
       "payroll_submission_imported" => [ "%{firm} is working on your payroll", "%{firm} added your files to this pay period's payroll." ]
     }.freeze
@@ -446,10 +447,14 @@ module PortalNotifications
     end
 
     # The title and first line for a batch about one routine thing. Files that
-    # were confirmed and then used in the same few minutes read as the later step.
+    # were confirmed and then used in the same few minutes read as the later
+    # step, but only when they are the same files: staff can use an earlier set.
     def routine_copy(events)
       types = events.map(&:event_type).uniq
-      types = [ "payroll_submission_imported" ] if types.sort == %w[payroll_submission_acknowledged payroll_submission_imported]
+      if types.sort == %w[payroll_submission_acknowledged payroll_submission_imported]
+        submissions = events.map { |event| event.metadata["submission_id"] }.uniq
+        types = [ "payroll_submission_imported" ] if submissions.one? && submissions.first
+      end
       return unless types.one?
 
       types = [ "payroll_submission_updated" ] if types == %w[payroll_submission_sent] && events.all? { |event| event.metadata["revision"].to_i > 1 }
