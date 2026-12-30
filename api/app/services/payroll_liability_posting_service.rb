@@ -224,6 +224,11 @@ class PayrollLiabilityPostingService
     existing = PayrollLiabilityPosting.find_by(idempotency_key: "#{base_key}:replacement")
     return existing if existing
 
+    # p2.33: fixing a pay date changes dates only, so each itemized component
+    # stays on the payee the posting it replaces had it on.
+    @kept_payees = PayrollLiabilityEntry.where(payroll_liability_posting_id: sources.map(&:id))
+      .where("component_key LIKE 'payroll_field:%' OR component_key LIKE 'deduction_type:%'").order(:id)
+      .to_h { |entry| [ [ entry.payroll_item_id, entry.component_key ], entry.authority ] }
     create_posting!(
       locked,
       posting_type: "replacement",
@@ -232,6 +237,8 @@ class PayrollLiabilityPostingService
       reason: reason.presence || "Pay-date correction replacement",
       metadata: { "old_pay_date" => old_pay_date, "new_pay_date" => new_pay_date }
     )
+  ensure
+    @kept_payees = nil
   end
 
   # Company, then period, as every payroll change takes them. Postings
@@ -392,8 +399,9 @@ class PayrollLiabilityPostingService
       end
       next unless category
       definition = field_entry.payroll_field_definition
-      authority = posted_correction_authority(item, :field, definition&.id, field_entry.label, category) || definition&.payee_name.presence || default_authority
       component_key = "payroll_field:#{definition&.id || "snapshot"}:#{field_entry.id}"
+      authority = @kept_payees&.dig([ item.id, component_key ]) ||
+        posted_correction_authority(item, :field, definition&.id, field_entry.label, category) || definition&.payee_name.presence || default_authority
 
       entry_row(
         posting: posting,
@@ -436,12 +444,14 @@ class PayrollLiabilityPostingService
         end
       end
 
+      component_key = "deduction_type:#{type&.id || "snapshot"}:#{deduction.id}"
       entry_row(
         posting: posting,
         item: item,
-        component_key: "deduction_type:#{type&.id || "snapshot"}:#{deduction.id}",
+        component_key: component_key,
         category: category,
-        authority: posted_correction_authority(item, :deduction, type&.id, deduction.label, category) || type&.name.presence || deduction.label,
+        authority: @kept_payees&.dig([ item.id, component_key ]) ||
+          posted_correction_authority(item, :deduction, type&.id, deduction.label, category) || type&.name.presence || deduction.label,
         amount: deduction.amount.to_d.round(2),
         rule: nil,
         metadata: {
@@ -493,8 +503,14 @@ class PayrollLiabilityPostingService
     held = category.in?(%w[garnishment child_support])
     return payees.first if payees.one? || (payees.any? && !held)
 
+    return unless held
+
+    if payees.many?
+      raise InvalidStateError, "#{label}: this order has balances under two payees, so the app can't tell which one to credit. " \
+        "It needs a review by your firm's admin before this correction can be issued."
+    end
     rows = kind == :field ? PayrollItemFieldEntry.where(payroll_field_definition_id: id) : PayrollItemDeduction.where(deduction_type_id: id)
-    return unless held && (payees.many? || rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?)
+    return unless rows.where(payroll_item_id: chain_ids).where.not(amount: 0).exists?
 
     raise InvalidStateError, "#{label}: the original paycheck has no saved record of who this was paid to, so this correction " \
       "can't tell which payee to credit. It needs a review by your firm's admin before it can be issued."
