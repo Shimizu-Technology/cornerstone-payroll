@@ -7,10 +7,10 @@
 # voided, check what remains for each person against the annual rule. When it
 # held before and the void would leave more Social Security or Additional
 # Medicare taxed than the year's wages allow, refuse and name the later
-# payroll to void first: nothing later can take that tax back (the next
-# paycheck is held for review). A void that leaves too little taxed still
-# works as today; the next paycheck or a repair correction collects the rest
-# and the later runs are flagged for review. A year this check can't verify
+# payroll to void first; otherwise that tax stays on the year's totals and
+# forms until later pay happens to absorb it. A void that leaves too little
+# taxed still works as today: the later runs are flagged for review and the
+# next paycheck or a repair correction collects the rest. A year this check can't verify
 # (legacy bases, or a year that already differs from the rule, such as
 # FICA-exempt pay) is also left to work as it does today.
 class CorrectionVoidAnnualFicaGuard
