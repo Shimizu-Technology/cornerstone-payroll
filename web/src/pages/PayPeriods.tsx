@@ -87,7 +87,9 @@ function clientApprovalLabel(period: PayRunListRecord): string | undefined {
  */
 function clientFilesNote(period: PayRunListRecord, clientSendsFiles: boolean | undefined): string | undefined {
   if (period.client_files_status) return CLIENT_FILES_LABEL[period.client_files_status];
-  const waiting = period.record_type === 'native' && period.status === 'draft' && period.run_purpose === 'regular' && period.correction_status !== 'voided';
+  const waiting = period.record_type === 'native' && period.status === 'draft' && period.run_purpose === 'regular' && period.correction_status !== 'voided'
+    // Comparison and practice runs never take client files, whatever the setup.
+    && !period.parallel_run && !period.test_workspace_role;
   return waiting && clientSendsFiles === false ? 'This client isn’t set up to send payroll files here' : undefined;
 }
 
@@ -1318,7 +1320,7 @@ export function PayPeriods() {
                           {period.test_workspace_role === 'baseline' && <span className="inline-flex items-center"><Badge variant="warning">Locked reference history</Badge><HelpTip label="locked reference history">Copied payrolls preserve year-to-date totals and cannot be edited.</HelpTip></span>}
                           {period.test_workspace_role === 'practice' && <span className="inline-flex items-center"><Badge variant="info">Practice payroll</Badge><HelpTip label="practice payroll">A real completed payroll recreated for training, with original inputs but no copied result.</HelpTip></span>}
                         </div>
-                        {clientFilesNote(period, clientSendsFiles) && <p className="mt-1 text-xs text-neutral-700">{clientFilesNote(period, clientSendsFiles)}</p>}
+                        {clientFilesNote(period, clientSendsFiles) && <p className="mt-1 max-w-[13rem] whitespace-normal text-xs text-neutral-700">{clientFilesNote(period, clientSendsFiles)}</p>}
                       </TableCell>
                       <TableCell className={rowTone}>
                         <span className="text-sm text-neutral-700">

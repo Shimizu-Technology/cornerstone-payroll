@@ -329,9 +329,12 @@ describe('PayPeriods test workspaces', () => {
 it('says when a client isn’t set up to send files, and only on a draft regular payday', async () => {
   const note = 'This client isn’t set up to send payroll files here';
   const rows = [
-    { ...editablePeriod, status: 'draft' as const },
+    { ...editablePeriod, status: 'draft' as const, parallel_run: false, test_workspace_role: null },
     { ...editablePeriod, key: 'native:13', id: 13, start_date: '2026-09-07', end_date: '2026-09-20', status: 'committed' as const },
     { ...editablePeriod, key: 'native:14', id: 14, status: 'draft' as const, run_purpose: 'bonus' as const },
+    // Runs that can never take client files.
+    { ...editablePeriod, key: 'native:15', id: 15, status: 'draft' as const, parallel_run: true },
+    { ...editablePeriod, key: 'native:16', id: 16, status: 'draft' as const, test_workspace_role: 'practice' as const },
   ];
   apiMocks.payrollHistoryList.mockResolvedValue(historyResponse(rows));
   apiMocks.activeCompany = { id: 11, portal_payroll_files_enabled: false };
