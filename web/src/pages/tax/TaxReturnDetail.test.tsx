@@ -109,11 +109,19 @@ describe('Signature before filing', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
     expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed' });
     expect(await screen.findByText(/Marked as signed/)).toBeTruthy();
+    expect(within(select).getByRole('option', { name: 'Ready to File' })).toBeTruthy();
 
     mocks.api.transitionReturn.mockResolvedValue(record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }));
     await userEvent.selectOptions(screen.getByLabelText('Move to'), '2');
     await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
     expect(await screen.findByText('Moved to Ready to File.')).toBeTruthy();
+  });
+
+  it('links to payroll agency letters for someone who can open them', async () => {
+    mocks.user.capabilities = ['payroll_operations'];
+    mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
+    renderDetail();
+    expect((await screen.findByRole('link', { name: 'Tax agency letters' })).getAttribute('href')).toBe('/app/agency-notices');
   });
 
   it('refuses recording a filed status without a signature in plain English', async () => {
@@ -314,6 +322,7 @@ describe('Return page', () => {
     mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 25000, paid_at: null }, invoice_link: linked });
     renderDetail('/tax/returns/71/fees');
     const base = await screen.findByLabelText('Base fee ($)');
+    expect((await screen.findByRole('link', { name: 'Open invoice' })).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9');
     await userEvent.clear(base);
     await userEvent.type(base, '300');
     mocks.api.getReturn.mockResolvedValue(record({ amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));

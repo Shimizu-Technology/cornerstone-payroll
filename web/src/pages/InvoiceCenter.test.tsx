@@ -37,9 +37,10 @@ const companyContext = vi.hoisted(() => ({
   companies: [] as Array<{ id: number; name: string; organization_id: number }>,
   billingCompanyIds: null as number[] | null,
 }));
+const finance = vi.hoisted(() => ({ switchBook: vi.fn() }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
 vi.mock('@/contexts/FinanceBookContext', () => ({
-  useFinanceBook: () => ({ activeBook: { id: 1, name: 'Cornerstone' } }),
+  useFinanceBook: () => ({ activeBook: { id: 1, name: 'Cornerstone' }, books: [{ id: 1 }, { id: 9 }], switchBook: finance.switchBook }),
   FinanceBookSelector: () => null,
 }));
 
@@ -103,6 +104,7 @@ async function openDraftForm(overrides: Partial<Invoice> = {}) {
 
 describe('InvoiceCenter', () => {
   beforeEach(() => {
+    finance.switchBook.mockReset();
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-11-21T02:00:00Z'));
     Object.values(api).forEach((group) => Object.values(group).forEach((mock) => mock.mockReset()));
@@ -122,6 +124,24 @@ describe('InvoiceCenter', () => {
     vi.useRealTimers();
     companyContext.companies = [];
     companyContext.billingCompanyIds = null;
+  });
+
+  it('switches to the book named by a direct invoice link before looking up the invoice', async () => {
+    render(<MemoryRouter initialEntries={['/tools/invoices?invoice=9&finance_book_id=9']}><InvoiceCenter /></MemoryRouter>);
+    await waitFor(() => expect(finance.switchBook).toHaveBeenCalledWith(9));
+    expect(api.invoices.get).not.toHaveBeenCalled();
+  });
+
+  it('opens a tax invoice outside the list and shows its manual delivery actions', async () => {
+    api.invoices.list.mockResolvedValue({ invoices: [] });
+    api.invoices.get.mockResolvedValue({ invoice: { ...issuedInvoice(), recipient_name: 'Sample Tax Client', manual_delivery_only: true } });
+    render(<MemoryRouter initialEntries={['/tools/invoices?invoice=7&finance_book_id=1']}><InvoiceCenter /></MemoryRouter>);
+    const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
+    expect(within(dialog).getByRole('button', { name: 'Download original' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Mark as sent (by my own email)' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Send now' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Schedule email' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Make recurring' })).toBeNull();
   });
 
   it('never copies a customer\'s non-billable payroll client into the draft', async () => {

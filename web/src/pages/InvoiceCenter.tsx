@@ -274,7 +274,7 @@ function ModalShell({ title, subtitle, onClose, children, wide = false }: {
 
 export function InvoiceCenter() {
   const { user } = useAuth();
-  const { activeBook } = useFinanceBook();
+  const { activeBook, books, switchBook } = useFinanceBook();
   const { activeCompany, activeOrganizationId, activeOrganizationName, companies, billingCompanyIds } = useCompany();
   const financeReadOnly = isTestWorkspaceCompany(activeCompany);
   const invoiceOrganizationId = activeOrganizationId || user?.organization_id;
@@ -291,7 +291,7 @@ export function InvoiceCenter() {
   const [recurrences, setRecurrences] = useState<InvoiceRecurrence[]>([]);
   const [sendSchedules, setSendSchedules] = useState<InvoiceSendSchedule[]>([]);
   const [otherOrganization, setOtherOrganization] = useState<{ id: number; name: string } | null>(null);
-  const [selected, setSelected] = useState<Invoice | null>(null);
+  const [selected, setSelected] = useState<(Invoice & { manual_delivery_only?: boolean }) | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [detailAction, setDetailAction] = useState<DetailAction>(null);
   const [correctingDeliveryId, setCorrectingDeliveryId] = useState<number | null>(null);
@@ -487,16 +487,28 @@ export function InvoiceCenter() {
     }
   };
 
-  // The new-invoice page links here with ?invoice=<id> to open what it saved.
+  // Tax drafts link to their book as well as their ID. They never appear in the list.
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedInvoiceId = Number(searchParams.get('invoice'));
+  const linkedBookId = searchParams.has('finance_book_id') ? Number(searchParams.get('finance_book_id')) : null;
   useEffect(() => {
-    if (loading || !Number.isInteger(linkedInvoiceId) || linkedInvoiceId <= 0) return;
-    setSearchParams((current) => { current.delete('invoice'); return current; }, { replace: true });
-    void openDetails(linkedInvoiceId);
-    // openDetails reads the latest state; run once per linked invoice.
+    if (loading || !Number.isSafeInteger(linkedInvoiceId) || linkedInvoiceId <= 0) return;
+    const unavailableBook = linkedBookId !== null && !books.some((book) => book.id === linkedBookId);
+    if (linkedBookId !== null && !unavailableBook && linkedBookId !== activeBook.id) {
+      switchBook(linkedBookId);
+      return;
+    }
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('invoice');
+      next.delete('finance_book_id');
+      return next;
+    }, { replace: true });
+    if (unavailableBook) setError('This invoice belongs to a financial book you can’t open.');
+    else void openDetails(linkedInvoiceId);
+    // The URL is cleared after a book is selected, so the invoice opens once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, linkedInvoiceId]);
+  }, [loading, linkedInvoiceId, linkedBookId, activeBook.id, books, switchBook]);
 
   const run = async (action: () => Promise<void>, message: string) => {
     if (financeReadOnly) { setError(financeWriteBlockedMessage); return; }
@@ -1167,11 +1179,14 @@ export function InvoiceCenter() {
           </div>
           {selected.discount_type !== 'none' && <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700"><span>Subtotal <strong>{money(selected.subtotal_amount, selected.currency)}</strong></span><span>Discount{selected.discount_type === 'percent' ? ` (${selected.discount_value}%)` : ''} <strong>−{money(selected.discount_amount, selected.currency)}</strong></span></div>}
           {selected.legacy_artifact_missing && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">This legacy invoice has lifecycle history but no exact preserved file. New and imported invoices always preserve immutable evidence.</div>}
+          {selected.manual_delivery_only && (
+            <p className="text-sm text-neutral-700">Send this tax invoice yourself. Issue it first if it’s still a draft, then download the PDF to send or print.</p>
+          )}
           <div className="flex min-h-11 flex-wrap gap-2 transition-all duration-200">
             <Button ref={previewButtonRef} variant="outline" onClick={previewSelected} disabled={busy}><Eye className="mr-1.5 h-4 w-4" />Preview</Button>
             {selected.status === 'draft' ? <><Button variant="outline" disabled={financeReadOnly} onClick={editSelectedDraft}>Edit draft</Button><Button onClick={issueSelected} disabled={busy || financeReadOnly}><CheckCircle2 className="mr-1.5 h-4 w-4" />Issue invoice</Button></> : <Button variant="outline" onClick={downloadSelected} disabled={!selected.has_artifact || busy}><Download className="mr-1.5 h-4 w-4" />Download original</Button>}
-            {selected.origin === 'native' && selected.base_status === 'open' && <Button variant="outline" onClick={openRecurrence} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Make recurring</Button>}
-            {selected.base_status === 'open' && selected.artifacts?.some((artifact) => artifact.content_type === 'application/pdf' && ['issued_pdf', 'imported_original', 'legacy_snapshot'].includes(artifact.kind)) && <><Button onClick={openSendNow} disabled={busy || financeReadOnly}><Send className="mr-1.5 h-4 w-4" />Send now</Button><Button variant="outline" onClick={() => openScheduleEmail()} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Schedule email</Button></>}
+            {!selected.manual_delivery_only && selected.origin === 'native' && selected.base_status === 'open' && <Button variant="outline" onClick={openRecurrence} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Make recurring</Button>}
+            {!selected.manual_delivery_only && selected.base_status === 'open' && selected.artifacts?.some((artifact) => artifact.content_type === 'application/pdf' && ['issued_pdf', 'imported_original', 'legacy_snapshot'].includes(artifact.kind)) && <><Button onClick={openSendNow} disabled={busy || financeReadOnly}><Send className="mr-1.5 h-4 w-4" />Send now</Button><Button variant="outline" onClick={() => openScheduleEmail()} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Schedule email</Button></>}
             {!['draft', 'voided'].includes(selected.status) && <Button variant="outline" disabled={financeReadOnly} onClick={() => setDetailAction('delivery')}><MailCheck className="mr-1.5 h-4 w-4" />Mark as sent (by my own email)</Button>}
             {!['draft', 'voided', 'uncollectible'].includes(selected.status) && <><Button variant="outline" onClick={() => setDetailAction('payment')} disabled={financeReadOnly || selected.balance_due <= 0}><CircleDollarSign className="mr-1.5 h-4 w-4" />Record payment</Button><Button variant="outline" onClick={() => setDetailAction('credit')} disabled={financeReadOnly || selected.balance_due <= 0}><FileText className="mr-1.5 h-4 w-4" />Issue credit</Button></>}
             {selected.archived ? <Button variant="outline" disabled={financeReadOnly} onClick={() => changeLifecycle('restored')}><RotateCcw className="mr-1.5 h-4 w-4" />Restore</Button> : <Button variant="outline" disabled={financeReadOnly} onClick={() => changeLifecycle('archived')}><Archive className="mr-1.5 h-4 w-4" />Archive</Button>}

@@ -220,6 +220,18 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       expect(response.parsed_body).to eq("returns" => [])
     end
 
+    it "acknowledges a portal upload without claiming that all documents are in" do
+      clean_document!(published, visible: true, status: "pending", source: "portal")
+      enforce_as_runtime_role!
+
+      get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("return", "action_items")).to eq([ {
+        "kind" => "documents_received", "message" => "We received an upload for this return. Your tax preparer can tell you if anything else is needed.",
+        "upload_allowed" => true
+      } ])
+    end
+
     it "uploads into quarantine, scans, and serves a signed link only once the file is clean" do
       enforce_as_runtime_role!
 

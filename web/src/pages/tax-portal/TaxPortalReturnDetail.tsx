@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, CircleAlert } from 'lucide-react';
+import { ArrowLeft, CircleAlert, CircleCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
@@ -46,7 +46,7 @@ export function TaxPortalReturnDetail(): ReactElement {
       </div>
     );
   }
-  if (problem) {
+  if (problem && !taxReturn) {
     return (
       <div className="space-y-4">
         {back}
@@ -86,22 +86,28 @@ export function TaxPortalReturnDetail(): ReactElement {
 
       {taxReturn.action_items.length > 0 && (
         <section aria-labelledby="portal-actions-title" className="space-y-2">
-          <h2 id="portal-actions-title" className="text-lg font-bold text-neutral-950">What you need to do</h2>
+          <h2 id="portal-actions-title" className="text-lg font-bold text-neutral-950">
+            {taxReturn.action_items.every((item) => item.kind === 'documents_received') ? 'Documents update' : 'What you need to do'}
+          </h2>
           <ul className="space-y-2">
-            {taxReturn.action_items.map((item) => (
-              <li key={item.kind} className="flex gap-3 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-950">
-                <CircleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>
-                  {item.message}
-                  {item.kind === 'documents_needed' && item.upload_allowed && <span className="block">Use Send a document below.</span>}
-                </span>
-              </li>
-            ))}
+            {taxReturn.action_items.map((item) => {
+              const received = item.kind === 'documents_received';
+              const Icon = received ? CircleCheck : CircleAlert;
+              return (
+                <li key={item.kind} className={`flex gap-3 rounded-xl border p-4 text-sm leading-6 ${received ? 'border-neutral-200 bg-white text-neutral-800' : 'border-warning-200 bg-warning-50 text-warning-950'}`}>
+                  <Icon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
+                  <span>
+                    {item.message}
+                    {item.kind === 'documents_needed' && item.upload_allowed && <span className="block">Use Send a document below.</span>}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
 
-      <PortalDocuments link={link} taxReturn={taxReturn} />
+      <PortalDocuments link={link} taxReturn={taxReturn} onUploaded={() => setAttempt((value) => value + 1)} />
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { Link2Off, ReceiptText, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -129,6 +129,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
   }, [hasFirmOps, mayBill, returnId, bookId, bookKey, attempt]);
 
   const linkedBookId = state?.kind === 'ready' ? state.link.finance_book_id : undefined;
+  const linkedDraft = state?.kind === 'ready' && state.link.status === 'draft';
   const customerBookId = bookId ?? linkedBookId ?? soleBookId;
 
   // Customers come from the book the invoice will bill from, never whichever book Payroll last had open.
@@ -223,7 +224,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           invoice_date: invoiceDate || undefined, due_date: dueDate || undefined,
         });
         setState({ kind: 'ready', link });
-        setNotice(`${link.invoice_number ? `Draft invoice ${link.invoice_number}` : 'A draft invoice'} was created and linked. Send it from Invoice Center or print it.`);
+        const numbered = link.invoice_number && link.invoice_number !== 'Draft';
+        setNotice(`${numbered ? `Draft invoice ${link.invoice_number}` : 'A draft invoice'} was created and linked.`);
         onReturnChanged();
       } catch (error) {
         if (refused(error)) return;
@@ -308,7 +310,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <div>
               <dt className="text-xs font-semibold text-neutral-600">Invoice</dt>
               <dd className="flex flex-wrap items-center gap-1.5 font-semibold text-neutral-950">
-                {state.link.invoice_number ?? 'Linked'}
+                {state.link.invoice_number === 'Draft' ? null : state.link.invoice_number ?? 'Linked'}
                 <Badge variant={state.link.paid ? 'success' : 'outline'}>{INVOICE_STATUS[state.link.status ?? ''] ?? 'Open'}</Badge>
               </dd>
             </div>
@@ -320,8 +322,16 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             {state.link.recipient_tax_practice_origin === false ? 'Billed to an existing Invoice Center customer under the taxpayer’s consent. ' : 'Billed to the tax client. '}
             Payments recorded in Invoice Center reach this return when you sync them.
           </p>
+          {linkedDraft && (
+            <p className="text-sm text-neutral-600">Open the invoice to issue it, then download the PDF to send or print.</p>
+          )}
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="button" loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Sync payments now</Button>
+            {state.link.invoice_id && state.link.finance_book_id && (
+              <ButtonLink to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}`} variant={linkedDraft ? 'default' : 'outline'}>
+                Open invoice
+              </ButtonLink>
+            )}
+            <Button type="button" variant={linkedDraft ? 'outline' : 'default'} loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Sync payments now</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => { setProblem(undefined); setUnlinking(true); }}>
               <Link2Off aria-hidden="true" className="mr-2 h-4 w-4" />Unlink invoice
             </Button>

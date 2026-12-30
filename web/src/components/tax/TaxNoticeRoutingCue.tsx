@@ -1,5 +1,7 @@
 import type { ReactElement } from 'react';
+import { Link } from 'react-router';
 import { Signpost } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
 import type { TaxNoticeRouting } from '@/services/tax-practice';
 
 /** The employer payroll forms the server names (TaxReturn::NOTICE_ROUTING), used until a return supplies them. */
@@ -23,6 +25,18 @@ interface TaxNoticeRoutingCueProps {
   where?: 'form' | 'page';
 }
 
+export function PayrollAgencyLettersLink({ fallback }: { fallback?: string }): ReactElement | null {
+  const { user } = useAuth();
+  const allowed = user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations');
+  if (!allowed) return fallback ? <>{fallback}</> : null;
+  return (
+    <>
+      For employer payroll notices, open{' '}
+      <Link to="/app/agency-notices" className="font-semibold underline underline-offset-4">Tax agency letters</Link>.
+    </>
+  );
+}
+
 export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutingCueProps): ReactElement {
   const listed = routing?.payroll_agency_notice_forms?.length ? routing.payroll_agency_notice_forms : DEFAULT_PAYROLL_FORMS;
   const forms = listed.filter((form) => form !== 'SSA');
@@ -39,7 +53,7 @@ export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutin
     >
       <p className="flex items-start gap-2 font-bold">
         <Signpost aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-        Is this an employer payroll notice? Log it in {destination}, not here.
+        <span><PayrollAgencyLettersLink fallback={`Is this an employer payroll notice? Log it in ${destination}, not here.`} /></span>
       </p>
       <p className="mt-1">
         Notices about {`${covered.slice(0, -1).join(', ')}, and ${covered[covered.length - 1]}`} belong in {destination}. Income-tax and Guam GRT notices stay here in Tax Practice.

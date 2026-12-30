@@ -53,7 +53,7 @@ export interface TaxPortalStep {
 }
 
 export interface TaxPortalActionItem {
-  kind: Exclude<TaxPortalActionKind, 'none'>;
+  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received';
   message: string;
   upload_allowed?: boolean;
 }

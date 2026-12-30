@@ -387,7 +387,7 @@ export function TaxHome(): ReactElement {
         stages={stages}
         people={staffPeople}
         onClose={() => setCreatingReturn(false)}
-        onSaved={(saved) => navigate(taxReturnPath(saved.id))}
+        onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined))}
       />
     </div>
   );

@@ -225,13 +225,20 @@ export function TaxReturnDetail(): ReactElement {
         </div>
       )}
       {tab === 'documents' && (
-        <TaxDocumentVault
-          key={taxReturn.id}
-          returnId={taxReturn.id}
-          onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
-            ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
-            : current))}
-        />
+        <div className="space-y-4" key={taxReturn.id}>
+          <TaxDocumentVault
+            returnId={taxReturn.id}
+            onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
+              ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+              : current))}
+          />
+          {isNotice && (
+            <div className="flex flex-col gap-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-neutral-700">After reading the letter, enter its response due date.</p>
+              <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>Edit notice due date</Button>
+            </div>
+          )}
+        </div>
       )}
       {tab === 'consents' && (
         <TaxConsentManager key={taxReturn.id} clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} />

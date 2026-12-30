@@ -192,6 +192,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
         ? await taxPracticeApi.updateReturn(taxReturn.id, payloadFrom(draft))
         : await taxPracticeApi.createReturn({
           ...payloadFrom(draft), tax_client_id: draft.tax_client_id as number, tax_year: year, return_type: draft.return_type,
+          due_on: draft.return_type === 'notice' ? null : draft.due_on || null,
           tax_workflow_stage_id: optionalId(draft.stage_id),
         });
       if (creating) writeTaxSession(draftKey, null);
@@ -212,6 +213,9 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
   const notice = draft.return_type === 'notice';
   const formId = creating ? 'tax-return-new-form' : 'tax-return-edit-form';
   const title = creating ? (notice ? 'New notice response' : 'New tax return') : `Edit ${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}`;
+  const description = creating
+    ? notice ? 'Save the notice to open Documents. Add the letter there, then enter the due date after reading it.' : 'Add the basics now. Fees, documents and income sources are added on the return’s page.'
+    : 'Changes save for everyone on your Tax team and show in the return’s history.';
 
   return (
     <TaxDialog
@@ -220,7 +224,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
       busy={saving}
       wide
       title={title}
-      description={creating ? 'Add the basics now. Fees, documents and income sources are added on the return’s page.' : 'Changes save for everyone on your Tax team and show in the return’s history.'}
+      description={description}
       footer={<>
         <Button type="button" variant="ghost" onClick={creating ? close : onClose} disabled={saving}>Cancel</Button>
         <Button type="submit" form={formId} loading={saving}>{creating ? (notice ? 'Create notice response' : 'Create return') : 'Save changes'}</Button>
@@ -247,7 +251,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
             </Select>
             <Input label="Form (optional)" placeholder="For example 1040" autoComplete="off" value={draft.form_type} onChange={(event) => update({ form_type: event.target.value })} />
-            <Input label="Due date" type="date" value={draft.due_on} helperText="The day it’s due in Guam time." onChange={(event) => update({ due_on: event.target.value })} />
+            {!notice && <Input label="Due date" type="date" value={draft.due_on} helperText="The day it’s due in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
             {creating && (
               <Select label="Starting stage" value={draft.stage_id} onChange={(event) => update({ stage_id: event.target.value })}>
                 <option value="">No stage yet</option>
@@ -272,6 +276,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               <Input label="Notice number (optional)" placeholder="For example CP2000" autoComplete="off" value={draft.notice_number} onChange={(event) => update({ notice_number: event.target.value })} />
               <Input label="Date received (optional)" type="date" value={draft.notice_received_on} onChange={(event) => update({ notice_received_on: event.target.value })} />
               <Input label="Payroll notice reference (optional)" helperText="Only for a letter that also covers payroll." autoComplete="off" value={draft.payroll_notice_reference} onChange={(event) => update({ payroll_notice_reference: event.target.value })} />
+              {!creating && <Input label="Due date" type="date" value={draft.due_on} helperText="Use the due date on the letter, in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
             </div>
           </FieldGroup>
         )}

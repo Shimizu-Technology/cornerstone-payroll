@@ -30,6 +30,7 @@ module TaxPortal
 
     def summary(tax_return)
       current = stages.find { |stage| stage.id == tax_return.tax_workflow_stage_id }
+      counts = document_counts.fetch(tax_return.id, empty_counts)
       {
         id: tax_return.id, tax_year: tax_return.tax_year, return_type: tax_return.return_type,
         form_type: tax_return.form_type, jurisdiction: tax_return.jurisdiction,
@@ -38,8 +39,8 @@ module TaxPortal
         received_at: tax_return.received_at&.iso8601, completed_at: tax_return.completed_at&.iso8601,
         current_stage: (stage_payload(current) if current),
         progress: progress(current),
-        action_items: action_items(tax_return, current),
-        documents: document_counts.fetch(tax_return.id, empty_counts)
+        action_items: action_items(tax_return, current, counts[:portal_upload_received]),
+        documents: counts.except(:portal_upload_received)
       }
     end
 
@@ -67,21 +68,29 @@ module TaxPortal
       end
     end
 
-    def action_items(tax_return, current)
+    def action_items(tax_return, current, portal_upload_received)
       kind = current&.portal_action_kind
       return [] unless ACTION_ITEMS.key?(kind)
 
-      item = { kind: kind, message: ACTION_ITEMS.fetch(kind) }
-      item[:upload_allowed] = tax_return.documents_enabled && @can_upload if kind == "documents_needed"
-      [ item ]
+      return [ { kind: kind, message: ACTION_ITEMS.fetch(kind) } ] unless kind == "documents_needed"
+
+      upload_allowed = tax_return.documents_enabled && @can_upload
+      if portal_upload_received
+        # A saved upload records receipt, but there is no per-document checklist to mark complete.
+        return [ { kind: "documents_received", upload_allowed: upload_allowed,
+          message: "We received an upload for this return. Your tax preparer can tell you if anything else is needed." } ]
+      end
+
+      [ { kind: kind, message: ACTION_ITEMS.fetch(kind), upload_allowed: upload_allowed } ]
     end
 
     def document_counts
       @document_counts ||= TaxReturnDocument.portal_listed
         .where(organization_id: @organization_id, tax_return_id: @returns.map(&:id))
-        .group(:tax_return_id, :scan_status).count
-        .each_with_object({}) do |((return_id, status), count), counts|
+        .group(:tax_return_id, :scan_status, :upload_source).count
+        .each_with_object({}) do |((return_id, status, source), count), counts|
           bucket = counts[return_id] ||= empty_counts
+          bucket[:portal_upload_received] = true if source == "portal"
           key = if status == TaxReturnDocument::DOWNLOADABLE_STATUS then :available_count
           elsif BLOCKED_STATUSES.include?(status) then :blocked_count
           else :processing_count
@@ -91,7 +100,7 @@ module TaxPortal
     end
 
     def empty_counts
-      { available_count: 0, processing_count: 0, blocked_count: 0 }
+      { available_count: 0, processing_count: 0, blocked_count: 0, portal_upload_received: false }
     end
   end
 end

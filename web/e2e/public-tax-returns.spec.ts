@@ -374,13 +374,18 @@ for (const viewport of VIEWPORTS) {
       await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'New notice response' });
       await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
+      await expect(dialog.getByLabel('Due date')).toHaveCount(0);
       if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
       await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
       await dialog.getByLabel('Tax year').fill('2026');
       await dialog.getByLabel('Notice number (optional)').fill('CP2000');
       await dialog.getByRole('button', { name: 'Create notice response' }).click();
       await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Log it in Payroll Agency Notices, not here');
+      await expect(page).toHaveURL(/\/tax\/returns\/\d+\/documents$/);
+      await expect(page.getByRole('form', { name: 'Upload documents' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
+      await page.getByRole('button', { name: 'Edit notice due date' }).click();
+      await expect(page.getByRole('dialog').getByLabel('Due date')).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);
     });
 
@@ -404,7 +409,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/signed or waived signature before it can be filed/)).toHaveCount(0);
       await page.getByRole('button', { name: 'Mark as signed' }).click();
       await expect(page.getByText(/Marked as signed/)).toBeVisible();
-      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency (needs signature)' });
+      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency' });
       await page.getByRole('button', { name: 'Move return' }).click();
       await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
 
@@ -430,6 +435,7 @@ for (const viewport of VIEWPORTS) {
       await expect(panel.getByText(/marked as tax work/)).toBeVisible();
       await panel.getByRole('button', { name: 'Create invoice' }).click();
       await expect(panel.getByText(/Draft invoice INV-0042 was created and linked/)).toBeVisible();
+      await expect(panel.getByRole('link', { name: 'Open invoice' })).toHaveAttribute('href', '/tools/invoices?invoice=401&finance_book_id=9');
       await panel.getByRole('button', { name: 'Sync payments now' }).click();
       await expect(panel.getByText('Payments synced: $250.00 paid on this return.')).toBeVisible();
       expect(state.requests).toContain('POST /tax_practice/returns/71/invoice_link/sync_payment');

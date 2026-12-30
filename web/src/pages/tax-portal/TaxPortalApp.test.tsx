@@ -322,11 +322,16 @@ describe('returns and documents', () => {
     await userEvent.selectOptions(screen.getByLabelText('What is it?'), 'w2');
     const pending = document({ id: 503, filename: 'photo-of-w2.jpg', content_type: 'image/jpeg', scan_status: 'pending', downloadable: false, uploaded_by_you: true });
     mocks.portal.upload.mockResolvedValue(pending);
+    mocks.portal.getReturn.mockResolvedValue(taxReturn({ action_items: [{
+      kind: 'documents_received', message: 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.', upload_allowed: true,
+    }] }));
     mocks.portal.documents.mockResolvedValue({ documents: [{ ...pending, scan_status: 'clean', downloadable: true }], meta: { truncated: false } });
 
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await userEvent.click(screen.getByRole('button', { name: 'Send document' }));
     expect(await screen.findByText('photo-of-w2.jpg was sent. We’re checking it for viruses now.')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Documents update' })).toBeTruthy();
+    expect(screen.queryByText('Upload the documents your tax preparer asked for.')).toBeNull();
     expect(mocks.portal.upload).toHaveBeenCalledWith(11, 71, { file: photo, category: 'w2', description: undefined });
     const row = screen.getAllByText('photo-of-w2.jpg')[0].closest('li') as HTMLElement;
     expect(within(row).getByText('Checking for viruses')).toBeTruthy();

@@ -35,6 +35,7 @@ vi.mock('@/services/agency-notices', () => ({
 
 const accessState = vi.hoisted(() => ({
   canManageOrganization: false,
+  taxWorkspaceActive: false,
   activeCompany: undefined as { id: number; name: string; test_workspace?: boolean } | undefined,
   moduleStatus: vi.fn(),
 }));
@@ -48,6 +49,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
     isAdmin: accessState.canManageOrganization,
+    user: { role: 'org_admin', organization_id: 1, tax_staff: true, tax_workspace_active: accessState.taxWorkspaceActive },
     hasCapability: (capability: string) => capability === 'manage_organization' && accessState.canManageOrganization,
   }),
 }));
@@ -295,6 +297,7 @@ describe('hasPayrollTaxRoutingWarning', () => {
 
 describe('AgencyNotices page', () => {
   beforeEach(() => {
+    accessState.taxWorkspaceActive = false;
     Object.values(apiMocks).forEach(mock => mock.mockReset());
     apiMocks.list.mockResolvedValue(sampleQueue);
     apiMocks.assignees.mockResolvedValue({ data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }] });
@@ -316,6 +319,7 @@ describe('AgencyNotices page', () => {
     );
 
     expect(await screen.findByText(/Log employer payroll notices here: IRS 941\/940\/FTD/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Tax notices' })).toBeNull();
     expect(screen.getByTestId('summary-overdue-count').textContent).toBe('0');
     expect(screen.getByTestId('summary-open-count').textContent).toBe('1');
     expect(screen.getByText(/\+1 demo active \(excluded from live overdue counts\)/)).toBeTruthy();
@@ -325,6 +329,12 @@ describe('AgencyNotices page', () => {
     // ET cutoff warning appears once (only on IRS row, NOT Guam DRT row)
     expect(screen.getAllByText(EASTERN_TIME_CUTOFF_MESSAGE)).toHaveLength(1);
     expect(screen.getByText('Overdue (ChST)')).toBeTruthy();
+  });
+
+  it('links to income-tax and Guam GRT notices when the Tax workspace is available', async () => {
+    accessState.taxWorkspaceActive = true;
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+    expect((await screen.findByRole('link', { name: 'Tax notices' })).getAttribute('href')).toBe('/tax/returns?type=notice');
   });
 
   it('shows non-blocking routing warning for 1120-S and allows saving, while not warning for Guam W-1', async () => {

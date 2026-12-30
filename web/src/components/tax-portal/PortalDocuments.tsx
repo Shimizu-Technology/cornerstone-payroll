@@ -148,7 +148,11 @@ function UploadForm({ link, taxReturn, onUploaded }: { link: TaxPortalLink; taxR
 }
 
 /** The return's documents the client may see, and (when allowed) a way to send more. */
-export function PortalDocuments({ link, taxReturn }: { link: TaxPortalLink; taxReturn: TaxPortalReturn }): ReactElement {
+export function PortalDocuments({ link, taxReturn, onUploaded }: {
+  link: TaxPortalLink;
+  taxReturn: TaxPortalReturn;
+  onUploaded: () => void;
+}): ReactElement {
   const [documents, setDocuments] = useState<TaxPortalDocument[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -251,7 +255,11 @@ export function PortalDocuments({ link, taxReturn }: { link: TaxPortalLink; taxR
       ) : !taxReturn.documents_enabled ? (
         <Alert tone="info">This return isn’t taking documents right now. If your tax preparer asked you for something, contact them.</Alert>
       ) : null}
-      {uploadAllowed && <UploadForm link={link} taxReturn={taxReturn} onUploaded={(saved) => { polls.current = 0; setDocuments((current) => [saved, ...(current ?? [])]); }} />}
+      {uploadAllowed && <UploadForm link={link} taxReturn={taxReturn} onUploaded={(saved) => {
+        polls.current = 0;
+        setDocuments((current) => [saved, ...(current ?? [])]);
+        onUploaded();
+      }} />}
     </section>
   );
 }
