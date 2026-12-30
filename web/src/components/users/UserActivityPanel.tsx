@@ -93,6 +93,15 @@ export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): Re
     };
   }, [loadPage]);
 
+  // Focus moves into the panel on open, so Escape closes this layer and not
+  // the menu it was opened from, and goes back to what opened it on close.
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    return () => { if (opener?.isConnected) opener.focus(); };
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -115,7 +124,7 @@ export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): Re
             <h2 className="mt-2 truncate text-2xl font-semibold tracking-tight text-neutral-950">{user.name}</h2>
             <p className="mt-1 truncate text-sm text-neutral-500">{user.email}</p>
           </div>
-          <Button className="min-h-11 min-w-11" size="sm" variant="ghost" onClick={onClose} aria-label="Close">
+          <Button ref={closeRef} className="min-h-11 min-w-11" size="sm" variant="ghost" onClick={onClose} aria-label="Close">
             <X className="h-5 w-5" aria-hidden="true" />
           </Button>
         </header>

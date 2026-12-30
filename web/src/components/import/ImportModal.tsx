@@ -1141,7 +1141,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         )}
 
         {step === 'upload' && duplicateRevision && <div className="space-y-2 rounded-lg border border-warning-200 p-4">
-          <p>These files were already applied. Review them with the changes in the client’s updated files.</p>
+          <p>These files were already applied. Review them with the changes in {clientFilesName(duplicateRevision.revision)}.</p>
           <Button disabled={loading} onClick={() => void handlePreview(duplicateRevision.id)}>Use this import for {clientFilesName(duplicateRevision.revision)}</Button>
         </div>}
 

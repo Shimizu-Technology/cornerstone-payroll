@@ -30,10 +30,16 @@ export function PayRunCorrections({
   const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
   const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
   // can_void is the server's flag for both Reopen unpaid payroll and Void
-  // below; Reopen checks on opening that nobody has been paid.
+  // below. Neither is promised: each checks the payments when it opens and
+  // says why if it can't go ahead. So say what each is for, in order.
   const redoText = !isCommitted || isVoided || !regularRun ? null
-    : payPeriod.can_void ? 'To redo the whole payroll before anyone is paid, choose Reopen unpaid payroll below. It makes a new draft with the same people and hours, ready to change and commit, and keeps this payroll in history. If someone has already been paid, void it below and start a correction run.'
-      : 'To redo the whole payroll, ask an admin to void it and start a correction run.';
+    : payPeriod.can_void ? [
+      'If nobody has been paid yet, use Reopen unpaid payroll below. The app checks every payment first and tells you if it can’t be reopened. Reopening makes a new draft with the same people and hours and keeps this payroll in history.',
+      fixesOnePerson
+        ? 'If money has already gone out, use Fix one person’s pay above for one person, or for the whole payroll use Void This Pay Period and then a correction run. Voiding checks the payments first too.'
+        : 'If money has already gone out, use Void This Pay Period and then a correction run. Voiding checks the payments first too.',
+    ].join(' ')
+      : 'To redo the whole payroll, ask an admin. They can check whether it can be reopened, or void it and start a correction run.';
   const resultsPath = companyId ? `${payRunPath(companyId, payRunId, 'work', { returnTo })}#payroll-results` : '';
   return (<>
 {(isCommitted || isVoided || isCorrection) && (

@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   },
   companies: { list: vi.fn() },
   assignments: { list: vi.fn(), updateClientManagement: vi.fn() },
+  auditLogs: { list: vi.fn() },
 }));
 
 vi.mock('@/services/api', () => ({
@@ -24,7 +25,7 @@ vi.mock('@/services/api', () => ({
   taxStaffAccessGrantsApi: { update: vi.fn() },
   companiesApi: apiMocks.companies,
   companyAssignmentsApi: apiMocks.assignments,
-  auditLogsApi: { list: vi.fn() },
+  auditLogsApi: apiMocks.auditLogs,
   ApiError: class ApiError extends Error {},
 }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -97,6 +98,26 @@ describe('Users accessible account controls', () => {
     // The desktop row keeps every action in view.
     const row = inPresentation(screen.getAllByRole('button', { name: 'Reset two-step sign-in', hidden: true }), 'desktop');
     expect(row.closest('details')).toBeNull();
+  });
+
+  it('closes Activity before More, one Escape at a time, with focus in and back out', async () => {
+    const user = userEvent.setup();
+    apiMocks.auditLogs.list.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1 } });
+    render(<Users />);
+    const more = inPresentation(await screen.findAllByLabelText('More actions for Ari Ledger'), 'mobile');
+    const menu = more.closest('details') as HTMLDetailsElement;
+    await user.click(more);
+    const activity = within(menu).getByRole('button', { name: 'Activity' });
+    await user.click(activity);
+    const panel = await screen.findByRole('dialog', { name: 'Activity for Ari Ledger' });
+    expect(panel.contains(document.activeElement)).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Activity for Ari Ledger' })).toBeNull();
+    expect(menu.open).toBe(true);
+    expect(document.activeElement).toBe(activity);
+    await user.keyboard('{Escape}');
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(more);
   });
 
   it('marks a legacy admin account in both the phone and desktop lists', async () => {

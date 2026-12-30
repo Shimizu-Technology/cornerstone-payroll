@@ -105,6 +105,17 @@ it('offers an explicit pending-revision retry after refusing duplicate files', a
   expect(await screen.findByLabelText('Use this import for the client’s updated files')).toHaveProperty('checked', true);
 });
 
+it('calls the client’s first files just their files when the refused files are already applied', async () => {
+  mocks.upload.mockRejectedValueOnce(new ApiError('These files were already applied.', 422, { pending_submission_id: 20, pending_revision: 1 }));
+  render(<MemoryRouter><ImportModal open payPeriodId={9} companyId={7} onOpenChange={vi.fn()} onImportComplete={vi.fn()} /></MemoryRouter>);
+  const file = new File(['same bytes'], 'revel.pdf', { type: 'application/pdf' });
+  fireEvent.change(document.querySelector('input[type="file"][accept=".pdf"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview Import' }));
+  expect(await screen.findByRole('button', { name: 'Use this import for the client’s files' })).toBeTruthy();
+  expect(screen.getByText('These files were already applied. Review them with the changes in the client’s files.')).toBeTruthy();
+  expect(screen.queryByText(/updated files/)).toBeNull();
+});
+
 it('puts the retained source files beside the review only when there are files to show', () => {
   const base: ImportPreviewResponse = {
     import_id: 31,

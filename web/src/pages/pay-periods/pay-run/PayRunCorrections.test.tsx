@@ -38,24 +38,30 @@ describe('PayRunCorrections', () => {
       .toBe('/companies/7/pay-runs/12/checks?return_to=%2Fcompanies%2F7%2Fpay-runs');
     expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
-    expect(screen.getByText(/redo the whole payroll before anyone is paid, choose Reopen unpaid payroll below/)).toBeTruthy();
-    // Reopen comes first; voiding is for a payroll someone has been paid from.
-    const redo = screen.getByText(/redo the whole payroll before anyone is paid/).textContent ?? '';
-    expect(redo.indexOf('Reopen unpaid payroll')).toBeLessThan(redo.indexOf('void it below'));
-    expect(redo).toMatch(/already been paid, void it below and start a correction run/);
+    // Reopen first, then the paths for money that already went out; nothing promises either works.
+    const redo = screen.getByText(/If nobody has been paid yet, use Reopen unpaid payroll below/).textContent ?? '';
+    expect(redo).toContain('The app checks every payment first and tells you if it can’t be reopened.');
+    expect(redo).toContain('If money has already gone out, use Fix one person’s pay above for one person, or for the whole payroll use Void This Pay Period and then a correction run. Voiding checks the payments first too.');
+    expect(redo.indexOf('Reopen unpaid payroll')).toBeLessThan(redo.indexOf('Void This Pay Period'));
+    expect(redo).not.toMatch(/choose Reopen|void it below/);
   });
 
   it('says an admin redoes the whole payroll when this person cannot void it', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false }))} /></MemoryRouter>);
-    expect(screen.queryByText(/void it below/)).toBeNull();
-    expect(screen.queryByText(/Reopen/)).toBeNull();
-    expect(screen.getByText(/ask an admin to void it and start a correction run/)).toBeTruthy();
+    expect(screen.queryByText(/Reopen unpaid payroll|Void This Pay Period/)).toBeNull();
+    expect(screen.getByText(/To redo the whole payroll, ask an admin\. They can check whether it can be reopened, or void it and start a correction run\./)).toBeTruthy();
   });
 
   it('leaves Replace check out when no check can be replaced', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ payroll_items: [{ id: 3, employee_id: 4, employee_name: 'Casey Example', employment_type: 'hourly', check_number: null }] as PayPeriod['payroll_items'] }))} /></MemoryRouter>);
     expect(screen.getByText('Fix one person’s pay')).toBeTruthy();
     expect(screen.queryByText(/Replace check/)).toBeNull();
+  });
+
+  it('leaves Fix one person’s pay out of the redo text when that box isn’t shown', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ can_issue_corrective_paycheck: false }))} /></MemoryRouter>);
+    expect(screen.queryByText('Fix one person’s pay')).toBeNull();
+    expect(screen.getByText(/If money has already gone out, use Void This Pay Period and then a correction run\./)).toBeTruthy();
   });
 
   it('says nothing about voiding or fixing one person on a corrective paycheck', () => {

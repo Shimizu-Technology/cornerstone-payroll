@@ -99,7 +99,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/pay-runs/2/activity');
       const corrections = page.locator('#payroll-corrections');
       // The Activity tab loads corrections after the page; slow on a busy runner.
-      await check(corrections.getByText(/before anyone is paid, choose Reopen unpaid payroll below/)).toBeVisible({ timeout: 15_000 });
+      await check(corrections.getByText(/If nobody has been paid yet, use Reopen unpaid payroll below\. The app checks every payment first/)).toBeVisible({ timeout: 15_000 });
       await corrections.getByRole('heading', { name: 'Payroll corrections' }).scrollIntoViewIfNeeded();
       await shot(page, 'corrections-text', width);
       await corrections.getByRole('button', { name: 'Reopen unpaid payroll' }).click();
@@ -268,6 +268,7 @@ for (const viewport of VIEWPORTS) {
       const left = page.locator('[data-someone-left]');
       await check(left).toContainText('Did someone leave?');
       await check(left.getByRole('link', { name: 'Employees (opens in a new tab)' })).toHaveAttribute('target', '_blank');
+      await check(left.getByRole('link', { name: 'send Cornerstone a message (opens in a new tab)' })).toHaveAttribute('href', '/messages');
       await left.scrollIntoViewIfNeeded();
       await shot(page, 'someone-left', width);
     });
@@ -281,26 +282,45 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'documents-w2', width);
     });
 
-    test('after adding a new hire, the next step sends their hours on a New hire row', async ({ page }) => {
+    test('after adding a new hire, the next step carries their pay to a New hire row and sends the hours typed', async ({ page }) => {
       await clientRoutes(page);
+      let sent: string | null = null;
+      await page.route('**/api/v1/client/payroll_submission_periods/9/submissions', async route => {
+        sent = route.request().postDataBuffer()?.toString('utf8') ?? '';
+        await json(route, { data: clientPeriod, outcome: 'created' });
+      });
+      // What the employee form passes after saving a hire waiting for approval (router state, not the URL).
       await page.addInitScript(() => {
         if (location.pathname === '/change-requests') {
-          history.replaceState({ usr: { portalNotice: 'Paul Sample is saved and waiting for approval. Tasa Bookkeeping has it now and will approve it.', newHireName: 'Paul Sample' }, key: 'nh', idx: 0 }, '');
+          history.replaceState({ usr: {
+            portalNotice: 'Paul Sample is saved and waiting for approval. Cornerstone has it now and will approve it.',
+            newHire: { name: 'Paul Sample', hireDate: '2026-12-01', wageUnit: 'hourly', wage: '15.50' },
+          }, key: 'nh', idx: 0 }, '');
         }
       });
       await page.goto('/change-requests');
       const step = page.locator('[data-new-hire-hours]');
       await check(step).toContainText('Did Paul Sample already work?');
-      // The saved notice floats over the top of the page until it closes; the step stays.
-      await page.getByRole('button', { name: 'Dismiss notification' }).click();
-      await check(step).toBeVisible();
+      // The saved notice sits in the page above the step; nothing floats over it.
+      await check(page.locator('[data-new-hire-saved]')).toContainText('Paul Sample is saved and waiting for approval.');
       await check(step).toBeInViewport();
       await shot(page, 'new-hire-next-step', width);
-      await step.getByRole('link', { name: /Send Paul Sample’s hours/ }).click();
+      const link = step.getByRole('link', { name: 'Send their hours for the Dec 18, 2026 payday' });
+      await check(link).toHaveAttribute('href', '/payroll-files/9');
+      await link.click();
       await check(page.getByLabel('Name')).toHaveValue('Paul Sample');
+      await check(page.getByLabel('Starting wage ($)')).toHaveValue('15.50');
       await check(page.getByLabel('Yes, add what changed')).toBeChecked();
-      await page.getByLabel('Hours worked this payday (optional)').scrollIntoViewIfNeeded();
+      const hours = page.getByLabel('Hours worked this payday (optional)');
+      await check(hours).toBeFocused();
       await shot(page, 'new-hire-row', width);
+      await page.getByLabel('Revel hours report (PDF)').setInputFiles(revelPdf);
+      await page.getByLabel('No tips or loans this period').check();
+      await hours.fill('12');
+      await page.getByRole('button', { name: 'Send to Cornerstone' }).click();
+      await expect.poll(() => sent).not.toBeNull();
+      const changes = JSON.parse(/name="changes"\r\n\r\n([^\r]*)/.exec(sent!)![1]);
+      check(changes).toEqual([expect.objectContaining({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.50', wage_unit: 'hourly', hours: '12' })]);
     });
   });
 }

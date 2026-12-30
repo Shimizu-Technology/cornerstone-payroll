@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type DependencyList, type RefObject } from 'react';
 
-// How far everything holding the anchor is scrolled: the app's main panel on
+// How far everything holding an element is scrolled: the app's main panel on
 // a computer, the page itself on a phone. Read straight from the boxes, so a
 // scroll the browser hasn't announced yet still counts.
 function scrolledBy(element: HTMLElement): number {
@@ -19,43 +19,78 @@ function scrollerOf(element: HTMLElement): HTMLElement | Window {
   return window;
 }
 
+// The band of the screen a person can see: inside the box that scrolls, and
+// above an open phone keyboard (the visual viewport).
+function visibleBand(scroller: HTMLElement | Window): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = window.innerHeight;
+  if (scroller !== window) {
+    const rect = (scroller as HTMLElement).getBoundingClientRect();
+    top = Math.max(top, rect.top);
+    bottom = Math.min(bottom, rect.bottom);
+  }
+  const viewport = window.visualViewport;
+  if (viewport) {
+    top = Math.max(top, viewport.offsetTop);
+    bottom = Math.min(bottom, viewport.offsetTop + viewport.height);
+  }
+  return { top, bottom };
+}
+
+type Seen = { element: HTMLElement; top: number };
+type Note = { seen: Seen[]; scrolled: number };
+
+// Where each section inside the box sits on screen now.
+function noteOf(box: HTMLElement | null): Note | null {
+  return box ? {
+    seen: Array.from(box.querySelectorAll<HTMLElement>('fieldset')).map(element => ({ element, top: element.getBoundingClientRect().top })),
+    scrolled: scrolledBy(box),
+  } : null;
+}
+
 /**
- * Keeps `anchor` where it is on screen when `deps` change something above it,
- * so a choice the person is about to tap below doesn't jump away. It notes
- * where the anchor was on screen after each render and each scroll, and after
- * a change scrolls by however far the change pushed it. A scroll the browser
- * hasn't announced yet is taken off first. Only an anchor that was below the
- * top of the screen is held; one scrolled past is left alone.
+ * Keeps what a person is looking at where it is on screen when `deps` change
+ * something above it, so a choice they're about to tap doesn't jump away.
+ * After each render and scroll it notes where each section (fieldset) inside
+ * `root` sits. After a change, it takes the first section that was on screen
+ * and was pushed, and scrolls by however far it was pushed. A section that
+ * wasn't on screen (scrolled past, below the box that scrolls, or under the
+ * keyboard) is never held, so nothing moves for something nobody could see.
  */
-export function useSteadyBelow(anchor: RefObject<HTMLElement | null>, deps: DependencyList): void {
-  const last = useRef<{ top: number; scrolled: number } | null>(null);
+export function useSteadyBelow(root: RefObject<HTMLElement | null>, deps: DependencyList): void {
+  const last = useRef<Note | null>(null);
   const mounted = useRef(false);
   useEffect(() => {
-    const note = (): void => {
-      const element = anchor.current;
-      last.current = element ? { top: element.getBoundingClientRect().top, scrolled: scrolledBy(element) } : null;
-    };
+    const onChange = (): void => { last.current = noteOf(root.current); };
     // Scroll events don't bubble, but they pass window on the way down.
-    window.addEventListener('scroll', note, { capture: true, passive: true });
-    window.addEventListener('resize', note);
+    window.addEventListener('scroll', onChange, { capture: true, passive: true });
+    window.addEventListener('resize', onChange);
+    window.visualViewport?.addEventListener('resize', onChange);
     return () => {
-      window.removeEventListener('scroll', note, { capture: true });
-      window.removeEventListener('resize', note);
+      window.removeEventListener('scroll', onChange, { capture: true });
+      window.removeEventListener('resize', onChange);
+      window.visualViewport?.removeEventListener('resize', onChange);
     };
-  }, [anchor]);
+  }, [root]);
   useLayoutEffect(() => {
-    const element = anchor.current;
-    if (!mounted.current || !element) { mounted.current = true; return; }
+    const box = root.current;
+    if (!mounted.current || !box) { mounted.current = true; return; }
     if (!last.current) return;
-    // Where the person saw it: its last place, moved by any scroll since.
-    const wasOnScreen = last.current.top - (scrolledBy(element) - last.current.scrolled);
-    const shift = element.getBoundingClientRect().top - wasOnScreen;
-    if (wasOnScreen > 0 && Math.abs(shift) >= 1) scrollerOf(element).scrollBy(0, shift);
+    // Any scroll since the last note moves everything alike; take it off.
+    const scrolledSince = scrolledBy(box) - last.current.scrolled;
+    const scroller = scrollerOf(box);
+    const band = visibleBand(scroller);
+    for (const { element, top } of last.current.seen) {
+      if (!element.isConnected) continue;
+      const wasOnScreen = top - scrolledSince;
+      if (wasOnScreen < band.top || wasOnScreen >= band.bottom) continue;
+      const shift = element.getBoundingClientRect().top - wasOnScreen;
+      if (Math.abs(shift) < 1) continue;
+      scroller.scrollBy(0, shift);
+      return;
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when the caller's inputs change
   }, deps);
   // After every render, so a change the caller didn't list isn't counted next time.
-  useLayoutEffect(() => {
-    const element = anchor.current;
-    last.current = element ? { top: element.getBoundingClientRect().top, scrolled: scrolledBy(element) } : null;
-  });
+  useLayoutEffect(() => { last.current = noteOf(root.current); });
 }

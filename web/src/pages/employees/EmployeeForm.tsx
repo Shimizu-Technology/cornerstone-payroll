@@ -37,6 +37,7 @@ import { clientEmployeesApi, employeesApi, departmentsApi, employeeWageRatesApi,
 import { clientManagedEmployeePayload, lifecycleModeChanged, maskLifecycleNote, ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import { staffEmployeeLifecycleApi, type VerificationDetails } from '@/services/staff-employee-lifecycle';
 import { parsePositiveRouteId } from '@/lib/route-params';
+import { newHireLinkAfterSave, type NewHireLink } from '@/lib/newHireLink';
 import type { SavedVerificationFix } from '@/pages/EmployeeVerificationQueue';
 import { ApprovedRunFixWarning } from './VerificationWarnings';
 import { useAuth } from '@/contexts/AuthContext';
@@ -251,6 +252,7 @@ const normalizeEmployeeMonetaryFields = (form: EmployeeFormData): EmployeeFormDa
   w4_step4a_other_income: roundCurrencyValue(form.w4_step4a_other_income),
   w4_step4b_deductions: roundCurrencyValue(form.w4_step4b_deductions),
 });
+
 
 export function EmployeeForm() {
   const { notify } = useFeedback();
@@ -1456,6 +1458,8 @@ export function EmployeeForm() {
       let savedEmployeeId: number;
       let portalNotice: string | null = null;
       let portalChangeRequestId: number | null = null;
+      // A new hire now waiting for the firm's approval: what the next page carries to their hours.
+      let pendingNewHire: NewHireLink | null = null;
       let w4ReviewRequestId: number | undefined;
       let w4ElectionId: number | undefined;
       let paperW4Rejected = false;
@@ -1604,6 +1608,7 @@ export function EmployeeForm() {
           const response = await clientEmployeesApi.create(employeePayload);
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
+          pendingNewHire = newHireLinkAfterSave(response.change_request, form);
           w4ReviewRequestId = response.w4_request?.id;
           paperW4Rejected = response.w4_request?.status === 'rejected';
           w4ElectionId = response.w4_election_id;
@@ -1739,8 +1744,8 @@ export function EmployeeForm() {
       } : undefined;
       navigate(saveDestination, {
         state: lifecycleFix ? { lifecycleFix } : portalNotice
-          // A new hire's name lets the next page ask whether they already worked a payday.
-          ? { portalNotice, selectedRequestId: portalChangeRequestId, ...(!isEditing ? { newHireName: [form.first_name, form.last_name].map(part => part.trim()).filter(Boolean).join(' ') } : {}) }
+          // A new hire waiting for approval: the next page asks whether they already worked a payday.
+          ? { portalNotice, selectedRequestId: portalChangeRequestId, ...(!isEditing && pendingNewHire ? { newHire: pendingNewHire } : {}) }
           : aireMappingNotice
             ? { aireMappingNotice }
             : null,

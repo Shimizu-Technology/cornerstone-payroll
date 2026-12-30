@@ -3,7 +3,8 @@ import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import type { NewHireLink } from '@/lib/newHireLink';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -86,8 +87,14 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [searchParams] = useSearchParams();
   const inbox = searchParams.get('inbox');
   const hasInboxReturn = Boolean(inbox && /^\/app\/client-inbox(?:\?|$)/.test(inbox));
-  // From "Did <name> already work?" after adding a new hire: open the form on a New hire row for them.
-  const newHireName = audience === 'client' && searchParams.get('add') === 'new_hire' ? searchParams.get('name')?.trim().slice(0, 120) || null : null;
+  // From "Did <name> already work?" after adding a new hire: open the form on
+  // their New hire row. Carried in router state, never the URL; kept here so a
+  // move to the payday's own address doesn't lose it.
+  const location = useLocation();
+  const [newHire] = useState<NewHireLink | null>(() => {
+    const link = audience === 'client' ? (location.state as { newHire?: NewHireLink } | null)?.newHire : undefined;
+    return link?.name?.trim() ? { ...link, name: link.name.trim().slice(0, 120) } : null;
+  });
   const { activeCompanyId, activeCompany } = useCompany();
   const clientViewOnly = useClientViewOnly();
   const viewOnly = audience === 'client' && clientViewOnly;
@@ -190,7 +197,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
   // An update form opens by itself once, when the link asked for a new hire's hours.
-  if (newHireName && canSubmit && current && !editing && !openedForNewHire) {
+  if (newHire && canSubmit && current && !editing && !openedForNewHire) {
     setOpenedForNewHire(true);
     setEditing({ belongsTo: editingFor });
   }
@@ -252,7 +259,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
             {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
-            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} newHireName={newHireName} onCancel={() => setEditing(null)}
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} newHire={newHire} onCancel={() => setEditing(null)}
               onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
           </div>}
         </section>
@@ -287,7 +294,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         </section>
 
         {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
-          <SubmissionForm period={period} newHireName={newHireName} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
+          <SubmissionForm period={period} newHire={newHire} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

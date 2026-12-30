@@ -1492,8 +1492,9 @@ it('says beside Notes, before sending, that a note alone isn’t a change and wh
   expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
   fireEvent.change(notes, { target: { value: 'Pay Ken his vacation, 16 hours' } });
   const hint = screen.getByText(/A note alone doesn’t count as a change/);
-  expect(hint.textContent).toContain('choose “Yes, add what changed” above and add it with Add a change');
-  expect(hint.textContent).toContain('choose “No, nothing else changed”: Tasa Bookkeeping still gets your note');
+  expect(hint.textContent).toContain('If the change is in the Add a change list, choose “Yes, add what changed” above and add it there.');
+  // True for pay the list can't hold (a salary), as the extra-hours help says.
+  expect(hint.textContent).toContain('If the change isn’t in this list, for example pay for someone on a salary, write it in Notes and choose “No, nothing else changed”: Tasa Bookkeeping still gets your note.');
   expect(notes.getAttribute('aria-describedby')).toBe(hint.id);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(screen.getByText(/A note alone doesn’t count as a change/)).toBeTruthy();
@@ -1560,15 +1561,79 @@ it('says where to tell the firm someone left, beside the changes, in a new tab t
   const link = within(line).getByRole('link', { name: 'Employees (opens in a new tab)' });
   expect(link.getAttribute('href')).toBe('/employees');
   expect(link.getAttribute('target')).toBe('_blank');
+  // A waiting raise request, or the manager's own record, has no such button.
+  expect(line.textContent).toContain('If you don’t see that button, send Tasa Bookkeeping a message (opens in a new tab).');
+  const message = within(line).getByRole('link', { name: 'send Tasa Bookkeeping a message (opens in a new tab)' });
+  expect(message.getAttribute('href')).toBe('/messages');
+  expect(message.getAttribute('target')).toBe('_blank');
 });
 
-it('opened for a new hire’s hours, starts on Yes with a New hire row for them, and never adds a second one', () => {
-  const { unmount } = render(<SubmissionForm period={period} newHireName="Paul Sample" onSent={vi.fn()} />);
+it('opened for a new hire’s hours, starts on Yes with their row, the pay just saved, and the hours box ready', async () => {
+  render(<SubmissionForm period={period} newHire={{ name: 'Paul Sample', wageUnit: 'hourly', wage: '15.50' }} onSent={vi.fn()} />);
   expect(screen.getByLabelText('Yes, add what changed')).toHaveProperty('checked', true);
   expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Paul Sample');
-  expect(screen.getByLabelText('Hours worked this payday (optional)')).toBeTruthy();
-  unmount();
-  const sent = { ...keptRevision, no_changes: false, changes: [{ kind: 'new_hire' as const, label: 'New hire', name: 'Paul Sample', hours: '12' }] };
-  render(<SubmissionForm period={period} current={sent} newHireName="paul sample" onSent={vi.fn()} />);
-  expect(screen.getAllByLabelText('Name')).toHaveLength(1);
+  expect((screen.getByLabelText('Starting wage ($)') as HTMLInputElement).value).toBe('15.50');
+  expect((screen.getByLabelText('Wage type') as HTMLSelectElement).value).toBe('hourly');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Hours worked this payday (optional)')));
 });
+
+it('opens the New hire row already sent for the name, a middle initial apart, and never adds a second', async () => {
+  const sent = { ...keptRevision, no_changes: false, changes: [{ kind: 'new_hire' as const, label: 'New hire', name: 'Paul M. Sample', starting_wage: '15.50' }] };
+  render(<SubmissionForm period={period} current={sent} newHire={{ name: 'paul  sample', wageUnit: 'hourly', wage: '16.00' }} onSent={vi.fn()} />);
+  expect(screen.getAllByLabelText('Name')).toHaveLength(1);
+  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Paul M. Sample');
+  // The row as sent stays as sent; only its hours are asked for.
+  expect((screen.getByLabelText('Starting wage ($)') as HTMLInputElement).value).toBe('15.50');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Hours worked this payday (optional)')));
+});
+
+it('from the new hire link, asks for their hours before sending a wage without them, then sends the hours', async () => {
+  render(<SubmissionForm period={period} newHire={{ name: 'Paul Sample', wageUnit: 'hourly', wage: '15.50' }} onSent={vi.fn()} />);
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  send();
+  expect((await findFieldError()).textContent).toBe('Enter the hours Paul Sample worked this payday, or remove their New hire row if they haven’t worked yet.');
+  expect(mocks.submit).not.toHaveBeenCalled();
+  const hours = screen.getByLabelText('Hours worked this payday (optional)');
+  await waitFor(() => expect(document.activeElement).toBe(hours));
+  fireEvent.change(hours, { target: { value: '12' } });
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const [row] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
+  expect(row).toMatchObject({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.50', wage_unit: 'hourly', hours: '12' });
+});
+
+it('drops a job the form picked by itself when the person has more than one by Send, and asks', async () => {
+  mocks.employees.mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  await screen.findByRole('option', { name: 'Ken Sample' });
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).value).toBe('9');
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  // By Send, Ken has a second job.
+  mocks.employees.mockResolvedValue([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }, { id: 11, label: 'Line', rate: '19.0' }] }]);
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  expect((await findFieldError()).textContent).toBe('Ken Sample’s jobs or pay rates changed since you chose them. Choose which job (and pay rate) their extra hours are for, then send again.');
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).value).toBe('');
+  expect(screen.getByRole('option', { name: 'Line · $19.00/hr' })).toBeTruthy();
+});
+
+it('says which sent file won’t go again when an answer drops it, instead of “your files stay”', () => {
+  render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
+  const box = (): HTMLElement => screen.getByText('Adding hours or another change?').closest('[data-update-choices]') as HTMLElement;
+  expect(box().textContent).toContain('Your files stay as you sent them');
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  expect(box().textContent).not.toContain('Your files stay as you sent them');
+  expect(box().textContent).toContain('revel.pdf stays as you sent it.');
+  expect(within(box()).getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('old.xlsx won’t be sent again: you chose No tips or loans this period.');
+  fireEvent.click(screen.getByLabelText('Send a link instead'));
+  expect(box().textContent).toContain('old.xlsx won’t be sent again: you chose Send a link instead.');
+  fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
+  expect(box().textContent).toContain('revel.pdf won’t be sent again: the new file you chose replaces it.');
+  fireEvent.click(screen.getByLabelText('Attach the Excel file'));
+  expect(box().textContent).toContain('old.xlsx stays as you sent it.');
+});
+

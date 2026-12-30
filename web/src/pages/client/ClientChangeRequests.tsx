@@ -27,6 +27,7 @@ import { useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
 import { NewHireHoursNextStep } from '@/components/client-portal/NewHireHoursNextStep';
+import type { NewHireLink } from '@/lib/newHireLink';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
@@ -40,7 +41,7 @@ export function ClientChangeRequests() {
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
   const navigate = useNavigate();
-  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; newHireName?: string } | null;
+  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; newHire?: NewHireLink } | null;
   const [requests, setRequests] = useState<EmployeeChangeRequest[]>([]);
   const [requestsMeta, setRequestsMeta] = useState<BoundedListMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -54,7 +55,12 @@ export function ClientChangeRequests() {
   const [selected, setSelected] = useState<EmployeeChangeRequest | null>(null);
   const [notice, setNotice] = useState<string | null>(routeState?.portalNotice || null);
   // Kept like the notice: the route state is cleared right after the page opens.
-  const [newHireName] = useState<string | null>(routeState?.newHireName?.trim() || null);
+  // Only a new hire waiting for the firm's approval comes with one (EmployeeForm).
+  const [newHire] = useState<NewHireLink | null>(() => routeState?.newHire?.name?.trim() ? routeState.newHire : null);
+  const [savedNotice] = useState<string | null>(routeState?.portalNotice || null);
+  // The saved notice and the hours step sit together in the page, so a
+  // floating notice never covers the step.
+  const hireStep = Boolean(newHire && !viewOnly && notice && notice === savedNotice);
   const query = new URLSearchParams(location.search);
   const requestedSelection = Number(query.get('request_id')) || routeState?.selectedRequestId || null;
   const pendingSelection = useRef<number | null>(null);
@@ -189,8 +195,10 @@ export function ClientChangeRequests() {
           : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {notice && <ActionFeedback tone="success" message={notice} />}
-        {notice && !viewOnly && newHireName && <NewHireHoursNextStep name={newHireName} />}
+        {hireStep ? <div className="space-y-3">
+          <p data-new-hire-saved role="status" className="rounded-lg border border-success-200 bg-success-50 p-3 text-sm text-success-900">{notice}</p>
+          <NewHireHoursNextStep link={newHire!} />
+        </div> : notice && <ActionFeedback tone="success" message={notice} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         {profileRequestsEnabled && (
