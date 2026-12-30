@@ -513,7 +513,7 @@ class PayPeriodCorrectionService
         wage_rate_hours:          certified ? zero_worked_buckets(source_item.wage_rate_hours) : source_item.wage_rate_hours,
         bonus_source:             source_item.bonus_source,
         imported_bonus:           source_item.imported_bonus,
-        payment_delivery_method:  source_item.payment_delivery_method,
+        payment_delivery_method:  source_item.effective_payment_delivery_method,
         additional_withholding:   source_item.additional_withholding,
         additional_withholding_override: source_item.additional_withholding_override,
         withholding_tax_adjustment: source_item.withholding_tax_adjustment,

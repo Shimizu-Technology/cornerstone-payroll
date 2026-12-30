@@ -288,11 +288,156 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
     expect(period.reload).not_to be_voided
   end
 
-  it "blocks external direct-deposit rows and submitted quarter or annual filings" do
+  describe "a payroll paid by direct deposit" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:field) { create(:payroll_field_definition, company: company, kind: "addition", tax_treatment: "taxable_addition") }
+    let(:sent_message) { /direct deposit is recorded as sent/ }
+
+    # Noon in Guam, two days before the October 10 pay date.
+    around { |example| travel_to(Time.utc(2026, 10, 8, 2)) { example.run } }
+
+    def commit_direct_deposit
+      item.update!(payment_delivery_method: "direct_deposit",
+        payroll_adjustments: [ { "label" => "Bonus", "amount" => 927.91, "treatment" => "taxable_addition" } ])
+      item.mark_payroll_adjustments_overridden!
+      item.save!
+      item.payroll_item_field_entries.create!(payroll_field_definition: field, label: field.name,
+        kind: "addition", tax_treatment: "taxable_addition", category: "other", amount: 200, source: "manual")
+      NamedPayrollLoanInput.apply!(payroll_item: item, inputs: { loan.id.to_s => { mode: "override", amount: 300 } })
+      commit_original
+      expect(loan.reload.current_balance).to eq(2959.97.to_d)
+      expect(item).to have_attributes(effective_payment_delivery_method: "direct_deposit", check_number: nil)
+    end
+
+    def reopen!
+      PayPeriodCorrectionService.reopen_unpaid!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: period, actor: actor, reason: "A bonus was wrong and nothing was sent")
+    end
+
+    def confirm_deposit!
+      item.create_direct_deposit_payment_confirmation!(user: actor, settled_on: PayrollBusinessClock.today, bank_reference: "Bank batch 1")
+    end
+
+    def blockers(**options)
+      PayrollRevisionPaymentPreflight.new(pay_period: period.reload, **options).call[:blockers].join(" ")
+    end
+
+    it "reopens before any deposit is sent, and the redo pays the changed bonus once" do
+      commit_direct_deposit
+      tax_check = period.non_employee_checks.sole
+      original_net = item.net_pay
+
+      revision = reopen!
+
+      expect(period.reload).to be_voided
+      expect(tax_check.reload).to be_voided
+      expect(EmployeeYtdTotal.find_by!(employee: employee, year: 2026).gross_pay).to eq(0)
+      expect(loan.reload.current_balance).to eq(3259.97.to_d)
+      revised = revision.payroll_items.sole
+      expect(revised).to have_attributes(payment_delivery_method: "direct_deposit", check_number: nil, hours_worked: 80.3.to_d)
+      expect(revised.payroll_adjustments).to eq(item.reload.payroll_adjustments)
+      expect(revised.payroll_item_field_entries.sole.amount).to eq(200)
+
+      revised.calculate!
+      expect(revised.net_pay).to eq(original_net)
+      revised.update!(payroll_adjustments: [ { "label" => "Bonus", "amount" => 374.34, "treatment" => "taxable_addition" } ])
+      revised.calculate!
+      expect(item.gross_pay - revised.gross_pay).to eq(553.57.to_d)
+      expect(revised.net_pay).to be < original_net
+
+      revision.update!(status: "approved")
+      PayPeriodLifecycleService.new(pay_period: revision, actor: actor).commit!
+      expect(EmployeeYtdTotal.find_by!(employee: employee, year: 2026).gross_pay).to eq(revised.reload.gross_pay)
+      expect(loan.reload.current_balance).to eq(2959.97.to_d)
+      expect(company.non_employee_checks.active.where(check_type: "tax_deposit").sole.amount).to be < tax_check.amount
+    end
+
+    it "still works on the pay date and stops the day after" do
+      commit_direct_deposit
+      travel_to(Time.utc(2026, 10, 10, 13, 59))
+      expect(blockers).to be_empty
+      travel_to(Time.utc(2026, 10, 10, 14))
+      expect(blockers).to match(/pay date has passed/)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+      expect(period.reload).not_to be_voided
+    end
+
+    it "doesn't question a payroll that was already voided, once its pay date passes" do
+      commit_direct_deposit
+      reopen!
+      travel_to(Time.utc(2026, 10, 20))
+      expect(PayrollRevisionPaymentPreflight.new(pay_period: period.reload).call[:blockers]).to eq([ "Only a committed, active payroll can be reversed" ])
+    end
+
+    it "uses the earliest pay date the payroll ever had, even when a correction is repeated" do
+      commit_direct_deposit
+      period.non_employee_checks.sole.void!(reason: "The pay date is changing")
+      travel_to(Time.utc(2026, 10, 9, 2))
+      [ 12, 10 ].each { |day| correct_pay_date(day) }
+      expect(blockers).to be_empty
+      travel_to(Time.utc(2026, 10, 11, 2))
+      correct_pay_date(12)
+      expect(blockers).to match(/pay date has passed/)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /pay date has passed/)
+    end
+
+    def correct_pay_date(day)
+      PayPeriodPayDateCorrectionService.call(pay_period: period.reload, new_pay_date: Date.new(2026, 10, day), reason: "Typed wrong", actor: actor)
+    end
+
+    it "keeps the original payment method however the profile changes, until staff change it on the redo" do
+      commit_direct_deposit
+      employee.update!(payment_delivery_method: "direct_deposit", readiness_gate_enforced: true)
+      revision = reopen!
+      revised = revision.payroll_items.sole
+      employee.update!(payment_delivery_method: "paper_check")
+      revised.reload.calculate!
+      expect(revised.payment_delivery_method).to eq("direct_deposit")
+      employee.update!(payment_delivery_method: "direct_deposit")
+      revised.reload.calculate!
+      employee.update!(payment_delivery_method: "paper_check")
+      revised.reload.calculate!
+      expect(revised.reload).to have_attributes(payment_delivery_method: "direct_deposit", check_number: nil)
+
+      revision.update!(status: "calculated")
+      PayrollPaymentMethodService.new(payroll_item: revised, method: "paper_check", actor: actor, reason: "Asked for a check").call
+      revised.reload.calculate!
+      expect(revised.payment_delivery_method).to eq("paper_check")
+    end
+
+    it "keeps a legacy paper check that never recorded its method" do
+      commit_original
+      item.update_columns(payment_delivery_method: nil)
+      employee.update!(payment_delivery_method: "direct_deposit", readiness_gate_enforced: true)
+      revised = reopen!.payroll_items.sole
+      revised.sync_payment_delivery_method_for_calculation!
+      expect(revised.payment_delivery_method).to eq("paper_check")
+    end
+
+    it "stops reopening and voiding once a deposit is recorded as sent" do
+      commit_direct_deposit
+      confirm_deposit!
+      expect(blockers).to match(sent_message)
+      expect { reopen! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, sent_message)
+      expect {
+        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+          pay_period: period, actor: actor, reason: "Unsafe reversal rejected")
+      }.to raise_error(PayPeriodCorrectionService::InvalidStateError, sent_message)
+      expect(period.reload).not_to be_voided
+      expect(EmployeeYtdTotal.find_by!(employee: employee, year: 2026).gross_pay).to eq(item.gross_pay)
+    end
+
+    it "keeps one paycheck, and hours linked to a time source, blocked" do
+      commit_direct_deposit
+      expect(blockers(payroll_item: item)).to match(/direct-deposit reversal is not supported/)
+      allow(TimeTracking::FinancialCorrectionService).to receive(:links_for).and_return([ double("link") ])
+      expect(blockers).to match(/direct-deposit reversal is not supported/)
+    end
+  end
+
+  it "blocks submitted quarter or annual filings" do
     commit_original
-    item.update!(check_number: nil, payment_delivery_method: "direct_deposit")
-    expect(PayrollRevisionPaymentPreflight.new(pay_period: period).call[:blockers].join).to include("direct-deposit")
-    item.update!(payment_delivery_method: "paper_check")
     PayrollFilingRecord.create!(company: company, filing_type: "w1", tax_year: 2026, quarter: 4,
       status: "submitted", submitted_at: Time.current, confirmation_number: "Filed return", source_fingerprint: "a" * 64)
     expect(PayrollRevisionPaymentPreflight.new(pay_period: period).call[:blockers].join).to include("filing evidence")

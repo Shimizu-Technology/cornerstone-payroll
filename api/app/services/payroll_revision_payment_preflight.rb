@@ -35,7 +35,7 @@ class PayrollRevisionPaymentPreflight
         blockers << "#{item.employee_full_name}: #{pending}"
       end
       if item.effective_payment_delivery_method == "direct_deposit" && item.net_pay.to_d.positive?
-        blockers << "#{item.employee_full_name}: direct-deposit reversal is not supported; verify the external payment first"
+        blockers.concat(Array(direct_deposit_blocker(item)))
       end
       delivered = item.check_events.where(check_number: item.check_number, event_type: "delivered").exists?
       reconciled = item.check_reconciliation_events.where(check_number: item.check_number).order(:created_at, :id).last
@@ -157,6 +157,41 @@ class PayrollRevisionPaymentPreflight
   end
 
   private
+
+  # The app never sends a deposit; staff send them at the bank. So a whole
+  # payroll can be reopened or voided through its pay date while no transfer is
+  # confirmed: whoever does it must confirm that every payment listed is unpaid
+  # (AdminOverrideService). After the pay date the money has normally gone out,
+  # so an unconfirmed deposit counts as sent. A payroll already voided was
+  # confirmed unpaid then, so its date no longer matters. Hours linked to a time source stay
+  # blocked, because that source has no way to hear that a deposit was undone.
+  def direct_deposit_blocker(item)
+    name = item.employee_full_name
+    if @single_paycheck || time_source_linked?(item)
+      "#{name}: direct-deposit reversal is not supported; verify the external payment first"
+    elsif item.direct_deposit_payment_confirmation
+      "#{name}: the direct deposit is recorded as sent, so this payroll can't be undone"
+    elsif !pay_period.voided? && pay_date_passed?
+      "#{name}: the pay date has passed, so the direct deposit counts as sent and this payroll can't be undone"
+    end
+  end
+
+  # Correcting a pay date doesn't unsend deposits already made for the date it
+  # replaced, so the earliest date this payroll ever had is the cutoff. Each
+  # correction's append-only liability posting keeps the date it replaced.
+  def pay_date_passed?
+    return @pay_date_passed if defined?(@pay_date_passed)
+
+    replaced = pay_period.payroll_liability_postings.where(posting_type: "replacement").filter_map do |posting|
+      posting.metadata["old_pay_date"].presence&.then { |date| Date.iso8601(date) }
+    end
+    @pay_date_passed = PayrollBusinessClock.today > [ pay_period.pay_date, *replaced ].min
+  end
+
+  def time_source_linked?(item)
+    item.time_tracking_entry_allocations.exists? || item.time_tracking_manual_allocations.exists? ||
+      TimeTracking::FinancialCorrectionService.links_for(item).any?
+  end
 
   def released_bookkeeping_only?(payment)
     return false unless payment.voided?
