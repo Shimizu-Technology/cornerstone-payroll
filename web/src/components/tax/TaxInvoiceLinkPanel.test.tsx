@@ -57,7 +57,7 @@ describe('Invoice Center link', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
     await waitFor(() => expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: undefined })));
     expect(await screen.findByText(/Draft invoice INV-0042 was created and linked/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open invoice' }).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9');
+    expect(screen.getByRole('link', { name: 'Open invoice' }).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
     expect(changed).toHaveBeenCalled();
   });
 

@@ -34,7 +34,7 @@ const companyContext = vi.hoisted(() => ({
   activeCompany: { id: 1, name: 'Cornerstone', organization_id: 1 },
   activeOrganizationId: 1,
   activeOrganizationName: 'Cornerstone',
-  companies: [] as Array<{ id: number; name: string; organization_id: number }>,
+  companies: [] as Array<{ id: number; name: string; organization_id: number; organization_name?: string }>,
   billingCompanyIds: null as number[] | null,
 }));
 const finance = vi.hoisted(() => ({ switchBook: vi.fn() }));
@@ -128,8 +128,31 @@ describe('InvoiceCenter', () => {
 
   it('switches to the book named by a direct invoice link before looking up the invoice', async () => {
     render(<MemoryRouter initialEntries={['/tools/invoices?invoice=9&finance_book_id=9']}><InvoiceCenter /></MemoryRouter>);
-    await waitFor(() => expect(finance.switchBook).toHaveBeenCalledWith(9));
+    await waitFor(() => expect(finance.switchBook).toHaveBeenCalledWith(9, { remember: false }));
     expect(api.invoices.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unavailable book without looking up the invoice', async () => {
+    render(<MemoryRouter initialEntries={['/tools/invoices?invoice=9&finance_book_id=99']}><InvoiceCenter /></MemoryRouter>);
+    expect(await screen.findByText('This invoice belongs to a financial book you can’t open.')).toBeTruthy();
+    expect(finance.switchBook).not.toHaveBeenCalled();
+    expect(api.invoices.get).not.toHaveBeenCalled();
+  });
+
+  it('names a different organization only when a switchable company supplies its name', async () => {
+    companyContext.companies = [{ id: 4, name: 'Sample Company', organization_id: 2, organization_name: 'Sample Firm' }];
+    render(<MemoryRouter initialEntries={['/tools/invoices?invoice=9&finance_book_id=99&organization_id=2']}><InvoiceCenter /></MemoryRouter>);
+    expect(await screen.findByText('Switch to Sample Firm to open this invoice.')).toBeTruthy();
+    expect(api.invoices.get).not.toHaveBeenCalled();
+  });
+
+  it('links a tax draft back to its return instead of opening the invoice editor', async () => {
+    api.invoices.get.mockResolvedValue({ invoice: { ...draftInvoice(), manual_delivery_only: true } });
+    render(<MemoryRouter initialEntries={[{ pathname: '/tools/invoices', search: '?invoice=9&finance_book_id=1', state: { taxInvoice: { invoiceId: 9, returnId: 71 } } }]}><InvoiceCenter /></MemoryRouter>);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Draft · Cornerstone/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Edit draft' })).toBeNull();
+    expect(within(dialog).getByRole('link', { name: 'Change the fee on the return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
   });
 
   it('opens a tax invoice outside the list and shows its manual delivery actions', async () => {

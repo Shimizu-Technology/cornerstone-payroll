@@ -36,14 +36,17 @@ vi.mock('@/services/agency-notices', () => ({
 const accessState = vi.hoisted(() => ({
   canManageOrganization: false,
   taxWorkspaceActive: false,
+  organizationId: 1,
+  supportToken: undefined as string | undefined,
   activeCompany: undefined as { id: number; name: string; test_workspace?: boolean } | undefined,
   moduleStatus: vi.fn(),
 }));
 
 vi.mock('@/services/module-switches', () => ({ moduleSwitchesApi: { get: accessState.moduleStatus } }));
+vi.mock('@/support/grant', () => ({ get supportToken() { return accessState.supportToken; } }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeOrganizationId: 1, activeCompany: accessState.activeCompany }),
+  useCompany: () => ({ activeOrganizationId: accessState.organizationId, activeCompany: accessState.activeCompany }),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -298,6 +301,8 @@ describe('hasPayrollTaxRoutingWarning', () => {
 describe('AgencyNotices page', () => {
   beforeEach(() => {
     accessState.taxWorkspaceActive = false;
+    accessState.organizationId = 1;
+    accessState.supportToken = undefined;
     Object.values(apiMocks).forEach(mock => mock.mockReset());
     apiMocks.list.mockResolvedValue(sampleQueue);
     apiMocks.assignees.mockResolvedValue({ data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }] });
@@ -335,6 +340,18 @@ describe('AgencyNotices page', () => {
     accessState.taxWorkspaceActive = true;
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
     expect((await screen.findByRole('link', { name: 'Tax notices' })).getAttribute('href')).toBe('/tax/returns?type=notice');
+  });
+
+  it.each([
+    { label: 'a support session', organizationId: 1, supportToken: 'example-support' },
+    { label: 'another organization', organizationId: 2, supportToken: undefined },
+  ])('hides the Tax notices link in $label even when the home Tax workspace is active', async ({ organizationId, supportToken }) => {
+    accessState.taxWorkspaceActive = true;
+    accessState.organizationId = organizationId;
+    accessState.supportToken = supportToken;
+    render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'Tax agency letters' });
+    expect(screen.queryByRole('link', { name: 'Tax notices' })).toBeNull();
   });
 
   it('shows non-blocking routing warning for 1120-S and allows saving, while not warning for Guam W-1', async () => {

@@ -37,7 +37,8 @@ export function TaxReturnDetail(): ReactElement {
   const context = useTaxPractice();
   const returnId = Number(rawId);
   const [params, setParams] = useSearchParams();
-  const editing = params.get('edit') === '1';
+  const editingDueDate = params.get('edit') === 'due-date';
+  const editing = params.get('edit') === '1' || editingDueDate;
   const [loaded, setLoaded] = useState<TaxReturnRecord>();
   // Only the return the URL names, so nothing from the last return shows while the next one loads.
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
@@ -235,7 +236,7 @@ export function TaxReturnDetail(): ReactElement {
           {isNotice && (
             <div className="flex flex-col gap-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-neutral-700">After reading the letter, enter its response due date.</p>
-              <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>Edit notice due date</Button>
+              <Button type="button" variant="outline" onClick={() => setParams({ edit: 'due-date' })}>Edit notice due date</Button>
             </div>
           )}
         </div>
@@ -248,6 +249,7 @@ export function TaxReturnDetail(): ReactElement {
 
       <TaxReturnFormDialog
         open={editing}
+        focusDueDate={editingDueDate}
         taxReturn={taxReturn}
         stages={stages}
         people={staffPeople}

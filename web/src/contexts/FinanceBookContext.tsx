@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 type FinanceBookContextValue = {
   books: FinanceBook[];
   activeBook: FinanceBook;
-  switchBook: (bookId: number) => void;
+  switchBook: (bookId: number, options?: { remember?: boolean }) => void;
   createBook: (data: { name: string; legal_name: string; kind: FinanceBook['kind']; company_id?: number }) => Promise<void>;
 };
 
@@ -81,10 +81,10 @@ export function FinanceBookGate({ children }: { children: ReactNode }) {
   const activeScope = scope?.organizationId === organizationId ? scope : null;
   scopeRef.current = activeScope;
   const activeBook = activeScope?.books.find((book) => book.id === activeScope.activeId);
-  const switchBook = useCallback((bookId: number) => {
+  const switchBook = useCallback((bookId: number, { remember = true }: { remember?: boolean } = {}) => {
     if (!activeScope || !userId || !activeScope.books.some((book) => book.id === bookId)) return;
     setActiveFinanceBookId(bookId);
-    rememberBookId(storageKey(userId, activeScope.organizationId), bookId);
+    if (remember) rememberBookId(storageKey(userId, activeScope.organizationId), bookId);
     setScope({ ...activeScope, activeId: bookId });
   }, [activeScope, userId]);
   const createBook = useCallback(async (data: { name: string; legal_name: string; kind: FinanceBook['kind']; company_id?: number }) => {

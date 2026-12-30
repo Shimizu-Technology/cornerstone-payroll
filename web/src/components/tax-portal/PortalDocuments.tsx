@@ -148,10 +148,10 @@ function UploadForm({ link, taxReturn, onUploaded }: { link: TaxPortalLink; taxR
 }
 
 /** The return's documents the client may see, and (when allowed) a way to send more. */
-export function PortalDocuments({ link, taxReturn, onUploaded }: {
+export function PortalDocuments({ link, taxReturn, onDocumentsChanged }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
-  onUploaded: () => void;
+  onDocumentsChanged: () => void;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxPortalDocument[]>();
   const [failed, setFailed] = useState(false);
@@ -189,21 +189,20 @@ export function PortalDocuments({ link, taxReturn, onUploaded }: {
       polls.current += 1;
       load(controller.signal).then((next) => {
         if (controller.signal.aborted) return;
-        setDocuments((current) => {
-          const finished = next.filter((document) => !WAITING.has(document.scan_status)
-            && current?.some((before) => before.id === document.id && WAITING.has(before.scan_status)));
-          if (finished.length > 0) {
-            setAnnouncement(finished.map((document) => `${document.filename}: ${PORTAL_SCAN_LABELS[document.scan_status]?.label ?? 'checked'}`).join('. '));
-          }
-          return next;
-        });
+        const finished = next.filter((document) => !WAITING.has(document.scan_status)
+          && documents?.some((before) => before.id === document.id && WAITING.has(before.scan_status)));
+        setDocuments(next);
+        if (finished.length > 0) {
+          setAnnouncement(finished.map((document) => `${document.filename}: ${PORTAL_SCAN_LABELS[document.scan_status]?.label ?? 'checked'}`).join('. '));
+          onDocumentsChanged();
+        }
       }).catch(() => undefined);
     }, SCAN_POLL_MS);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [waiting, documents, load]);
+  }, [waiting, documents, load, onDocumentsChanged]);
 
   const open = async (document: TaxPortalDocument) => {
     setOpening(document.id);
@@ -258,7 +257,7 @@ export function PortalDocuments({ link, taxReturn, onUploaded }: {
       {uploadAllowed && <UploadForm link={link} taxReturn={taxReturn} onUploaded={(saved) => {
         polls.current = 0;
         setDocuments((current) => [saved, ...(current ?? [])]);
-        onUploaded();
+        onDocumentsChanged();
       }} />}
     </section>
   );

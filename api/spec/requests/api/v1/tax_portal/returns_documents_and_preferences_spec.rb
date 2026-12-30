@@ -232,6 +232,18 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       } ])
     end
 
+    it "keeps asking for documents if the only portal uploads were blocked" do
+      clean_document!(published, visible: true, status: "infected", source: "portal")
+      clean_document!(published, visible: true, status: "error", source: "portal")
+      clean_document!(published, visible: true)
+      enforce_as_runtime_role!
+
+      get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("return", "action_items", 0, "kind")).to eq("documents_needed")
+      expect(response.parsed_body.dig("return", "documents", "blocked_count")).to eq(2)
+    end
+
     it "uploads into quarantine, scans, and serves a signed link only once the file is clean" do
       enforce_as_runtime_role!
 

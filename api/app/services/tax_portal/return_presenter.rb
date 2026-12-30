@@ -90,7 +90,7 @@ module TaxPortal
         .group(:tax_return_id, :scan_status, :upload_source).count
         .each_with_object({}) do |((return_id, status, source), count), counts|
           bucket = counts[return_id] ||= empty_counts
-          bucket[:portal_upload_received] = true if source == "portal"
+          bucket[:portal_upload_received] = true if source == "portal" && !BLOCKED_STATUSES.include?(status)
           key = if status == TaxReturnDocument::DOWNLOADABLE_STATUS then :available_count
           elsif BLOCKED_STATUSES.include?(status) then :blocked_count
           else :processing_count

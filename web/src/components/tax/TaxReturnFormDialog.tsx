@@ -108,13 +108,14 @@ interface TaxReturnFormDialogProps {
   clientName?: string;
   /** For a new return: start as a Notice Response. */
   startAsNotice?: boolean;
+  focusDueDate?: boolean;
   stages: TaxWorkflowStage[];
   people?: TaxPersonReference[];
   onClose: () => void;
   onSaved: (saved: TaxReturnDetail) => void;
 }
 
-export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, stages, people = [], onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
+export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, focusDueDate = false, stages, people = [], onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
   const creating = !taxReturn;
   const context = useTaxPractice();
   const draftKey = newReturnDraftKey(context);
@@ -124,7 +125,18 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
   const [failure, setFailure] = useState<string>();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const dueDateRef = useRef<HTMLInputElement>(null);
+  const notice = draft.return_type === 'notice';
   const activeStages = stages.filter((stage) => stage.is_active);
+
+  useEffect(() => {
+    if (!open || !focusDueDate || !notice) return;
+    const frame = window.requestAnimationFrame(() => {
+      dueDateRef.current?.focus({ preventScroll: true });
+      dueDateRef.current?.scrollIntoView?.({ block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, focusDueDate, notice]);
 
   useEffect(() => {
     if (!open) return;
@@ -192,7 +204,6 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
         ? await taxPracticeApi.updateReturn(taxReturn.id, payloadFrom(draft))
         : await taxPracticeApi.createReturn({
           ...payloadFrom(draft), tax_client_id: draft.tax_client_id as number, tax_year: year, return_type: draft.return_type,
-          due_on: draft.return_type === 'notice' ? null : draft.due_on || null,
           tax_workflow_stage_id: optionalId(draft.stage_id),
         });
       if (creating) writeTaxSession(draftKey, null);
@@ -210,7 +221,6 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     }
   }
 
-  const notice = draft.return_type === 'notice';
   const formId = creating ? 'tax-return-new-form' : 'tax-return-edit-form';
   const title = creating ? (notice ? 'New notice response' : 'New tax return') : `Edit ${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}`;
   const description = creating
@@ -231,6 +241,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
       </>}
     >
       <form id={formId} noValidate onSubmit={(event) => { void submit(event); }} className="space-y-6">
+        {creating && notice && draft.due_on && <Alert tone="info">We’ll keep the due date you entered. You can change it after reading the letter.</Alert>}
         {restored && <Alert tone="info">We kept the return you were creating. Pick up where you left off, or cancel to discard it.</Alert>}
         {failure && <Alert tone="error">{failure}</Alert>}
         {creating && (
@@ -276,7 +287,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               <Input label="Notice number (optional)" placeholder="For example CP2000" autoComplete="off" value={draft.notice_number} onChange={(event) => update({ notice_number: event.target.value })} />
               <Input label="Date received (optional)" type="date" value={draft.notice_received_on} onChange={(event) => update({ notice_received_on: event.target.value })} />
               <Input label="Payroll notice reference (optional)" helperText="Only for a letter that also covers payroll." autoComplete="off" value={draft.payroll_notice_reference} onChange={(event) => update({ payroll_notice_reference: event.target.value })} />
-              {!creating && <Input label="Due date" type="date" value={draft.due_on} helperText="Use the due date on the letter, in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
+              {!creating && <Input ref={dueDateRef} label="Due date" type="date" value={draft.due_on} helperText="Use the due date on the letter, in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
             </div>
           </FieldGroup>
         )}

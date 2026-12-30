@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, CircleAlert, CircleCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -18,6 +18,7 @@ export function TaxPortalReturnDetail(): ReactElement {
   const [loaded, setLoaded] = useState<TaxPortalReturn>();
   const [problem, setProblem] = useState<{ missing: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const refreshReturn = useCallback(() => setAttempt((value) => value + 1), []);
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
 
   useEffect(() => {
@@ -107,7 +108,7 @@ export function TaxPortalReturnDetail(): ReactElement {
         </section>
       )}
 
-      <PortalDocuments link={link} taxReturn={taxReturn} onUploaded={() => setAttempt((value) => value + 1)} />
+      <PortalDocuments link={link} taxReturn={taxReturn} onDocumentsChanged={refreshReturn} />
     </div>
   );
 }

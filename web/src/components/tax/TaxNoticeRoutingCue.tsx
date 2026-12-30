@@ -25,22 +25,30 @@ interface TaxNoticeRoutingCueProps {
   where?: 'form' | 'page';
 }
 
-export function PayrollAgencyLettersLink({ fallback }: { fallback?: string }): ReactElement | null {
+function useCanOpenPayrollLetters(): boolean {
   const { user } = useAuth();
-  const allowed = user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations');
-  if (!allowed) return fallback ? <>{fallback}</> : null;
+  return user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations') === true;
+}
+
+function AgencyLettersAnchor({ newTab = false }: { newTab?: boolean }): ReactElement {
+  return <Link to="/app/agency-notices" target={newTab ? '_blank' : undefined} rel={newTab ? 'noopener noreferrer' : undefined} className="font-semibold underline underline-offset-4">Tax agency letters</Link>;
+}
+
+export function PayrollAgencyLettersLink(): ReactElement | null {
+  if (!useCanOpenPayrollLetters()) return null;
   return (
     <>
       For employer payroll notices, open{' '}
-      <Link to="/app/agency-notices" className="font-semibold underline underline-offset-4">Tax agency letters</Link>.
+      <AgencyLettersAnchor />.
     </>
   );
 }
 
 export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutingCueProps): ReactElement {
+  const canOpen = useCanOpenPayrollLetters();
   const listed = routing?.payroll_agency_notice_forms?.length ? routing.payroll_agency_notice_forms : DEFAULT_PAYROLL_FORMS;
   const forms = listed.filter((form) => form !== 'SSA');
-  const destination = routing?.payroll_destination ?? 'Payroll Agency Notices';
+  const destination = 'Tax agency letters';
   const covered = [
     ...(forms.length ? [`Forms ${formList(forms)}`] : []),
     ...(listed.includes('SSA') ? ['SSA filings'] : []),
@@ -53,7 +61,7 @@ export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutin
     >
       <p className="flex items-start gap-2 font-bold">
         <Signpost aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-        <span><PayrollAgencyLettersLink fallback={`Is this an employer payroll notice? Log it in ${destination}, not here.`} /></span>
+        <span>Is this an employer payroll notice? Log it in {canOpen ? <AgencyLettersAnchor newTab={where === 'form'} /> : destination}, not here.</span>
       </p>
       <p className="mt-1">
         Notices about {`${covered.slice(0, -1).join(', ')}, and ${covered[covered.length - 1]}`} belong in {destination}. Income-tax and Guam GRT notices stay here in Tax Practice.

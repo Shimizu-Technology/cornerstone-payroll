@@ -327,7 +327,11 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {state.link.invoice_id && state.link.finance_book_id && (
-              <ButtonLink to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}`} variant={linkedDraft ? 'default' : 'outline'}>
+              <ButtonLink
+                to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}&organization_id=${context.organization_id}`}
+                state={{ taxInvoice: { invoiceId: state.link.invoice_id, returnId } }}
+                variant={linkedDraft ? 'default' : 'outline'}
+              >
                 Open invoice
               </ButtonLink>
             )}

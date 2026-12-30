@@ -348,6 +348,24 @@ describe('returns and documents', () => {
     expect(screen.queryByRole('button', { name: 'Send document' })).toBeNull();
     expect(screen.queryByLabelText('Take a photo')).toBeNull();
   });
+
+  it('brings back the request when the virus check blocks the only upload', async () => {
+    const pending = document({ scan_status: 'pending', downloadable: false, upload_source: 'portal' });
+    mocks.portal.documents.mockResolvedValueOnce({ documents: [pending], meta: { truncated: false } });
+    mocks.portal.getReturn.mockResolvedValueOnce(taxReturn({ action_items: [{
+      kind: 'documents_received', message: 'We received an upload for this return.', upload_allowed: true,
+    }] }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderPortal('/returns/71?profile=11');
+    expect(await screen.findByRole('heading', { name: 'Documents update' })).toBeTruthy();
+    expect(await screen.findByText('Checking for viruses')).toBeTruthy();
+
+    mocks.portal.documents.mockResolvedValue({ documents: [{ ...pending, scan_status: 'infected' }], meta: { truncated: false } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SCAN_POLL_MS); });
+    expect(await screen.findByText('Blocked: virus found')).toBeTruthy();
+    expect(await screen.findByText('Upload the documents your tax preparer asked for.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Documents update' })).toBeNull();
+  });
 });
 
 describe('consents and account links', () => {

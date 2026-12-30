@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -128,6 +128,17 @@ describe('Returns pipeline', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create notice response' }));
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns/71/documents'));
     expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ return_type: 'notice', due_on: null }));
+  });
+
+  it('keeps the due date already entered before switching a new return to a notice', async () => {
+    mocks.api.createReturn.mockResolvedValue(summary({ return_type: 'notice', due_on: '2027-04-15' }));
+    renderList('/tax/returns?new=return&client=5');
+    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    fireEvent.change(within(dialog).getByLabelText('Due date'), { target: { value: '2027-04-15' } });
+    await userEvent.selectOptions(within(dialog).getByLabelText('Type'), 'notice');
+    expect(within(dialog).getByText(/keep the due date you entered/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create notice response' }));
+    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ return_type: 'notice', due_on: '2027-04-15' }));
   });
 
   it('titles the dialog New notice response even when a saved return draft is restored', async () => {
