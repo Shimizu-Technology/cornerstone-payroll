@@ -104,7 +104,8 @@ RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
         first_period, = issue_target({ hours_worked: 20 })
         _, second = issue_target({ hours_worked: 1 })
         frozen_second = second.attributes.deep_dup
-        before_void = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 2 })
+        before_void = described_class.preview(original_pay_period: original_period, employee: employee, corrected_inputs: { hours_worked: 2 },
+          pay_date: Date.new(2024, 1, 26))
         void_before_last_change_rule!(first_period, actor: actor, reason: "Reverse the first positive adjustment")
         expect_ytd_to_match_ledger([ original_item, second ])
         expect(employee.ytd_totals_for(2024).reload.gross_pay).to eq(-9 * original_item.pay_rate)

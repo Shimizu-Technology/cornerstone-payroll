@@ -118,6 +118,21 @@ describe('CorrectivePaycheckModal recorded baseline', () => {
     expect(onIssued).toHaveBeenCalledOnce();
   });
 
+  it('sends the original hours it filled in when recorded hours are below zero, even if staff leave or retype them', async () => {
+    mockSignedBaseline();
+    const { user, onIssued } = setup({ ...item, ...snapshot(10, 150) });
+    const input = screen.getByLabelText('Regular hours') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(12, expect.objectContaining({ corrected_inputs: { hours_worked: 10 } })));
+    await user.clear(input); await user.type(input, '10');
+    await user.type(screen.getByLabelText(/Reason/), 'Put back the original ten hours');
+    const issue = screen.getByRole('button', { name: 'Issue corrective paycheck' }) as HTMLButtonElement;
+    await waitFor(() => expect(issue.disabled).toBe(false));
+    await user.click(issue);
+    expect(api.issue).toHaveBeenCalledWith(12, expect.objectContaining({ corrected_inputs: { hours_worked: 10 } }), expect.any(Function));
+    expect(onIssued).toHaveBeenCalledOnce();
+  });
+
   it('retries and reopens signed history without carrying an earlier edited target or issuing it', async () => {
     mockSignedBaseline();
     api.preview.mockRejectedValueOnce(new Error('Connection unavailable'));

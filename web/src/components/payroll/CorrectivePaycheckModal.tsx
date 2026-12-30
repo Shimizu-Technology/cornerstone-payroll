@@ -170,6 +170,13 @@ function baselineFormInputs(result: CorrectivePaycheckPreview) {
   return inputs;
 }
 
+// Recorded hours below zero can't stay as they are, so the original hours the
+// window puts in those boxes count as edits and are sent.
+function repairedHours(result: CorrectivePaycheckPreview): ReadonlySet<string> {
+  const recorded = result.recorded ?? result.original;
+  return new Set(HOUR_FIELDS.filter(field => (recorded[field] ?? 0) < 0));
+}
+
 async function fetchRecordedBaseline(periodId: number, originalItem: PayrollItem) {
   const employee_id = originalItem.employee_id;
   try {
@@ -298,7 +305,8 @@ export function CorrectivePaycheckModal({
         setBaseline(recorded);
         setPayLines(lines);
         setLineAmounts(recordedLineAmounts(lines));
-        setLoaded(loadedFrom(inputs, lines));
+        setLoaded(loadedFrom(recordedFormInputs(recorded), lines));
+        setEdited(repairedHours(result));
         reviewedKey.current = reviewKey(payDate, {});
         setForm(current => ({ ...current, ...inputs }));
         setPreviewKey(reviewedKey.current);
@@ -381,7 +389,8 @@ export function CorrectivePaycheckModal({
           reviewedKey.current = reviewKey(form.pay_date, {});
           setForm(current => ({ ...current, ...inputs }));
           setLineAmounts(recordedLineAmounts(lines));
-          setLoaded(loadedFrom(inputs, lines));
+          setLoaded(loadedFrom(recordedFormInputs(recorded), lines));
+          setEdited(repairedHours(result));
         } else {
           // Someone else's correction changed what is recorded: a box whose
           // amount is now what is recorded isn't an edit any more, and boxes
