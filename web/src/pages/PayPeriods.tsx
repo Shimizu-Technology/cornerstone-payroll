@@ -80,6 +80,19 @@ function clientApprovalLabel(period: PayRunListRecord): string | undefined {
   }
 }
 
+/**
+ * What a payday's row says about the client's files. A client with payroll file
+ * sending off says so: with no words, staff can't tell "sent" from "not tracked".
+ * They can still share a file in Messages, so it speaks of the setup only.
+ */
+function clientFilesNote(period: PayRunListRecord, clientSendsFiles: boolean | undefined): string | undefined {
+  if (period.client_files_status) return CLIENT_FILES_LABEL[period.client_files_status];
+  const waiting = period.record_type === 'native' && period.status === 'draft' && period.run_purpose === 'regular' && period.correction_status !== 'voided'
+    // Comparison and practice runs never take client files, whatever the setup.
+    && !period.parallel_run && !period.test_workspace_role;
+  return waiting && clientSendsFiles === false ? 'This client isn’t set up to send payroll files here' : undefined;
+}
+
 function payPeriodListStatus(period: PayRunListRecord): string {
   if (period.correction_status === 'voided') return 'Voided';
   return period.status === 'locked' ? 'Locked' : payPeriodStatusConfig[period.status]?.label || period.status;
@@ -87,6 +100,8 @@ function payPeriodListStatus(period: PayRunListRecord): string {
 
 interface PayPeriodMobileCardProps {
   period: PayRunListRecord;
+  /** False when this client isn't set up to send payroll files. */
+  clientSendsFiles?: boolean;
   readOnly: boolean;
   commitBlocked: boolean;
   actionInFlight: string | null;
@@ -105,6 +120,7 @@ interface PayPeriodMobileCardProps {
 
 function PayPeriodMobileCard({
   period,
+  clientSendsFiles,
   readOnly,
   commitBlocked,
   actionInFlight,
@@ -119,6 +135,7 @@ function PayPeriodMobileCard({
   onEnterHours,
 }: PayPeriodMobileCardProps): ReactElement {
   const clientApproval = clientApprovalLabel(period);
+  const filesNote = clientFilesNote(period, clientSendsFiles);
 
   return (
     <div role="group" aria-label={`Pay period ${formatDateRange(period.start_date, period.end_date)}`}>
@@ -156,7 +173,7 @@ function PayPeriodMobileCard({
         {period.test_workspace_role === 'practice' && <span className="inline-flex items-center"><Badge variant="info">Practice payroll</Badge><HelpTip label="practice payroll">A real completed payroll recreated for training, with original inputs but no copied result.</HelpTip></span>}
         {!readOnly && period.parallel_run && <span className="inline-flex items-center"><Badge variant="info"><LockKeyhole className="mr-2 h-3 w-3" />Parallel · cannot commit</Badge><HelpTip label="parallel payroll">This payroll is for comparison only. It cannot trigger payment, checks, filing, or a live commit.</HelpTip></span>}
       </div>
-      {period.client_files_status && <p className="mt-2 text-sm text-neutral-700">{CLIENT_FILES_LABEL[period.client_files_status]}</p>}
+      {filesNote && <p className="mt-2 text-sm text-neutral-700">{filesNote}</p>}
       <div className="mt-4 grid grid-cols-2 gap-3">
         <MobileField label="Employees" value={period.employee_count || 0} />
         <MobileField label="Gross" value={period.total_gross ? formatCurrency(period.total_gross) : '—'} />
@@ -195,6 +212,7 @@ export function PayPeriods() {
   const { activeCompanyId, activeCompany } = useCompany();
   const trainingReplayWorkspace = activeCompany?.test_workspace_purpose === 'training_replay';
   // When the client must approve, staff approval also sends the payroll to them.
+  const clientSendsFiles = activeCompany?.portal_payroll_files_enabled;
   const approveSendsToClient = activeCompany?.client_payroll_approval_required === true;
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
   const canChangeCheckNumber = canManageCheckSettings && !readOnlyWorkspace;
@@ -1249,6 +1267,7 @@ export function PayPeriods() {
                   <PayPeriodMobileCard
                     key={period.key}
                     period={period}
+                    clientSendsFiles={clientSendsFiles}
                     readOnly={readOnlyWorkspace || period.test_workspace_role === 'baseline'}
                     commitBlocked={trainingReplayWorkspace || Boolean(period.parallel_run)}
                     actionInFlight={actionInFlight}
@@ -1301,7 +1320,7 @@ export function PayPeriods() {
                           {period.test_workspace_role === 'baseline' && <span className="inline-flex items-center"><Badge variant="warning">Locked reference history</Badge><HelpTip label="locked reference history">Copied payrolls preserve year-to-date totals and cannot be edited.</HelpTip></span>}
                           {period.test_workspace_role === 'practice' && <span className="inline-flex items-center"><Badge variant="info">Practice payroll</Badge><HelpTip label="practice payroll">A real completed payroll recreated for training, with original inputs but no copied result.</HelpTip></span>}
                         </div>
-                        {period.client_files_status && <p className="mt-1 text-xs text-neutral-700">{CLIENT_FILES_LABEL[period.client_files_status]}</p>}
+                        {clientFilesNote(period, clientSendsFiles) && <p className="mt-1 max-w-[13rem] whitespace-normal text-xs text-neutral-700">{clientFilesNote(period, clientSendsFiles)}</p>}
                       </TableCell>
                       <TableCell className={rowTone}>
                         <span className="text-sm text-neutral-700">

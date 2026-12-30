@@ -369,7 +369,7 @@ export function EmployeeList() {
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={() => navigate(employeeContactDetailsPath(companyId))}>
               <Mail className="w-4 h-4 mr-2" />
-              {isClient ? 'Contact details' : 'Contact Details'}
+              {isClient ? 'Employee contact details' : 'Contact Details'}
               {typeof companyMeta?.needs_contact_details_count === 'number' && companyMeta.needs_contact_details_count > 0 && (
                 <Badge variant="warning" className="ml-2">
                   {companyMeta.needs_contact_details_count}

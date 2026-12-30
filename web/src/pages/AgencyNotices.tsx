@@ -1095,8 +1095,10 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                 value={noticeCode}
                 onChange={e => setNoticeCode(e.target.value)}
                 placeholder="e.g., CP161, LTR 2645C, DRT-W1"
+                aria-describedby="create-notice-code-help"
                 required
               />
+              <p id="create-notice-code-help" className="mt-1 text-xs text-neutral-600">Usually near the top of the letter. If it has none, type None.</p>
             </div>
 
             <div className="sm:col-span-2">

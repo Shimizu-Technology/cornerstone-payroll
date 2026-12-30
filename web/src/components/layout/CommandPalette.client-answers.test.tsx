@@ -5,15 +5,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { CommandPalette } from './CommandPalette';
 
+const mocks = vi.hoisted(() => ({ access: 'manager', sendsFiles: true, entitlements: undefined as unknown }));
+
 // What clients typed in the wave 6 retest and found nothing for.
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { role: 'client' }, isAdmin: false, isSuperAdmin: false, isAccountant: false, isClient: true, hasCapability: () => false,
+  user: { role: 'client', client_access_level: mocks.access }, isAdmin: false, isSuperAdmin: false, isAccountant: false, isClient: true, hasCapability: () => false, entitlements: mocks.entitlements,
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  companies: [], activeCompany: { id: 1 }, activeCompanyId: 1, activeOrganizationId: 1, canViewClientManagement: false, canSwitchCompany: false, switchCompany: vi.fn(),
+  companies: [], activeCompany: { id: 1, portal_payroll_files_enabled: mocks.sendsFiles }, activeCompanyId: 1, activeOrganizationId: 1, canViewClientManagement: false, canSwitchCompany: false, switchCompany: vi.fn(),
 }) }));
-beforeEach(() => { Element.prototype.scrollIntoView = vi.fn(); });
+beforeEach(() => { mocks.access = 'manager'; mocks.sendsFiles = true; mocks.entitlements = undefined; Element.prototype.scrollIntoView = vi.fn(); });
 afterEach(cleanup);
 
 function renderPalette(): ReturnType<typeof render> {
@@ -51,6 +53,31 @@ it.each(['W-2', 'w2', 'W-2GU'])('answers "%s" with where the staff W-2s are, in 
   expect(screen.queryByText('Nothing matches')).toBeNull();
   await user.click(screen.getByRole('button', { name: /Where are my staff's W-2s\?/ }));
   expect(screen.getByText('Reports page')).toBeTruthy();
+});
+
+it.each([
+  ['bookkeeper', 'Messages'], ['accountant', 'Messages'], ['phone number', 'Employee contact details'],
+  ['owner pay', 'Owner pay and other changes'], ['recurring', 'Owner pay and other changes'], ['same every payday', 'Owner pay and other changes'],
+])('answers a client typing "%s" with %s first', async (query, page) => {
+  const user = userEvent.setup();
+  renderPalette();
+  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  const first = screen.getAllByRole('button').find((button) => button.closest('.space-y-1'));
+  expect(first?.textContent).toContain(page);
+});
+
+it.each([
+  ['a view-only login', 'viewer', true, undefined],
+  ['a client that sends no payroll files', 'manager', false, undefined],
+  ['a client whose plan has no portal', 'manager', true, { enforcement_mode: 'enforced', company_modules: ['core.payroll'] }],
+])('never sends %s to a change form it can’t use', async (_who, access, sendsFiles, entitlements) => {
+  mocks.entitlements = entitlements;
+  mocks.access = access;
+  mocks.sendsFiles = sendsFiles;
+  const user = userEvent.setup();
+  renderPalette();
+  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'owner pay');
+  expect(screen.queryByText(/Owner pay and other changes/)).toBeNull();
 });
 
 it('suggests words that find something for a client', async () => {

@@ -172,6 +172,8 @@ export function PayRunHoursWorksheet({
               className="w-full border-b p-4 text-left transition-colors hover:bg-neutral-50/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:ring-inset"
               onClick={() => setHoursTableOpen(prev => !prev)}
               onKeyDown={(event) => {
+                // Only when the header itself has focus: a space typed in the search box ("Ken Tanaka") closed the sheet (retest, V4).
+                if (event.target !== event.currentTarget) return;
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   setHoursTableOpen(prev => !prev);
