@@ -848,6 +848,7 @@ it('starts a period-linked conversation via the period message endpoint when ope
   );
 
   expect(await screen.findByText(/Payroll Nov 2–15, 2026/)).toBeTruthy();
+  expect(screen.getByText('This conversation stays linked to this pay period.')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('Message Cornerstone'), { target: { value: 'Hours question' } });
   fireEvent.click(newSend());
 
@@ -859,6 +860,17 @@ it('starts a period-linked conversation via the period message endpoint when ope
   fireEvent.change(screen.getByPlaceholderText('Reply Cornerstone'), { target: { value: 'Follow-up' } });
   fireEvent.click(replySend());
   await waitFor(() => expect(api.createMessage).toHaveBeenCalledWith(88, expect.objectContaining({ body: 'Follow-up' })));
+});
+
+it('tells a view-only person their question is named after the pay period, not linked to it', async () => {
+  auth.isClientViewer = true;
+  const periodApi = {
+    get: vi.fn().mockResolvedValue({ data: { id: null, ref: '2026-11-02_2026-11-15', label: 'Nov 2–15, 2026', thread_id: null } }),
+    message: vi.fn(),
+  };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=2026-11-02_2026-11-15']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} audienceLabel="Cornerstone" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByText('The conversation is named after this pay period, so the firm knows which one you mean.')).toBeTruthy();
+  expect(screen.queryByText(/stays linked/)).toBeNull();
 });
 
 it('opens the existing period thread directly when period_ref already has a thread', async () => {

@@ -324,8 +324,12 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(screen.queryByText('Ana Cruz')).toBeNull();
   });
   it('shows a firm owner in no review group everyone, with no buttons and no week', async () => {
-    const viewOnly = whosWorking.working.map((row) => ({ ...row, site_name: undefined, attendance: undefined, view_only: true }));
-    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: viewOnly, whole_team: true, review_groups_assigned: false });
+    // Just what the server sends about someone outside their groups.
+    const viewOnly = whosWorking.working.map((row, index) => ({
+      employee_id: row.employee_id, full_name: row.full_name, shift_id: row.shift_id, status: index === 0 ? 'on_break' as const : 'working' as const,
+      clocked_in_at: row.clocked_in_at, elapsed_seconds: 7200, work_category_name: row.work_category_name, view_only: true,
+    }));
+    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: viewOnly, scheduled_not_clocked_in: [], whole_team: true, review_groups_assigned: false });
     const getActivity = vi.spyOn(timekeepingScheduleApi, 'getActivity').mockRejectedValue(new ApiError('No group', 403, undefined, { code: 'reviewer_scope_required' }));
     render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);
     expect(await screen.findByText("You can see who's working. To approve hours, you need to be added as a reviewer.")).toBeTruthy();
@@ -333,6 +337,11 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(screen.getAllByText('Ana Cruz').length).toBeGreaterThan(0);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('button', { name: /clock out|break|switch|record/i })).toBeNull();
+    const first = screen.getAllByText(viewOnly[0].full_name, { selector: '.font-medium' })[0].closest('li')!;
+    expect(first.textContent).toContain('in for 2h');
+    expect(first.textContent).toContain('On break');
+    expect(first.textContent).not.toMatch(/worked|lunch|\(since/i);
+    expect(screen.queryByText(/\d+ late|still to start|Scheduled today, not clocked in/)).toBeNull();
     // The week they may not see isn't asked for again.
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(2));

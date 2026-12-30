@@ -31,26 +31,27 @@ export interface WhosWorkingShiftRow {
   status: 'working' | 'on_break';
   clocked_in_at: string;
   elapsed_seconds: number;
-  worked_seconds_so_far: number;
+  /** This and everything below marked optional is left out for a view-only row. */
+  worked_seconds_so_far?: number;
   /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
   worked_seconds_before_break?: number | null;
-  on_break_since: string | null;
-  break_elapsed_seconds: number | null;
-  break_type: string | null;
+  on_break_since?: string | null;
+  break_elapsed_seconds?: number | null;
+  break_type?: string | null;
   /** The company's name for the break, when it has one (W-B1). */
   break_type_label?: string | null;
   work_category_id?: string | null;
   work_category_name: string | null;
   site_name?: string | null;
-  stale: boolean;
-  stale_reason: string | null;
+  stale?: boolean;
+  stale_reason?: string | null;
   attendance?: AttendanceSummary | null;
-  /** Outside this person's review groups: they may look, nothing more. The work site and attendance are left out. */
+  /** Outside this person's review groups: they see who is in and whether they're on a break, nothing more. */
   view_only?: boolean;
 }
 
+/** Scheduled and not clocked in. Only ever people in this person's own review groups. */
 export interface WhosWorkingScheduledRow {
-  view_only?: boolean;
   employee_id: number;
   full_name: string;
   state: 'starting' | 'late' | 'missed' | 'upcoming';
@@ -69,7 +70,7 @@ export interface WhosWorkingBoardData {
   as_of: string;
   work_date: string;
   review_groups_assigned?: boolean;
-  /** A firm owner or admin: everyone at the company is listed, whatever the review group. */
+  /** A firm owner or admin: everyone clocked in is listed, whatever the review group. */
   whole_team?: boolean;
   /** The company's long-break limits in seconds, by break type. */
   long_break_limits?: Record<string, number>;
@@ -131,7 +132,7 @@ export function notInYetCount(data: WhosWorkingBoardData): number {
  * the break's start and the answer's time when the count is missing. Null when there is no open break.
  */
 export function breakSecondsAsOf(
-  row: { break_elapsed_seconds?: number | null; on_break_since: string | null },
+  row: { break_elapsed_seconds?: number | null; on_break_since?: string | null },
   asOf: string,
 ): number | null {
   if (row.break_elapsed_seconds != null && Number.isFinite(row.break_elapsed_seconds)) return row.break_elapsed_seconds;

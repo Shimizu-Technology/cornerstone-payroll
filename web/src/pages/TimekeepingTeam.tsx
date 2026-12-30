@@ -846,7 +846,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         <h1 className="text-2xl font-semibold">Who&apos;s working</h1>
         <p className="mt-1 text-sm text-neutral-600">
           {working.whole_team
-            ? `Everyone at this company.${boardOnly ? '' : ' You can change time for people in your review groups only.'}`
+            ? `Everyone clocked in at this company.${boardOnly ? '' : ' You see schedules and can change time for your review groups only.'}`
             : 'Workers in your review groups.'} Who&apos;s working refreshes every 30 seconds. Times are Guam time.
         </p>
       </div>
@@ -866,7 +866,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           {/* Not a live region: it changes every 30 seconds. */}
           <p className="text-sm text-neutral-600">
             As of {formatGuamTime(working.as_of)} · {working.summary.working_count} working · {working.summary.on_break_count} on break
-            {' · '}{working.summary.late_count} late · {working.summary.missed_count} missed · {working.summary.starting_count + working.summary.upcoming_count} still to start
+            {!boardOnly && <>
+              {' · '}{working.summary.late_count} late · {working.summary.missed_count} missed · {working.summary.starting_count + working.summary.upcoming_count} still to start
+              {working.whole_team && ' in your review groups'}
+            </>}
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -880,21 +883,31 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <span className="font-medium">{row.full_name}</span>{' '}
                     <span className="text-neutral-600">
                       since {formatGuamTime(row.clocked_in_at)} ·{' '}
-                      <LiveDuration
+                      {/* View only: how long they've been in. Their break's kind and times stay with their reviewer. */}
+                      {row.view_only ? <>
+                        in for{' '}
+                        <LiveDuration
+                          seconds={row.elapsed_seconds ?? null}
+                          baseAtMs={workingReceivedAtMs}
+                          identity={`${row.shift_id}:in:${row.clocked_in_at}`}
+                          className="tabular-nums"
+                          testId="team-live-in"
+                        />
+                      </> : <><LiveDuration
                         // During an unpaid lunch the server sends the worked time as of the lunch's
                         // start, and it holds there; a paid break is worked time and keeps counting.
-                        seconds={row.worked_seconds_before_break ?? row.worked_seconds_so_far}
+                        seconds={row.worked_seconds_before_break ?? row.worked_seconds_so_far ?? null}
                         baseAtMs={workingReceivedAtMs}
                         identity={`${row.shift_id}:worked:${row.clocked_in_at}`}
                         running={!(row.status === 'on_break' && row.break_type === 'unpaid_meal')}
                         className="tabular-nums"
                         testId="team-live-worked"
-                      />{' '}worked
-                      {row.status === 'on_break' && (
+                      />{' '}worked</>}
+                      {row.status === 'on_break' && !row.view_only && (
                         <>
                           {' · '}
                           <span className="whitespace-nowrap font-medium text-neutral-800">
-                            On {formatBreakLabel(row.break_type, row.break_type_label).toLowerCase()}
+                            On {formatBreakLabel(row.break_type ?? null, row.break_type_label).toLowerCase()}
                             {breakSecondsAsOf(row, working.as_of) !== null && (
                               <>
                                 {' · '}

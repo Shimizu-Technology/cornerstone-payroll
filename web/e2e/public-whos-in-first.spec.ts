@@ -176,6 +176,10 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: "Review Ana Cruz's shift" }).click();
       const drawer = page.getByTestId('shift-fix-drawer');
       await expect(drawer.getByLabel('Clock in', { exact: true })).toBeVisible();
+      // It opens growing from 98% (.dialog-panel), when a 44px control measures 43; measure once it's still.
+      await drawer.evaluate(async (element) => {
+        await Promise.all((element.closest('.dialog-panel')?.getAnimations() ?? []).map((animation) => animation.finished));
+      });
       const controls = await boxes(drawer.locator('button:visible, select:visible, input:visible:not([type=checkbox]):not([type=radio])'));
       expect(controls.length).toBeGreaterThan(5);
       expect(new Set(controls.map((box) => box.height)), JSON.stringify(controls)).toEqual(new Set([44]));

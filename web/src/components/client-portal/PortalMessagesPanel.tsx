@@ -755,7 +755,9 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
               {linkedPeriod && (
                 <div className="mb-3 rounded-md border border-primary-200 bg-primary-50/70 px-3 py-2 text-sm text-neutral-900">
                   <p className="font-semibold">Payroll {linkedPeriod.label}</p>
-                  <p className="mt-0.5 text-xs text-neutral-700">This conversation stays linked to this pay period.</p>
+                  <p className="mt-0.5 text-xs text-neutral-700">{textOnly && !linkedPeriod.thread_id
+                    ? 'The conversation is named after this pay period, so the firm knows which one you mean.'
+                    : 'This conversation stays linked to this pay period.'}</p>
                   <button type="button" onClick={clearPeriodLink} className="mt-1 inline-flex min-h-11 items-center text-xs font-semibold text-primary-800 underline">
                     Start a general conversation instead
                   </button>

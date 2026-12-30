@@ -720,7 +720,13 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
           body = response.parsed_body
           expect(body).to include("review_groups_assigned" => false, "whole_team" => true)
           expect(body["working"].map { |row| row["full_name"] }).to contain_exactly(ana.full_name, ben.full_name)
-          expect(body["working"].map(&:keys).flatten.uniq).to match_array(Timekeeping::TeamActivity::VIEW_ONLY_FIELDS + [ "view_only" ])
+          # Written out by hand: a field added in the code has to be added here on purpose too.
+          expect(body["working"].map(&:keys)).to all(match_array(%w[
+            employee_id full_name shift_id status clocked_in_at elapsed_seconds work_category_name view_only
+          ]))
+          expect(body.keys).to match_array(%w[
+            company_id timezone as_of work_date review_groups_assigned whole_team working scheduled_not_clocked_in summary
+          ])
           expect(body["working"]).to all(include("view_only" => true, "elapsed_seconds" => 1800))
           expect(body["summary"]).to include("total_clocked_in" => 2, "working_count" => 2)
           expect(response.body).not_to include("Harbor Kitchen", "latitude", "longitude", "\"notes\"", "allowed_work_categories", "24.50", "31.75", other_emp.full_name)
@@ -728,7 +734,46 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       end
     end
 
-    it "lists scheduled people outside the groups as view only, and people in no group at all" do
+    it "says only that someone outside the groups is on a break, never the break's name, kind or times" do
+      type = TimekeepingBreakType.create!(company: company, name: "Blood sugar check", kind: "paid_rest", paid: true, expected_minutes: 10, sort_order: 50, created_by_user: org_admin)
+      shift = TimekeepingShift.active.find_by!(company_id: company.id, clock_subject_id: ensure_subject(ana).id)
+      post "/api/v1/employee/clock/breaks/start", headers: phone_headers_for(worker_ana, link_ana),
+        params: { action_key: "named-break", company_break_type_id: type.id.to_s }.to_json
+      expect(response).to have_http_status(:created), response.body
+      expect(shift.reload.status).to eq("on_break")
+      travel 5.minutes
+
+      admin = staff_user(:org_admin, "whole")
+      (board_paths + [ "/api/v1/admin/timekeeping_today" ]).each do |path|
+        get path, headers: staff_headers(admin)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.body).not_to match(/blood sugar|break_type|on_break_since|break_elapsed|before_break|break_options|paid_rest/i)
+        board = response.parsed_body["whos_working"] || response.parsed_body
+        row = board["working"].find { |person| person["full_name"] == ana.full_name }
+        expect(row).to include("status" => "on_break", "view_only" => true, "elapsed_seconds" => 2100)
+        expect(board["summary"]).to include("working_count" => 1, "on_break_count" => 1)
+      end
+
+      # Ana's own reviewer still reads it.
+      get board_paths.first, headers: staff_headers(config_only_accountant)
+      expect(response.parsed_body["working"].find { |person| person["full_name"] == ana.full_name }).to include("break_type_label" => "Blood sugar check")
+
+      # An admin who reviews only North still doesn't, for someone in South.
+      north_admin = staff_user(:org_admin, "north")
+      TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.assign_reviewer!(company: company, review_group_id: @north, user_id: north_admin.id, authorize: ->(_locked) { org_admin })
+      end
+      post "/api/v1/employee/clock/breaks/start", headers: phone_headers_for(worker_ben, link_ben),
+        params: { action_key: "named-break-ben", company_break_type_id: type.id.to_s }.to_json
+      expect(response).to have_http_status(:created), response.body
+      get board_paths.first, headers: staff_headers(north_admin)
+      rows = response.parsed_body["working"].index_by { |person| person["full_name"] }
+      expect(rows[ana.full_name]).to include("break_type_label" => "Blood sugar check")
+      expect(rows[ben.full_name].to_json).to include("on_break")
+      expect(rows[ben.full_name].to_json).not_to match(/blood sugar|break_type|break_since|break_elapsed/i)
+    end
+
+    it "lists people in no group once they clock in, and never who is scheduled outside the viewer's groups" do
       nia = create(:employee, company: company, department: nil, first_name: "Nia", last_name: "Nogroup")
       TimekeepingShift.create!(company_id: company.id, clock_subject: ensure_subject(nia), module_switch: @phone_switch, status: "working",
         entry_source: "manual_recovery", clocked_in_at: 1.hour.ago, clock_in_work_date: PayrollBusinessClock.today,
@@ -738,7 +783,9 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
       get board_paths.first, headers: staff_headers(staff_user(:org_admin, "whole"))
       expect(response.parsed_body["working"].map { |row| row["full_name"] }).to include(nia.full_name)
-      expect(response.parsed_body["scheduled_not_clocked_in"].sole).to include("full_name" => sam_emp.full_name, "view_only" => true)
+      expect(response.parsed_body["scheduled_not_clocked_in"]).to eq([])
+      expect(response.parsed_body["summary"]).to include("total_clocked_in" => 3, "starting_count" => 0, "late_count" => 0, "missed_count" => 0, "upcoming_count" => 0)
+      expect(response.body).not_to include(sam_emp.full_name, "scheduled_shift")
 
       # A reviewer who isn't an owner or admin still sees only their own groups.
       get board_paths.first, headers: staff_headers(config_only_accountant)
@@ -760,6 +807,25 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         expect(rows[ben.full_name]).to include("view_only" => true)
         expect(rows[ben.full_name]).not_to have_key("site_name")
       end
+
+      # Scheduled people come from the admin's own group only, in the list and in its counts.
+      cal = create(:employee, company: company, department: nil, first_name: "Cal", last_name: "North")
+      dee = create(:employee, company: company, department: nil, first_name: "Dee", last_name: "South")
+      TenantScope.with_company(company.id) do
+        { cal => @north, dee => @south }.each do |person, group|
+          Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: person.id, params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: group },
+            authorize: ->(_locked) { org_admin })
+        end
+      end
+      travel 1.minute
+      [ cal, dee ].each do |person|
+        TimekeepingScheduledShift.create!(company: company, employee: person, clock_subject: ensure_subject(person),
+          work_date: PayrollBusinessClock.today, starts_at: 2.hours.from_now, ends_at: 6.hours.from_now, status: "scheduled", created_by_user: org_admin)
+      end
+      get board_paths.first, headers: staff_headers(admin)
+      expect(response.parsed_body["scheduled_not_clocked_in"].map { |row| row["full_name"] }).to eq([ cal.full_name ])
+      expect(response.parsed_body["summary"]).to include("total_clocked_in" => 2, "upcoming_count" => 1)
+      expect(response.body).not_to include(dee.full_name)
 
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(admin)
       open_clocks = response.parsed_body["categories"].find { |row| row["category"] == "open_clocks" }
@@ -817,6 +883,34 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
           expect(response.parsed_body["code"]).to eq("reviewer_scope_required"), "POST #{path}: #{response.body.first(300)}"
         end
       end.not_to change { [ TimekeepingShift.count, TimekeepingBreak.count, TimekeepingShiftReviewDecision.count, TimekeepingShiftCorrection.count, shift.reload.updated_at ] }
+    end
+
+    it "refuses returning a finished shift, one at a time or in bulk, from an admin in no group" do
+      admin = staff_user(:org_admin, "whole")
+      post "/api/v1/employee/clock/out", params: { action_key: "team-ana-out" }.to_json, headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:ok), response.body
+      shift = TimekeepingShift.find_by!(company_id: company.id, clock_subject_id: ensure_subject(ana).id)
+      # The version a real reviewer sees, so only the missing review group can refuse this.
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}", headers: staff_headers(config_only_accountant)
+      expect(response).to have_http_status(:ok), response.body
+      seen = response.parsed_body.fetch("shift").fetch("source_revision")
+      version = { expected_correction_revision: seen.fetch("correction_revision"), expected_decision_number: seen.fetch("decision_number"),
+        expected_revision_token: seen.fetch("revision_token") }
+
+      expect do
+        %w[needs_correction approved denied].each do |status|
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}/decisions", headers: staff_headers(admin),
+            params: version.merge(review_status: status, reason: "Please check the end time", action_key: "one-#{status}").to_json
+          expect(response).to have_http_status(:forbidden), "#{status}: #{response.body}"
+          expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+          next if status == "denied" # Bulk review only approves or returns.
+
+          post "/api/v1/admin/timekeeping_reviews/bulk_decisions", headers: staff_headers(admin),
+            params: { review_status: status, reason: "Please check the end time", action_key: "bulk-#{status}", items: [ version.merge(shift_id: shift.id) ] }.to_json
+          expect(response).to have_http_status(:forbidden), "bulk #{status}: #{response.body}"
+          expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+        end
+      end.not_to change { [ TimekeepingShiftReviewDecision.count, shift.reload.attributes ] }
     end
 
     it "keeps today's rule for managers and accountants in no group" do

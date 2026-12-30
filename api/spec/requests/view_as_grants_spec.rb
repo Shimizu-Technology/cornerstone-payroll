@@ -192,6 +192,22 @@ RSpec.describe "View-only support sessions", type: :request do
     end
   end
 
+  it "refuses a staff message under a valid grant, while the same person can send it without one" do
+    thread = create(:client_portal_thread, company: company, created_by: client)
+    path = "/api/v1/admin/portal_threads/#{thread.id}/messages"
+    headers = viewing(token_for)
+    get "/api/v1/client/portal_threads", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    [ [ path, { body: "Hello" } ], [ "/api/v1/admin/portal_threads", { subject: "Hello", body: "Hello" } ] ].each do |target, params|
+      expect { post target, params: params, headers: headers, as: :json }.not_to change { [ ClientPortalThread.count, ClientPortalMessage.count ] }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to include("code" => "view_as_read_only")
+    end
+
+    post path, params: { body: "Hello" }, headers: headers.except(ViewAsGrant::HEADER).merge("X-Company-Id" => company.id.to_s), as: :json
+    expect(response).to have_http_status(:created), response.body
+  end
+
   it "refuses writes across payroll, client, signup and employee account controllers" do
     token = token_for
     headers = viewing(token)

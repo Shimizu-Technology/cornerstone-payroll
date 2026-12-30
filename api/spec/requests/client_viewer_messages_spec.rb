@@ -7,6 +7,7 @@ require "rails_helper"
 # client_viewer_access_spec.rb sweeps every other client write.
 RSpec.describe "Client viewer messages", type: :request do
   include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
   let(:company) { create(:company, organization: organization, name: "Example Bakery") }
@@ -46,6 +47,15 @@ RSpec.describe "Client viewer messages", type: :request do
     PayrollSubmissionPeriod.create!(company_id: target.id, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), source: "schedule")
   end
 
+  # Runs the block (the access ending) just before the message's locks are
+  # taken, after the request passed its first checks.
+  def while_waiting_for_the_lock
+    allow(ModuleSwitch).to receive(:with_open_locks).and_wrap_original do |original, *args, **options, &block|
+      yield
+      original.call(*args, **options, &block)
+    end
+  end
+
   def expect_view_only(error = ClientPortalAccess::VIEW_ONLY)
     expect(response).to have_http_status(:forbidden), response.body
     expect(response.parsed_body).to eq("error" => error, "code" => "client_view_only")
@@ -71,13 +81,104 @@ RSpec.describe "Client viewer messages", type: :request do
     expect(thread.reload.status).to eq("open")
   end
 
-  it "lets a viewer ask about a payday on their list" do
-    period = period_for(company)
-    message_about(period.id)
-    expect(response).to have_http_status(:created), response.body
-    expect(period.reload.client_portal_thread.messages.sole).to have_attributes(author_id: viewer.id)
-    expect(period.submissions).to be_empty
-    expect(period.status).to eq(PayrollSubmissionPeriod.new.status)
+  describe "a message about a payday" do
+    let(:pay_period) { create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 18)) }
+    let(:unsaved_ref) { "2026-12-01_2026-12-14" }
+
+    before { travel_to(Time.zone.parse("2026-12-16 10:00")) }
+    after { travel_back }
+
+    it "from a viewer about an unsaved payday is an ordinary conversation named after the dates, and saves nothing else" do
+      pay_period
+      expect { message_about(unsaved_ref, idempotency_key: "first") }
+        .not_to change { [ PayrollSubmissionPeriod.count, pay_period.reload.attributes ] }
+      expect(response).to have_http_status(:created), response.body
+      created = ClientPortalThread.find(response.parsed_body.fetch("thread_id"))
+      expect(created).to have_attributes(company_id: company.id, created_by_id: viewer.id, subject: "Payroll Dec 1–14, 2026", status: "open")
+      expect(created.messages.sole).to have_attributes(author_id: viewer.id, body: "A question about this payday.")
+      expect(PortalNotificationEvent.where(event_type: "client_message", actor: viewer).count).to eq(1)
+      expect(AuditLog.where(user_id: viewer.id).pluck(:action)).to include("client_portal_threads#create", "client_portal_messages#create")
+
+      # The same request again answers with the same conversation; other words under its key are refused.
+      expect { message_about(unsaved_ref, idempotency_key: "first") }.not_to change { [ ClientPortalThread.count, ClientPortalMessage.count ] }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("thread_id")).to eq(created.id)
+      message_about(unsaved_ref, idempotency_key: "first", body: "Something else")
+      expect(response).to have_http_status(:conflict)
+
+      # A manager's message still saves the pay period and matches its pay run.
+      expect { message_about(unsaved_ref, manager) }.to change(PayrollSubmissionPeriod, :count).by(1)
+      expect(PayrollSubmissionPeriod.last).to have_attributes(pay_period_id: pay_period.id)
+      expect(PayrollSubmissionPeriod.last.client_portal_thread.messages.sole.author_id).to eq(manager.id)
+    end
+
+    it "from a viewer about a saved payday joins its conversation, and leaves the payday alone when it has none" do
+      period = period_for(company)
+      expect { message_about(period.id) }.not_to(change { period.reload.attributes })
+      expect(response).to have_http_status(:created), response.body
+      expect(ClientPortalThread.find(response.parsed_body.fetch("thread_id")).subject).to eq("Payroll Dec 1–14, 2026")
+
+      message_about(period.id, manager)
+      shared = period.reload.client_portal_thread
+      2.times { message_about(period.id, idempotency_key: "again") }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("thread_id")).to eq(shared.id)
+      expect(shared.messages.order(:id).pluck(:author_id)).to eq([ manager.id, viewer.id ])
+    end
+  end
+
+  it "keeps a viewer's messages in the company they are looking at, moving between two" do
+    CompanyAssignment.create!(user: viewer, company: sibling)
+    2.times do |turn|
+      [ company, sibling ].each do |target|
+        start_conversation(target: target, subject: "#{target.name} #{turn}")
+        expect(response).to have_http_status(:created), response.body
+        own = ClientPortalThread.find(response.parsed_body.dig("data", "id"))
+        expect(own.company_id).to eq(target.id)
+        reply(to: own, target: target)
+        expect(response).to have_http_status(:created), response.body
+        other = target == company ? sibling : company
+        expect { reply(to: own, target: other) }.not_to change(ClientPortalMessage, :count)
+        expect(response).to have_http_status(:not_found)
+        get "/api/v1/client/portal_threads", headers: headers(viewer, target: target)
+        expect(response.parsed_body.fetch("data").map { |row| row["subject"] }).to all(satisfy { |subject| !subject.start_with?(other.name) })
+      end
+    end
+    expect(ClientPortalMessage.group(:company_id).count).to eq(company.id => 4, sibling.id => 4)
+  end
+
+  describe "when access ends while the message waits for the lock" do
+    changes = {
+      "the login is turned off" => ->(user) { User.where(id: user.id).update_all(active: false) },
+      "the company is taken away" => ->(user) {
+        CompanyAssignment.where(user_id: user.id).delete_all
+        User.where(id: user.id).update_all(explicit_company_assignments: true)
+      }
+    }
+    changes.each do |label, change|
+      %i[viewer manager].each do |who|
+        it "refuses the #{who}'s conversation, reply and payday message once #{label}" do
+          user = public_send(who)
+          period = period_for(company)
+          [ -> { start_conversation(user) }, -> { reply(user) }, -> { message_about(period.id, user) } ].each do |send_message|
+            # Each starts with full access and loses it on the way in.
+            User.where(id: user.id).update_all(active: true, explicit_company_assignments: false)
+            CompanyAssignment.find_or_create_by!(user_id: user.id, company_id: company.id)
+            while_waiting_for_the_lock { change.call(user) }
+            expect { send_message.call }.not_to change { [ ClientPortalThread.count, ClientPortalMessage.count, PortalNotificationEvent.count ] }
+            expect(response).to have_http_status(:forbidden), response.body
+            expect(response.parsed_body["error"]).to eq("This workspace is read-only or your access has changed.")
+          end
+        end
+      end
+    end
+
+    it "refuses a manager who became view-only on the way in, whose file was already checked" do
+      document = create(:client_document, company: company, uploaded_by: manager)
+      while_waiting_for_the_lock { User.where(id: manager.id).update_all(client_access_level: "viewer") }
+      expect { reply(manager, document_ids: [ document.id ]) }.not_to change(ClientPortalMessage, :count)
+      expect(response).to have_http_status(:forbidden), response.body
+    end
   end
 
   it "keeps closing, reopening and renaming from a viewer, even in a conversation they started" do

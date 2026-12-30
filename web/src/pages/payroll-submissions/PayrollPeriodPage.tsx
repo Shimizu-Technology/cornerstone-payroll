@@ -24,6 +24,8 @@ import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompany
 import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
+import { WhoToCall } from '@/components/client-portal/WhoToCall';
 
 const UNSAVED_PERIOD_MESSAGE = 'What you typed or chose on this pay period is not saved or sent yet. Leave without saving?';
 
@@ -88,6 +90,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const { activeCompanyId, activeCompany } = useCompany();
   const clientViewOnly = useClientViewOnly();
   const viewOnly = audience === 'client' && clientViewOnly;
+  const messageBlocked = useMessageFirmBlock();
   const api = audience === 'client' ? clientPayrollSubmissionsApi : adminPayrollSubmissionsApi;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -312,6 +315,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         ) : (
           <section aria-labelledby="period-conversation-link" className="space-y-2 rounded-xl border border-neutral-200 bg-white p-4">
             <h2 id="period-conversation-link" className="text-base font-semibold text-neutral-950">Messages</h2>
+            {/* Where no message can be sent, a conversation that's already there can still be read. */}
+            {(!messageBlocked || period.thread_id) && <>
             <p className="text-sm text-neutral-600">Questions, replies, and file requests for this pay period live in Messages.</p>
             <Link
               to={period.thread_id
@@ -321,6 +326,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             >
               {period.thread_id ? 'Open this period’s conversation in Messages' : 'Start this period’s conversation in Messages'}
             </Link>
+            </>}
+            {messageBlocked && <WhoToCall question="Questions about this pay period?" />}
           </section>
         )}
 

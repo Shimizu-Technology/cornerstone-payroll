@@ -21,8 +21,7 @@ const OTHERS_SAY = "To see who's working and approve hours here, ask a firm owne
 
 const worker = (id: number, over: Partial<WhosWorkingShiftRow> = {}): WhosWorkingShiftRow => ({
   employee_id: id, full_name: `Employee 0${id}`, shift_id: `50${id}`, status: 'working', clocked_in_at: '2026-12-17T08:00:00+10:00',
-  elapsed_seconds: 7200, worked_seconds_so_far: 7200, on_break_since: null, break_elapsed_seconds: null, break_type: null,
-  work_category_name: 'Line cook', stale: false, stale_reason: null, view_only: true, ...over,
+  elapsed_seconds: 7200, work_category_name: 'Line cook', view_only: true, ...over,
 });
 
 const board = (wholeTeam: boolean): WhosWorkingBoardData => ({
@@ -30,7 +29,7 @@ const board = (wholeTeam: boolean): WhosWorkingBoardData => ({
   ...(after ? { whole_team: wholeTeam } : {}),
   working: wholeTeam && after ? [
     worker(1), worker(2, { work_category_name: 'Front of house' }),
-    worker(3, { status: 'on_break', on_break_since: '2026-12-17T09:45:00+10:00', break_elapsed_seconds: 900, break_type: 'unpaid_meal' }),
+    worker(3, { status: 'on_break' }),
   ] : [],
   scheduled_not_clocked_in: [],
   summary: { total_clocked_in: wholeTeam && after ? 3 : 0, working_count: wholeTeam && after ? 2 : 0, on_break_count: wholeTeam && after ? 1 : 0,
@@ -83,6 +82,8 @@ for (const viewport of VIEWPORTS) {
         await expect(page.getByText(OWNER_SAYS)).toBeVisible();
         for (const name of ['Employee 01', 'Employee 02', 'Employee 03']) await expect(page.getByTestId('whos-working-board').getByText(name)).toBeVisible();
         await expect(page.locator('main').getByRole('button', { name: TIME_BUTTONS })).toHaveCount(0);
+        // Schedules stay with the reviewers, so the board says nothing about who is late.
+        await expect(page.getByText(/Late or not in|Everyone scheduled/)).toHaveCount(0);
       }
       await shot(page, 'owner-today', viewport.width);
 
@@ -96,6 +97,7 @@ for (const viewport of VIEWPORTS) {
       for (const name of ['Employee 01', 'Employee 02', 'Employee 03']) await expect(page.locator('main').getByText(name).first()).toBeVisible();
       await expect(page.getByRole('alert')).toHaveCount(0);
       await expect(page.locator('main').getByRole('button', { name: TIME_BUTTONS })).toHaveCount(0);
+      await expect(page.locator('main')).not.toContainText(/lunch|\d+ late|still to start/i);
       expect(await fits(page)).toBe(true);
       await shot(page, 'owner-whos-working', viewport.width);
 

@@ -4,10 +4,8 @@ import { MessageSquare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import { useFirmName } from '@/hooks/useFirmName';
-import { messageFirmBlock, PORTALS_MODULE } from '@/lib/coworker-access';
-import { useSupportSession } from '@/lib/support-session';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { messageDraftScope, offerDraft } from './messageDrafts';
 import { WhoToCall } from './WhoToCall';
 
@@ -27,13 +25,9 @@ export function AskFirm({ question, subject, body, className = '' }: {
 }): ReactElement | null {
   const firm = useFirmName();
   const auth = useOptionalAuth();
-  const { activeCompany, activeCompanyId } = useCompany();
-  const supportSession = useSupportSession();
-  const { permitsCompanyModule } = useOptionalEntitlements();
+  const { activeCompanyId } = useCompany();
   const navigate = useNavigate();
-  const blocked = messageFirmBlock(activeCompany, {
-    supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
-  });
+  const blocked = useMessageFirmBlock();
   // Until the company is known there's no conversation to put the question in.
   if (activeCompanyId == null) return null;
   if (blocked) return <WhoToCall question={question} className={className} />;

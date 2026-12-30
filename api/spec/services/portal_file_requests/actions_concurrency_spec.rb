@@ -8,7 +8,8 @@ RSpec.describe PortalFileRequests::Actions, :postgres_concurrency do
 
   let!(:organization) { Organization.create!(name: "File request concurrency #{SecureRandom.hex(4)}") }
   let!(:company) { create(:company, organization: organization) }
-  let!(:client) { create(:user, company: company, organization: organization, role: "client", created_at: 1.year.ago) }
+  let!(:client) { create(:user, company: company, organization: organization, role: "client", created_at: 1.year.ago)
+    .tap { |user| CompanyAssignment.create!(user: user, company: company) } }
   let!(:staff) { Array.new(2) { create(:user, company: company, organization: organization, role: "accountant", created_at: 1.year.ago) } }
 
   before { allow(ClientPortalThreadChannel).to receive(:broadcast_thread) }
@@ -25,6 +26,7 @@ RSpec.describe PortalFileRequests::Actions, :postgres_concurrency do
     PortalNotificationEvent.where(company_id: company.id).delete_all
     with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     ClientDocument.where(company_id: company.id).delete_all
+    CompanyAssignment.where(user_id: client.id).delete_all
     User.where(id: [ client.id, *staff.map(&:id) ]).delete_all
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all
