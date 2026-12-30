@@ -110,9 +110,12 @@ describe('Users accessible account controls', () => {
     const activity = within(menu).getByRole('button', { name: 'Activity' });
     await user.click(activity);
     const panel = await screen.findByRole('dialog', { name: 'Activity for Ari Ledger' });
-    expect(panel.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true));
+    // The app's Dialog makes the page behind inert, so Tab stays in the panel.
+    expect(menu.closest('[inert]')).toBeTruthy();
+    expect(panel.closest('[inert]')).toBeNull();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog', { name: 'Activity for Ari Ledger' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Activity for Ari Ledger' })).toBeNull());
     expect(menu.open).toBe(true);
     expect(document.activeElement).toBe(activity);
     await user.keyboard('{Escape}');

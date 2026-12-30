@@ -308,6 +308,8 @@ export function Users() {
     ? <Button size="sm" variant="outline" onClick={() => setManagementUser(user)}>Client management</Button> : null;
   const [activityUser, setActivityUser] = useState<User | null>(null);
   const handleCloseActivity = useCallback(() => setActivityUser(null), []);
+  // The Activity button pressed, kept from the click so focus goes back to it on close.
+  const activityOpener = useRef<HTMLElement | null>(null);
 
   // keepFeedback refreshes the list without touching a result the caller just
   // showed; a failure is returned so the caller can add it to that result.
@@ -1191,7 +1193,7 @@ export function Users() {
                                 <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
                               </summary>
                               <div className="mt-2 grid grid-cols-1 gap-2">
-                                <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                                <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                                 {managementAction(user)}
                                 {recoveryAction(user)}
                                 {twoStepAction(user)}
@@ -1287,7 +1289,7 @@ export function Users() {
                           </div>
                         ) : (
                           <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
-                            <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                            <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
                             {twoStepAction(user)}
@@ -1394,7 +1396,7 @@ export function Users() {
         />
       )}
       {twoStepUser && <ResetTwoStepDialog key={twoStepUser.id} user={twoStepUser} onClose={() => setTwoStepUser(null)} />}
-      {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} />}
+      {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} returnFocusRef={activityOpener} />}
     </div>
   );
 }

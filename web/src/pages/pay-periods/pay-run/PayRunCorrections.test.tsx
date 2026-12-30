@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import type { ComponentProps } from 'react';
@@ -38,18 +38,21 @@ describe('PayRunCorrections', () => {
       .toBe('/companies/7/pay-runs/12/checks?return_to=%2Fcompanies%2F7%2Fpay-runs');
     expect(screen.getByRole('link', { name: 'Go to Results' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/work?return_to=%2Fcompanies%2F7%2Fpay-runs#payroll-results');
-    // Reopen first, then the paths for money that already went out; nothing promises either works.
-    const redo = screen.getByText(/If nobody has been paid yet, use Reopen unpaid payroll below/).textContent ?? '';
-    expect(redo).toContain('The app checks every payment first and tells you if it can’t be reopened.');
-    expect(redo).toContain('If money has already gone out, use Fix one person’s pay above for one person, or for the whole payroll use Void This Pay Period and then a correction run. Voiding checks the payments first too.');
-    expect(redo.indexOf('Reopen unpaid payroll')).toBeLessThan(redo.indexOf('Void This Pay Period'));
-    expect(redo).not.toMatch(/choose Reopen|void it below/);
+    // One line per button shown, in general terms, then that the app checks first.
+    expect(within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Reopen unpaid payroll: change this payroll before it’s paid.',
+      'Void This Pay Period: cancel this whole payroll.',
+      'Correct, on Results: fix one person’s pay.',
+    ]);
+    expect(screen.getByText(/The app checks what’s been paid first and tells you if one isn’t possible\./)).toBeTruthy();
+    expect(screen.queryByText(/void it below|already gone out|nobody has been paid/)).toBeNull();
   });
 
-  it('says an admin redoes the whole payroll when this person cannot void it', () => {
+  it('says an admin redoes the whole payroll when this person cannot void it, with no line for buttons they can’t see', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false }))} /></MemoryRouter>);
     expect(screen.queryByText(/Reopen unpaid payroll|Void This Pay Period/)).toBeNull();
-    expect(screen.getByText(/To redo the whole payroll, ask an admin\. They can check whether it can be reopened, or void it and start a correction run\./)).toBeTruthy();
+    expect(screen.getByText(/ask an admin to void it and start a correction run/)).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'What each button is for' })).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Correct, on Results: fix one person’s pay.']);
   });
 
   it('leaves Replace check out when no check can be replaced', () => {
@@ -58,10 +61,17 @@ describe('PayRunCorrections', () => {
     expect(screen.queryByText(/Replace check/)).toBeNull();
   });
 
-  it('leaves Fix one person’s pay out of the redo text when that box isn’t shown', () => {
+  it('leaves the Correct line out when the one-person box isn’t shown', () => {
     render(<MemoryRouter><PayRunCorrections {...props(period({ can_issue_corrective_paycheck: false }))} /></MemoryRouter>);
     expect(screen.queryByText('Fix one person’s pay')).toBeNull();
-    expect(screen.getByText(/If money has already gone out, use Void This Pay Period and then a correction run\./)).toBeTruthy();
+    expect(screen.queryByText(/Correct, on Results/)).toBeNull();
+    expect(screen.getByText('Void This Pay Period: cancel this whole payroll.')).toBeTruthy();
+  });
+
+  it('shows no button lines and no checks line when nothing can be done here', () => {
+    render(<MemoryRouter><PayRunCorrections {...props(period({ can_void: false, can_issue_corrective_paycheck: false }))} /></MemoryRouter>);
+    expect(screen.queryByRole('list', { name: 'What each button is for' })).toBeNull();
+    expect(screen.queryByText(/The app checks what’s been paid first/)).toBeNull();
   });
 
   it('says nothing about voiding or fixing one person on a corrective paycheck', () => {

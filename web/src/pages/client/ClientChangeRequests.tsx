@@ -26,8 +26,6 @@ import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 import { useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
-import { NewHireHoursNextStep } from '@/components/client-portal/NewHireHoursNextStep';
-import type { NewHireLink } from '@/lib/newHireLink';
 
 export function ClientChangeRequests() {
   const firm = useFirmName();
@@ -41,7 +39,7 @@ export function ClientChangeRequests() {
   const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
   const navigate = useNavigate();
-  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; newHire?: NewHireLink } | null;
+  const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null; noticeInPage?: boolean } | null;
   const [requests, setRequests] = useState<EmployeeChangeRequest[]>([]);
   const [requestsMeta, setRequestsMeta] = useState<BoundedListMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -54,13 +52,8 @@ export function ClientChangeRequests() {
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<EmployeeChangeRequest | null>(null);
   const [notice, setNotice] = useState<string | null>(routeState?.portalNotice || null);
-  // Kept like the notice: the route state is cleared right after the page opens.
-  // Only a new hire waiting for the firm's approval comes with one (EmployeeForm).
-  const [newHire] = useState<NewHireLink | null>(() => routeState?.newHire?.name?.trim() ? routeState.newHire : null);
-  const [savedNotice] = useState<string | null>(routeState?.portalNotice || null);
-  // The saved notice and the hours step sit together in the page, so a
-  // floating notice never covers the step.
-  const hireStep = Boolean(newHire && !viewOnly && notice && notice === savedNotice);
+  // A new hire's next step stays in the page with its link, not in a notice that closes.
+  const [savedHireNotice] = useState<string | null>(routeState?.noticeInPage ? routeState.portalNotice || null : null);
   const query = new URLSearchParams(location.search);
   const requestedSelection = Number(query.get('request_id')) || routeState?.selectedRequestId || null;
   const pendingSelection = useRef<number | null>(null);
@@ -195,10 +188,12 @@ export function ClientChangeRequests() {
           : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {hireStep ? <div className="space-y-3">
-          <p data-new-hire-saved role="status" className="rounded-lg border border-success-200 bg-success-50 p-3 text-sm text-success-900">{notice}</p>
-          <NewHireHoursNextStep link={newHire!} />
-        </div> : notice && <ActionFeedback tone="success" message={notice} />}
+        {notice && notice === savedHireNotice && !viewOnly
+          ? <div data-new-hire-saved role="status" className="rounded-lg border border-success-200 bg-success-50 p-3 text-sm text-success-900">
+            <p>{notice}</p>
+            <Link className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to="/payroll-files">Go to Pay period files</Link>
+          </div>
+          : notice && <ActionFeedback tone="success" message={notice} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         {profileRequestsEnabled && (

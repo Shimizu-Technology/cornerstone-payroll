@@ -29,17 +29,19 @@ export function PayRunCorrections({
   const employeeItems = (payPeriod.payroll_items ?? []).filter(item => item.employment_type !== 'contractor');
   const fixesOnePerson = isCommitted && !isVoided && regularRun && !!payPeriod.can_issue_corrective_paycheck && !!companyId && employeeItems.length > 0;
   const replacesCheck = employeeItems.some(item => !!item.check_number && !item.voided);
-  // can_void is the server's flag for both Reopen unpaid payroll and Void
-  // below. Neither is promised: each checks the payments when it opens and
-  // says why if it can't go ahead. So say what each is for, in order.
-  const redoText = !isCommitted || isVoided || !regularRun ? null
-    : payPeriod.can_void ? [
-      'If nobody has been paid yet, use Reopen unpaid payroll below. The app checks every payment first and tells you if it can’t be reopened. Reopening makes a new draft with the same people and hours and keeps this payroll in history.',
-      fixesOnePerson
-        ? 'If money has already gone out, use Fix one person’s pay above for one person, or for the whole payroll use Void This Pay Period and then a correction run. Voiding checks the payments first too.'
-        : 'If money has already gone out, use Void This Pay Period and then a correction run. Voiding checks the payments first too.',
-    ].join(' ')
-      : 'To redo the whole payroll, ask an admin. They can check whether it can be reopened, or void it and start a correction run.';
+  const redoes = isCommitted && !isVoided && regularRun;
+  // One plain line for each button shown here (can_void shows Reopen and
+  // Void) or on Results (Correct). Which is possible is the preflight's to
+  // say, so nothing here promises or rules one out.
+  const buttonLines = redoes ? [
+    ...(payPeriod.can_void ? ['Reopen unpaid payroll: change this payroll before it’s paid.', 'Void This Pay Period: cancel this whole payroll.'] : []),
+    ...(fixesOnePerson ? ['Correct, on Results: fix one person’s pay.'] : []),
+  ] : [];
+  const redoText = !redoes ? null
+    : [
+      payPeriod.can_void ? null : 'To redo the whole payroll, ask an admin to void it and start a correction run.',
+      buttonLines.length ? 'The app checks what’s been paid first and tells you if one isn’t possible.' : null,
+    ].filter(Boolean).join(' ');
   const resultsPath = companyId ? `${payRunPath(companyId, payRunId, 'work', { returnTo })}#payroll-results` : '';
   return (<>
 {(isCommitted || isVoided || isCorrection) && (
@@ -58,6 +60,9 @@ export function PayRunCorrections({
                   <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>
                 </div>
               )}
+              {buttonLines.length > 0 && <ul className="space-y-1 text-sm text-neutral-700" aria-label="What each button is for">
+                {buttonLines.map(line => <li key={line}>{line}</li>)}
+              </ul>}
               <p className="text-sm text-neutral-600">
                 {redoText
                   ? `${redoText} Earlier corrections are listed here too.`

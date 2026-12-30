@@ -53,7 +53,7 @@ async function newHireFixture(page: Page, onCreate?: (employee: Record<string, u
       onCreate?.(employee);
       return json(route, {
         data: { ...staff[0], first_name: employee.first_name, last_name: employee.last_name },
-        change_request: { id: 77, status: 'pending' },
+        change_request: { id: 77, status: 'pending', request_kind: 'create' },
         message: `${employee.first_name} ${employee.last_name} is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`,
       }, 201);
     }
@@ -101,7 +101,11 @@ test('an approval-first new hire sends its payment method and says who has it', 
   await expect(page.getByText(w4Help.filing_status)).toBeVisible();
   await page.getByRole('button', { name: /Create Employee|Save employee/ }).click();
 
-  await expect(page.getByText(`Wren Okabe is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`)).toBeVisible();
+  // In the page, in place of the server's "nothing else you need to do": a hire who worked needs their hours sent.
+  const saved = page.locator('[data-new-hire-saved]');
+  await expect(saved).toContainText(`Wren Okabe was saved for ${firm} to review. If they worked, send their hours too: open the payday in Pay period files, answer “Yes, add what changed”, choose New hire under Add a change, then tap Add change.`);
+  await expect(page.getByText(/nothing else you need to do/)).toHaveCount(0);
+  await expect(saved.getByRole('link', { name: 'Go to Pay period files' })).toHaveAttribute('href', '/payroll-files');
   expect(sent).toMatchObject({ first_name: 'Wren', employment_type: 'hourly', payment_delivery_method: 'paper_check' });
 });
 

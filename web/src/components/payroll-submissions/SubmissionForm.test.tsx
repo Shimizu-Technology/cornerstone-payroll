@@ -246,7 +246,7 @@ it('warns, without blocking, when the hours report is for other dates', async ()
   const payday = { ...period, start_date: '2026-11-02', end_date: '2026-11-15', pay_date: '2026-11-20' } as PeriodDetail;
   render(<SubmissionForm period={payday} onSent={vi.fn()} />);
   uploadPdf();
-  const warning = await screen.findByText(/This report is for Oct 19/);
+  const warning = await screen.findByText(/The hours report you chose .* is for Oct 19/);
   expect(warning.textContent).toContain('but the Nov 20, 2026 payday is for Nov 2');
   expect(warning.textContent).toContain('You can still send it.');
   expect(mocks.checkHoursReport).toHaveBeenCalledWith('9', expect.any(File));
@@ -260,7 +260,7 @@ it('says nothing when the hours report matches or can’t be read', async () => 
   render(<SubmissionForm period={{ ...period, start_date: '2026-11-02', end_date: '2026-11-15' } as PeriodDetail} onSent={vi.fn()} />);
   uploadPdf();
   await waitFor(() => expect(mocks.checkHoursReport).toHaveBeenCalledOnce());
-  expect(screen.queryByText(/This report is for/)).toBeNull();
+  expect(screen.queryByText(/The hours report you chose/)).toBeNull();
 });
 
 it('Replace opens on that file and leaves the old one out', async () => {
@@ -306,14 +306,14 @@ it('while one file is replaced, the kept one shows its own name, not an empty fi
   expect(screen.getByLabelText('Tips & loans Excel file')).toBeTruthy();
 });
 
-it('keeps the same file picker, and focus, when a kept file is swapped for a new one', () => {
+it('keeps the same file picker when a kept file is swapped for a new one, with focus on the new file’s Remove', async () => {
   render(<SubmissionForm period={period} current={keptRevision} replace={{ role: 'revel_payroll', documentId: 1, seq: 1 }} onSent={vi.fn()} />);
   const input = screen.getByLabelText('Tips & loans Excel file');
   input.focus();
   fireEvent.change(input, { target: { files: [new File(['workbook'], 'tips-new.xlsx')] } });
   expect(screen.queryByText('Kept: old.xlsx')).toBeNull();
   expect(screen.getByLabelText('Tips & loans Excel file')).toBe(input);
-  expect(document.activeElement).toBe(input);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove tips-new.xlsx' })));
 });
 
 it('Replace on the same file twice moves to it again', async () => {
@@ -383,7 +383,7 @@ it('says nothing when the dates check fails, and still sends', async () => {
   render(<SubmissionForm period={{ ...period, start_date: '2026-11-02', end_date: '2026-11-15' } as PeriodDetail} onSent={vi.fn()} />);
   uploadPdf();
   await waitFor(() => expect(mocks.checkHoursReport).toHaveBeenCalledOnce());
-  expect(screen.queryByText(/This report is for/)).toBeNull();
+  expect(screen.queryByText(/The hours report you chose/)).toBeNull();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByLabelText('No, nothing else changed')); send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -401,7 +401,7 @@ it('ignores a dates answer for a file the client already swapped out', async () 
   await waitFor(() => expect(mocks.checkHoursReport).toHaveBeenCalledTimes(2));
   answerOld({ data: { start_date: '2026-10-19', end_date: '2026-11-01', matches: false } });
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(screen.queryByText(/This report is for/)).toBeNull();
+  expect(screen.queryByText(/The hours report you chose/)).toBeNull();
 });
 
 it('doesn’t check a file the form already refused', async () => {
@@ -1494,7 +1494,7 @@ it('says beside Notes, before sending, that a note alone isn’t a change and wh
   const hint = screen.getByText(/A note alone doesn’t count as a change/);
   expect(hint.textContent).toContain('If the change is in the Add a change list, choose “Yes, add what changed” above and add it there.');
   // True for pay the list can't hold (a salary), as the extra-hours help says.
-  expect(hint.textContent).toContain('If the change isn’t in this list, for example pay for someone on a salary, write it in Notes and choose “No, nothing else changed”: Tasa Bookkeeping still gets your note.');
+  expect(hint.textContent).toContain('If you can’t enter it in the list, write it in Notes and choose “No, nothing else changed”: Tasa Bookkeeping still gets your note.');
   expect(notes.getAttribute('aria-describedby')).toBe(hint.id);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(screen.getByText(/A note alone doesn’t count as a change/)).toBeTruthy();
@@ -1534,10 +1534,11 @@ it('starts extra hours on someone’s only job or only pay rate, still showing t
   expect(sent).toEqual({ kind: 'extra_hours', employee_id: 180, employee_wage_rate_id: 9, regular_hours: '4', overtime_hours: '0', shown_rate: '18.0' });
 });
 
-it('opens an update by saying files stay as sent, with a way straight to the changes', async () => {
+it('opens an update with a way straight to the changes, promising nothing about files', async () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
   const box = screen.getByText('Adding hours or another change?').closest('[data-update-choices]') as HTMLElement;
-  expect(box.textContent).toContain('Your files stay as you sent them, so you don’t need to choose them again.');
+  expect(box.textContent).not.toMatch(/stays?|won’t be sent/);
+  expect(within(box).queryByRole('list')).toBeNull();
   expect(box.textContent).toContain('Choose a file below only if that file changed.');
   // It comes before the first file box.
   const firstFile = screen.getByLabelText('Revel hours report (PDF)');
@@ -1568,40 +1569,6 @@ it('says where to tell the firm someone left, beside the changes, in a new tab t
   expect(message.getAttribute('target')).toBe('_blank');
 });
 
-it('opened for a new hire’s hours, starts on Yes with their row, the pay just saved, and the hours box ready', async () => {
-  render(<SubmissionForm period={period} newHire={{ name: 'Paul Sample', wageUnit: 'hourly', wage: '15.50' }} onSent={vi.fn()} />);
-  expect(screen.getByLabelText('Yes, add what changed')).toHaveProperty('checked', true);
-  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Paul Sample');
-  expect((screen.getByLabelText('Starting wage ($)') as HTMLInputElement).value).toBe('15.50');
-  expect((screen.getByLabelText('Wage type') as HTMLSelectElement).value).toBe('hourly');
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Hours worked this payday (optional)')));
-});
-
-it('opens the New hire row already sent for the name, a middle initial apart, and never adds a second', async () => {
-  const sent = { ...keptRevision, no_changes: false, changes: [{ kind: 'new_hire' as const, label: 'New hire', name: 'Paul M. Sample', starting_wage: '15.50' }] };
-  render(<SubmissionForm period={period} current={sent} newHire={{ name: 'paul  sample', wageUnit: 'hourly', wage: '16.00' }} onSent={vi.fn()} />);
-  expect(screen.getAllByLabelText('Name')).toHaveLength(1);
-  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Paul M. Sample');
-  // The row as sent stays as sent; only its hours are asked for.
-  expect((screen.getByLabelText('Starting wage ($)') as HTMLInputElement).value).toBe('15.50');
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Hours worked this payday (optional)')));
-});
-
-it('from the new hire link, asks for their hours before sending a wage without them, then sends the hours', async () => {
-  render(<SubmissionForm period={period} newHire={{ name: 'Paul Sample', wageUnit: 'hourly', wage: '15.50' }} onSent={vi.fn()} />);
-  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
-  send();
-  expect((await findFieldError()).textContent).toBe('Enter the hours Paul Sample worked this payday, or remove their New hire row if they haven’t worked yet.');
-  expect(mocks.submit).not.toHaveBeenCalled();
-  const hours = screen.getByLabelText('Hours worked this payday (optional)');
-  await waitFor(() => expect(document.activeElement).toBe(hours));
-  fireEvent.change(hours, { target: { value: '12' } });
-  send();
-  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
-  const [row] = JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string);
-  expect(row).toMatchObject({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.50', wage_unit: 'hourly', hours: '12' });
-});
-
 it('drops a job the form picked by itself when the person has more than one by Send, and asks', async () => {
   mocks.employees.mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
@@ -1621,19 +1588,60 @@ it('drops a job the form picked by itself when the person has more than one by S
   expect(screen.getByRole('option', { name: 'Line · $19.00/hr' })).toBeTruthy();
 });
 
-it('says which sent file won’t go again when an answer drops it, instead of “your files stay”', () => {
+it('names only the sent files that won’t go again, and nothing when none are dropped', () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
   const box = (): HTMLElement => screen.getByText('Adding hours or another change?').closest('[data-update-choices]') as HTMLElement;
-  expect(box().textContent).toContain('Your files stay as you sent them');
+  const list = (): HTMLElement | null => within(box()).queryByRole('list', { name: 'Sent files that won’t go again' });
+  expect(list()).toBeNull();
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
-  expect(box().textContent).not.toContain('Your files stay as you sent them');
-  expect(box().textContent).toContain('revel.pdf stays as you sent it.');
-  expect(within(box()).getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('old.xlsx won’t be sent again: you chose No tips or loans this period.');
+  expect(list()!.textContent).toBe('old.xlsx won’t be sent again: you chose No tips or loans this period.');
+  expect(box().textContent).not.toContain('revel.pdf');
   fireEvent.click(screen.getByLabelText('Send a link instead'));
-  expect(box().textContent).toContain('old.xlsx won’t be sent again: you chose Send a link instead.');
+  expect(list()!.textContent).toBe('old.xlsx won’t be sent again: you chose Send a link instead.');
   fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
-  expect(box().textContent).toContain('revel.pdf won’t be sent again: the new file you chose replaces it.');
+  expect(list()!.textContent).toContain('revel.pdf won’t be sent again: the new file you chose replaces it.');
   fireEvent.click(screen.getByLabelText('Attach the Excel file'));
-  expect(box().textContent).toContain('old.xlsx stays as you sent it.');
+  expect(list()!.textContent).toBe('revel.pdf won’t be sent again: the new file you chose replaces it.');
+});
+
+it('names a sent file from an earlier version of the form, which can’t go again', () => {
+  const older = { ...keptRevision, documents: [...keptRevision.documents,
+    { role: 'old_hours_sheet', file_size: 1, file_name: 'sheet.csv', document: { id: 3 } as ClientDocument },
+    { role: 'revel_payroll', file_size: 1, file_name: 'lost.pdf', document: null },
+  ] } as SubmissionRevision;
+  render(<SubmissionForm period={period} current={older} onSent={vi.fn()} />);
+  const list = screen.getByRole('list', { name: 'Sent files that won’t go again' });
+  expect(Array.from(list.querySelectorAll('li')).map(item => item.textContent)).toEqual(['sheet.csv won’t be sent again.', 'lost.pdf won’t be sent again.']);
+});
+
+it('doesn’t send when it can’t look again at a job it picked by itself, keeps what was typed, and tries again', async () => {
+  mocks.employees.mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  await screen.findByRole('option', { name: 'Ken Sample' });
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
+  fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
+  mocks.employees.mockRejectedValueOnce(new Error('offline'));
+  uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period')); send();
+  const alert = await screen.findByText('We couldn’t check Ken Sample’s jobs. Try again.');
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect((screen.getByLabelText('Regular hours') as HTMLInputElement).value).toBe('4');
+  expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).value).toBe('9');
+  mocks.employees.mockResolvedValueOnce([{ id: 180, name: 'Ken Sample', hourly: true, wage_rates: [{ id: 9, label: 'Prep', rate: '18.0' }] }]);
+  fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(screen.queryByText(/We couldn’t check/)).toBeNull();
+});
+
+it('puts a chosen file on the picker’s line and moves focus to its Remove button', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  const remove = await screen.findByRole('button', { name: /^Remove / });
+  await waitFor(() => expect(document.activeElement).toBe(remove));
+  const input = screen.getByLabelText('Revel hours report (PDF)');
+  expect(input.closest('.sr-only')).toBeTruthy();
+  expect(input.closest('.min-h-\\[3\\.25rem\\]')).toBe(remove.closest('.min-h-\\[3\\.25rem\\]'));
 });
 

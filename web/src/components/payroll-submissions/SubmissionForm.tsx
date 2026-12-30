@@ -9,13 +9,11 @@ import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextare
 import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
 import { ClientLoansList } from './ClientLoansList';
 import { parseDecimalHundredths } from '@/lib/extraHoursPreview';
-import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionRevision } from '@/services/payrollSubmissions';
+import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
-import { useSteadyBelow } from '@/hooks/useSteadyBelow';
-import { findByName, type NewHireLink } from '@/lib/newHireLink';
 import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
@@ -264,11 +262,9 @@ const HOURS_REPORT_ROLE = 'revel_payroll';
 // replace: the latest Replace the client pressed. The form stays the same
 // form, so files already chosen, notes and answers are kept; it moves to that
 // file's field and leaves the old file out of what is sent.
-export function SubmissionForm({ period, current, onSent, onCancel, replace, newHire }: {
+export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
   replace?: ReplaceRequest;
-  /** Opened from "Did <name> already work?": start on their New hire row, adding one only when none is there. */
-  newHire?: NewHireLink | null;
 }): ReactElement {
   const firm = useFirmName();
   const { activeCompany } = useCompany();
@@ -299,15 +295,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
   const replacedFor = (role: string) => replacedDocs.find(d => d.role === role);
   const replacedAttachments = replacedDocs.filter(d => d.role === 'attachment');
   // "Anything else changed?" An update starts from what was sent last time; a first send asks.
-  // A New hire row for the person the link named, with the pay just saved,
-  // unless what was sent already has a row for them (or maybe them: a middle
-  // initial apart), which is opened instead. Never a second row.
-  const [linkedNewHire] = useState<DraftRow | null>(() => {
-    const name = newHire?.name.trim();
-    if (!name || findByName((current?.changes || []).filter(row => row.kind === 'new_hire'), name)) return null;
-    return { ...blankRow('new_hire'), name, wage_unit: newHire?.wageUnit || 'hourly', ...(newHire?.wage ? { starting_wage: newHire.wage } : {}) };
-  });
-  const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(newHire?.name.trim() ? 'yes' : current ? (current.no_changes ? 'no' : 'yes') : null);
+  const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(current ? (current.no_changes ? 'no' : 'yes') : null);
   const noChanges = anythingElse === 'no';
   const [askAnythingElse, setAskAnythingElse] = useState(false);
   const anythingElseRef = useRef<HTMLFieldSetElement>(null);
@@ -318,14 +306,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
     return [...defaults.map(row => ({ ...previous.find(item => item.standing_change_id === row.standing_change_id && item.kind === row.kind && item.employee_id === row.employee_id && item.employee_wage_rate_id === row.employee_wage_rate_id), ...row })),
       // Configured answers carry forward only through currently available fields.
       ...previous.filter(row => !row.standing_change_id)]
-      .map((row): DraftRow => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }))
-      .concat(linkedNewHire ? [linkedNewHire] : []);
+      .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
   });
-  // The New hire row the link opened: the one added above, or the one already sent.
-  const [newHireKey] = useState<string | null>(() => linkedNewHire?.key
-    ?? (newHire?.name.trim() ? findByName(rows.filter(row => row.kind === 'new_hire'), newHire.name.trim())?.key : undefined) ?? null);
   // Each change as it came from the last send, to tell it from one typed now.
-  const [carriedRows] = useState(() => new Map(rows.filter(row => row !== linkedNewHire).map(row => [row.key, rowContent(row)])));
+  const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, rowContent(row)])));
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
     // A first send starts on Attach, so the file button is there at once.
     current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : current ? '' : 'attach')
@@ -342,17 +326,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
   const { notify, dismiss } = useFeedback();
   const retry = useRef<{ identity: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  // Opened for a new hire's hours: bring their row up, on its hours box.
-  useEffect(() => {
-    if (!newHireKey) return;
-    const row = formRef.current?.querySelector<HTMLElement>(`[data-change-row="${newHireKey}"]`);
-    row?.scrollIntoView?.({ block: 'center' });
-    row?.querySelector<HTMLInputElement>('input[data-new-hire-hours]')?.focus({ preventScroll: true });
-  }, [newHireKey]);
   // The form's last error toast, withdrawn once a file it describes is removed.
   const lastError = useRef<string | null>(null);
   // After a blocked send, bring the first problem into view; after a Remove, keep focus nearby.
-  const [focusRequest, setFocusRequest] = useState<{ kind: 'problem' } | { kind: 'input'; label: string; scroll?: boolean } | { kind: 'question' } | { kind: 'notes' } | { kind: 'entry'; key: string } | { kind: 'hours'; key: string } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ kind: 'problem' } | { kind: 'input'; label: string; scroll?: boolean } | { kind: 'remove'; label: string } | { kind: 'question' } | { kind: 'notes' } | { kind: 'entry'; key: string } | null>(null);
   const reportError = useCallback((message: string): void => {
     lastError.current = message;
     notify({ tone: 'error', message });
@@ -368,10 +345,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
       const input = Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).find(item => item.getAttribute('aria-label') === focusRequest.label);
       if (focusRequest.scroll) input?.closest('fieldset')?.scrollIntoView?.({ block: 'center' });
       input?.focus({ preventScroll: focusRequest.scroll });
-    } else if (focusRequest.kind === 'hours') {
-      const input = form.querySelector<HTMLInputElement>(`[data-change-row="${focusRequest.key}"] input[data-new-hire-hours]`);
-      input?.scrollIntoView?.({ block: 'center' });
-      input?.focus({ preventScroll: true });
+    } else if (focusRequest.kind === 'remove') {
+      // The chosen file takes the picker's place, so focus goes to its Remove button.
+      Array.from(form.querySelectorAll<HTMLUListElement>('ul[data-chosen-for]')).find(list => list.dataset.chosenFor === focusRequest.label)
+        ?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     } else if (focusRequest.kind === 'entry') {
       const button = form.querySelector<HTMLButtonElement>(`button[data-take-off="${focusRequest.key}"]`);
       button?.scrollIntoView?.({ block: 'center' });
@@ -463,17 +440,18 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
     return () => { live = false; };
   }, [hoursReport, period.ref]);
   const hoursWarning = hoursReport && hoursCheck?.file === hoursReport && hoursCheck.result.matches === false && hoursCheck.result.start_date && hoursCheck.result.end_date
-    ? `This report is for ${formatDateRange(hoursCheck.result.start_date, hoursCheck.result.end_date)}, but ${period.pay_date ? `the ${formatDate(period.pay_date)} payday` : 'this payday'} is for ${formatDateRange(period.start_date, period.end_date)}. Check that you chose the right report. You can still send it.`
+    ? `The hours report you chose (${hoursReport.name}) is for ${formatDateRange(hoursCheck.result.start_date, hoursCheck.result.end_date)}, but ${period.pay_date ? `the ${formatDate(period.pay_date)} payday` : 'this payday'} is for ${formatDateRange(period.start_date, period.end_date)}. Check that you chose the right report. You can still send it.`
     : null;
-  // Choosing a file adds its name, and later maybe a date warning, above the
-  // choices below; keep the choices on screen where the person was about to tap.
-  useSteadyBelow(formRef, [slotFiles, attachments, hoursWarning]);
 
   const setSlotFile = (portalRole: string, file: File | null): void => {
     setSlotFiles(currentFiles => ({ ...currentFiles, [portalRole]: file }));
     // A new or removed file retires the last send's problems with that file,
     // and the count and size limits, which cover the whole set.
     setDetails(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== portalRole && key !== 'files')));
+  };
+  const chooseSlotFile = (portalRole: string, label: string, file: File | null): void => {
+    setSlotFile(portalRole, file);
+    if (file) setFocusRequest({ kind: 'remove', label });
   };
   const removeSlotFile = (portalRole: string, label: string): void => {
     setSlotFile(portalRole, null);
@@ -573,6 +551,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
   // Send looks again (autoPicked), in case the person's jobs changed since.
   const onlyJob = (row: DraftRow, employeeId?: number): Partial<DraftRow> => row.kind === 'extra_hours' ? onlyChoice(employees, employeeId) : {};
   const autoPicked = useRef(new Set<string>());
+  // Send couldn't look at the list again: nothing goes until it can.
+  const [recheckFailed, setRecheckFailed] = useState<string | null>(null);
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
     <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => {
       const employeeId = e.target.value ? Number(e.target.value) : undefined;
@@ -605,12 +585,18 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
     if (!keep.includes(id)) return replacedIds.includes(id) ? 'choose its replacement below' : 'you chose not to send it again';
     return null;
   };
-  const dropped = carryable.flatMap(doc => { const reason = dropReason(doc); return reason ? [{ doc, reason }] : []; });
-  const stays = carryable.filter(doc => !dropReason(doc));
+  // Every file in what was sent that won't go again, including files this form
+  // can't carry (from an earlier version of the form, or no longer stored).
+  const dropped = (current?.documents || []).flatMap((doc): { doc: SubmissionDocument; reason: string | null }[] => {
+    if (!carryable.includes(doc)) return [{ doc, reason: null }];
+    const reason = dropReason(doc);
+    return reason ? [{ doc, reason }] : [];
+  });
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (busy) return;
+    setRecheckFailed(null);
     const fileProblems = [
       ...portalSlots.flatMap(slot => {
         const file = slot.portal_role === linkableSlot?.portal_role && workbookChoice !== 'attach' ? null : slotFiles[slot.portal_role];
@@ -664,14 +650,6 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
     const filled = rows.filter(row => !row.standing_change_id).findIndex(row => rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind))));
     if (noChanges && filled >= 0) {
       block({ changes: [`You answered No to “Anything else changed?”, but change ${filled + 1} is filled in. Answer Yes to send it, or remove it`] });
-      return;
-    }
-    // Opened to send a new hire's hours: a wage with no hours is most likely
-    // the hours forgotten, so ask for them before sending.
-    const hireRow = !noChanges && newHireKey ? rows.find(row => row.key === newHireKey) : undefined;
-    if (hireRow && (hireRow.starting_wage || '').trim() && !(hireRow.hours || '').trim()) {
-      block({ changes: [`Enter the hours ${hireRow.name?.trim() || 'they'} worked this payday, or remove their New hire row if they haven’t worked yet.`] });
-      setFocusRequest({ kind: 'hours', key: hireRow.key });
       return;
     }
     if (linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && !excelSupporting) { block({ attachment: ['Use the Excel file as the tips & loans Excel file or confirm it is supporting material.'] }); return; }
@@ -748,22 +726,23 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
       setBusy(true);
       const fresh = await clientPayrollSubmissionsApi.employees(period.end_date || undefined).catch(() => null);
       setBusy(false);
-      // Without the list, the server's own rate check still decides.
-      if (fresh) {
-        employeeRequest.current += 1;
-        setEmployees(fresh);
-        const moved = picked.filter(row => {
-          const pick = onlyChoice(fresh, row.employee_id);
-          return pick.employee_wage_rate_id !== row.employee_wage_rate_id || pick.rate_source !== row.rate_source;
-        });
-        if (moved.length) {
-          moved.forEach(row => autoPicked.current.delete(row.key));
-          setRows(list => list.map(row => moved.some(item => item.key === row.key)
-            ? { ...row, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined } : row));
-          const name = fresh.find(employee => employee.id === moved[0].employee_id)?.name || 'this person';
-          block({ changes: [`${name}’s jobs or pay rates changed since you chose them. Choose which job (and pay rate) their extra hours are for, then send again.`] });
-          return;
-        }
+      if (!fresh) {
+        setRecheckFailed(employees.find(employee => employee.id === picked[0].employee_id)?.name || 'this person');
+        return;
+      }
+      employeeRequest.current += 1;
+      setEmployees(fresh);
+      const moved = picked.filter(row => {
+        const pick = onlyChoice(fresh, row.employee_id);
+        return pick.employee_wage_rate_id !== row.employee_wage_rate_id || pick.rate_source !== row.rate_source;
+      });
+      if (moved.length) {
+        moved.forEach(row => autoPicked.current.delete(row.key));
+        setRows(list => list.map(row => moved.some(item => item.key === row.key)
+          ? { ...row, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined } : row));
+        const name = fresh.find(employee => employee.id === moved[0].employee_id)?.name || 'this person';
+        block({ changes: [`${name}’s jobs or pay rates changed since you chose them. Choose which job (and pay rate) their extra hours are for, then send again.`] });
+        return;
       }
     }
     // A row whose saved job is gone has no rate to show, so it isn't sent at one the client didn't see.
@@ -831,15 +810,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
       {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}. Anything you don’t change is sent again as it was{takenBack.length ? ', except the changes listed above Send: answering No takes them back' : ''}.</p>}
       {/* An update opens on the file boxes, which reads as "send a new PDF"; say first that files are only for a changed file. */}
       {current && replacedDocs.length === 0 && <div data-update-choices className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
-        {/* Only true while every sent file will really go again; otherwise name the ones that won't. */}
-        {dropped.length === 0
-          ? <p><span className="font-semibold">Adding hours or another change?</span> Your files stay as you sent them, so you don’t need to choose them again.</p>
-          : <>
-            <p><span className="font-semibold">Adding hours or another change?</span>{stays.length > 0 && <> {stays.map(doc => doc.file_name).join(', ')} {stays.length === 1 ? 'stays' : 'stay'} as you sent {stays.length === 1 ? 'it' : 'them'}.</>}</p>
-            <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Sent files that won’t go again">
-              {dropped.map(({ doc, reason }) => <li key={doc.document!.id} className="break-words"><span className="font-medium">{doc.file_name}</span> won’t be sent again: {reason}.</li>)}
-            </ul>
-          </>}
+        <p className="font-semibold">Adding hours or another change?</p>
+        {/* Name only the sent files that won't go again; say nothing about the rest. */}
+        {dropped.length > 0 && <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Sent files that won’t go again">
+          {dropped.map(({ doc, reason }, at) => <li key={doc.document?.id ?? `old-${at}`} className="break-words"><span className="font-medium">{doc.file_name}</span> won’t be sent again{reason ? `: ${reason}` : ''}.</li>)}
+        </ul>}
         <button type="button" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" onClick={() => setFocusRequest({ kind: 'question' })}>Go to the changes</button>
         <p>Choose a file below only if that file changed.</p>
       </div>}
@@ -885,8 +860,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
               {workbookChoice === 'attach' && <div className="space-y-2">
                 {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
                 {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
-                <SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={acceptStringForSlot(slot)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => setSlotFile(slot.portal_role, file)} />
-                {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+                {/* The chosen file takes the picker's line, so nothing below it moves. */}
+                <div className="min-h-[3.25rem]">
+                  <div className={chosen ? 'sr-only' : undefined}><SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={acceptStringForSlot(slot)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
+                  {chosen && <ul aria-label={`${label}: chosen file`} data-chosen-for={label}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+                </div>
                 {!chosen && <FieldError messages={details[slot.portal_role]} />}
               </div>}
               {workbookChoice === 'link' && <div>
@@ -908,9 +886,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
             {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
             {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
-            <SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => setSlotFile(slot.portal_role, file)} />
-            {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
-            {chosen && slot.portal_role === HOURS_REPORT_ROLE && hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
+            {/* The chosen file takes the picker's line, so nothing below it moves. */}
+            <div className="min-h-[3.25rem]">
+              <div className={chosen ? 'sr-only' : undefined}><SlotFileInput key={inputKeys[slot.portal_role] || 0} label={label} describedBy={replacedFor(slot.portal_role) && !chosen ? `replaced-${slot.portal_role}` : undefined} accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} keptName={chosen ? null : kept?.file_name ?? null} onFile={file => chooseSlotFile(slot.portal_role, label, file)} /></div>
+              {chosen && <ul aria-label={`${label}: chosen file`} data-chosen-for={label}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+            </div>
             {!chosen && <FieldError messages={details[slot.portal_role]} />}
           </fieldset>
         );
@@ -1038,7 +1018,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
                       ? `Hours not in ${explicitDescriptor.label}`
                       : 'Hours not in your payroll files'
                 : meta.hint;
-              return <li key={row.key} data-change-row={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+              return <li key={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
                   {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => setRows(list => list.filter(r => r.key !== row.key))} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
@@ -1123,7 +1103,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
                     <Select label="Wage type" value={row.wage_unit || 'hourly'} onChange={e => update(row.key, { wage_unit: e.target.value as 'hourly' | 'salary' })}><option value="hourly">Hourly</option><option value="salary">Salary</option></Select>
                     <Input label="Start date (optional)" type="date" value={row.start_date || ''} onChange={e => update(row.key, { start_date: e.target.value })} />
                     {/* Shown to the firm with the new hire; staff put them on payroll once the person is approved. */}
-                    <Input label="Hours worked this payday (optional)" inputMode="decimal" data-new-hire-hours value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })}
+                    <Input label="Hours worked this payday (optional)" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })}
                       helperText={`${firm} adds these to payroll once they approve the new hire.`} />
                   </>}
                   {row.kind === 'wage_change' && <>
@@ -1166,7 +1146,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
       {/* The send needs a No, or a Yes with a change added; a note alone is neither (create_revision.rb). */}
       {notesOnlyHint && <p id="notes-only-hint" className="text-sm text-neutral-700">
         A note alone doesn’t count as a change. If the change is in the Add a change list, choose “Yes, add what changed” above and add it there.
-        If the change isn’t in this list, for example pay for someone on a salary, write it in Notes and choose “No, nothing else changed”: {firm} still gets your note.
+        If you can’t enter it in the list, write it in Notes and choose “No, nothing else changed”: {firm} still gets your note.
       </p>}
       <FieldError messages={details.notes} />
 
@@ -1178,6 +1158,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, new
         </ul>
         <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
       </div>}
+      {recheckFailed && <div role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
+        <p>We couldn’t check {recheckFailed}’s jobs. Try again.</p>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => formRef.current?.requestSubmit()}>Try again</Button>
+      </div>}
+      {/* Here, not under the file, so it arrives without moving the choices. */}
+      {hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}

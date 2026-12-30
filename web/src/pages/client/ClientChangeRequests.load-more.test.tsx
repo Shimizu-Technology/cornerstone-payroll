@@ -9,7 +9,6 @@ import { ClientChangeRequests } from './ClientChangeRequests';
 const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/services/api', () => ({ clientEmployeeChangeRequestsApi: { list: mocks.list, get: mocks.get } }));
-vi.mock('@/components/client-portal/NewHireHoursNextStep', () => ({ NewHireHoursNextStep: ({ link }: { link: { name: string } }) => <p data-step>Next step for {link.name}</p> }));
 
 const request = (id: number): EmployeeChangeRequest => ({
   id, status: 'approved', request_kind: 'update', employee_id: id, employee_name: `Worker ${id}`,
@@ -38,25 +37,18 @@ it('shows the total and loads the next page with the same filters', async () => 
   expect(screen.queryByText(/Showing/)).toBeNull();
 });
 
-it('keeps asking about a new hire’s hours after the page clears what the form passed it', async () => {
-  render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: 'Paul Sample is saved and waiting for approval.', newHire: { name: 'Paul Sample', hireDate: '2026-12-20' }, selectedRequestId: null } }]}><ClientChangeRequests /></MemoryRouter>);
-  expect(await screen.findByText('Next step for Paul Sample')).toBeTruthy();
+it('keeps a new hire’s next step in the page with a link, and other notices as they were', async () => {
+  const text = 'Paul Sample was saved for Tasa Bookkeeping to review. If they worked, send their hours too.';
+  const { unmount } = render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: text, noticeInPage: true } }]}><ClientChangeRequests /></MemoryRouter>);
+  const saved = (await screen.findByText(text)).closest('[data-new-hire-saved]') as HTMLElement;
+  expect(saved).toBeTruthy();
+  expect(saved.querySelector('a')?.getAttribute('href')).toBe('/payroll-files');
+  expect(saved.querySelector('a')?.textContent).toBe('Go to Pay period files');
+  // Still there once the list has loaded and the route state is cleared.
   expect((await screen.findByText(/Showing/)).textContent).toBe('Showing 2 of 3 change requests');
-  expect(screen.getByText('Next step for Paul Sample')).toBeTruthy();
-});
-
-it('puts the saved notice in the page beside the hours step, so no floating notice covers it', async () => {
-  render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: 'Paul Sample is saved and waiting for approval.', newHire: { name: 'Paul Sample' } } }]}><ClientChangeRequests /></MemoryRouter>);
-  const step = await screen.findByText('Next step for Paul Sample');
-  const saved = screen.getByText('Paul Sample is saved and waiting for approval.');
-  expect(saved.closest('[data-new-hire-saved]')).toBeTruthy();
-  expect(saved.compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // No floating notice region carries the message.
-  expect(document.querySelector('[data-feedback-portal]')?.textContent ?? '').not.toContain('Paul Sample is saved');
-});
-
-it('asks nothing about hours after an edit or any request that isn’t a new hire waiting for approval', async () => {
+  expect(screen.getByText(text)).toBeTruthy();
+  unmount();
   render(<MemoryRouter initialEntries={[{ pathname: '/change-requests', state: { portalNotice: 'Saved.' } }]}><ClientChangeRequests /></MemoryRouter>);
   expect((await screen.findByText(/Showing/)).textContent).toBe('Showing 2 of 3 change requests');
-  expect(screen.queryByText(/Next step for/)).toBeNull();
+  expect(document.querySelector('[data-new-hire-saved]')).toBeNull();
 });

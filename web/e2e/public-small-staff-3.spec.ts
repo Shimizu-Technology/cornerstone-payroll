@@ -94,20 +94,21 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'paychecks-search', width);
     });
 
-    test('corrections point to Reopen first, and the reopen window names each direct deposit', async ({ page }) => {
+    test('corrections say in one line what each shown button is for, and promise nothing', async ({ page }) => {
       await baseRoutes(page);
       await page.goto('/companies/1/pay-runs/2/activity');
       const corrections = page.locator('#payroll-corrections');
+      const lines = corrections.getByRole('list', { name: 'What each button is for' });
       // The Activity tab loads corrections after the page; slow on a busy runner.
-      await check(corrections.getByText(/If nobody has been paid yet, use Reopen unpaid payroll below\. The app checks every payment first/)).toBeVisible({ timeout: 15_000 });
-      await corrections.getByRole('heading', { name: 'Payroll corrections' }).scrollIntoViewIfNeeded();
+      await check(lines).toBeVisible({ timeout: 15_000 });
+      await check(lines.getByRole('listitem')).toHaveText([
+        'Reopen unpaid payroll: change this payroll before it’s paid.',
+        'Void This Pay Period: cancel this whole payroll.',
+        'Correct, on Results: fix one person’s pay.',
+      ]);
+      await check(corrections.getByText(/The app checks what’s been paid first and tells you if one isn’t possible\./)).toBeVisible();
+      await lines.scrollIntoViewIfNeeded();
       await shot(page, 'corrections-text', width);
-      await corrections.getByRole('button', { name: 'Reopen unpaid payroll' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Reopen unpaid payroll' });
-      await check(dialog.getByText(/Direct deposit to Jordan Sample · \$869\.00/)).toBeVisible();
-      await check(dialog.getByText(/Check #2001 · Casey Example/)).toBeVisible();
-      await dialog.getByText(/Jordan Sample/).scrollIntoViewIfNeeded();
-      await shot(page, 'reopen-payments', width);
     });
 
     test('the import window calls the client’s files by plain names', async ({ page }) => {
@@ -217,7 +218,10 @@ for (const viewport of VIEWPORTS) {
 const sentRevision = {
   id: 3, revision: 1, current: true, superseded: false, submitted_at: '2026-12-28T02:00:00Z', submitted_by_name: 'Client Manager',
   acknowledged_at: null, acknowledged_by_name: null, imports: [], workbook_choice: 'none', no_changes: true, notes: null, changes: [],
-  documents: [{ role: 'revel_payroll', file_name: 'revel-dec.pdf', file_size: 2048 }],
+  documents: [{ role: 'revel_payroll', file_name: 'revel-dec.pdf', file_size: 2048, document: {
+    id: 41, title: 'revel-dec.pdf', file_name: 'revel-dec.pdf', content_type: 'application/pdf', file_size: 2048, category: 'payroll_source',
+    created_at: '2026-12-28T02:00:00Z', visible_to_client: true, shared_by_staff: false, uploaded_by_id: 41, preview_status: 'not_required', preview_available: true, scan_status: 'clean',
+  } }],
 };
 async function clientRoutes(page: Page, periodOverrides: Record<string, unknown> = {}): Promise<void> {
   await mockClient(page);
@@ -239,28 +243,25 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/payroll-files/9');
       const input = page.getByLabel('Revel hours report (PDF)');
       const noTips = page.getByLabel('No tips or loans this period');
-      // Once the page has finished loading, where a person is: the file box on
-      // screen, the choices under it.
-      await page.waitForLoadState('networkidle');
-      await input.evaluate(element => element.scrollIntoView({ block: 'center' }));
-      // A person can't choose a file in the same frame they scrolled in.
-      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await noTips.scrollIntoViewIfNeeded();
       const before = (await noTips.boundingBox())!.y;
       await input.setInputFiles(revelPdf);
-      await expect(page.getByRole('button', { name: 'Remove revel.pdf' })).toBeVisible();
-      await expect(page.getByText(/This report is for Nov 16 – 29, 2026/)).toBeVisible();
-      await page.waitForTimeout(100);
+      // The file takes the picker's line and focus goes to its Remove button;
+      // the date warning waits by Send. No scrolling code moves anything back.
+      await expect(page.getByRole('button', { name: 'Remove revel.pdf' })).toBeFocused();
+      await expect(page.getByText(/The hours report you chose \(revel\.pdf\) is for Nov 16 – 29, 2026/)).toBeVisible();
       const after = (await noTips.boundingBox())!.y;
       check(Math.abs(after - before)).toBeLessThanOrEqual(2);
       await shot(page, 'first-file-steady', width);
     });
 
-    test('Send an update says files stay as sent, and where to say someone left', async ({ page }) => {
+    test('Send an update goes straight to the changes, promising nothing about files, and says where to say someone left', async ({ page }) => {
       await clientRoutes(page, { status: 'submitted', status_label: 'Sent', current_revision: 1, submissions: [sentRevision] });
       await page.goto('/payroll-files/9');
       await page.getByRole('button', { name: 'Send an update' }).click();
       const box = page.locator('[data-update-choices]');
-      await check(box).toContainText('Your files stay as you sent them');
+      await check(box).toContainText('Adding hours or another change?');
+      await check(box).not.toContainText(/stays?|won’t be sent/);
       await box.scrollIntoViewIfNeeded();
       await shot(page, 'update-top', width);
       await box.getByRole('button', { name: 'Go to the changes' }).click();
@@ -282,45 +283,24 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'documents-w2', width);
     });
 
-    test('after adding a new hire, the next step carries their pay to a New hire row and sends the hours typed', async ({ page }) => {
+    test('after adding a new hire for review, the page says how to send their hours, with a link', async ({ page }) => {
       await clientRoutes(page);
-      let sent: string | null = null;
-      await page.route('**/api/v1/client/payroll_submission_periods/9/submissions', async route => {
-        sent = route.request().postDataBuffer()?.toString('utf8') ?? '';
-        await json(route, { data: clientPeriod, outcome: 'created' });
-      });
-      // What the employee form passes after saving a hire waiting for approval (router state, not the URL).
+      // What the employee form passes after saving a hire waiting for review (public-client-new-hire.spec.ts saves one for real).
       await page.addInitScript(() => {
         if (location.pathname === '/change-requests') {
           history.replaceState({ usr: {
-            portalNotice: 'Paul Sample is saved and waiting for approval. Cornerstone has it now and will approve it.',
-            newHire: { name: 'Paul Sample', hireDate: '2026-12-01', wageUnit: 'hourly', wage: '15.50' },
+            portalNotice: 'Paul Sample was saved for Cornerstone to review. If they worked, send their hours too: open the payday in Pay period files, answer “Yes, add what changed”, choose New hire under Add a change, then tap Add change.',
+            noticeInPage: true,
           }, key: 'nh', idx: 0 }, '');
         }
       });
       await page.goto('/change-requests');
-      const step = page.locator('[data-new-hire-hours]');
-      await check(step).toContainText('Did Paul Sample already work?');
-      // The saved notice sits in the page above the step; nothing floats over it.
-      await check(page.locator('[data-new-hire-saved]')).toContainText('Paul Sample is saved and waiting for approval.');
-      await check(step).toBeInViewport();
-      await shot(page, 'new-hire-next-step', width);
-      const link = step.getByRole('link', { name: 'Send their hours for the Dec 18, 2026 payday' });
-      await check(link).toHaveAttribute('href', '/payroll-files/9');
-      await link.click();
-      await check(page.getByLabel('Name')).toHaveValue('Paul Sample');
-      await check(page.getByLabel('Starting wage ($)')).toHaveValue('15.50');
-      await check(page.getByLabel('Yes, add what changed')).toBeChecked();
-      const hours = page.getByLabel('Hours worked this payday (optional)');
-      await check(hours).toBeFocused();
-      await shot(page, 'new-hire-row', width);
-      await page.getByLabel('Revel hours report (PDF)').setInputFiles(revelPdf);
-      await page.getByLabel('No tips or loans this period').check();
-      await hours.fill('12');
-      await page.getByRole('button', { name: 'Send to Cornerstone' }).click();
-      await expect.poll(() => sent).not.toBeNull();
-      const changes = JSON.parse(/name="changes"\r\n\r\n([^\r]*)/.exec(sent!)![1]);
-      check(changes).toEqual([expect.objectContaining({ kind: 'new_hire', name: 'Paul Sample', starting_wage: '15.50', wage_unit: 'hourly', hours: '12' })]);
+      const saved = page.locator('[data-new-hire-saved]');
+      await check(saved).toContainText('If they worked, send their hours too');
+      await check(saved).toBeInViewport();
+      await shot(page, 'new-hire-notice', width);
+      await saved.getByRole('link', { name: 'Go to Pay period files' }).click();
+      await expect(page).toHaveURL(/\/payroll-files$/);
     });
   });
 }
