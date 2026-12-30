@@ -27,7 +27,8 @@ module PortalAccessTracking
   def record_portal_failure(status, reason)
     # Never resolve the requested resource or copy request params/error messages.
     # The failure callback can run after the request context has been reset.
-    Current.set(real_user: @view_as_real_user || Current.real_user, view_as_grant: @applied_view_as_grant || Current.view_as_grant) do
+    Current.set(real_user: @view_as_real_user || Current.real_user, view_as_grant: @applied_view_as_grant || Current.view_as_grant,
+      clerk_sign_in_as: @clerk_sign_in_as || Current.clerk_sign_in_as) do
       TenantScope.as_system(reason: "Record portal security failure") do
         AuditLog.record!(user: @view_as_real_user || current_user, actor: AuditActor.system_job("Portal Access"), company_id: nil,
           action: "portal_access#failed", record_type: "portal_access", event_category: "security",
@@ -41,6 +42,7 @@ module PortalAccessTracking
 
   def portal_activity_response(resource)
     logs = bounded_page(PortalActivity.feed(resource))
-    render json: { data: logs.map { |log| PortalActivity.serialize(log) }, meta: bounded_page_meta(logs) }
+    staff_view = current_user.staff_member?
+    render json: { data: logs.map { |log| PortalActivity.serialize(log, staff_view: staff_view) }, meta: bounded_page_meta(logs) }
   end
 end

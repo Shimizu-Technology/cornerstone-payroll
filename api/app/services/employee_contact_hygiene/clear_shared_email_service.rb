@@ -239,6 +239,11 @@ module EmployeeContactHygiene
         }
       end
 
+      if (sign_in_as = Current.clerk_sign_in_as)
+        rows.each do |row|
+          row.merge!(sign_in_as.audit_attributes(organization_id: row[:organization_id], metadata: row[:metadata]))
+        end
+      end
       AuditLog.insert_all!(rows) if rows.any?
     end
   end

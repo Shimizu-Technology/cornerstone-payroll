@@ -279,7 +279,7 @@ module Api
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(batch)
           employee_names = AuditLogPresenter.preload_employee_names(batch)
           lines = batch.map do |log|
-            presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names)
+            presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names, staff_view: true)
             CSV.generate_line([
               log.created_at&.iso8601,
               log.actor_name.presence || log.user&.name || "System",
@@ -295,7 +295,7 @@ module Api
               log.company&.name,
               log.ip_address,
               log.request_id,
-              FilingFileDigest.redact_audit_metadata(log.action, log.metadata).to_json
+              FilingFileDigest.redact_audit_metadata(log.action, log.display_metadata).to_json
             ].map { |value| csv_safe(value) })
           end
           last = batch.last

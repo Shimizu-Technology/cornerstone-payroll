@@ -280,15 +280,51 @@ class AuditLogPresenter
 
   # run_context_id names the pay run being viewed, so its own actions can say
   # "this run"; elsewhere they name the run's dates.
-  def initialize(log, pay_period_subjects: {}, run_context_id: nil, employee_names: nil)
+  def initialize(log, pay_period_subjects: {}, run_context_id: nil, employee_names: nil, staff_view: false)
     @log = log
     @pay_period_subjects = pay_period_subjects
     @run_context_id = run_context_id
     @employee_names = employee_names
+    @staff_view = staff_view
   end
 
   def headline
-    @headline ||= if log.action.in?(%w[authentication#signed_in authentication#mfa_required_denied])
+    @headline ||= begin
+      attribution = sign_in_as_attribution if @staff_view
+      if attribution && log.action.in?(%w[client_portal_messages#create portal_file_requests#respond])
+        "Sent by #{attribution}"
+      else
+        [ action_headline, attribution ].compact.join(" · ")
+      end
+    end
+  end
+
+  def summary
+    context = log.company&.name.presence || log.organization&.name.presence
+    @summary ||= context.blank? ? headline : "#{headline} · #{context}"
+  end
+
+  def subject
+    @subject ||= report_action? ? report_subject : record_subject
+  end
+
+  private
+
+  attr_reader :log
+
+  def sign_in_as_attribution
+    snapshot = log.metadata&.fetch(ClerkSignInAs::METADATA_KEY, nil)
+    return unless snapshot.is_a?(Hash) && log.view_as_grant_id.nil?
+
+    # A company can move to another firm while its audit history follows it.
+    if log.real_user_id && log.organization_id && snapshot["organization_id"] == log.organization_id
+      name = snapshot["name"].presence
+    end
+    "#{name || 'an unidentified user'} signed in as #{actor_name}"
+  end
+
+  def action_headline
+    if log.action.in?(%w[authentication#signed_in authentication#mfa_required_denied])
       "#{actor_name} #{verb}"
     elsif (worker_headline = PayRunActivityPhrase.worker_headline(log))
       worker_headline
@@ -308,19 +344,6 @@ class AuditLogPresenter
       fallback_headline
     end
   end
-
-  def summary
-    context = log.company&.name.presence || log.organization&.name.presence
-    @summary ||= context.blank? ? headline : "#{headline} · #{context}"
-  end
-
-  def subject
-    @subject ||= report_action? ? report_subject : record_subject
-  end
-
-  private
-
-  attr_reader :log
 
   def actor_name
     log.actor_name.presence || log.user&.name.presence || "System"

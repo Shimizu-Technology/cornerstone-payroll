@@ -56,7 +56,8 @@ module PayrollSubmissionPeriodActions
     feed = PayrollSubmissions::Audit.feed(@entry.record)
     feed = feed.where.not(action: STAFF_ONLY_ACTIVITY) unless current_user.staff_member?
     page = bounded_page(feed)
-    render json: { data: page.map { |log| PortalActivity.serialize(log) }, meta: bounded_page_meta(page) }
+    staff_view = current_user.staff_member?
+    render json: { data: page.map { |log| PortalActivity.serialize(log, staff_view: staff_view) }, meta: bounded_page_meta(page) }
   end
 
   private

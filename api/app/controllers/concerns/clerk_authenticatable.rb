@@ -28,6 +28,9 @@ module ClerkAuthenticatable
       return
     end
     Current.clerk_impersonated = @clerk_token_payload.key?("act")
+    if Current.clerk_impersonated
+      @clerk_sign_in_as = Current.clerk_sign_in_as = ClerkSignInAs.from_claim(@clerk_token_payload["act"])
+    end
 
     if TenantSubdomainRegistry.client_origin?(@clerk_token_payload["azp"]) && !allow_client_subdomain_token?
       return render json: { error: "This sign-in is limited to the employee portal" }, status: :forbidden

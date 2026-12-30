@@ -3,7 +3,7 @@
 class AuditLogSerializer
   def self.call(log, pay_period_subjects: {}, run_context_id: nil, employee_names: nil)
     presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, run_context_id: run_context_id,
-      employee_names: employee_names)
+      employee_names: employee_names, staff_view: true)
     {
       id: log.id,
       action: log.action,
@@ -26,7 +26,7 @@ class AuditLogSerializer
       company_id: log.company_id,
       company_name: log.company&.name,
       # A year-end filing download never shows an unkeyed file hash (FilingFileDigest).
-      metadata: FilingFileDigest.redact_audit_metadata(log.action, log.metadata),
+      metadata: FilingFileDigest.redact_audit_metadata(log.action, log.display_metadata),
       ip_address: log.ip_address,
       user_agent: log.user_agent,
       request_id: log.request_id,
