@@ -65,6 +65,20 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       expect(employee.ytd_totals_for(2026).reload.social_security_tax).to eq(11_160)
     end
 
+    it "still voids one that leaves too little taxed, and the next paycheck collects the rest" do
+      over_cap = commit_item(period("2026-05-22"), 6_000)
+      expect(over_cap.social_security_taxable_wages).to eq(4_500)
+      first_period, = correct!(original, { bonus: 178_000 }, "2026-06-12")
+      correct!(original, { bonus: 177_000 }, "2026-06-19")
+      expect(year_ledger.sum(:social_security_taxable_wages)).to eq(183_000)
+      expect { void!(first_period) }.not_to raise_error
+      expect(year_ledger.sum(:medicare_taxable_wages)).to eq(185_000)
+      expect(year_ledger.sum(:social_security_taxable_wages)).to eq(183_500)
+      following = commit_item(period("2026-07-03"), 2_000)
+      expect(following.social_security_taxable_wages).to eq(1_000)
+      expect(year_ledger.sum(:social_security_taxable_wages)).to eq(184_500)
+    end
+
     it "still voids a later correction, or one that leaves the year under the cap" do
       first_period, = correct!(original, { bonus: 181_000 }, "2026-06-12")
       second_period, = correct!(original, { bonus: 180_500 }, "2026-06-19")

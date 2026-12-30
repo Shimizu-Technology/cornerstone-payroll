@@ -4,11 +4,15 @@
 # on top of the whole year as it stood, later corrections included. Voiding an
 # earlier correction after a later one moved the wage base or the threshold
 # would leave the later one's taxes wrong (p2.33). Before a correction is
-# voided, check that what remains for each person still follows the annual
-# rule. When it held before and would not after, refuse and name the later
-# payroll to void first. A year this check can't verify (legacy bases, or a
-# year that already differs from the rule, such as FICA-exempt pay) is left
-# to work as it does today.
+# voided, check what remains for each person against the annual rule. When it
+# held before and the void would leave more Social Security or Additional
+# Medicare taxed than the year's wages allow, refuse and name the later
+# payroll to void first: nothing later can take that tax back (the next
+# paycheck is held for review). A void that leaves too little taxed still
+# works as today; the next paycheck or a repair correction collects the rest
+# and the later runs are flagged for review. A year this check can't verify
+# (legacy bases, or a year that already differs from the rule, such as
+# FICA-exempt pay) is also left to work as it does today.
 class CorrectionVoidAnnualFicaGuard
   def self.check!(pay_period:, items:, error_class:)
     messages = new(pay_period: pay_period, items: items).messages
@@ -49,7 +53,7 @@ class CorrectionVoidAnnualFicaGuard
   def breaks_annual_rule?(before, after, rules)
     return false unless rules.key?("social_security_wage_base")
 
-    before.annual_rule_gap(rules).values.all?(&:zero?) && !after.annual_rule_gap(rules).values.all?(&:zero?)
+    before.annual_rule_gap(rules).values.all?(&:zero?) && after.annual_rule_gap(rules).values.any?(&:positive?)
   rescue EmployeeYearFicaContext::UnreconciledLedgerError, KeyError
     false
   end
@@ -64,7 +68,7 @@ class CorrectionVoidAnnualFicaGuard
         item.additional_medicare_taxable_wages.to_d.nonzero?
     end
     periods = (moved.presence || later).map(&:pay_period).uniq.sort_by { |period| [ period.pay_date, period.id ] }.reverse
-    lead = "Voiding this correction would leave #{employee.full_name}'s #{year} Social Security and Medicare wrong"
+    lead = "Voiding this correction would leave too much #{year} Social Security or Medicare taxed for #{employee.full_name}"
     if periods.empty?
       return "#{lead}. Review the year's paychecks with payroll support before voiding it."
     end

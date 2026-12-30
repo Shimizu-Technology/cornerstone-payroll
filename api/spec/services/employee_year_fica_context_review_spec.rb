@@ -93,9 +93,14 @@ RSpec.describe "PR376 independent review edges" do
     end
     first_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "First negative correction", actor: actor)
-    IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
+    second_period, = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 900 }, pay_date: "2024-02-16", reason: "Second negative correction", actor: actor)
-    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void first negative adjustment", acknowledge_later_runs: true)
+    # p2.33: voiding the first would leave 25 more Additional Medicare base
+    # than the year's wages allow; the later correction is voided first.
+    expect {
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: first_period, actor: actor, reason: "Void first negative adjustment", acknowledge_later_runs: true)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /corrective paycheck paid Feb 16, 2024/)
+    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: second_period, actor: actor, reason: "Void second negative adjustment", acknowledge_later_runs: true)
     following = calc(period("2024-02-23"), 75)
     expect(following.additional_medicare_taxable_wages).to eq(50)
     expect(following.additional_medicare_tax).to eq("0.45".to_d)
