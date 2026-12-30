@@ -85,6 +85,9 @@ RSpec.describe "PR376 independent review edges" do
       employee.ytd_totals_for(2024).add_payroll_item!(item)
       CompanyYtdTotal.find_or_create_by!(company: company, year: 2024).add_payroll_item!(item)
     end
+    # A pay cut over the Social Security limit, on record from before such
+    # cuts were refused.
+    allow_any_instance_of(IssueCorrectivePaycheckService).to receive(:validate_pay_cut_quarter!)
     correction_period, correction = IssueCorrectivePaycheckService.issue!(original_pay_period: original.pay_period, employee: employee,
       corrected_inputs: { bonus: 925 }, pay_date: "2024-02-09", reason: "Negative correction", actor: actor)
     expect(correction.additional_medicare_taxable_wages).to eq(-50)
