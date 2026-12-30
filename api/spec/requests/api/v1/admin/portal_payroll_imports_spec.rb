@@ -1447,6 +1447,52 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         end
       end
 
+      it "asks about hours typed by hand only when the row staff kept would replace them" do
+        source = revision(bytes: two_rows)
+        source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
+        input = ->(data, hours) do
+          { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, amount: "4500.00" } ],
+            force_overwrite: true, rows: keep_row(data, hours), portal_source_id: data.dig("portal_source", "selection_id") }
+        end
+        data = preview(source)
+        post "#{url}/apply_import", params: input.call(data, 30), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        item = run.payroll_items.find_by!(employee: employee)
+
+        # An import from before hours were recorded falls back to the applied file rows.
+        item.update_columns(custom_columns_data: item.custom_columns_data.except("mosa_imported_hours", "imported_hours"))
+        expect(PayrollImport::LivePreviewRowState.applied_hours_by_employee(run)[employee.id]).to include("regular_hours" => "30.0")
+        item.update_columns(hours_worked: 10)
+
+        data = preview(source)
+        post "#{url}/apply_import", params: input.call(data, 30), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "hand_edited_hours").sole).to include("employee_id" => employee.id, "source_regular_hours" => "30.0")
+
+        post "#{url}/apply_import", params: input.call(data, 10), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(item.reload.hours_worked).to eq(10)
+      end
+
+      it "asks to confirm a suggested Revel match only while its own row is kept" do
+        source = revision(bytes: File.binread(build_revel_pdf([
+          { name: "Example, Avery", regular_hours: 30, overtime_hours: 0, regular_pay: 300 },
+          { name: "Exmaple, Avery", regular_hours: 10, overtime_hours: 0, regular_pay: 100 }
+        ], period_start: run.start_date, period_end: run.end_date)))
+        source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
+        data = preview(source)
+        expect(data.dig("preview", "low_confidence_matches").sole).to include("source_name" => "Exmaple, Avery")
+        input = { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, amount: "4500.00" } ],
+          portal_source_id: data.dig("portal_source", "selection_id") }
+
+        post "#{url}/apply_import", params: input.merge(rows: keep_row(data, 10)), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "low_confidence_matches").sole).to include("source_name" => "Exmaple, Avery")
+
+        post "#{url}/apply_import", params: input.merge(rows: keep_row(data, 30)), as: :json
+        expect(response).to have_http_status(:ok), response.body
+      end
+
       it "adds the client's extra hours to the reviewed row and says what to do when staff keep the other one" do
         job = create(:employee_wage_rate, employee: employee, label: "Service", rate: 10, is_primary: true)
         source = revision(bytes: two_rows)

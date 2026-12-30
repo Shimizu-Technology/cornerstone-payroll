@@ -427,3 +427,15 @@ it('forwards the selected descriptor key as source_type when previewing an impor
     expect(mocks.previewImport).toHaveBeenCalledWith(9, file, undefined, false, undefined, undefined, 'custom_reviewed_workbook'),
   );
 });
+
+it('drops a suggested Revel name match when its own row is left out, and keeps a workbook match', () => {
+  const initial = preview([pdfSource, workbookPresent], { rows: [row({ source_row_id: 1 }), row({ source_row_id: 2, pdf_employee_name: 'Servr, Avery', regular_hours: 10 })] });
+  initial.preview.low_confidence_matches = ['Revel hours', 'Tips/loans workbook'].map(source => ({ source, source_name: 'Servr, Avery', employee_id: 1, employee_name: 'Avery Server', confidence: 0.8 }));
+  initial.preview.source_rows = initial.preview.source_rows!.map((entry, index) => ({ ...entry, disposition: index === 0 ? 'included' : 'excluded', disposition_reason: index === 0 ? undefined : 'Listed twice' }));
+  openReview(initial);
+  expect(screen.getByText('Review 1 suggested name match')).toBeTruthy();
+  cleanup();
+  initial.preview.source_rows = initial.preview.source_rows.map((entry, index) => ({ ...entry, disposition: index === 1 ? 'included' : 'excluded', disposition_reason: 'Listed twice' }));
+  openReview(initial);
+  expect(screen.getByText('Review 2 suggested name matches')).toBeTruthy();
+});

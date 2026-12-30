@@ -878,7 +878,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const duplicateIncludedEmployeeIds = new Set(includedSourceRows.map((row) => row.employee_id).filter(Boolean).filter((id, index, ids) => ids.indexOf(id) !== index));
   const includedBlockingRows = includedSourceRows.filter((row) => row.errors.some((entry) => entry.code !== 'duplicate_employee' || duplicateIncludedEmployeeIds.has(row.employee_id)));
   const unresolvedCount = incompleteSourceRows.length + includedBlockingRows.length;
-  const suggestedMatches = previewData?.preview.low_confidence_matches.filter((match) => includedFileEmployeeIds.has(match.employee_id)) || [];
+  // A Revel match goes away with its own file row; a workbook match covers the person.
+  const suggestedMatches = previewData?.preview.low_confidence_matches.filter((match) => {
+    if (!includedFileEmployeeIds.has(match.employee_id)) return false;
+    const ownRows = match.source === 'Revel hours'
+      ? sourceRows.filter((row) => row.employee_id === match.employee_id && row.source_employee_name === match.source_name.trim()) : [];
+    return !ownRows.length || ownRows.some((row) => row.disposition === 'included');
+  }) || [];
   const suggestedMatchCount = suggestedMatches.length;
   const nonMatchedSourceRows = sourceRows.filter((row) => row.row_kind !== 'matched');
   const handEditedRows = included.filter((row) => row.hand_edited_hours);

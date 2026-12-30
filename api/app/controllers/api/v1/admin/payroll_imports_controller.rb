@@ -345,12 +345,8 @@ module Api
 
             client_changes = PayrollSubmissions::ImportChanges.new(submission: selection.payroll_submission, pay_period: @pay_period, session: source_package) if selection
             validate_mosa_included_rows!(included_decisions, restorable_owner_ids: client_changes&.restorable_owner_ids || [])
-            included_employee_ids = included_decisions.map { |decision| decision.row.employee_id }.compact.to_set
 
-            low_confidence_matches = import_record.raw_data.to_h.fetch("low_confidence_matches", []).to_a
-            low_confidence_matches = low_confidence_matches.select do |match|
-              included_employee_ids.include?((match["employee_id"] || match[:employee_id]).to_i)
-            end
+            low_confidence_matches = included_name_matches(import_record, disposition_plan.decisions)
             hand_edited = included_hand_edited_hours(import_record, included_decisions)
             if hand_edited.any? && !ActiveModel::Type::Boolean.new.cast(params[:confirm_hours_overwrite])
               return render json: {
@@ -1113,6 +1109,19 @@ module Api
           end
         end
 
+        # Suggested matches staff still have to confirm: those for a person being
+        # imported, except a Revel match whose own file row was left out.
+        def included_name_matches(import_record, decisions)
+          included, left_out = decisions.partition(&:included?).map { |group| group.map { |decision| [ decision.row.employee_id, decision.row.source_employee_name ] } }
+          Array(import_record.raw_data.to_h["low_confidence_matches"]).select do |match|
+            match = match.with_indifferent_access
+            source_row = [ match[:employee_id].to_i, match[:source_name].to_s.strip ]
+            next false if match[:source] == "Revel hours" && left_out.include?(source_row) && included.exclude?(source_row)
+
+            included.any? { |employee_id, _name| employee_id == source_row.first }
+          end
+        end
+
         def included_hand_edited_hours(import_record, included_decisions)
           rows = included_matched_rows(import_record.matched_data, included_decisions)
           items = @pay_period.payroll_items.where(employee_id: rows.map { |row| row["employee_id"] }).index_by(&:employee_id)
@@ -1201,7 +1210,7 @@ module Api
             end
             row.errors_payload.each do |payload|
               code = (payload["code"] || payload[:code]).to_s
-              next if code == "duplicate_employee" && !duplicate_ids.include?(row.employee_id)
+              next if code.in?(%w[duplicate_employee duplicate_employee_id]) && !duplicate_ids.include?(row.employee_id)
 
               messages << (payload["message"] || payload[:message] || "Resolve the retained source-row error.")
             end
