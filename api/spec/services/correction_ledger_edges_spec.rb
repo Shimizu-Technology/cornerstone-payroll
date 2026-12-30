@@ -58,10 +58,13 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
     additional_medicare_taxable_wages social_security_tax employer_social_security_tax medicare_tax additional_medicare_tax
     retirement_payment employer_retirement_match].freeze
 
-  # Every box the year adds up, from the ledger and the year-to-date row.
+  # Every box the year adds up, from the ledger and the year-to-date row,
+  # and what each payee is still owed for this person.
   def figures
     ytd = employee.ytd_totals_for(2026).reload.attributes.except("id", "created_at", "updated_at", "lock_version")
-    [ FIGURES.to_h { |field| [ field, year_ledger.sum(field).to_d ] }, ytd ]
+    owed = PayrollLiabilityEntry.joins(:payroll_item).where(company_id: company.id, payroll_items: { employee_id: employee.id })
+      .group(:category, :authority).sum(:amount).reject { |_, amount| amount.zero? }
+    [ FIGURES.to_h { |field| [ field, year_ledger.sum(field).to_d ] }, ytd, owed ]
   end
 
   def run(pay_period, date)
@@ -85,6 +88,16 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
   end
 
   let(:later_pay) { "This correction can't be voided because later pay already counted it. To change it, issue a new correction." }
+  let(:changed_after) { "after this correction was issued, so voiding this correction wouldn't put the year back. To change it, issue a new correction." }
+  let(:cut_note) do
+    "An earlier correction lowered this person's recorded pay. If they never gave that money back, don't hand them this check, " \
+      "or they're paid twice. Ask your firm's admin first."
+  end
+
+  def cut_note_for(original, bonus)
+    IssueCorrectivePaycheckService.preview(original_pay_period: original.pay_period, employee: employee,
+      corrected_inputs: { bonus: bonus }, pay_date: "2026-07-10")[:meta][:earlier_pay_cut_note]
+  end
 
   # A correction can't move pay into another year, so the year-end message
   # depends on today's Guam date.
@@ -95,17 +108,28 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
   describe "voiding a correction while later pay counted it" do
     it "refuses a cut that a later paycheck counted, and notes the cut when pay is put back (review cases 1 and 2)" do
       big = commit_item(period("2026-05-22"), 186_000)
-      cut_period, cut = correct!(big, { bonus: 182_000 }, "2026-05-29")
+      cut_period, = correct!(big, { bonus: 182_000 }, "2026-05-29")
       later = commit_item(period("2026-06-05"), 2_000)
       expect_refused(cut_period, "the payroll #{run(later.pay_period, '2026-06-05')} came after this correction. #{later_pay}")
 
-      preview = IssueCorrectivePaycheckService.preview(original_pay_period: big.pay_period, employee: employee,
-        corrected_inputs: { bonus: 186_000 }, pay_date: "2026-06-12")
-      amount = ActiveSupport::NumberHelper.number_to_currency(-cut.net_pay)
-      expect(preview[:meta][:earlier_pay_cut_note]).to eq("An earlier correction lowered their recorded pay by #{amount}. " \
-        "If they never gave that money back, don't hand them this check, or they're paid twice. Ask your firm's admin first.")
-      expect(IssueCorrectivePaycheckService.preview(original_pay_period: big.pay_period, employee: employee,
-        corrected_inputs: { bonus: 181_000 }, pay_date: "2026-06-12")[:meta][:earlier_pay_cut_note]).to be_nil
+      expect(cut_note_for(big, 186_000)).to eq(cut_note)
+      expect(cut_note_for(big, 181_000)).to be_nil
+    end
+
+    # p2.33 round 4: any live cut this year, on any paycheck, without netting
+    # corrections against each other.
+    it "notes an earlier cut on any of their paychecks, even when a raise since makes up for it" do
+      first = commit_item(period("2026-05-22"), 1_000)
+      second = commit_item(period("2026-05-29"), 1_000)
+      expect(cut_note_for(second, 1_200)).to be_nil
+      cut_period, = correct!(first, { bonus: 800 }, "2026-06-05")
+      raise_period, = correct!(first, { bonus: 1_000 }, "2026-06-12")
+      expect(cut_note_for(first, 1_200)).to eq(cut_note)
+      expect(cut_note_for(second, 1_200)).to eq(cut_note)
+      expect(cut_note_for(second, 900)).to be_nil
+      expect_voids(raise_period)
+      expect_voids(cut_period)
+      expect(cut_note_for(second, 1_200)).to be_nil
     end
 
     it "names the later correction to void first; voiding B then A puts back the year a wage-base gap hid (review case 3)" do
@@ -150,17 +174,67 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       second_period, second = correct!(original, { bonus: 1_300 }, "2026-06-19")
       second.check_events.create!(user: actor, event_type: "delivered", check_number: second.check_number,
         effective_on: Date.new(2026, 6, 19), evidence_type: "hand_delivery")
-      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} came after this correction. #{later_pay}")
+      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} was issued after this one and has to be " \
+        "voided first, but it can't be voided right now: ", "has issued or clearing evidence",
+        "To change it, issue a new correction.")
+      expect(void_preview(first_period)[:blockers].join).not_to include("Void that one first")
     end
 
-    it "orders two commits made at the same moment by run number" do
+    # p2.33 round 4: unknown order fails closed, except for pay created and
+    # paid before the correction was created.
+    it "refuses both ways when two commits share a moment, and after the one proved later is voided" do
       original = commit_item(period("2026-06-05"), 1_000)
       first_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
       second_period, = correct!(original, { bonus: 1_300 }, "2026-06-19")
       second_period.update_columns(committed_at: first_period.committed_at)
-      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} was issued after this one")
+      expect_refused(first_period, "it can't be shown whether the corrective paycheck #{run(second_period, '2026-06-19')} came before " \
+        "or after this correction, so voiding this correction might not put the year back.")
       expect_voids(second_period)
-      expect_voids(first_period)
+      expect_refused(first_period, "the corrective paycheck #{run(second_period, '2026-06-19')} was voided or reversed #{changed_after}")
+    end
+
+    it "refuses for a run with no commit time unless it was created and paid before the correction" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      older = commit_item(period("2026-05-29"), 500)
+      unknown = commit_item(period("2026-06-19"), 500)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      PayPeriod.where(id: [ older.pay_period_id, unknown.pay_period_id ]).update_all(committed_at: nil)
+      unknown.pay_period.update_columns(created_at: correction_period.created_at + 1.second)
+      expect_refused(correction_period, "it can't be shown whether the payroll #{run(unknown.pay_period, '2026-06-19')} came before or after")
+      unknown.pay_period.update_columns(created_at: correction_period.created_at - 1.second)
+      expect_voids(correction_period)
+    end
+
+    it "refuses when something before it was voided at the same moment it was committed" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      earlier = commit_item(period("2026-05-29"), 500)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      void!(earlier.pay_period)
+      earlier.pay_period.update_columns(voided_at: correction_period.committed_at)
+      expect_refused(correction_period, "the payroll #{run(earlier.pay_period, '2026-05-29')} was voided or reversed #{changed_after}")
+    end
+
+    # p2.33 round 4: a check replaced since changed the year, whatever run it
+    # is in and even at the same amount.
+    { "$1,000" => { bonus: 1_000 }, "$500 of hours" => { bonus: 200, hours_worked: 20 } }.each do |label, inputs|
+      it "refuses after a $500 check was replaced by #{label} near the Social Security limit" do
+        small = commit_item(period("2026-05-29"), 500, check_number: company.next_check_number!)
+        original = commit_item(period("2026-06-05"), 180_000)
+        correction_period, = correct!(original, { bonus: 184_000 }, "2026-06-12")
+        ReplaceCheckService.replace!(payroll_item: small.reload, corrected_inputs: inputs, reason: "Check returned uncashed",
+          actor: actor)
+        expect(small.reload.gross_pay).to eq(inputs[:bonus] + (inputs[:hours_worked].to_i * 15))
+        expect(small.check_events.where(event_type: "replaced")).to exist
+        expect_refused(correction_period, "the check on the payroll #{run(small.pay_period, '2026-05-29')} was replaced #{changed_after}")
+      end
+    end
+
+    it "refuses after outside retirement savings for the year were entered" do
+      original = commit_item(period("2026-06-05"), 1_000)
+      correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
+      EmployeeRetirementYearInput.create!(company: company, employee: employee, tax_year: 2026, prior_year_wage_status: "unknown",
+        external_traditional_deferrals: 200, source_reference: "Other employer statement", reason: "Outside deferrals", created_by: actor)
+      expect_refused(correction_period, "their 2026 outside retirement savings or verified limits were saved #{changed_after}")
     end
 
     it "doesn't count pay for another person or at another company" do
@@ -186,8 +260,7 @@ RSpec.describe "Corrective paycheck ledger edges", :check_write_guard do
       earlier = commit_item(period("2026-05-29"), 500)
       correction_period, = correct!(original, { bonus: 1_200 }, "2026-06-12")
       void!(earlier.pay_period)
-      expect_refused(correction_period, "the payroll #{run(earlier.pay_period, '2026-05-29')} was voided or reversed after this correction " \
-        "was issued, so voiding this correction wouldn't put the year back. To change it, issue a new correction.")
+      expect_refused(correction_period, "the payroll #{run(earlier.pay_period, '2026-05-29')} was voided or reversed #{changed_after}")
     end
 
     it "refuses after the year's opening balance changed" do

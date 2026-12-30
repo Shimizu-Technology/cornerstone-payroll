@@ -74,6 +74,26 @@ RSpec.describe "Corrective paycheck liability payee" do
       expect(payees("garnishment")).to eq("First County Court" => "41.25".to_d)
     end
 
+    # p2.33 round 4: a posting made after the commit (the liability backfill,
+    # or a legacy run's first posting) used that day's payee, so it proves
+    # nothing about who the original paid.
+    { "backfilled" => -> { PayrollLiabilityBackfillService.new(company: company, actor: actor).call(confirm: true) },
+      "first posted an hour after its commit" => lambda {
+        period.update_columns(committed_at: 1.hour.ago)
+        PayrollLiabilityPostingService.post!(pay_period: period, actor: actor)
+      } }
+      .each do |how, post_later|
+      it "holds the correction when the original was renamed, then #{how}" do
+        original = original!(post_liabilities: false)
+        field.update!(payee_name: "Second County Court")
+        instance_exec(&post_later)
+        expect(rows_for(original, "garnishment").sole).to have_attributes(authority: "Second County Court", amount: 45)
+        expect { issue(hours_worked: 55) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError,
+          /: the original paycheck has no saved record of who this was paid to/)
+        expect(period.supplemental_pay_periods).to be_empty
+      end
+    end
+
     it "still reduces the original payee after the field's payee is removed" do
       original!
       field.update!(payee_name: nil)

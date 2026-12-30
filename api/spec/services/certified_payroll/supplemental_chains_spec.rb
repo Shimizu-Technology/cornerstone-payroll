@@ -47,6 +47,27 @@ RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
     expect { void!(run) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, message)
   end
 
+  # p2.33 round 4: the void preview uses the void's own holds, so it never
+  # says to void a later correction that certified payroll being off holds.
+  it "names the later correction's certified hold instead of saying to void it first" do
+    original = ordinary_run!(10)
+    first = correct!(original, 8)
+    second = correct!(original, 6)
+    certified_private_run!(1, 8..8)
+    # As if the later correction carried certified pay.
+    second.payroll_items.each do |item|
+      item.update_columns(calculation_context_snapshot: item.calculation_context_snapshot.merge(CertifiedPayroll::PaycheckCalculation::CONTEXT_KEY => {}))
+    end
+    close_certified_switch!(company, admin)
+    message = PayPeriodCorrectionService::CERTIFIED_SWITCH_MESSAGE
+    expect { void!(second) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, message)
+    expect(PayrollRevisionPaymentPreflight.new(pay_period: second.reload).call).to include(eligible: false, blockers: include(message))
+    blockers = PayrollRevisionPaymentPreflight.new(pay_period: first.reload).call[:blockers].join(" ")
+    expect(blockers).to include("run ##{second.id} paid Jun 26, 2026 was issued after this one and has to be voided first, " \
+      "but it can't be voided right now: #{message.delete_suffix('.')}. To change it, issue a new correction.")
+    expect(blockers).not_to include("Void that one first")
+  end
+
   it "E5 counts an orphan supplemental as its own netted member (7.19): 35 + 8 = 43 blocks" do
     original = ordinary_run!(2)
     supplemental = correct!(original, 10)

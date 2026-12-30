@@ -399,12 +399,15 @@ class PayPeriodCorrectionService
 
   CERTIFIED_SWITCH_MESSAGE = "Turn certified payroll back on to correct this payroll; its certified hours must move to the replacement."
 
-  # Organization FOR SHARE -> Company -> the open certified switch row, the
-  # canonical chain (CALCULATION_DESIGN.md §3.6 step 0). The row locks last
-  # until the caller's transaction ends.
-  # Holds a void checks before its payment preflight. Public so a correction
-  # the void order says to void first is one that can be (p2.33).
+  # Holds a void checks besides its payment preflight; the void preview shows
+  # them too, so a correction it says to void first is one that can be (p2.33).
   def self.void_hold(pay_period)
+    begin
+      CertifiedPayroll::FinalGate.new(pay_period: pay_period, error_class: InvalidStateError)
+        .require_switch_for_certified_pay!(message: CERTIFIED_SWITCH_MESSAGE)
+    rescue InvalidStateError => e
+      return e.message
+    end
     if NonEmployeeCheckSupersession.joins(:payroll_item).where(payroll_items: { pay_period_id: pay_period.id }).exists?
       return "This pay period contains a payroll check linked to a duplicate software record; review that reconciliation before voiding"
     end
@@ -419,6 +422,9 @@ class PayPeriodCorrectionService
     end
   end
 
+  # Organization FOR SHARE -> Company -> the open certified switch row, the
+  # canonical chain (CALCULATION_DESIGN.md §3.6 step 0). The row locks last
+  # until the caller's transaction ends.
   private_class_method def self.lock_company!(company_id)
     company = Company.find(company_id)
     ModuleSwitch.with_open_locks(company, [ ModuleSwitch::CERTIFIED_PAYROLL_KEY ], organization_lock: "FOR SHARE",

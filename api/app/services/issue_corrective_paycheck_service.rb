@@ -954,11 +954,13 @@ class IssueCorrectivePaycheckService
   # the money never handed back, so a new check putting the pay back could
   # pay them twice. A note only; the bookkeeping is the same either way.
   def earlier_pay_cut_note
-    cut = -active_correctives.sum { |item| item.net_pay.to_d }
-    return unless net_delta.positive? && cut.positive?
+    return unless net_delta.positive?
 
-    "An earlier correction lowered their recorded pay by #{ActiveSupport::NumberHelper.number_to_currency(cut)}. If they never " \
-      "gave that money back, don't hand them this check, or they're paid twice. Ask your firm's admin first."
+    cut = PayrollItem.financially_reportable.where(company_id: original_item.company_id, employee_id: original_item.employee_id)
+      .where.not(correction_for_payroll_item_id: nil).where("payroll_items.net_pay < 0").joins(:pay_period)
+      .merge(PayPeriod.reportable_committed).merge(PayPeriod.for_year(original_item.pay_period.pay_date.year)).exists?
+    "An earlier correction lowered this person's recorded pay. If they never gave that money back, don't hand them " \
+      "this check, or they're paid twice. Ask your firm's admin first." if cut
   end
 
   def net_delta

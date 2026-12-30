@@ -5,7 +5,6 @@
 class PayrollPaymentMethodService
   class Error < StandardError; end
   UNSPECIFIED_CHECK_NUMBER = Object.new.freeze
-  PAPER_SWITCH_REASON = "Assigned after unissued direct deposit was changed to paper check: "
   attr_reader :reapproval_pay_period_ids
 
   def initialize(payroll_item:, method:, actor:, reason: nil, confirm_not_paid: false, ip_address: nil,
@@ -198,8 +197,7 @@ class PayrollPaymentMethodService
       item.update!(payment_delivery_method: method, check_number: new_number)
       item.check_events.create!(
         user: actor, event_type: "assigned", check_number: new_number,
-        reason: "#{PAPER_SWITCH_REASON}#{reason}",
-        details: { payment_delivery_change: true, from: "direct_deposit" },
+        reason: "Assigned after unissued direct deposit was changed to paper check: #{reason}",
         ip_address: ip_address
       )
     else

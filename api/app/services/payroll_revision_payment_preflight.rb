@@ -41,12 +41,6 @@ class PayrollRevisionPaymentPreflight
         nil
       elsif item.effective_payment_delivery_method == "direct_deposit"
         blockers.concat(Array(direct_deposit_blocker(item)))
-      elsif !pay_period.voided? && pay_date_passed? && (switched_on = paper_switch_date(item)) && switched_on > earliest_pay_date
-        # p2.33: switching to paper after payday doesn't unsend the deposit.
-        # A switch made by the pay date, with its check not issued, still
-        # reopens: the check is the payment.
-        blockers << "#{item.employee_full_name}: this payment was a direct deposit until it was changed to a paper check " \
-          "after the pay date had passed, so the deposit counts as sent and this payroll can't be undone"
       end
       delivered = item.check_events.where(check_number: item.check_number, event_type: "delivered").exists?
       reconciled = item.check_reconciliation_events.where(check_number: item.check_number).order(:created_at, :id).last
@@ -65,9 +59,10 @@ class PayrollRevisionPaymentPreflight
     unless @single_paycheck
       blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
     end
-    # p2.33: a correction is voided only while it is the last change to each
-    # person's year (shown in the preview, and checked again under the lock).
-    unless reopen || @single_paycheck
+    # p2.33: the void's own holds, and a correction is voided only while it is
+    # the last change to each person's year (checked again under the lock).
+    unless reopen || @single_paycheck || pay_period.voided?
+      blockers.concat(Array(PayPeriodCorrectionService.void_hold(pay_period)))
       blockers.concat(CorrectionVoidLastChange.new(pay_period: pay_period, items: employee_items,
         suggest_next_step: @suggest_void_order).messages)
     end
@@ -203,31 +198,7 @@ class PayrollRevisionPaymentPreflight
     replaced = pay_period.payroll_liability_postings.where(posting_type: "replacement").filter_map do |posting|
       posting.metadata["old_pay_date"].presence&.then { |date| Date.iso8601(date) }
     end
-    @pay_date_passed = PayrollBusinessClock.today > earliest_pay_date
-  end
-
-  def earliest_pay_date
-    @earliest_pay_date ||= begin
-      replaced = pay_period.payroll_liability_postings.where(posting_type: "replacement").filter_map do |posting|
-        posting.metadata["old_pay_date"].presence&.then { |date| Date.iso8601(date) }
-      end
-      [ pay_period.pay_date, *replaced ].min
-    end
-  end
-
-  # The Guam date of the latest change of this committed direct deposit to a
-  # paper check (PayrollPaymentMethodService#change_committed!). New changes
-  # mark the check assignment; every change, old ones too, has written this
-  # audit entry in the same transaction.
-  def paper_switch_date(item)
-    marked = item.check_events.where(event_type: "assigned")
-      .where("check_events.details ->> 'payment_delivery_change' = 'true'").maximum(:created_at)
-    audited = AuditLog.where(company_id: item.company_id, action: "payroll_item#payment_delivery_method_changed",
-      record_type: "PayrollItem", record_id: item.id)
-      .where("audit_logs.metadata ->> 'from' = 'direct_deposit' AND audit_logs.metadata ->> 'to' = 'paper_check' " \
-        "AND audit_logs.metadata ->> 'committed' = 'true'").maximum(:created_at)
-    time = [ marked, audited ].compact.max
-    time && PayrollBusinessClock.date_for(time)
+    @pay_date_passed = PayrollBusinessClock.today > [ pay_period.pay_date, *replaced ].min
   end
 
   def time_source_linked?(item)
