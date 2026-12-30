@@ -104,7 +104,8 @@ class RecordActivityQuery
   attr_reader :record_type, :record_id, :company_id, :include_hidden_details
 
   # Everything done inside one pay run. Each arm
-  # can use its own index: new rows carry metadata.pay_period_id, older rows
+  # can use its own index: new rows carry metadata.pay_period_id (or, for a
+  # file of several runs' checks, each run's id), older rows
   # are found through the run's own items, imports, packages and revisions.
   # The UNION stays in the database as a subquery, so a long run never sends
   # a large list of IDs back and forth.
@@ -135,6 +136,9 @@ class RecordActivityQuery
         SELECT id FROM audit_logs WHERE company_id = :company_id AND (metadata ->> 'pay_period_id') = :metadata_record_id
         UNION
         SELECT id FROM audit_logs WHERE company_id = :company_id AND record_type = 'payroll_imports' AND record_id = :record_id
+        UNION
+        SELECT id FROM audit_logs WHERE company_id = :company_id AND action = 'non_employee_checks#batch_pdf'
+          AND jsonb_exists(metadata -> '#{PrintHistory::CHECKS_BY_RUN}', :metadata_record_id)
       SQL
       AuditLog.sanitize_sql_array([
         sql.squish,

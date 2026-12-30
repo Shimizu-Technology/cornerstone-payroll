@@ -302,6 +302,13 @@ RSpec.describe "Print history", :check_write_guard, type: :request do
         "print" => hash_including("file" => "Non-employee checks file (2 checks)")))
       expect(history_of(other_run).dig("checks", "print", "file")).to eq("Non-employee checks file (1 check)")
       expect(history_of(third)).to include("entries" => [], "unmatched_older_files" => false)
+
+      files = AuditLog.where(action: "non_employee_checks#batch_pdf").order(:id)
+      expect(files.size).to eq(2)
+      [ pay_period, other_run ].each { |run| expect(activity_ids(run)).to include(*files.ids) }
+      expect(activity_ids(third)).not_to include(*files.ids)
+      expect(AuditLogPresenter.new(files.last).headline)
+        .to eq("Dana Cruz opened the print window for a file of 3 non-employee checks (not all from one pay run)")
     end
 
     it "doesn't call a check that is in no pay run an unmatched file" do

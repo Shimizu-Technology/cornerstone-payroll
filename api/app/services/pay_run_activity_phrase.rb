@@ -319,7 +319,7 @@ class PayRunActivityPhrase
     when "checks#show" then "check#{number}#{" for #{name}" if name}"
     when "non_employee_checks#check_pdf" then "non-employee check#{number}"
     when "non_employee_checks#voucher_pdf" then "a payment voucher#{" for check#{number}" if number.present?}"
-    when "non_employee_checks#batch_pdf" then "a file of #{counted('check_count', 'non-employee check')}"
+    when "non_employee_checks#batch_pdf" then "a file of #{counted('check_count', 'non-employee check')}#{' (not all from one pay run)' if metadata[PrintHistory::CHECKS_BY_RUN]}"
     when "form500s#preview", "form500s#download" then "Form 500 for #{run_label}"
     when "payroll_final_records#pdf", "payroll_final_records#xlsx" then "the final payroll record for #{run_label}"
     when "payroll_run_receipt#pdf" then "the payroll receipt for #{run_label}"
