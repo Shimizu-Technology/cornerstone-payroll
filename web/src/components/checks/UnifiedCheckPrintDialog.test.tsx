@@ -2449,6 +2449,21 @@ describe('UnifiedCheckPrintDialog', () => {
       }
     });
 
+    it('returns to Save when a confirmed number is refused and the next free one is used', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValue(Object.assign(new Error('used'), { status: 422, data: {
+        code: 'check_number_conflict', error: "Check number 5004 can't be used.", suggested_check_numbers: ['5005'],
+        conflict: { number: '5004', kind: 'voided_paycheck', live: false, description: 'voided check #5004', message: "Check number 5004 can't be used." } } }));
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      await user.click(await screen.findByRole('button', { name: 'Use 5005' }));
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' }));
+    });
+
     async function tabThroughQuestion() {
       const user = userEvent.setup();
       renderDialog();

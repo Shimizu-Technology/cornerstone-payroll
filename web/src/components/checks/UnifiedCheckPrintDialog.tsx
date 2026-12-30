@@ -915,6 +915,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         }
       } else {
         const conflict = checkNumberConflictFromError(err);
+        // The question was about numbers that can't be used: Save comes back, ready for the next ones.
+        if (conflict) setPendingAdvance(null);
         setNumberSaveError(conflict?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not save the check numbers.'));
         setNumberConflict(conflict);
       }
