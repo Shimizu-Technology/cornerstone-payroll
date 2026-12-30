@@ -269,6 +269,17 @@ RSpec.describe "Audit attribution for Clerk Sign in as", type: :request, employe
     expect_no_dashboard_ids
   end
 
+  it "keeps the firm and Clerk IDs on an entry written without its organization" do
+    sign_in_as = ClerkSignInAs.from_verified_token("act" => dashboard_claim.stringify_keys, "sid" => dashboard_session_id)
+    log = Current.set(clerk_sign_in_as: sign_in_as) do
+      AuditLog.create!(company_id: company.id, user_id: staff.id, action: "timekeeping_assignments#create_site",
+        record_type: "TimekeepingSite", record_id: 1, event_category: "activity", metadata: { name: "Fixture Site" })
+    end
+
+    expect(log.organization_id).to eq(company.organization_id)
+    expect(log.staff_display_metadata(staff_organization_id: company.organization_id)).to include("clerk_sign_in_as" => dashboard_details)
+  end
+
   it "still refuses an employee login in the client namespace" do
     employee = create(:user, company: company, role: :employee, clerk_id: "user_audit_employee")
     expect do

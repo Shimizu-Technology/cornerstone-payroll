@@ -118,6 +118,8 @@ class AuditLog < ApplicationRecord
     self.metadata = display_metadata if metadata.is_a?(Hash)
     return if view_as_grant_id || !Current.clerk_sign_in_as || !ClerkSignInAs::PERSON_ACTOR_TYPES.include?(actor_type)
 
+    # A direct create! may leave the firm out; the ids are shown only to that firm.
+    self.organization_id ||= company&.organization_id || user&.organization_id
     assign_attributes(Current.clerk_sign_in_as.audit_attributes(organization_id: organization_id, metadata: metadata))
   end
 
