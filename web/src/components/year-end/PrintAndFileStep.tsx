@@ -8,15 +8,17 @@ import type { ActiveYearEndStep, YearEndChecklist, YearEndDocument } from '@/lib
 import { useStillMounted } from './useStillMounted';
 
 /** The year's documents to print, keep or send, one row each. */
-export function PrintAndFileStep({ checklist, step }: {
+export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
   checklist: YearEndChecklist;
   step: ActiveYearEndStep<'print_and_file'>;
+  /** A final e-file was saved: the filing section's list of final files is out of date. */
+  onFinalFileDownloaded?: () => void;
 }): ReactElement {
   // The step summary says when these are drafts; each row carries a badge.
   return (
     <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
       {step.data.documents.map((document) => (
-        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={checklist.company.id} />
+        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={checklist.company.id} onFinalFileDownloaded={onFinalFileDownloaded} />
       ))}
     </ul>
   );
@@ -33,7 +35,7 @@ function downloadError(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'The file could not be downloaded.';
 }
 
-function DocumentRow({ document, companyId }: { document: YearEndDocument; companyId: number }): ReactElement {
+function DocumentRow({ document, companyId, onFinalFileDownloaded }: { document: YearEndDocument; companyId: number; onFinalFileDownloaded?: () => void }): ReactElement {
   const stillMounted = useStillMounted();
   const [confirmed, setConfirmed] = useState(false);
   const needsConfirmation = document.draft && !!document.draft_confirmation;
@@ -49,6 +51,7 @@ function DocumentRow({ document, companyId }: { document: YearEndDocument; compa
       const file = await yearEndApi.downloadDocument(document.download, companyId);
       if (!stillMounted()) return;
       saveBlob(file.blob, file.filename || `${document.key}.${document.format}`);
+      if (!document.draft && document.format === 'txt') onFinalFileDownloaded?.();
     } catch (err) {
       if (stillMounted()) setError(downloadError(err));
     } finally {

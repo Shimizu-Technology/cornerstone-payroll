@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { companiesApi } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,14 +17,22 @@ const codes: Record<string, string> = {
   M: 'Military',
   F: 'Regular — Form 944',
 };
+/** Asks the form to open on one contact field (an issue's Edit button); `at` makes each press new. */
+export interface ContactEditRequest {
+  field: 'filing_contact_name' | 'phone' | 'email';
+  at: number;
+}
+
 export function EmployerFilingSettings({
   companyId,
   initialKind = 'N',
   onSaved,
+  editRequest = null,
 }: {
   companyId: number;
   initialKind?: string;
   onSaved: (message: string) => Promise<void>;
+  editRequest?: ContactEditRequest | null;
 }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState(initialKind);
@@ -43,6 +51,22 @@ export function EmployerFilingSettings({
   // response can never replace something the user already typed.
   const [loading, setLoading] = useState(false);
   const loadingRef = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const editRef = useRef<() => Promise<void>>(async () => {});
+  // The field an issue's Edit asked for, focused once the form is open.
+  const [focusField, setFocusField] = useState<string | null>(null);
+  useEffect(() => {
+    if (!editRequest) return;
+    setFocusField(editRequest.field);
+    void editRef.current();
+  }, [editRequest]);
+  useEffect(() => {
+    if (!open || !focusField) return;
+    const input = formRef.current?.querySelector<HTMLInputElement>(`input[name="${focusField}"]`);
+    input?.scrollIntoView?.({ block: 'center' });
+    input?.focus({ preventScroll: true });
+    setFocusField(null);
+  }, [focusField, open]);
   async function edit() {
     if (loadingRef.current || open) return;
     loadingRef.current = true;
@@ -74,6 +98,7 @@ export function EmployerFilingSettings({
       setLoading(false);
     }
   }
+  editRef.current = edit;
   async function save() {
     if (savingRef.current) return;
     savingRef.current = true;
@@ -113,6 +138,7 @@ export function EmployerFilingSettings({
       </p>
       {open && (
         <form
+          ref={formRef}
           className="space-y-3"
           onChange={() => setError('')}
           onSubmit={(e) => {
@@ -161,6 +187,7 @@ export function EmployerFilingSettings({
           }).map(([key, label]) => (
             <Input
               key={key}
+              name={key}
               label={label}
               disabled={saving || !editable.includes(key)}
               value={contact[key as keyof typeof contact]}

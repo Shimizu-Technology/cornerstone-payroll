@@ -2247,7 +2247,7 @@ module Api
 
             final = params[:mode] == "final"
             decision = company.payroll_filing_responsibilities.find_by(tax_year: year, quarter: nil, filing_type: "form_1099")
-            raise FilingValidationError, "Record that Cornerstone files this client's 1099s before downloading" unless decision&.responsible_party == "cornerstone"
+            raise FilingValidationError, "Record that your firm files this client's 1099s before downloading" unless decision&.responsible_party == "cornerstone"
 
             gate = PayrollFilingResponsibilityGate.new(company: company, tax_year: year, filing_type: "form_1099").payload
             raise FilingValidationError, gate[:blockers].map { |b| b.is_a?(Hash) ? b[:message] : b }.join("; ") if gate[:blockers].any?
@@ -2308,7 +2308,7 @@ module Api
             final = params[:mode] == "final"
             gate = PayrollFilingResponsibilityGate.annual(company: company, tax_year: year).dig(:filings, "w2_gu")
             decision = company.payroll_filing_responsibilities.find_by(tax_year: year, quarter: nil, filing_type: "w2_gu")
-            raise FilingValidationError, "Record that Cornerstone files this client's W-2s before downloading" unless decision&.responsible_party == "cornerstone"
+            raise FilingValidationError, "Record that your firm files this client's W-2s before downloading" unless decision&.responsible_party == "cornerstone"
             raise FilingValidationError, gate[:blockers].map { |b| b.is_a?(Hash) ? b[:message] : b }.join("; ") if gate[:blockers].any?
 
             report = W2GuAggregator.new(company, year).generate
@@ -5158,7 +5158,7 @@ module Api
             snapshot = w2_official_copies_snapshot(company, year)
             unless snapshot[:cornerstone_files]
               return render json: {
-                error: "Cornerstone does not file #{year} W-2s for this client, so it has no W-2GU copies to print. Change who files in the #{year} year-end checklist."
+                error: "#{YearEnd::Checklist.firm_name(company)} does not file #{year} W-2s for this client, so it has no W-2GU copies to print. Change who files in the #{year} year-end checklist."
               }, status: :unprocessable_entity
             end
 
@@ -5269,7 +5269,7 @@ module Api
             state = Form1099NecFilingState.call(company: company, year: year)
             unless state.cornerstone_files
               return render json: {
-                error: "Cornerstone does not file #{year} 1099s for this client, so it has no 1099-NEC copies to print. Change who files in the #{year} year-end checklist."
+                error: "#{YearEnd::Checklist.firm_name(company)} does not file #{year} 1099s for this client, so it has no 1099-NEC copies to print. Change who files in the #{year} year-end checklist."
               }, status: :unprocessable_entity
             end
             unless state.report

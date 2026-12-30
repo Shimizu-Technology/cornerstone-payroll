@@ -122,7 +122,7 @@ it('shows completeness read-only for non-admin staff', async () => {
 it('shows a missing profile as setup, with editable fields for admins', async () => {
   mocks.submitterGet.mockResolvedValue({ ...submitter, exists: false, profile: {}, missing_fields: ['ein'] });
   render(<FilingSubmitterCard />);
-  await screen.findByText("Not set up yet — add Cornerstone's e-file details");
+  await screen.findByText("Not set up yet — add your payroll firm's e-file details");
   fireEvent.click(screen.getByRole('button', { name: 'View submitter profile' }));
   expect(screen.getByLabelText('Practice name').hasAttribute('disabled')).toBe(false);
   expect(screen.getByRole('button', { name: 'Save submitter profile' })).toBeTruthy();
@@ -132,7 +132,7 @@ it('shows a missing profile as setup, with editable fields for admins', async ()
 it('treats denied access as an expected permission state', async () => {
   mocks.submitterGet.mockRejectedValue({ status: 403 });
   render(<FilingSubmitterCard />);
-  await screen.findByText("Ask an admin to complete Cornerstone's e-file details.");
+  await screen.findByText("Ask an admin to complete your payroll firm's e-file details.");
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });

@@ -510,9 +510,9 @@ export function reconciliationTargetLink(target: YearEndLookAt, source: YearEndR
   return { to: reportPeriodPath('w2-gu', taxYear), label: 'Open W-2GU report' };
 }
 
-export function clientStatusLabel(row: { status: YearEndClientStatus; issue_count: number | null }): string {
+export function clientStatusLabel(row: { status: YearEndClientStatus; issue_count: number | null }, firm: string): string {
   if (row.status === 'ready') return 'Ready';
-  if (row.status === 'not_filing') return 'No forms by Cornerstone';
+  if (row.status === 'not_filing') return `No forms by ${firm}`;
   if (row.status === 'check_needed') return 'Check needed';
   return `${row.issue_count} ${row.issue_count === 1 ? 'thing' : 'things'} to fix`;
 }

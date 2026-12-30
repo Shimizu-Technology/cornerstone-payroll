@@ -613,6 +613,9 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.goto('/settings/organization-package?tab=checklists');
     const add = page.getByRole('group', { name: 'Add a firm item' });
     await add.getByLabel('Item name').fill('Confirm EFTPS deposit');
+    // No category is picked for a new item; the person chooses one.
+    await expect(add.getByRole('button', { name: 'Add item' })).toBeDisabled();
+    await add.getByLabel('Category').selectOption('tax_remittance');
     await add.getByLabel('Status hint').selectOption('eftps_recorded');
     await add.getByLabel('Proof required').check();
     await add.getByRole('button', { name: 'Add item' }).click();
@@ -628,6 +631,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(page.getByRole('main').getByRole('link', { name: 'Firm checklists', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
     const own = page.getByRole('group', { name: 'Add a client item' });
     await own.getByLabel('Item name').fill('401(k) remittance');
+    await own.getByLabel('Category').selectOption('benefits_remittance');
     await own.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist' }).click();
     await expect(page.getByText(/Close-out checklist saved/)).toBeVisible();

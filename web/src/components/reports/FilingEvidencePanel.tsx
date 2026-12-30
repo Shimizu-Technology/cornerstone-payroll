@@ -131,6 +131,8 @@ type FilingEvidencePanelProps = {
   companyId?: number;
   agency?: string;
   onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
+  /** Changes when a final file was just downloaded elsewhere on the page, so the list of final files reloads. */
+  filesRefreshKey?: number;
 };
 
 export function FilingEvidencePanel(props: FilingEvidencePanelProps) {
@@ -192,6 +194,7 @@ function FilingEvidencePanelContent({
   companyId,
   agency,
   onFilingStatusChange,
+  filesRefreshKey = 0,
 }: {
   filingType: PayrollFilingEvidenceType;
   taxYear: number;
@@ -202,9 +205,12 @@ function FilingEvidencePanelContent({
   companyId?: number;
   agency?: string;
   onFilingStatusChange?: (status: PayrollFilingRecord['status'] | null) => void;
+  filesRefreshKey?: number;
 }) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadId, setDownloadId] = useState('');
+  // True once someone picks a file by hand: a reload keeps that pick, unless they press Refresh files.
+  const pickedDownloadRef = useRef(false);
   const [downloads, setDownloads] = useState<FilingDownload[]>([]);
   const currentDownload = downloads.find((file) => file.current);
   const [legacy, setLegacy] = useState<PayrollFilingRecord | null>(null);
@@ -255,20 +261,22 @@ function FilingEvidencePanelContent({
           setFiling(nextActionable);
           onFilingStatusChangeRef.current?.(nextActionable?.status ?? null);
           setDownloads(response.downloads || []);
-          setDownloadId(String(response.downloads?.find((file) => file.current)?.id || ''));
+          setDownloadId((chosen) => pickedDownloadRef.current && response.downloads?.some((file) => String(file.id) === chosen)
+            ? chosen : String(response.downloads?.find((file) => file.current)?.id || ''));
           setLegacy(response.legacy_filing || null);
         }
       })
       .catch((err) => { if (isCurrent()) setError(err instanceof Error ? err.message : 'Unable to load filing evidence'); })
       .finally(() => { if (isCurrent()) setLoading(false); });
     return () => { active = false; };
-  }, [loadAttempt, agency, companyId, filingType, quarter, setError, taxYear]);
+  }, [loadAttempt, filesRefreshKey, agency, companyId, filingType, quarter, setError, taxYear]);
 
   const activeFiling = selectActionableFiling(filings, filing);
   const formTargetChanged = Boolean(eventType) && formTargetFilingId !== (activeFiling?.id ?? null);
 
   function openForm(type: PayrollFilingEventType) {
     idempotencyKeyRef.current = null;
+    pickedDownloadRef.current = false;
     setError(null);
     setDownloadId(String(downloads.find((file) => file.current)?.id || ''));
     setFormTargetFilingId(activeFiling?.id ?? null);
@@ -278,6 +286,7 @@ function FilingEvidencePanelContent({
 
   function closeForm() {
     idempotencyKeyRef.current = null;
+    pickedDownloadRef.current = false;
     setError(null);
     setDownloadId(String(downloads.find((file) => file.current)?.id || ''));
     setFormTargetFilingId(null);
@@ -456,13 +465,13 @@ function FilingEvidencePanelContent({
           )}
           {annual && ['submitted', 'resubmitted'].includes(eventType) && <div>
             <label className="block text-xs font-semibold">Final file uploaded
-              <select name="download_audit_id" required value={downloadId} onChange={(event) => setDownloadId(event.target.value)} className="mt-1 min-h-11 w-full rounded-md border px-2 text-sm">
+              <select name="download_audit_id" required value={downloadId} onChange={(event) => { pickedDownloadRef.current = true; setDownloadId(event.target.value); }} className="mt-1 min-h-11 w-full rounded-md border px-2 text-sm">
                 <option value="">Choose a final file</option>
                 {downloads.map((file) => <option key={file.id} value={file.id}>{formatGuamDateTime(file.created_at, { second: undefined })} · {file.actor_name} · {file.file_digest.slice(0, 12)}{file.current ? '' : ' · out of date'}</option>)}
               </select>
             </label>
             {downloads.length === 0 && <p className="mt-2 text-xs">Download the final {filingType === 'w2_gu_w3_ss' ? 'W-2' : '1099'} e-file in Print and file first.</p>}
-            <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={saving || loading} onClick={() => setLoadAttempt((value) => value + 1)}>Refresh files</Button>
+            <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={saving || loading} onClick={() => { pickedDownloadRef.current = false; setLoadAttempt((value) => value + 1); }}>Refresh files</Button>
           </div>}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-semibold text-neutral-600">

@@ -138,6 +138,30 @@ RSpec.describe YearEnd::Checklist do
     expect(overview.call[:issue_count]).to eq(result[:issue_count])
   end
 
+  it "names the client's own firm, never Cornerstone, in who files and the steps it skips" do
+    company.organization.update!(name: "Harbor Payroll Co")
+    pay(Date.new(2026, 3, 6))
+    decide(w2: "cornerstone", form_1099: "client")
+    decision = step(checklist, "filing_decision")
+    expect(decision[:data][:w2][:label]).to eq("Harbor Payroll Co files")
+    expect(decision[:summary]).to eq("W-2s: Harbor Payroll Co files. 1099s: The client files.")
+
+    decide(w2: "client", form_1099: "client")
+    expect(step(checklist, "employer")[:summary]).to eq("Harbor Payroll Co files no 2026 forms for this client.")
+  end
+
+  it "names the field of each contact problem in the e-file check, so the step can offer an Edit beside it" do
+    pay(Date.new(2026, 3, 6))
+    decide
+    company.update_columns(email: "payroll@example.invalidending", phone: "671555", filing_contact_name: "Payroll Desk")
+
+    issues = step(checklist, "employer")[:issues]
+    expect(issues).to include(
+      a_hash_including(code: "EMPLOYER_EFILE_INVALID", field: "email", message: a_string_including("Employer contact email")),
+      a_hash_including(code: "EMPLOYER_EFILE_INVALID", field: "phone", message: a_string_including("Employer contact phone"))
+    )
+  end
+
   it "lists e-file address lines that do not fit by name and shows which ones were abbreviated" do
     pay(Date.new(2026, 3, 6))
     decide

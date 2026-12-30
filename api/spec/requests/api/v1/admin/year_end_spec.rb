@@ -100,6 +100,10 @@ RSpec.describe "Year-end checklist", type: :request do
       expect(rows.fetch("Tumon Bakery")["issue_summary"].first["code"]).to eq("W2_NOT_MARKED_READY")
       expect(rows.fetch("Old trial")).to include("status" => "not_filing", "issue_count" => 0)
       expect(rows.fetch("Old trial").dig("w2", "label")).to eq("No forms this year")
+      # Who files names the client's own firm, never "Cornerstone".
+      firm = company.organization.name
+      expect(rows.fetch("Tumon Bakery").dig("w2", "label")).to eq("#{firm} files")
+      expect(rows.fetch("Tumon Bakery").dig("form_1099", "label")).to eq("#{firm} files")
       expect(response.parsed_body.dig("data", "clients").last["name"]).to eq("Old trial")
       expect(PayPeriod.where(company: old_trial).count).to eq(1)
 

@@ -187,7 +187,14 @@ class AuditLogPresenter
     "update_company_workweek" => "changed the workweek",
     "confirm_company_workweek" => "confirmed the workweek",
     "approve_payday_exception" => "approved an exception to the payday rule",
-    "reports#update_quarterly_compliance_packet_task" => "updated the quarterly compliance packet task"
+    "reports#update_quarterly_compliance_packet_task" => "updated the quarterly compliance packet task",
+    "reports#update_federal_deposit_schedule_determination" => "saved how often this client deposits federal taxes",
+    "reports#confirm_federal_deposit_schedule_determination" => "confirmed how often this client deposits federal taxes",
+    "reports#second_review_federal_deposit_schedule_determination" =>
+      "checked, as second reviewer, how often this client deposits federal taxes",
+    "reports#start_quarterly_compliance_packet_workflow" => "started the quarterly compliance packet checklist",
+    "reports#w2_gu_preflight" => "checked the W-2s before filing",
+    "reports#w2_gu_mark_ready" => "marked the W-2s ready to file"
   }.freeze
   MODULE_ACTIONS = {
     "module_switch#turned_on" => "turned on",
@@ -337,14 +344,27 @@ class AuditLogPresenter
     "#{direction} #{label}"
   end
 
+  # An unlisted action still reads as a sentence: "update_deposit_plan" on a
+  # report reads "updated deposit plan", not "recorded “update deposit plan” for report".
   def fallback_headline
     action = log.action.to_s.split(/[.#]/).last.to_s
     if (past = RECORD_ACTIONS[action])
       return "#{actor_name} #{past} #{subject.presence || 'a record'}"
     end
 
+    named = ("for #{subject}" if subject.present? && !bare_type_subject?)
+    first, rest = action.split("_", 2)
+    if rest.present? && (past = RECORD_ACTIONS[first])
+      return [ actor_name, past, rest.tr("_", " ").squish, named ].compact.join(" ")
+    end
+
     label = action.tr("_", " ").squish.presence || "activity"
-    [ actor_name, "recorded “#{label}”", ("for #{subject}" if subject.present?) ].compact.join(" ")
+    [ actor_name, "recorded “#{label}”", named ].compact.join(" ")
+  end
+
+  # "report" or "settings" alone, with no record behind it, names nothing.
+  def bare_type_subject?
+    log.record_id.blank? && subject == fallback_subject
   end
 
   # W-9 notice rows are written for every attempt, so the label follows the

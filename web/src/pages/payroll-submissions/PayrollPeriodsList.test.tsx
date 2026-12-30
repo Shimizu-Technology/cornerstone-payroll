@@ -51,7 +51,7 @@ it('lists firm schedule dates only when the server sends them', async () => {
   expect(within(withoutFirm).queryByText(/Firm schedule/)).toBeNull();
 });
 
-it('tells clients when they sent files and who set the periods up, without revision numbers; staff wording stays', async () => {
+it('tells clients when they sent files and who set the periods up, and staff the same date, without revision numbers', async () => {
   company.name = 'Tasa Bookkeeping';
   const rows = {
     data: [{
@@ -70,7 +70,7 @@ it('tells clients when they sent files and who set the periods up, without revis
   cleanup();
   render(<MemoryRouter><PayrollPeriodsList audience="staff" /></MemoryRouter>);
   const staffRow = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
-  expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Revision 2 sent Nov 17, 12:00 PM ChST');
+  expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Sent Nov 17, 12:00 PM ChST');
 });
 
 it('says plainly when the firm has put no send-by or approve-by days here, and offers a way to ask', async () => {

@@ -86,7 +86,9 @@ describe('Firm close-out checklist defaults', () => {
         { item_key: expect.stringMatching(/^remit_garnishments_[a-z0-9]{6}$/), label: 'Remit garnishments', category: 'garnishment_remittance', default_enabled: true, auto_check_signal: 'none', proof_required: false },
       ],
     });
-    expect(await screen.findByText(/Payday checklist saved/)).toBeTruthy();
+    const saved = await screen.findByText(/Payday checklist saved/);
+    // The saved message shows below the Save button, where the person is, not at the top of the page.
+    expect(screen.getByRole('button', { name: 'Save checklist defaults' }).compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }, 15_000);
 
   it('never gives a firm item a key in the company namespace', async () => {
@@ -96,6 +98,9 @@ describe('Firm close-out checklist defaults', () => {
     expect(await screen.findByText(/No firm items yet/)).toBeTruthy();
     const add = screen.getByRole('group', { name: 'Add a firm item' });
     await user.type(within(add).getByLabelText('Item name'), 'Company 401k check');
+    expect((within(add).getByLabelText('Category') as HTMLSelectElement).value).toBe('');
+    expect(within(add).getByRole('button', { name: 'Add item' })).toHaveProperty('disabled', true);
+    await user.selectOptions(within(add).getByLabelText('Category'), 'benefits_remittance');
     await user.click(within(add).getByRole('button', { name: 'Add item' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
     const sent = vi.mocked(closeoutChecklistsApi.updateOrganization).mock.calls[0][1];
@@ -185,6 +190,7 @@ describe('Firm close-out checklist defaults', () => {
     await user.click(await screen.findByRole('button', { name: 'Archive Confirm EFTPS deposit' }));
     const add = screen.getByRole('group', { name: 'Add a firm item' });
     fireEvent.change(within(add).getByLabelText('Item name'), { target: { value: 'Confirm EFTPS deposit' } });
+    await user.selectOptions(within(add).getByLabelText('Category'), 'tax_remittance');
     await user.click(within(add).getByRole('button', { name: 'Add item' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist defaults' }));
     const keys = vi.mocked(closeoutChecklistsApi.updateOrganization).mock.calls[0][1].custom_item_templates!.map((template) => template.item_key);
@@ -214,6 +220,7 @@ describe('Firm close-out checklist defaults', () => {
     await user.click(await screen.findByRole('button', { name: 'Archive Item 0' }));
     const add = screen.getByRole('group', { name: 'Add a firm item' });
     fireEvent.change(within(add).getByLabelText('Item name'), { target: { value: 'Replacement' } });
+    await user.selectOptions(within(add).getByLabelText('Category'), 'other');
     await user.click(within(add).getByRole('button', { name: 'Add item' }));
     expect(screen.getByText('The firm checklist is full (50 items). Archive another item to undo one of these.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo archiving Item 0' })).toHaveProperty('disabled', true);

@@ -1138,6 +1138,27 @@ describe('Client payroll file formats', () => {
       }
     });
 
+    it('drops an edit still loading over an open form when the page moves on', async () => {
+      const url = window.location.href;
+      let finishOther!: () => void;
+      apiMocks.get.mockResolvedValueOnce({ company: details })
+        .mockReturnValueOnce(new Promise(resolve => { finishOther = () => resolve({ company: { ...details, ...second } }); }));
+      try {
+        const { rerender } = render(<Clients />);
+        await screen.findByRole('row', { name: new RegExp(target.name) });
+        fireEvent.click(editButton(target.name));
+        await screen.findByRole('heading', { name: 'Edit Client' });
+        fireEvent.click(editButton(second.name));
+        window.history.replaceState({ key: 'moved-on' }, '', '?view=list');
+        rerender(<Clients />);
+        await act(async () => finishOther());
+        expect(screen.getByRole('textbox', { name: /client name/i })).toHaveProperty('value', target.name);
+        expect(editButton(second.name)).toHaveProperty('disabled', false);
+      } finally {
+        window.history.replaceState({}, '', url);
+      }
+    });
+
     it('opens an edit clicked the moment the list shows', async () => {
       const observer = new MutationObserver(() => {
         if (!screen.queryByRole('row', { name: new RegExp(target.name) })) return;

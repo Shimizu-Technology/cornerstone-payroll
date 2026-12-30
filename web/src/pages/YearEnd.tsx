@@ -12,6 +12,7 @@ import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { yearEndApi } from '@/services/api';
 import { formatGuamDate } from '@/lib/utils';
+import { useFirmName } from '@/hooks/useFirmName';
 import {
   clientStatusLabel,
   parseYearEndTaxYear,
@@ -45,10 +46,11 @@ function filingProgressText(row: YearEndClientRow): string {
 }
 
 function ClientStatus({ row }: { row: YearEndClientRow }): ReactElement {
+  const firm = useFirmName();
   return (
     <Badge variant={statusVariant(row)} className="gap-1">
       {row.status === 'ready' && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
-      {clientStatusLabel(row)}
+      {clientStatusLabel(row, firm)}
     </Badge>
   );
 }
@@ -167,6 +169,7 @@ export function YearEnd(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const firm = useFirmName();
 
   const load = useCallback(async (signal: { cancelled: boolean }) => {
     setLoading(true);
@@ -276,7 +279,7 @@ export function YearEnd(): ReactElement {
               <>
                 <ClientSection title="To do" rows={toDo} description="Open a client to see each item and fix it, or to re-check one that changed after it was marked ready." />
                 <ClientSection title="Ready" rows={ready} description="W-2s are marked ready on the current numbers." />
-                <ClientSection title="Not filed by Cornerstone" rows={notFiling} description="The client, another provider, or nobody files these forms. Nothing to do here unless that changes." />
+                <ClientSection title={`Not filed by ${firm}`} rows={notFiling} description="The client, another provider, or nobody files these forms. Nothing to do here unless that changes." />
               </>
             )}
 
