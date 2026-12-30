@@ -193,6 +193,16 @@ describe('pay changes with an effective date', () => {
     expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({ compensation_effective_on: '2026-11-22', compensation_change_reason: 'Promotion' });
   });
 
+  it('puts the cursor in the empty date box, not on its choices', async () => {
+    await loadEmployee(employee());
+    changeHourlyRate('16.50');
+    fireEvent.click(await screen.findByLabelText('Start with a later payroll / pick a date'));
+    fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
+    submit();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Pay change effective date')));
+    expect(mocks.updateEmployee).not.toHaveBeenCalled();
+  });
+
   it('requires a historical correction for a custom date inside approved or committed payroll', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');

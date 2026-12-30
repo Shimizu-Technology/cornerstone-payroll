@@ -1013,7 +1013,13 @@ export function EmployeeForm() {
     if (!errorFocusFields.length) return;
     const formElement = document.getElementById('employee-form');
     const controls = Array.from(formElement?.querySelectorAll<HTMLElement>('input[name]:not([type="hidden"]):enabled, select[name]:enabled, textarea[name]:enabled') ?? []);
-    const targets = controls.filter((control) => errorFocusFields.includes(control.getAttribute('name') ?? ''));
+    const fieldName = (control: HTMLElement) => control.getAttribute('name') ?? '';
+    // Within one field the date box comes before its radio choices.
+    const targets = [...new Set(controls.map(fieldName))].filter((name) => errorFocusFields.includes(name)).flatMap((name) => {
+      const group = controls.filter((control) => fieldName(control) === name);
+      const isDate = (control: HTMLElement) => control.getAttribute('type') === 'date';
+      return [...group.filter(isDate), ...group.filter((control) => !isDate(control))];
+    });
     const moveFocus = () => {
       const fallback = document.getElementById('employee-form-errors') ?? document.getElementById('employee-save-error');
       for (const target of fallback ? [...targets, fallback] : targets) {

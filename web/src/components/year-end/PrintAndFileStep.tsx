@@ -34,7 +34,8 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
         if (!controller.signal.aborted) setProfile({ companyId, missing: false });
       });
     return () => controller.abort();
-  }, [companyId, has1099Draft]);
+    // A fresh checklist checks again: someone may have finished the details since.
+  }, [checklist, companyId, has1099Draft]);
 
   // The step summary says when these are drafts; each row carries a badge.
   return (

@@ -358,6 +358,8 @@ export function StaffPaperW4Section({
             <input
               type="checkbox"
               name="w4_paper_entry"
+              aria-invalid={!value.active && Boolean(getFieldError('w4_effective_on'))}
+              aria-describedby={!value.active && getFieldError('w4_effective_on') ? 'w4-paper-entry-error' : undefined}
               checked={value.active}
               onChange={(event) =>
                 update({
@@ -393,7 +395,7 @@ export function StaffPaperW4Section({
           </p>
         )}
         {!value.active && getFieldError('w4_effective_on') && (
-          <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_effective_on')}</p>
+          <p id="w4-paper-entry-error" className="mt-1 text-sm text-danger-600">{getFieldError('w4_effective_on')}</p>
         )}
       </div>
 

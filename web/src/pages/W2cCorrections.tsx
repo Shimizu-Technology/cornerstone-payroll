@@ -207,7 +207,7 @@ function W2cWorkspace({ companyId, companyName, initialBatchId, filing, onFiling
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialBatchId);
   const [creating, setCreating] = useState(false);
-  const matchingBatch = filing && batches.find((batch) => batch.tax_year === filing.year && (
+  const matchingBatch = filing && batches.find((batch) => batch.status !== 'voided' && batch.tax_year === filing.year && (
     (filing.agency !== 'drt' && batch.ssa_original_filing_record_id === filing.id) ||
     (filing.agency !== 'ssa' && batch.drt_original_filing_record_id === filing.id)
   ));

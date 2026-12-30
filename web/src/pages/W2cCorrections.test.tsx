@@ -251,6 +251,27 @@ describe('W2cCorrections', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
     await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalledWith(7, 41, expect.objectContaining({ use_employee_ssn_for_after: true })));
   });
+
+  it('does not promise an SSN correction when the last four digits match', async () => {
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    fireEvent.change(within(dialog).getByLabelText('Previously Reported SSN'), { target: { value: '000-00-3456' } });
+    fireEvent.change(within(dialog).getByLabelText('Correct SSN'), { target: { value: 'on_file' } });
+    expect(within(dialog).getByTestId('w2c-change-count').textContent).toBe('The SSN prints only if the full numbers differ.');
+    fireEvent.change(within(dialog).getByLabelText('Last name previously reported'), { target: { value: 'Previous' } });
+    expect(within(dialog).getByTestId('w2c-change-count').textContent)
+      .toBe('1 item will print as corrections. The SSN prints only if the full numbers differ.');
+  });
+
+  it('opens the working batch on a filing link, not a newer voided one', async () => {
+    const working = { ...summary, id: 65, tax_year: 2026, display_name: 'W-2c batch 2026-1', drt_original_filing_record_id: 52 };
+    apiMocks.list.mockResolvedValue({ data: [{ ...working, id: 66, status: 'voided', display_name: 'W-2c batch 2026-2' }, working], meta: meta() });
+    apiMocks.show.mockResolvedValue({ data: detail(working), meta: meta() });
+    renderPage(['/app/w2c-corrections?company_id=7&tax_year=2026&filing_id=52&agency=drt']);
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledWith(7, 65, expect.any(AbortSignal)));
+    expect(apiMocks.show).not.toHaveBeenCalledWith(7, 66, expect.anything());
+  });
+
   it('lists batches and shows masked SSNs, blockers, deltas, and W-3c totals in the detail', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /W-2c batch 2025-1/ }));

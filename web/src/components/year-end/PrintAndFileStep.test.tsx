@@ -89,6 +89,16 @@ describe('PrintAndFileStep', () => {
     expect(within(filing).queryByRole('checkbox')).toBeNull();
   });
 
+  it('checks the firm details again when the checklist reloads', async () => {
+    mocks.profile.mockResolvedValueOnce({ exists: false, missing_fields: [] });
+    const draft = document('form_1099_pub1220', { title: 'Draft 1099 e-file for GuamTax', format: 'txt', draft_confirmation: null });
+    const page = (fresh: typeof checklist) => <MemoryRouter><PrintAndFileStep checklist={fresh} step={step(false, [draft])} /></MemoryRouter>;
+    const { rerender } = render(page(checklist));
+    await within(row(draft.title)).findByText('Finish your firm’s e-file details first.');
+    rerender(page({ ...checklist }));
+    await waitFor(() => expect(within(row(draft.title)).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', false));
+  });
+
   it('marks the 1099 payer record as holding full TINs and downloads the recipient copies from their endpoint', async () => {
     const recipient = document('form_1099_recipient_copies', {
       title: '1099-NEC for each contractor (Copy B)', description: 'Print and give or mail to each contractor by Feb 1, 2027.',
