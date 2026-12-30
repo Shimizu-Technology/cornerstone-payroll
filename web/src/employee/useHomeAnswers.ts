@@ -29,6 +29,8 @@ interface Attempt {
   /** Each part, with the copy there was when the read began. */
   parts: { key: string; before: unknown }[];
   results: Promise<PromiseSettledResult<unknown>[]>;
+  /** The same answers, once they are in. */
+  settled: PromiseSettledResult<unknown>[] | null;
 }
 
 /**
@@ -60,17 +62,19 @@ export function useHomeAnswers(): AskedSources {
         ...(timesOn ? [{ key: timesKey, read: api.entryChanges(linkId, controller.signal) }] : []),
         ...(profileOn ? [{ key: profileKey, read: api.profile(linkId, controller.signal) }] : []),
       ];
-      return {
+      const attempt: Attempt = {
         startedAt: Date.now(),
         landed: false,
         controller,
         parts: reads.map(({ key }) => ({ key, before: memory.get(key) })),
         results: Promise.allSettled<unknown>(reads.map(({ read }) => read)),
+        settled: null,
       };
+      void attempt.results.then((results) => { attempt.settled = results; });
+      return attempt;
     };
 
-    const land = async (attempt: Attempt): Promise<void> => {
-      const results = await attempt.results;
+    const put = (attempt: Attempt, results: PromiseSettledResult<unknown>[]): void => {
       if (!here || attempt.landed || memory.get(attemptKey) !== attempt) return;
       attempt.landed = true;
       results.forEach((result, index) => {
@@ -85,11 +89,15 @@ export function useHomeAnswers(): AskedSources {
       if (ended?.status === 'rejected') reportError(ended.reason);
     };
 
+    const land = async (attempt: Attempt): Promise<void> => { put(attempt, await attempt.results); };
+
     const refresh = (): void => {
       if (document.visibilityState === 'hidden') return;
       let attempt = memory.get(attemptKey) as Attempt | undefined;
       if (!attempt || Date.now() - attempt.startedAt >= HOME_ANSWERS_MAX_AGE_MS) {
-        attempt?.controller.abort();
+        // Answers that came in while Home was closed go up first, so a failed new read can't lose them.
+        if (attempt?.settled) put(attempt, attempt.settled);
+        else attempt?.controller.abort();
         attempt = start();
         memory.set(attemptKey, attempt);
       }

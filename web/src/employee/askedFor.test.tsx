@@ -381,6 +381,20 @@ describe('the line on Home', () => {
     expect(count('/employee/clock/entry_changes')).toBe(1);
   });
 
+  it('keeps an answer that came in while Home was closed, even when the next read fails', async () => {
+    let read: () => Response | Promise<Response> = () => new Promise((resolve) => { answer = resolve; });
+    let answer: (response: Response) => void = () => undefined;
+    const { count } = openHome({ features: { phone_clock: true, profile_requests: false }, table: { '/employee/clock/entry_changes': () => read() } });
+    await waitFor(() => expect(count('/employee/clock/entry_changes')).toBe(1));
+    await go('Pay', 'Pay stubs');
+    await act(async () => { answer(Response.json(changes(waitingChange))); });
+    read = () => new Response(null, { status: 500 });
+    later(61);
+    await go('Home', 'Hi, Tala');
+    await waitFor(() => expect(count('/employee/clock/entry_changes')).toBe(2));
+    expect((await askedCard()).textContent).toContain(WAITING);
+  });
+
   it('never puts its older read over what My info has since', async () => {
     let read: () => Response | Promise<Response> = () => Response.json(addressRequest());
     openHome({ table: { '/employee/profile': () => read(), '/employee/address_requests/8': () => Response.json(PROFILE) } });
