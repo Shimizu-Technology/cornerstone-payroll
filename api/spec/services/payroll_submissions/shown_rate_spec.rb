@@ -44,4 +44,25 @@ RSpec.describe "Extra hours: the rate the client saw" do
     expect(refusal(row_for(rate, "shown_rate" => "20.13"))).to eq("Ken Sample's Prep rate is now $20.125, not $20.13. Check it and send again.")
     expect(refusal(row_for(rate, "shown_rate" => "20.125"))).to be_nil
   end
+
+  it "checks the displayed regular rate and stores only the server's cents" do
+    employee.update_columns(pay_rate: 20.13)
+    employee.employee_compensation_changes.update_all(pay_rate: 20.13)
+    row = { "kind" => "extra_hours", "employee_id" => employee.id, "rate_source" => "regular", "regular_hours" => "4" }
+    expect(refusal(row)).to include("Check the regular pay rate shown")
+    expect(refusal(row.merge("shown_rate" => "20.125"))).to include("$20.13")
+    expect(refusal(row.merge("shown_rate" => "NaN"))).to include("$20.13")
+    expect(normalizer.normalize!([ row.merge("shown_rate" => "20.13", "wage_rate" => "99") ], company_id: company.id).sole)
+      .to include("rate_source" => "regular", "wage_rate" => "20.13", "wage_rate_label" => "Regular pay rate")
+  end
+
+  it "refuses regular-rate hours for salaried, flat-fee or other-company people" do
+    salary = create(:employee, :salary, company: company)
+    flat = create(:employee, company: company, employment_type: "contractor", contractor_pay_type: "flat_fee")
+    other = create(:employee)
+    row = { "kind" => "extra_hours", "rate_source" => "regular", "regular_hours" => "4", "shown_rate" => "20.13" }
+    expect(refusal(row.merge("employee_id" => salary.id))).to include("paid a salary")
+    expect(refusal(row.merge("employee_id" => flat.id))).to include("paid a flat fee")
+    expect(refusal(row.merge("employee_id" => other.id))).to include("choose an employee from this company")
+  end
 end

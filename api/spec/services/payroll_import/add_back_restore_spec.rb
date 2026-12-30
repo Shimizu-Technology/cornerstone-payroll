@@ -50,6 +50,14 @@ RSpec.describe PayrollImport::AddBackRestore do
       "import_add_back" => include("import_id" => record.id, "added_back_by_id" => staff.id))
   end
 
+  it "restores from the included row when two file rows named the worker" do
+    record = applied_import!
+    kept = record.payroll_intake_session.rows.sole
+    record.update!(matched_data: [ row.merge(source_row_id: kept.id + 1, total_tips: 99), row.merge(source_row_id: kept.id) ])
+
+    expect(call[:restored].find { |entry| entry[:kind] == "tips" }[:amount]).to eq("12.5")
+  end
+
   it "leaves out a one-time item apply would now refuse, and restores the rest" do
     applied_import!(row.merge(payroll_components: [ component.merge(effective_pay_date: (period.pay_date - 14).iso8601) ]))
 
