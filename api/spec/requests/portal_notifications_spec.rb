@@ -83,7 +83,7 @@ RSpec.describe "Portal activity notifications", :portal_notifications, type: :re
 
       dispatch_later
       expect(captured_portal_emails.size).to eq(2)
-      expect(captured_portal_emails).to all(include(text: include("You have a new message or update in the portal.")))
+      expect(captured_portal_emails).to all(include(text: include("Your client uploaded files in the portal.")))
       expect(captured_portal_emails.map { |email| email[:text] }.join).not_to include("client_portal_upload")
     end
   end
