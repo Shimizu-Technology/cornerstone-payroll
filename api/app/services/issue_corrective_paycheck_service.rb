@@ -482,28 +482,17 @@ class IssueCorrectivePaycheckService
   end
 
   # The person's wages on Form 941 for the quarter this correction is paid
-  # in, counting everything already recorded there (the same paychecks
-  # Form941GuAggregator counts), can't end below zero. A paycheck saved
-  # before these figures were stored counts as the aggregator falls back:
-  # its gross pay (less tips for Social Security wages), its tips, and no
-  # Additional Medicare wages.
+  # in, as the form counts them (imported history and older paychecks
+  # included), can't end below zero.
   def refuse_941_wages_below_zero!(date)
-    quarter = date.beginning_of_quarter..date.end_of_quarter
-    rows = PayrollItem.where(company_id: @original_pay_period.company_id, employee_id: @employee.id,
-      pay_period_id: PayPeriod.reportable_committed.where(company_id: @original_pay_period.company_id).select(:id))
-      .financially_reportable.reportable.where.not(employment_type: "contractor").paid_in(quarter)
-      .pluck(:gross_pay, :reported_tips, *WAGES_ON_941.map { |field| "payroll_items.#{field}" })
-    recorded = rows.each_with_object(Hash.new(0.to_d)) do |(gross, tips, *values), sums|
-      fallback = { fit_taxable_wages: gross.to_d, social_security_taxable_wages: [ gross.to_d - tips.to_d, 0.to_d ].max,
-        social_security_taxable_tips: tips.to_d, medicare_taxable_wages: gross.to_d, additional_medicare_taxable_wages: 0.to_d }
-      WAGES_ON_941.zip(values).each { |field, value| sums[field] += value.nil? ? fallback.fetch(field) : value.to_d }
-    end
+    quarter = ((date.month - 1) / 3) + 1
+    recorded = Form941GuAggregator.new(@original_pay_period.company, date.year, quarter).wages_for_employee(@employee.id)
     deltas = delta_hash
-    field = WAGES_ON_941.find { |name| recorded[name] + deltas.fetch(name).to_d < -0.005 }
+    field = WAGES_ON_941.find { |name| recorded.fetch(name) + deltas.fetch(name).to_d < -0.005 }
     return unless field
 
     raise InvalidInputError, "This correction would bring #{@employee.full_name}'s #{WAGE_NAMES_ON_941.fetch(field)} on the " \
-      "Q#{((date.month - 1) / 3) + 1} #{date.year} Form 941 below zero. #{SPLIT_QUARTERS_MESSAGE}"
+      "Q#{quarter} #{date.year} Form 941 below zero. #{SPLIT_QUARTERS_MESSAGE}"
   end
 
   def original_paid_on
@@ -1020,11 +1009,12 @@ class IssueCorrectivePaycheckService
     corrections = PayPeriod.where(company_id: company.id, corrects_pay_period_id: original_pay_period.id,
       cycle: "supplemental").merge(PayPeriod.reportable_committed).pluck(:id)
     pay_period_ids = [ original_pay_period.id, *corrections ]
-    # A Guam income tax check linked to taxes counts what it pays of these
-    # payrolls' income tax, which may be part of it; one not linked to any
-    # tax counts in full for its payroll. Never both for one check.
+    # A payment linked to taxes counts what it pays of these payrolls' income
+    # tax, which may be part of it, whatever kind of payment it's saved as; a
+    # Guam income tax check not linked to any tax counts in full for its
+    # payroll. Never both for one check.
     allocated = PayrollLiabilityCheckAllocation.joins(payroll_liability_entry: :payroll_liability_posting)
-      .where(company_id: company.id, non_employee_check_id: PayrollLiabilityOldFitCheckLink.guam_income_tax_checks(company_id: company.id).select(:id))
+      .where(company_id: company.id, non_employee_check_id: NonEmployeeCheck.active.where(company_id: company.id).select(:id))
       .where(payroll_liability_entries: { category: PayrollLiabilityOldFitCheckLink::CATEGORY },
         payroll_liability_postings: { pay_period_id: pay_period_ids })
       .group(:non_employee_check_id).sum(:amount)

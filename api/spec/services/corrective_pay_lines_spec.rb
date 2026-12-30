@@ -308,6 +308,26 @@ RSpec.describe "Correcting a saved pay line on a finished paycheck" do
       income_tax_checks_on_record: 300.0, income_tax_after_correction: 300.0, income_tax_deposit_difference: 0.0)
   end
 
+  # A payment that covers income tax and something else is saved as another
+  # kind of payment; its income tax part still counts, and only that part.
+  it "counts the income tax part of a payment that also covers something else ($400 of $700)" do
+    avery_original.update_columns(withholding_tax: 400, additional_withholding: 0)
+    posting = PayrollLiabilityPosting.find_by!(pay_period_id: period.id)
+    tax = PayrollLiabilityEntry.find_by!(payroll_liability_posting: posting, payroll_item_id: avery_original.id,
+      category: PayrollLiabilityOldFitCheckLink::CATEGORY)
+    other = PayrollLiabilityEntry.where(payroll_liability_posting: posting).where.not(category: tax.category).first!
+    payment = create(:non_employee_check, company: company, pay_period: period, payable_to: "Treasurer of Guam", amount: 700,
+      check_type: "other", auto_generated_type: nil, payment_period_type: "pay_period", tax_month: nil, payment_date: period.pay_date)
+    { tax => 400, other => 300 }.each do |entry, amount|
+      PayrollLiabilityCheckAllocation.create!(company: company, non_employee_check: payment, payroll_liability_entry: entry, amount: amount)
+    end
+
+    expect(IssueCorrectivePaycheckService.income_tax_deposit_figures(period)).to include(income_tax_checks_on_record: 400.0,
+      income_tax_after_correction: 400.0, income_tax_deposit_difference: 0.0)
+    payment.update_columns(voided: true)
+    expect(IssueCorrectivePaycheckService.income_tax_deposit_figures(period)).to include(income_tax_checks_on_record: nil)
+  end
+
   # $100 more on record than withheld; a raise that makes its own tax check
   # counts that check before issuing, so the preview and the result agree.
   it "counts the tax check a raise will make, so the preview and the result agree" do
@@ -785,6 +805,40 @@ RSpec.describe "Correcting a saved pay line on a finished paycheck" do
     ordinary = IssueCorrectivePaycheckService.preview(original_pay_period: march, employee: drew, corrected_inputs: cut.("178000.00"),
       pay_date: Date.new(2026, 3, 31))
     expect(ordinary[:deltas]).to include(gross_pay: -1_000.0)
+  end
+
+  # The form's own count decides, so imported history counts too.
+  context "when Form 941 also counts imported history" do
+    let(:june) do
+      create(:pay_period, :committed, company: company, start_date: Date.new(2026, 6, 7), end_date: Date.new(2026, 6, 20),
+        pay_date: Date.new(2026, 6, 26))
+    end
+
+    def correct_bonus(employee, amount, how = :preview, **rest)
+      IssueCorrectivePaycheckService.public_send(how, original_pay_period: june, employee: employee,
+        corrected_inputs: { pay_lines: [ { key: "adjustment:0", amount: amount } ] }, pay_date: Date.new(2026, 6, 30), **rest)
+    end
+
+    it "refuses a $500 cut when an imported adjustment of -$2,800 leaves $200 in the quarter, and allows a $200 one" do
+      riley = bonus_payday!("Riley", 2_000, pay_period: june)
+      history = create_historical_filing_source(company: company, employee: riley, pay_date: Date.new(2026, 4, 10), gross_pay: 5_000,
+        federal_income_tax: 0, social_security_tax: 0, medicare_tax: 0, employer_social_security_tax: 0, employer_medicare_tax: 0)
+      HistoricalPaycheckAdjustment.create!(company: company, historical_paycheck: history.fetch(:paycheck), created_by: actor, kind: "correction",
+        effective_pay_date: Date.new(2026, 4, 10), filing_year: 2026, filing_quarter: 2, reason: "Spec adjustment",
+        idempotency_key: "riley-adjustment", gross_pay: -7_800, adjusted_gross: -7_800, net_pay: -7_800, total_payroll_cost: -7_800)
+      bridge = history.fetch(:bridge)
+      bridge.update_columns(preview_summary: bridge.preview_summary.merge(
+        "adjustment_digest" => HistoricalPayroll::Ledger.new(batch: history.fetch(:batch)).adjustment_digest))
+      before = form_941_quarters
+      expect(before[1].dig(:lines, :line5c_medicare_wages)).to eq(200.0)
+
+      message = "This correction would bring Riley Example's wages subject to income tax on the Q2 2026 Form 941 below zero. #{split_quarters}"
+      expect { correct_bonus(riley, "1500.00") }.to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
+      expect { correct_bonus(riley, "1500.00", :issue!, reason: "Bonus was too high", actor: actor) }
+        .to raise_error(IssueCorrectivePaycheckService::InvalidInputError, message)
+      expect(form_941_quarters).to eq(before)
+      expect(correct_bonus(riley, "1800.00")[:deltas]).to include(gross_pay: -200.0)
+    end
   end
 
   # The review covers the pay date: a preview for one date can't issue on

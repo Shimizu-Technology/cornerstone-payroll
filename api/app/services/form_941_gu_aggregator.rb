@@ -245,6 +245,22 @@ class Form941GuAggregator
     end
   end
 
+  # One employee's wages on this form for the quarter, from the same records
+  # and the same math as generate (lines 5a to 5d, and the wages subject to
+  # income tax). A correction uses it to see what the form already counts.
+  def wages_for_employee(employee_id)
+    records = quarter_records.select { |record| record.employee_id == employee_id }
+    social_security = ss_taxable_allocations_by_month(records, prior_ss_taxable_wages_by_employee).values
+    additional_medicare = additional_medicare_taxable_wages_by_month(records, prior_medicare_wages_by_employee).values
+    {
+      fit_taxable_wages: sum_taxable_base(records, :fit_taxable_wages, fallback: :gross_pay),
+      social_security_taxable_wages: social_security.sum(0.to_d) { |allocation| allocation[:wages].to_d },
+      social_security_taxable_tips: social_security.sum(0.to_d) { |allocation| allocation[:tips].to_d },
+      medicare_taxable_wages: sum_taxable_base(records, :medicare_taxable_wages, fallback: :gross_pay),
+      additional_medicare_taxable_wages: additional_medicare.sum(0.to_d, &:to_d)
+    }.transform_values { |amount| amount.to_d.round(2) }
+  end
+
   # Native checks can have their own wage-paid date. Locked imports expose
   # their recorded check date through the filing source.
   def recorded_daily_liabilities(range:)

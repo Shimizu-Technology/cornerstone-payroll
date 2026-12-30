@@ -26,12 +26,7 @@ class PayrollLiabilityOldFitCheckLink
   # type), and any tax deposit check made out to the Treasurer of Guam that
   # staff recorded by hand.
   def self.fit_checks(company_id:, pay_period_ids:)
-    guam_income_tax_checks(company_id: company_id).where(pay_period_id: pay_period_ids)
-  end
-
-  # The same checks for any payroll.
-  def self.guam_income_tax_checks(company_id:)
-    scope = NonEmployeeCheck.active.where(company_id: company_id)
+    scope = NonEmployeeCheck.active.where(company_id: company_id, pay_period_id: pay_period_ids)
     scope.where(auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
       .or(scope.where(check_type: "tax_deposit")
         .where("BTRIM(REGEXP_REPLACE(LOWER(payable_to), '[[:space:]]+', ' ', 'g')) = ?", PAYEE.downcase))
