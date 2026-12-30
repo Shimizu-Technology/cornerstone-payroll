@@ -57,17 +57,8 @@ class PayPeriodCorrectionService
       raise InvalidStateError, "Only committed pay periods can be voided" unless locked.committed?
       raise AlreadyVoidedError, "This pay period has already been voided" if locked.voided?
       raise AlreadySupersededError, "This pay period already has a correction run" if locked.superseded_by_id.present?
-      if NonEmployeeCheckSupersession.joins(:payroll_item).where(payroll_items: { pay_period_id: locked.id }).exists?
-        raise InvalidStateError, "This pay period contains a payroll check linked to a duplicate software record; review that reconciliation before voiding"
-      end
-      linked_items = locked.payroll_items.select(:id)
-      linked_originals = TimeTrackingEntryAllocation.where(payroll_item_id: linked_items).select(:id)
-      linked_accounting_items = PayrollItem.where(correction_for_payroll_item_id: linked_items).select(:id)
-      if TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: linked_items).exists? ||
-        TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: linked_accounting_items).exists? ||
-        TimeTrackingCorrectionDisposition.where(original_allocation_id: linked_originals).exists?
-        raise InvalidStateError, "This payroll has an exact source accounting correction. Voiding is held until the correction disposition and source receipt can be reversed together; review the linked correction with payroll support."
-      end
+      hold = void_hold(locked)
+      raise InvalidStateError, hold if hold
       payments = PayrollRevisionPaymentPreflight.new(pay_period: locked, lock: true).ensure_eligible!
       later_ids = payments.result.fetch(:later_committed_run_ids)
       if later_ids.any? && acknowledge_later_runs != true
@@ -407,6 +398,29 @@ class PayPeriodCorrectionService
   end
 
   CERTIFIED_SWITCH_MESSAGE = "Turn certified payroll back on to correct this payroll; its certified hours must move to the replacement."
+
+  # Holds a void checks besides its payment preflight; the void preview shows
+  # them too, so a correction it says to void first is one that can be (p2.33).
+  def self.void_hold(pay_period)
+    begin
+      CertifiedPayroll::FinalGate.new(pay_period: pay_period, error_class: InvalidStateError)
+        .require_switch_for_certified_pay!(message: CERTIFIED_SWITCH_MESSAGE)
+    rescue InvalidStateError => e
+      return e.message
+    end
+    if NonEmployeeCheckSupersession.joins(:payroll_item).where(payroll_items: { pay_period_id: pay_period.id }).exists?
+      return "This pay period contains a payroll check linked to a duplicate software record; review that reconciliation before voiding"
+    end
+
+    linked_items = pay_period.payroll_items.select(:id)
+    linked_originals = TimeTrackingEntryAllocation.where(payroll_item_id: linked_items).select(:id)
+    linked_accounting_items = PayrollItem.where(correction_for_payroll_item_id: linked_items).select(:id)
+    if TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: linked_items).exists? ||
+      TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: linked_accounting_items).exists? ||
+      TimeTrackingCorrectionDisposition.where(original_allocation_id: linked_originals).exists?
+      "This payroll has an exact source accounting correction. Voiding is held until the correction disposition and source receipt can be reversed together; review the linked correction with payroll support."
+    end
+  end
 
   # Organization FOR SHARE -> Company -> the open certified switch row, the
   # canonical chain (CALCULATION_DESIGN.md §3.6 step 0). The row locks last

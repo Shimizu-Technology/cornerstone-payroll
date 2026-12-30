@@ -123,8 +123,7 @@ RSpec.describe "Corrective paycheck review regressions" do
     expect(period.supplemental_pay_periods).to be_empty
   end
 
-  [ :first, :second ].each do |voided|
-    it "reconciles negative and following statements after void #{voided}" do
+  it "reconciles negative and following statements, and refuses a void later pay counted" do
       add_deduction(category: "pre_tax", sub_category: "retirement", reporting_group: "401k_pre_tax")
       add_deduction(category: "employer_contribution", sub_category: "benefit")
       original = original!(non_taxable_pay: 100)
@@ -134,11 +133,14 @@ RSpec.describe "Corrective paycheck review regressions" do
       statement_assertions(second, [ original, first, second ])
       following = later!
       statement_assertions(following, [ original, first, second, following ])
-      removed, retained = voided == :first ? [ first, second ] : [ second, first ]
-      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: removed.pay_period, actor: actor, reason: "Reverse signed statement", acknowledge_later_runs: true)
-      statement_assertions(following.reload, [ original, retained, following ])
+      # p2.33: the following payroll counted both corrections.
+      [ first, second ].each do |correction|
+        expect {
+          PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: correction.pay_period, actor: actor, reason: "Reverse signed statement", acknowledge_later_runs: true)
+        }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /came after this correction\. This correction can't be voided because later pay already counted it/)
+      end
+      statement_assertions(following.reload, [ original, first, second, following ])
       expect(freeze_history(original.reload)).to eq(frozen)
-    end
   end
 
   [ false, true ].each do |starts_capped|
@@ -154,7 +156,9 @@ RSpec.describe "Corrective paycheck review regressions" do
         expect(company.payroll_liability_entries.where(category: "insurance_employee").sum(:amount)).to eq(41.25)
         [ original, first, second ].each { |item| assert_cash(item) }
         stale = preview(hours_worked: 65).dig(:meta, :review_digest)
-        removed, retained = voided == :first ? [ first, second ] : [ second, first ]
+        next void_through!(first, second, reason: "Reverse insurance delta") if voided == :first
+
+        removed, retained = [ second, first ]
         PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: removed.pay_period, actor: actor, reason: "Reverse insurance delta", acknowledge_later_runs: true)
         expect { issue({ hours_worked: 65 }, digest: stale) }.to raise_error(IssueCorrectivePaycheckService::StalePreviewError)
         repair = issue(hours_worked: 70, custom_deductions: [])
@@ -189,21 +193,37 @@ RSpec.describe "Corrective paycheck review regressions" do
     expect(PayrollRetirementTotals.for_item(correction).values.sum).to eq(3.76)
   end
 
-  [ :first, :second ].each do |voided|
-    it "revalidates shared annual room after supplemental void #{voided}" do
-      add_deduction(category: "pre_tax", sub_category: "retirement", reporting_group: "401k_pre_tax", percentage: 50)
-      original!
-      first = issue(hours_worked: 65)
-      second = issue(hours_worked: 55)
-      later!(hours_worked: 0, bonus: 50000)
-      removed = voided == :first ? first : second
-      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: removed.pay_period, actor: actor, reason: "Annual context changed", acknowledge_later_runs: true)
-      expect(employee.ytd_totals_for(2024).reload.retirement).to eq(voided == :first ? 22962.5 : 23075)
-      repair = issue(hours_worked: 55)
-      expect(PayrollRetirementTotals.for_item(repair)[:retirement]).to eq(voided == :first ? 37.5 : -75)
-      expect(employee.ytd_totals_for(2024).reload.retirement).to eq(23000)
-      expect { preview(hours_worked: 65) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError)
+  it "keeps shared annual room: corrections a later payroll counted can't be voided" do
+    add_deduction(category: "pre_tax", sub_category: "retirement", reporting_group: "401k_pre_tax", percentage: 50)
+    original!
+    first = issue(hours_worked: 65)
+    second = issue(hours_worked: 55)
+    later!(hours_worked: 0, bonus: 50000)
+    retirement = employee.ytd_totals_for(2024).reload.retirement
+    [ first, second ].each do |correction|
+      expect {
+        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: correction.pay_period, actor: actor, reason: "Annual context changed", acknowledge_later_runs: true)
+      }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /later pay already counted it/)
     end
+    expect(employee.ytd_totals_for(2024).reload.retirement).to eq(retirement)
+    expect { preview(hours_worked: 65) }.to raise_error(IssueCorrectivePaycheckService::MissingHistoricalContextError)
+  end
+
+  # p2.33 round 5: an election saved after the correction changes the year,
+  # so voiding the correction wouldn't put it back.
+  it "refuses to void a match cut after an election records match paid before cutover" do
+    employee.update!(employer_retirement_match_rate: 0.10)
+    verify_synthetic_retirement_plan!(employee, period.pay_date, employer_match_annual_cap: 100)
+    expect(original!(bonus: 100).employer_retirement_match).to eq(100)
+    correction = issue(hours_worked: 40, bonus: 0)
+    expect(correction.employer_retirement_match).to eq(-40)
+    verify_synthetic_retirement_plan!(employee, period.pay_date + 1, employer_match_annual_cap: 100, employer_match_ytd_before_system: 40)
+    expect {
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: correction.pay_period,
+        actor: actor, reason: "Undo the match cut", acknowledge_later_runs: true)
+    }.to raise_error(PayPeriodCorrectionService::InvalidStateError,
+      /a retirement election that applies to their 2024 pay was saved after this correction was issued/)
+    expect(correction.pay_period.reload).not_to be_voided
   end
 
   it "holds an earlier employer match increase after later payroll reached the plan cap" do
