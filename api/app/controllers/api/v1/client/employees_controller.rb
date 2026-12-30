@@ -882,6 +882,9 @@ module Api
           data["contractor_ein_last_four"] = employee.contractor_ein.to_s.gsub(/\D/, "").last(4).presence
           rates_on = @rates_on || PayrollBusinessClock.today
           data.merge!(EmployeeCompensationChangeService.snapshot(employee, rates_on).as_json)
+          if @rates_on && (regular = PayrollSubmissions::RegularPayRate.for(employee, rates_on))
+            data["regular_extra_hours_rate"] = regular.rate.to_s("F")
+          end
           data["wage_rates"] = employee.wage_rates_on(rates_on).map do |rate|
             {
               id: rate.id,

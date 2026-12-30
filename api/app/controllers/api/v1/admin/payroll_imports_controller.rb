@@ -345,13 +345,9 @@ module Api
 
             client_changes = PayrollSubmissions::ImportChanges.new(submission: selection.payroll_submission, pay_period: @pay_period, session: source_package) if selection
             validate_mosa_included_rows!(included_decisions, restorable_owner_ids: client_changes&.restorable_owner_ids || [])
-            included_employee_ids = included_decisions.map { |decision| decision.row.employee_id }.compact.to_set
 
-            low_confidence_matches = import_record.raw_data.to_h.fetch("low_confidence_matches", []).to_a
-            low_confidence_matches = low_confidence_matches.select do |match|
-              included_employee_ids.include?((match["employee_id"] || match[:employee_id]).to_i)
-            end
-            hand_edited = included_hand_edited_hours(import_record, included_employee_ids)
+            low_confidence_matches = included_name_matches(import_record, disposition_plan.decisions)
+            hand_edited = included_hand_edited_hours(import_record, included_decisions)
             if hand_edited.any? && !ActiveModel::Type::Boolean.new.cast(params[:confirm_hours_overwrite])
               return render json: {
                 error: "Revel hours would replace hours entered by hand for #{hand_edited.map { |row| row['employee_name'] }.to_sentence}. Review and confirm before applying.",
@@ -369,9 +365,8 @@ module Api
 
             # The persisted server preview is authoritative. The browser may
             # exclude rows and select a saved job, but cannot rewrite hours or money.
-            matched_data = import_record.matched_data
-              .map(&:deep_symbolize_keys)
-              .select { |row| included_employee_ids.include?(row[:employee_id].to_i) }
+            source_rows = import_record.matched_data.map(&:deep_symbolize_keys)
+            matched_data = included_matched_rows(source_rows, included_decisions)
 
             rate_choices = params.permit(wage_rate_choices: {}).to_h.fetch("wage_rate_choices", {})
             matched_data.each do |row|
@@ -394,15 +389,17 @@ module Api
                   :decision, :reason, :pay_choice, :saved_period_pay, :workbook_period_pay
                 ])[:reviewed_changes],
                 confirmed: params[:confirm_client_changes],
+                confirmed_removal_ids: params.permit(confirmed_extra_hours_removal_employee_ids: [])[:confirmed_extra_hours_removal_employee_ids],
                 dispositions: disposition_plan.decisions,
-                source_employee_ids: import_record.matched_data.map { |row| row["employee_id"] },
+                source_rows: source_rows,
                 previewed_baselines: import_record.raw_data.to_h.fetch("previewed_extra_hours_baselines", {})
               )
             end
 
             unpaid_owners = client_changes&.unpaid_owners || {}
             matched_data.reject! { |row| unpaid_owners.key?(row[:employee_id].to_i) }
-            if included_decisions.any? { |decision| !unpaid_owners.key?(decision.row.employee_id) } && matched_data.empty?
+
+            if included_decisions.any? { |decision| decision.included? && !unpaid_owners.key?(decision.row.employee_id) } && matched_data.empty?
               return render json: {
                 error: "Keep at least one matched employee in the import.",
                 details: { remaining_matched_rows: matched_data.length }
@@ -735,7 +732,10 @@ module Api
 
         def change_prefill(submission, rows, source_package: nil)
           changes = PayrollSubmissions::ImportChanges.new(submission: submission, pay_period: @pay_period, session: source_package)
-          { submission_id: submission.id, revision: submission.revision, rows: changes.proposals(source_rows: rows.map(&:deep_symbolize_keys)), removals: changes.removals,
+          source_rows = rows.map(&:deep_symbolize_keys)
+          proposals = changes.proposals(source_rows: source_rows)
+          { submission_id: submission.id, revision: submission.revision, rows: proposals,
+            earlier_extra_hours: changes.earlier_extra_hours(source_rows: source_rows, changes: proposals),
             manual_review_warnings: changes.manual_review_warnings }
         end
 
@@ -761,6 +761,7 @@ module Api
                 entry["preview_token"].present? &&
                 entry["baseline_regular_hours"].to_s == row[:baseline_regular_hours].to_s &&
                 entry["baseline_overtime_hours"].to_s == row[:baseline_overtime_hours].to_s &&
+                entry["saved_paycheck_fingerprint"] == row[:saved_paycheck_fingerprint] &&
                 entry["baseline_week1_hours"].to_s == row[:baseline_week1_hours].to_s &&
                 entry["baseline_week2_hours"].to_s == row[:baseline_week2_hours].to_s
             end
@@ -779,10 +780,11 @@ module Api
               map["#{submission_id}:#{row[:change_index]}"] = {
                 "baseline_regular_hours" => row[:baseline_regular_hours].to_s,
                 "baseline_overtime_hours" => row[:baseline_overtime_hours].to_s,
+                "saved_paycheck_fingerprint" => row[:saved_paycheck_fingerprint],
                 "baseline_week1_hours" => row[:baseline_week1_hours].to_s,
                 "baseline_week2_hours" => row[:baseline_week2_hours].to_s,
                 "preview_token" => preview_token
-              }
+              }.compact
             end
             merged = existing.merge(baselines)
 
@@ -1092,8 +1094,36 @@ module Api
           settings.tips_default if saved && OperatingProfileCatalog::TIPS_DEFAULTS.include?(settings.tips_default)
         end
 
-        def included_hand_edited_hours(import_record, included_employee_ids)
-          rows = import_record.matched_data.select { |row| included_employee_ids.include?(row["employee_id"].to_i) }
+        # Two file rows can name the same person. Keep the row staff included,
+        # not every row for that person. Reviews saved before rows carried their
+        # source id still match by employee.
+        def included_matched_rows(rows, included_decisions)
+          employee_ids_by_row = included_decisions.to_h { |decision| [ decision.row.id, decision.row.employee_id ] }
+          included_employee_ids = employee_ids_by_row.values.compact.to_set
+          rows.select do |row|
+            row = row.with_indifferent_access
+            employee_id = row[:employee_id].to_i
+            next included_employee_ids.include?(employee_id) if row[:source_row_id].blank?
+
+            employee_ids_by_row[row[:source_row_id].to_i] == employee_id
+          end
+        end
+
+        # Suggested matches staff still have to confirm: those for a person being
+        # imported, except a Revel match whose own file row was left out.
+        def included_name_matches(import_record, decisions)
+          included, left_out = decisions.partition(&:included?).map { |group| group.map { |decision| [ decision.row.employee_id, decision.row.source_employee_name ] } }
+          Array(import_record.raw_data.to_h["low_confidence_matches"]).select do |match|
+            match = match.with_indifferent_access
+            source_row = [ match[:employee_id].to_i, match[:source_name].to_s.strip ]
+            next false if match[:source] == "Revel hours" && left_out.include?(source_row) && included.exclude?(source_row)
+
+            included.any? { |employee_id, _name| employee_id == source_row.first }
+          end
+        end
+
+        def included_hand_edited_hours(import_record, included_decisions)
+          rows = included_matched_rows(import_record.matched_data, included_decisions)
           items = @pay_period.payroll_items.where(employee_id: rows.map { |row| row["employee_id"] }).index_by(&:employee_id)
           applied_hours = PayrollImport::LivePreviewRowState.applied_hours_by_employee(@pay_period)
           rows.filter_map { |row| PayrollImport::LivePreviewRowState.hand_edited_hours(row, items[row["employee_id"].to_i], applied_hours: applied_hours) }
@@ -1180,7 +1210,7 @@ module Api
             end
             row.errors_payload.each do |payload|
               code = (payload["code"] || payload[:code]).to_s
-              next if code == "duplicate_employee" && !duplicate_ids.include?(row.employee_id)
+              next if code.in?(%w[duplicate_employee duplicate_employee_id]) && !duplicate_ids.include?(row.employee_id)
 
               messages << (payload["message"] || payload[:message] || "Resolve the retained source-row error.")
             end

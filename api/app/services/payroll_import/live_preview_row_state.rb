@@ -93,9 +93,10 @@ module PayrollImport
     # hours, so any hours on it were entered by hand.
     def self.applied_hours_by_employee(pay_period)
       record = PayrollImportRecord.where(pay_period: pay_period, status: "applied").order(id: :desc).first
+      left_out = record&.payroll_intake_session&.rows&.where&.not(disposition: "included")&.ids.to_a
       Array(record&.matched_data).each_with_object({}) do |source, hours|
         source = source.to_h.stringify_keys
-        next if source["employee_id"].blank?
+        next if source["employee_id"].blank? || left_out.include?(source["source_row_id"].to_i)
 
         imported = source["workbook_only"] ? {} : source
         hours[source["employee_id"].to_i] = {

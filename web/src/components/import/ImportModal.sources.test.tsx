@@ -249,6 +249,23 @@ it('calls a Cornerstone workbook’s tip treatment the effective default, not th
   expect(summary).not.toContain('the client’s setting');
 });
 
+it('clears the client change confirmation when staff save a different tip treatment', async () => {
+  const legacy = preview([pdfSource, workbookPresent]);
+  legacy.preview.source_warnings = [{ code: 'legacy_mosa_workbook', message: 'This is the legacy MoSa workbook.', severity: 'warning' }];
+  legacy.client_change_prefill = { submission_id: 20, revision: 2, rows: [
+    { change_index: 0, kind: 'owner_pay', employee_id: 1, employee_name: 'Avery Server', amount: '100' },
+  ] };
+  mocks.saveImportTipTreatment.mockResolvedValue({ ...legacy, preview: { ...legacy.preview, tips_paid_out_from_tips: true, tip_treatment_confirmed: true } });
+  openReview(legacy);
+  const checked = screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  fireEvent.click(checked);
+  expect(checked.checked).toBe(true);
+  fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
+  await screen.findByText(/Tips were already paid daily and will offset employee checks/);
+  expect(checked.checked).toBe(false);
+  expect(applyButton().disabled).toBe(true);
+});
+
 it('asks staff to confirm replacing saved rows again after the tip choice refreshes the review', async () => {
   const rows = [row({ source_row_id: 1, overwrite_required: true }), row({ source_row_id: 2, employee_id: 2, employee_name: 'Blake Cook', pdf_employee_name: 'Cook, Blake' })];
   const legacy = preview([pdfSource, workbookPresent], { rows });
@@ -409,4 +426,19 @@ it('forwards the selected descriptor key as source_type when previewing an impor
   await waitFor(() =>
     expect(mocks.previewImport).toHaveBeenCalledWith(9, file, undefined, false, undefined, undefined, 'custom_reviewed_workbook'),
   );
+});
+
+it('drops a suggested Revel name match when its own row is left out, and keeps a workbook match', () => {
+  const duplicate = [{ code: 'duplicate_employee', severity: 'error', message: 'Listed twice' }];
+  const review = (leftOutRowId: number) => {
+    const initial = preview([pdfSource, workbookPresent], { rows: [row({ source_row_id: 1 }), row({ source_row_id: 2, pdf_employee_name: 'Servr, Avery', regular_hours: 10 })] });
+    initial.preview.low_confidence_matches = ['Revel hours', 'Tips/loans workbook'].map(source => ({ source, source_name: 'Servr, Avery', employee_id: 1, employee_name: 'Avery Server', confidence: 0.8 }));
+    initial.preview.source_rows.find(entry => entry.id === leftOutRowId)!.errors = duplicate;
+    openReview(initial);
+  };
+  review(2);
+  expect(screen.getByText('Review 1 suggested name match')).toBeTruthy();
+  cleanup();
+  review(1);
+  expect(screen.getByText('Review 2 suggested name matches')).toBeTruthy();
 });
