@@ -169,7 +169,8 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       const takenBack = page.getByRole('list', { name: 'Changes taken back' });
       await expect(page.getByText('You answered No, so these 2 changes you sent last time are taken back:')).toBeVisible();
       await expect(takenBack.getByRole('listitem')).toHaveText([/^Extra or manual hours: Mara Example/, /^Paid leave: Ken Sample/]);
-      await expect(page.getByText(/except the changes listed above Send: answering No takes them back\./)).toBeVisible();
+      // The opening line promises only files, so it can't contradict the list of changes taken back.
+      await expect(page.getByText(/anything you don’t change is sent again/i)).toHaveCount(0);
       await picture(page, takenBack, 'no-takes-back', { view: true });
     });
 

@@ -1216,7 +1216,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
       </div>
       {/* Below Send, so its arrival moves neither the choices nor Send. */}
-      {hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
+      {hoursWarning && <p role="status" className="break-words rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
       </fieldset>
       {/* Holds focus while the form is locked, so it never falls to the page. */}
       <p ref={sendingStatusRef} tabIndex={-1} role="status" className={busy ? 'mt-2 text-sm text-neutral-700 focus:outline-none' : 'sr-only'}>{busy ? 'Sending… The form is locked until it’s done.' : ''}</p>
