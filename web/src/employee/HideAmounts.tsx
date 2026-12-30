@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { Eye, EyeOff } from 'lucide-react';
 import { useInRouterContext, useLocation } from 'react-router';
 import { HideAmountsContext, useHideAmounts } from './contexts';
+import { splitCurrencySegments } from './format';
 import {
   HIDE_AMOUNTS_EXPLAINED_KEY,
   HIDE_AMOUNTS_KEY,
@@ -171,5 +172,18 @@ export function Amount({ children }: { children: ReactNode }): ReactElement {
       <span aria-hidden="true">$•••</span>
       <span className="sr-only">Amount hidden</span>
     </span>
+  );
+}
+
+/** Text someone typed (a note, an imported label), with any amount in it hidden like every other amount. */
+export function MaskedText({ text }: { text: string }): ReactElement {
+  const segments = splitCurrencySegments(text);
+  if (segments.length === 1 && !segments[0].isMoney) return <>{text}</>;
+  return (
+    <>
+      {segments.map((segment, index) => (
+        segment.isMoney ? <Amount key={index}>{segment.text}</Amount> : <span key={index}>{segment.text}</span>
+      ))}
+    </>
   );
 }

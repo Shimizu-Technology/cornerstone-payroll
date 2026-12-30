@@ -342,6 +342,13 @@ export function askManager(brand: EmployeeBrand, prefix = 'Ask your manager', co
   return brand.isFallback ? `${prefix}.` : `${prefix} at ${brand.name}.`;
 }
 
+/** The company by name, or "your employer" (a contractor: "the company") when the app has no branding. */
+export function companyFor(brand: EmployeeBrand, contractor: boolean, capital = false): string {
+  if (!brand.isFallback) return brand.name;
+  const word = contractor ? 'the company' : 'your employer';
+  return capital ? word[0].toUpperCase() + word.slice(1) : word;
+}
+
 /** The name of the app itself: the client's own ("MoSa's Team"), or "MoSa's employee app". */
 export function appTitle(brand: EmployeeBrand): string {
   if (brand.appName) return brand.appName;

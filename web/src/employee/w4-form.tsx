@@ -1,17 +1,19 @@
 import { sentenceStart } from '@/lib/firmName';
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { usePayrollFirmName, useEmployeeAuth, useReadySession } from './contexts';
+import type { EmployeeProfile } from './contracts';
 import { DeliveryNotice } from './deliveryNotice';
 import { keepFormNames } from './formNames';
 import { focusHeadingOnNextScreen } from './focus';
 import { longDate } from './format';
 import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows } from './ui';
 import { isSessionError } from './useEmployeeData';
+import { useProfile } from './useProfile';
 import { WITHHOLDING_PATH, W4Download, W4Selections } from './withholding';
 import {
-  W4ApiProblem, W4_STEPS, w4AmountInCents, w4CreditsHeading, w4PageLayout, type W4Confirmation, type W4Copy, type W4Draft,
+  W4ApiProblem, W4_STEPS, w4AmountInCents, w4CreditsHeading, w4PageLayout, w4Step2WhoFor, type W4Confirmation, type W4Copy, type W4Draft,
   type W4DraftState, type W4Entries, type W4Receipt, type W4Step,
 } from './w4-contracts';
 import { IrsText, W4References } from './w4-worksheets';
@@ -71,6 +73,19 @@ function dependentCredits(entries: W4Entries): number {
 
 function pick(values: W4Entries, keys: readonly string[]): W4Entries {
   return Object.fromEntries(keys.filter((key) => values[key] !== undefined).map((key) => [key, values[key]]));
+}
+
+/**
+ * The worker's change to their home address is still waiting, and this form
+ * doesn't already have it: the form starts from the address on file.
+ */
+function addressChangeWaiting(profile: EmployeeProfile | null, entries: W4Entries): boolean {
+  const request = profile?.addressRequest?.status === 'pending' ? profile.addressRequest.requested : null;
+  // Someone else's request, or one from an earlier sign-in: the app isn't told which address.
+  if (!request) return profile?.otherRequest?.address === true;
+  const plain = (value: string): string => value.trim().replace(/\s+/g, ' ').toLowerCase();
+  return ([['address_line1', 'line1'], ['address_line2', 'line2'], ['city', 'city'], ['state', 'state'], ['zip', 'zip']] as const)
+    .some(([field, key]) => plain(textValue(entries, field)) !== plain(request[key]));
 }
 
 function nextPage(draft: W4Draft | null): Screen {
@@ -135,6 +150,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
       {nra && <p>Notice 1392 requires Single or Married filing separately, regardless of your actual filing status.</p>}
     </>}
     {screen === 'jobs' && <>
+      {!exempt && <p className="font-semibold">{w4Step2WhoFor(nra)}</p>}
       <p>{official(copy.jobs.intro)}</p><p>{official(copy.jobs.a)}</p><p>{official(copy.jobs.b)}</p><p>{official(copy.jobs.c)}</p>
       <label className="flex min-h-11 items-center gap-3 font-semibold">
         <input type="checkbox" checked={entries.w4_step2_multiple_jobs === true} disabled={exempt}
@@ -168,6 +184,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const who = useWhoToTell();
   const { stepUp } = useEmployeeAuth();
   const linkId = state.link.id;
+  const { state: profile } = useProfile({ enabled: state.info.features.profileRequests === true, recheck: true });
   const [draft, setDraft] = useState(initial.draft);
   const [screen, setScreen] = useState<Screen>(() => nextPage(initial.draft));
   const [year, setYear] = useState(initial.draft?.year ?? initial.editions[0]?.year);
@@ -293,6 +310,17 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
     }
   }
 
+  const loadedProfile = profile.status === 'ready' ? profile.data : null;
+  // On page 1 it goes by the saved address, so it doesn't come and go while someone types.
+  const startedWithOldAddress = addressChangeWaiting(loadedProfile, draft?.entries ?? initial.suggested_entries);
+  // Beside the address on the pages that show it back before signing. Only the worker changes the form.
+  const addressNote = (shown: W4Entries): ReactElement | undefined => (addressChangeWaiting(loadedProfile, shown) ? (
+    <div className="emp-notice-inline mt-2 space-y-2" role="note" data-testid="w4-address-waiting">
+      <p>A change to your home address is still waiting for approval, so check the address above. If this form should have a different one, change it before you sign. Your other answers stay filled in.</p>
+      <EmpButton variant="secondary" className="emp-btn-small" onClick={() => go('identity')}>Change the address on this form</EmpButton>
+    </div>
+  ) : undefined);
+
   const index = W4_STEPS.indexOf(screen as W4Step);
   const heading = screen === 'credits' ? w4CreditsHeading(edition?.year) : headings[screen];
   const referenceStep = screen === 'filing' || screen === 'jobs' || screen === 'credits' || screen === 'adjustments' || screen === 'exempt' ? screen : null;
@@ -355,11 +383,16 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
                   {initial.editions.map((item) => <option key={item.year} value={item.year}>{item.year}</option>)}
                 </select>
               </label>}
-              {identityFields.map(([key, label, required]) => <Field key={key} id={`w4-${key}`} label={label} required={required}
+              {identityFields.map(([key, label, required]) => <Fragment key={key}>
+                {key === 'address_line1' && startedWithOldAddress && <div className="emp-notice-inline" role="note" data-testid="w4-address-waiting">
+                  <p>A change to your home address is still waiting for approval, so this form starts with the address on file. You can type a different one here. That changes this form only.</p>
+                </div>}
+                <Field id={`w4-${key}`} label={label} required={required}
                 value={textValue(entries, key)} autoComplete="off" maxLength={key === 'middle_initial' ? 1 : key === 'state' ? 2 : key === 'zip' ? 10 : 80}
                 pattern={key === 'state' ? '[A-Za-z]{2}' : key === 'zip' ? '[0-9]{5}(\\x2D[0-9]{4})?' : undefined}
                 inputMode={key === 'zip' ? 'numeric' : undefined}
-                onChange={(event) => setEntry(key, event.target.value)} />)}
+                onChange={(event) => setEntry(key, event.target.value)} />
+              </Fragment>)}
               <Field label="Social Security number" id="w4-ssn" type="password" inputMode="numeric" required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
                 autoComplete="off" maxLength={16} aria-invalid={errorCode === 'w4_ssn_mismatch' || undefined}
                 hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.'
@@ -380,13 +413,13 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
             </>}
             {referenceStep && <W4AnswerFields screen={referenceStep} year={edition.year} copy={edition.text} entries={entries} setEntry={setEntry} />}
             {screen === 'review' && <>
-              <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
+              <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} addressNote={addressNote(preview?.entries ?? entries)} />
               <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
             </>}
             {screen === 'confirm' && <p>Your draft is saved. Confirm it’s you with the code sent to your phone or email (or your passkey) to open the signing page.</p>}
             {screen === 'sign' && confirmation && <>
               <p>Name on record: <strong>{confirmation.legal_name}</strong></p>
-              <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} />
+              <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} addressNote={addressNote(confirmation.review.entries)} />
               {confirmation.ceremony.text.split(/\n\s*\n/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
               <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
                 aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />

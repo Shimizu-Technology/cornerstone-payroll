@@ -8,12 +8,16 @@ import { sentenceStart } from '@/lib/firmName';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
-import { askManager, type EmployeeBrand } from './brand';
+import { HOME_ADDRESS_ANCHOR } from './askedFor';
+import { AskedForCard } from './askedForCards';
+import { askManager, companyFor, type EmployeeBrand } from './brand';
 import { contractorWording } from './contractor-wording';
 import type { Address, AddressRequest, EmergencyContact, EmployeeProfile } from './contracts';
 import { usePayrollFirmName, useBrand, useEmployeeAuth, useIsContractor, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
+import { useDeliveryConsents } from './deliveryConsents';
 import { MyJobCard } from './job';
+import { PayStubDeliveryChoice } from './paperless';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
@@ -21,17 +25,11 @@ import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems,
 import { securityLinkState } from './routing';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
-import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { isSessionError, useEmployeeData, type EmployeeData } from './useEmployeeData';
+import { useProfile } from './useProfile';
 import { useWhoToTell } from './helpContacts';
 import { Link, useLocation } from 'react-router';
 import { focusHeadingOnNextScreen } from './focus';
-
-/** The company by name, or "your employer" (a contractor: "the company") when the app has no branding. */
-function companyFor(brand: EmployeeBrand, contractor: boolean, capital = false): string {
-  if (!brand.isFallback) return brand.name;
-  const word = contractor ? 'the company' : 'your employer';
-  return capital ? word[0].toUpperCase() + word.slice(1) : word;
-}
 
 const PHONE_DIGITS = /^\+?[\d\s().-]+$/;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -398,8 +396,17 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
     if (saved) onSaved(saved, 'Request cancelled.');
   };
 
+  // "What you asked for" links here, to change or cancel a request that's waiting.
+  const card = useRef<HTMLElement>(null);
+  const { hash, key: visit } = useLocation();
+  useEffect(() => {
+    if (hash !== `#${HOME_ADDRESS_ANCHOR}`) return;
+    card.current?.scrollIntoView?.({ block: 'start' });
+    card.current?.focus({ preventScroll: true });
+  }, [hash, visit]);
+
   return (
-    <Card title="Home address">
+    <Card ref={card} id={HOME_ADDRESS_ANCHOR} tabIndex={-1} title="Home address" className="scroll-mt-4">
       <div className="space-y-4">
         <p className="emp-hint">{state.info.workerType === '1099'
           ? 'Used for payments, your 1099-NEC and other tax and work documents.'
@@ -882,10 +889,9 @@ export function KioskPinCard(): ReactElement | null {
   );
 }
 
-function ProfileCards(): ReactElement {
+function ProfileCards({ loaded: { state, reload, update } }: { loaded: EmployeeData<EmployeeProfile> }): ReactElement {
   const { readOnly, isFormer, isViewOnly, state: session } = useReadySession();
   const brand = useBrand();
-  const { state, reload, update } = useEmployeeData<EmployeeProfile>('profile', (api, linkId, signal) => api.profile(linkId, signal));
   const [saved, setSaved] = useState<{ card: 'contact' | 'address' | 'emergency'; message: string } | null>(null);
   if (state.status === 'loading') return <Card><SkeletonRows rows={4} label="Loading your details" /></Card>;
   if (state.status === 'error') return <Card><LoadProblem kind={state.kind} onRetry={reload} what="your details" /></Card>;
@@ -928,22 +934,29 @@ export function ContactUpdatesOff(): ReactElement {
 
 export function MyInfoTab(): ReactElement {
   const { state } = useReadySession();
+  const { features } = state.info;
+  // Loaded once here and shared: the server logs each read, and a change saved in one card shows in the others.
+  const profile = useProfile({ enabled: features.profileRequests, recheck: true });
+  const consents = useDeliveryConsents({ enabled: features.deliveryConsent });
   return (
     <Page title="My info">
       <div className="emp-cards-grid">
+        <AskedForCard profile={profile.state} />
         <MyJobCard />
+        {/* People looked here for paperless; the answer itself is lower down, with its terms. */}
+        <PayStubDeliveryChoice card loaded={consents} />
         <KioskPinCard />
-        {state.info.features.profileRequests ? <ProfileCards /> : (
+        {features.profileRequests ? <ProfileCards loaded={profile} /> : (
           <Card>
             <Placeholder icon={UserRound} title="Your contact details">
               <ContactUpdatesOff />
             </Placeholder>
           </Card>
         )}
-        {state.info.features.deliveryConsent && (
+        {features.deliveryConsent && (
           // The server lists W-2GU for a 1099 contractor only when a consent from
           // their months as an employee remains (StatusPresenter.kinds_for).
-          <DeliveryConsentSection kinds={['pay_statements', 'w2gu']} />
+          <DeliveryConsentSection kinds={['pay_statements', 'w2gu']} loaded={consents} />
         )}
       </div>
       <AccountCard />

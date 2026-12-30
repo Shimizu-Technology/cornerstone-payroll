@@ -555,8 +555,9 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByText('Replaced by a change from your employer. The address above is the one on file now.')).toBeTruthy();
-    expect(screen.getByText('Replaced')).toBeTruthy();
-    expect(screen.getByText('300 Employer Set Rd')).toBeTruthy();
+    const card = within(screen.getByRole('region', { name: 'Home address' }));
+    expect(card.getByText('Replaced')).toBeTruthy();
+    expect(card.getByText('300 Employer Set Rd')).toBeTruthy();
   });
 
   it('asks the employee to refresh and confirm their address when it changed before an edit', async () => {

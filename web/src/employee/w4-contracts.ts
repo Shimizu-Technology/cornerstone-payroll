@@ -130,6 +130,17 @@ export function w4PageLayout(year: number | undefined): W4PageLayout {
   return year !== undefined && year >= 2027 ? PAGE_LAYOUT_2027 : PAGE_LAYOUT_2026;
 }
 
+/**
+ * Who Step 2 is for, in one plain line above the official text. Only what the
+ * form's own Step 2 says; for a nonresident alien, only what Notice 1392 says
+ * (their own jobs, never a spouse's).
+ */
+export function w4Step2WhoFor(nra: boolean): string {
+  return nra
+    ? 'Step 2 is only for people who have more than one job at the same time. If this is your only job, don’t check the box.'
+    : 'Step 2 is only for people who have more than one job, or who are married filing jointly and their spouse also works. If that isn’t you, leave it blank and go on.';
+}
+
 /** Step 3's title on the form: "Claim Dependent and Other Credits" through 2026, "Credits" from 2027. */
 export function w4CreditsHeading(year: number | undefined): string {
   return year !== undefined && year >= 2027 ? 'Step 3 · Credits' : 'Step 3 · Claim dependent and other credits';
