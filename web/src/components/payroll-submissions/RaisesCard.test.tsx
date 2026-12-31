@@ -101,6 +101,30 @@ it('sends several raises typed down the list, all starting the first day of the 
   ]);
 });
 
+it('goes to the search even when Add raises is pressed the moment it can be', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  // Outside act, so the press lands after the button is drawn and before that render's effects run.
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const before = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    await new Promise<void>(resolve => {
+      const press = (): boolean => {
+        const add = screen.queryByRole<HTMLButtonElement>('button', { name: 'Add raises' });
+        if (!add || add.disabled) return false;
+        add.click();
+        return true;
+      };
+      const watch = new MutationObserver(() => { if (press()) { watch.disconnect(); resolve(); } });
+      watch.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    await waitFor(() => expect(payBox('Avery Sample')).toBeTruthy());
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } finally { environment.IS_REACT_ACT_ENVIRONMENT = before; }
+  expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search people' }));
+});
+
 it('goes from one pay box to the next with Enter, never sending the form, and ends on Done', async () => {
   await openList();
   expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search people' }));

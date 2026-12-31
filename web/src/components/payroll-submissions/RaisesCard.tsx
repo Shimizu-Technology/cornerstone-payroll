@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -70,7 +70,9 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     box?.focus({ preventScroll: true });
     box?.select();
   }
-  useEffect(() => {
+  // As the change lands, not after: a press just before an earlier render's
+  // effects had run would lose its move before the box was on the page.
+  useLayoutEffect(() => {
     const to = move.current;
     move.current = null;
     if (to === 'search') sectionRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
