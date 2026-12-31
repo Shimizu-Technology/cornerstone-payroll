@@ -13,7 +13,8 @@
 #   portal_action_kind is ready_for_pickup, or named "Ready for Pickup".
 # - late: open, with a due date before today in Guam.
 # - due soon: open, due from today through the next 7 days in Guam.
-# - unpaid: a balance due (final fee minus payments) and the fee not waived.
+# - unpaid: the client still owes something on the return's bill, its linked
+#   invoice included (TaxReturns::BillSql).
 #
 # Stage kinds are resolved to stage IDs first (an organization has at most
 # 100 stages), so every filter is a plain indexed condition on tax_returns.
@@ -42,14 +43,7 @@ class TaxReturnListQuery
   QUICK_FILTERS = %w[in_review ready_for_pickup].freeze
   FILTER_KEYS = (ENUM_FILTERS.keys + PERSON_FILTERS + ID_FILTERS + %i[tax_year state due balance quick review]).freeze
 
-  # The fee after line items and discount, never below zero, as stored. The
-  # tax_returns_fee_line_items_check constraint keeps every amount_cents a
-  # whole, non-negative number.
-  FINAL_FEE_SQL = <<~SQL.squish.freeze
-    GREATEST(tax_returns.base_fee_cents + COALESCE((SELECT SUM((item ->> 'amount_cents')::numeric)
-      FROM jsonb_array_elements(tax_returns.fee_line_items) AS item), 0) - tax_returns.discount_amount_cents, 0)
-  SQL
-  UNPAID_SQL = "(tax_returns.payment_status <> 'waived' AND #{FINAL_FEE_SQL} > tax_returns.amount_paid_cents)".freeze
+  UNPAID_SQL = "(#{TaxReturns::BillSql::BALANCE_CENTS} > 0)".freeze
 
   def self.guam_today
     Time.current.in_time_zone(TIME_ZONE).to_date
@@ -78,7 +72,8 @@ class TaxReturnListQuery
       next unless value
       raise InvalidFilter, key unless allowed.include?(value)
 
-      scope = scope.where(key => value)
+      # The status each row shows is its bill's, which an invoice can change.
+      scope = key == :payment_status ? scope.where("#{TaxReturns::BillSql::PAYMENT_STATUS} = ?", value) : scope.where(key => value)
     end
     PERSON_FILTERS.each do |key|
       value = params[key].presence

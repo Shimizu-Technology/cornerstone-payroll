@@ -156,7 +156,7 @@ describe('Adding a tax client', () => {
     mocks.createClient.mockReturnValue(new Promise((done) => { resolve = done; }));
     renderList('/tax/clients?new=1');
     const dialog = await screen.findByRole('dialog', { name: 'Add a tax client' });
-    expect(within(dialog).getByText(/Social Security numbers aren’t stored on tax client profiles/)).toBeTruthy();
+    expect(within(dialog).getByText(/doesn’t keep Social Security numbers. Enter the number in your tax software/)).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add client' }));
     expect(within(dialog).getByText('Enter a first name.')).toBeTruthy();
     expect(mocks.createClient).not.toHaveBeenCalled();

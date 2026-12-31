@@ -15,6 +15,10 @@ module Api
       #   portal_self_link_admin_only, portal_own_link_admin_only. A Tax admin
       #   revokes those from Staff Portal Access.
       #
+      # - index also lists the people the taxpayer asked to share with and the
+      #   firm hasn't answered, or decided not to invite (TaxPortalShareRequest).
+      #   Only a link with the taxpayer's own authority gets them.
+      #
       # The portal scope reads active links only and may update just the
       # acting link's notification_preference (a trigger-guarded UPDATE,
       # #984): it can't activate, revoke or re-point a link directly. A
@@ -27,15 +31,19 @@ module Api
       class AccountLinksController < BaseController
         include TaxPortalLinkSystemStep
 
+        MAX_SHARE_REQUESTS = 50
+
         before_action :load_acting_profile
 
         # GET /api/v1/tax_portal/account_links
         def index
+          requests = share_requests
           unless @authority.manage_links_decision.allowed?
             own = TaxClientAccountLink.uncached { profile_links.find_by(id: current_portal_link.id) }
             tax_audit("read", resource_type: "TaxClientAccountLink", metadata: { result_count: own ? 1 : 0,
               link_id: current_portal_link.id, own_link_only: true })
-            return render json: { can_manage_links: false, links: [ own ].compact.map { |link| link_summary(link) } }
+            return render json: { can_manage_links: false, links: [ own ].compact.map { |link| link_summary(link) },
+              share_requests: requests }
           end
 
           after_portal_scope do
@@ -44,7 +52,7 @@ module Api
             end
             record_tax_audit!("read", resource_type: "TaxClientAccountLink", metadata: { result_count: links.size,
               link_id: current_portal_link.id })
-            render json: { can_manage_links: true, links: links.map { |link| link_summary(link) } }
+            render json: { can_manage_links: true, links: links.map { |link| link_summary(link) }, share_requests: requests }
           end
         end
 
@@ -72,6 +80,23 @@ module Api
           return render_tax_denied(:not_found, reason: "Tax client profile not found") unless @tax_client
 
           @authority = ::TaxPortal::ActingLinkAuthority.new(link: current_portal_link, tax_client: @tax_client)
+        end
+
+        # Read in the portal scope, whose policy holds the same authority rule.
+        # An invited person is already in the list of links, except for a joint
+        # return spouse, who sees only their own link.
+        def share_requests
+          return [] unless @authority.taxpayer_decision.allowed?
+
+          statuses = @authority.manage_links_decision.allowed? ? %w[open dismissed] : %w[open invited dismissed]
+          TaxPortalShareRequest.where(organization_id: current_portal_link.organization_id, status: statuses,
+            tax_client_id: current_portal_link.tax_client_id)
+            .joins(:tax_return_consent).merge(TaxReturnConsent.active_at(Time.current))
+            .order(created_at: :desc, id: :desc).limit(MAX_SHARE_REQUESTS).map do |request|
+              { id: request.id, person_name: request.person_name, email: request.email, relationship: request.relationship,
+                status: request.status == "open" ? "waiting" : request.status, consent_id: request.tax_return_consent_id,
+                requested_at: request.created_at.iso8601 }
+            end
         end
 
         def profile_links

@@ -22,13 +22,20 @@ module Api
             payment_method: params.require(:payment_method),
             currency: params[:currency],
             reference_number: params[:reference_number],
-            notes: params[:notes]
+            notes: params[:notes],
+            request_key: params[:request_key]
           )
+          repeated = !payment.previously_new_record?
 
           render json: {
             payment_id: payment.id,
+            repeated: repeated,
             invoice: InvoicePayloadBuilder.call(@invoice.reload, detailed: true)
-          }, status: :created
+          }, status: repeated ? :ok : :created
+        rescue InvoicePaymentService::AlreadyRecorded => e
+          # With the invoice as it stands, so the page shows what was saved.
+          render json: { error: e.message, code: "payment_already_recorded", payment_id: e.payment.id,
+            invoice: InvoicePayloadBuilder.call(@invoice.reload, detailed: true) }, status: :conflict
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         rescue ArgumentError, Date::Error => e

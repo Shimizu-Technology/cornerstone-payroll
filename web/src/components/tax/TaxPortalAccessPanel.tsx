@@ -17,9 +17,10 @@ import type { TaxClientDetail, TaxConsent } from '@/services/tax-practice';
 import { taxPracticeApi } from '@/services/tax-practice';
 import {
   taxPortalAccessApi, type StaffPortalInvitation, type StaffPortalInvitationInput, type StaffPortalLink, type TaxPortalEmailHold,
+  type TaxPortalShareRequest,
 } from '@/services/tax-portal-access';
 import { portalInvitesApi } from '@/services/tax-portal-invites';
-import type { TaxPortalAuthorizationBasis, TaxPortalRelationship } from '@/services/tax-portal';
+import { TAX_PORTAL_SHARE_RELATIONSHIPS, type TaxPortalAuthorizationBasis, type TaxPortalRelationship } from '@/services/tax-portal';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { loadEvidence, type EvidenceOption } from './vaultDocuments';
 
@@ -68,9 +69,27 @@ interface InviteForm {
 
 const EMPTY_FORM: InviteForm = { relationship: 'self', email: '', basis: '', documentId: '', consentId: '', notes: '', expiresInDays: '' };
 
-function InviteDialog({ open, client, onClose, onInvited }: {
+/** The invitation a client's signed request already answers: who, their email, and the consent that allows it. */
+function formFromRequest(request: TaxPortalShareRequest): InviteForm {
+  return {
+    ...EMPTY_FORM, relationship: request.link_relationship, email: request.email ?? '', basis: 'sec_7216_disclosure_consent',
+    consentId: String(request.tax_return_consent_id),
+  };
+}
+
+/** What the invited person will see, from the consent that allows it. The server holds them to the same. */
+function consentReach({ tax_return_id: returnId, tax_year: year }: { tax_return_id?: number | null; tax_year: number | null }, client: TaxClientDetail): string {
+  if (returnId) return 'Only the one return this consent names';
+  return year ? `Only the ${year} return` : `All of ${client.display_name}’s returns`;
+}
+
+function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
   open: boolean;
   client: TaxClientDetail;
+  /** Start from this signed request; without one the form starts empty. */
+  request: TaxPortalShareRequest | null;
+  /** The client's open requests. A consent one of them signed goes only to the address it names. */
+  requests: TaxPortalShareRequest[];
   onClose: () => void;
   onInvited: (invitation: StaffPortalInvitation) => void;
 }): ReactElement {
@@ -83,7 +102,7 @@ function InviteDialog({ open, client, onClose, onInvited }: {
 
   useEffect(() => {
     if (!open) return undefined;
-    setForm(EMPTY_FORM);
+    setForm(request ? formFromRequest(request) : EMPTY_FORM);
     setErrors({});
     setProblem(undefined);
     const controller = new AbortController();
@@ -92,18 +111,22 @@ function InviteDialog({ open, client, onClose, onInvited }: {
       .then((list) => setConsents(list.filter((consent) => consent.purpose_key === 'portal_third_party_access' && consent.consent_kind === 'disclosure' && consent.status === 'active')))
       .catch(() => { if (!controller.signal.aborted) setConsents([]); });
     return () => controller.abort();
-  }, [open, client.id]);
+  }, [open, client.id, request]);
 
   const choices = basisChoices(form.relationship, client);
   const needsDocument = form.basis !== '' && DOCUMENT_BASES.has(form.basis);
   const needsConsent = form.basis === 'sec_7216_disclosure_consent';
+  const consent = needsConsent ? consents?.find((item) => String(item.id) === form.consentId) : undefined;
+  const asked = needsConsent ? requests.find((item) => item.email && String(item.tax_return_consent_id) === form.consentId) : undefined;
+  const reach = consent ?? asked;
+  const email = asked?.email ?? form.email.trim();
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm((current) => ({ ...current, [key]: value }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
     const nextErrors: Partial<Record<keyof InviteForm, string>> = {};
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) nextErrors.email = 'Enter the email address the invitation goes to.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) nextErrors.email = 'Enter the email address the invitation goes to.';
     if (form.relationship !== 'self' && !form.basis) nextErrors.basis = 'Choose why this person is allowed access.';
     if (needsDocument && !form.documentId) nextErrors.documentId = 'Choose the signed authority document.';
     if (needsConsent && !form.consentId) nextErrors.consentId = 'Choose the client’s signed consent to share access.';
@@ -112,7 +135,7 @@ function InviteDialog({ open, client, onClose, onInvited }: {
 
     const input: StaffPortalInvitationInput = {
       relationship: form.relationship,
-      invited_email: form.email.trim(),
+      invited_email: email,
       ...(form.relationship !== 'self' && form.basis ? { authorization_basis: form.basis } : {}),
       ...(form.documentId ? { authority_document_id: Number(form.documentId) } : {}),
       ...(needsConsent && form.consentId ? { tax_return_consent_id: Number(form.consentId) } : {}),
@@ -143,6 +166,12 @@ function InviteDialog({ open, client, onClose, onInvited }: {
       </>}
     >
       <form id="portal-invite-form" noValidate onSubmit={(event) => { void submit(event); }} className="space-y-4">
+        {request && (
+          <Alert tone="info">
+            Filled in from the form {client.display_name} signed on {formatGuamDate(request.requested_at)} to share with <strong className="font-semibold">{request.person_name}</strong>
+            {' '}({TAX_PORTAL_SHARE_RELATIONSHIPS[request.relationship]?.toLowerCase() ?? 'someone they know'}). Check it, then create the invitation.
+          </Alert>
+        )}
         <Select
           label="Who is this?"
           value={form.relationship}
@@ -150,7 +179,15 @@ function InviteDialog({ open, client, onClose, onInvited }: {
         >
           {RELATIONSHIPS.map((value) => <option key={value} value={value}>{STAFF_RELATIONSHIP_LABELS[value]}</option>)}
         </Select>
-        <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
+        {asked ? (
+          <div className="space-y-1">
+            <p className={FIELD_LABEL}>Their email</p>
+            <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{asked.email}</p>
+            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, revoke their consent under Client consents, then ask them to sign the form again with the new address.</p>
+          </div>
+        ) : (
+          <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
+        )}
         {form.relationship !== 'self' && (
           <>
             <Select label="Why are they allowed access?" value={form.basis} error={errors.basis} onChange={(event) => setForm((current) => ({ ...current, basis: event.target.value as TaxPortalAuthorizationBasis, documentId: '', consentId: '' }))}>
@@ -187,6 +224,12 @@ function InviteDialog({ open, client, onClose, onInvited }: {
                 </option>
               ))}
             </Select>
+            {reach && (
+              <div className="text-sm">
+                <p className={FIELD_LABEL}>They will see</p>
+                <p className="mt-1 text-neutral-900">{consentReach(reach, client)}</p>
+              </div>
+            )}
             {consents?.length === 0 && (
               <p className="text-sm text-neutral-600">
                 The taxpayer signs this in the portal, or you record a signed paper copy under <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>Client consents</Link>.
@@ -301,6 +344,10 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [inviting, setInviting] = useState(false);
+  const [requests, setRequests] = useState<TaxPortalShareRequest[]>([]);
+  const [requestsFailed, setRequestsFailed] = useState(false);
+  const [answering, setAnswering] = useState<TaxPortalShareRequest | null>(null);
+  const [dismissing, setDismissing] = useState<TaxPortalShareRequest | null>(null);
   const [invitation, setInvitation] = useState<StaffPortalInvitation | null>(null);
   const [ending, setEnding] = useState<StaffPortalLink | null>(null);
   const [reason, setReason] = useState('');
@@ -320,6 +367,34 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [client.id, attempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRequestsFailed(false);
+    taxPortalAccessApi.shareRequests(client.id, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) setRequests(value.share_requests ?? []); })
+      .catch(() => { if (!controller.signal.aborted) setRequestsFailed(true); });
+    return () => controller.abort();
+  }, [client.id, attempt]);
+
+  const dismiss = async () => {
+    if (!dismissing || busy) return;
+    setBusy(true);
+    setEndError(undefined);
+    try {
+      await taxPortalAccessApi.dismissShareRequest(dismissing.id);
+      setRequests((current) => current.filter((item) => item.id !== dismissing.id));
+      setNotice(`${dismissing.person_name} won’t be invited. The client’s signed form stays under Client consents.`);
+      setDismissing(null);
+    } catch (error) {
+      setEndError(errorCode(error) === 'share_request_closed' ? 'This request was already answered.' : `${validationMessage(error, 'The request couldn’t be closed.')} Nothing was changed.`);
+      if (errorCode(error) === 'share_request_closed') setAttempt((value) => value + 1);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canInvite = portalActive && !client.archived && !client.internal;
 
   const endAccess = async () => {
     if (!ending || busy) return;
@@ -347,8 +422,8 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
             Who can see this client’s published returns and documents in your tax portal. Anyone other than the taxpayer needs a recorded reason, like a power of attorney or the taxpayer’s signed consent.
           </p>
         </div>
-        {portalActive && !client.archived && !client.internal && (
-          <Button type="button" onClick={() => { setNotice(undefined); setInviting(true); }}>
+        {canInvite && (
+          <Button type="button" onClick={() => { setNotice(undefined); setAnswering(null); setInviting(true); }}>
             <MailPlus aria-hidden="true" className="mr-2 h-4 w-4" />Invite someone
           </Button>
         )}
@@ -362,6 +437,33 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
       )}
       {!portalActive && <Alert tone="info">The tax portal is off for your firm. You can still see and end access here; new invitations wait until it’s on.</Alert>}
       {notice && <Alert tone="success">{notice}</Alert>}
+
+      {requestsFailed && <Alert tone="warning">We couldn’t check whether this client asked to share with someone. Reload the page to check again.</Alert>}
+      {requests.length > 0 && (
+        <section aria-labelledby="tax-share-requests-title" className="space-y-3 rounded-2xl border border-warning-200 bg-warning-50 p-4">
+          <div>
+            <h3 id="tax-share-requests-title" className="font-bold text-neutral-950">Waiting for you to invite</h3>
+            <p className="mt-0.5 text-sm text-neutral-700">The client signed a form asking you to let {requests.length === 1 ? 'this person' : 'these people'} see their returns.</p>
+          </div>
+          <ul className="space-y-2">
+            {requests.map((request) => (
+              <li key={request.id} className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 text-sm">
+                  <p className="break-words font-semibold text-neutral-950">{request.person_name} <span className="font-normal text-neutral-700">· {TAX_PORTAL_SHARE_RELATIONSHIPS[request.relationship] ?? 'Someone else'}</span></p>
+                  {request.email && <p className="break-words text-neutral-700 [overflow-wrap:anywhere]">{request.email}</p>}
+                  <p className="text-neutral-600">Signed {formatGuamDate(request.requested_at)} · {request.tax_year ? `tax year ${request.tax_year}` : 'all their returns'}</p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Button type="button" disabled={!canInvite} onClick={() => { setNotice(undefined); setAnswering(request); setInviting(true); }}>
+                    <MailPlus aria-hidden="true" className="mr-2 h-4 w-4" />Invite {request.person_name.split(' ')[0]}
+                  </Button>
+                  <Button type="button" variant="ghost" onClick={() => { setNotice(undefined); setEndError(undefined); setDismissing(request); }}>Don’t invite</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {failed ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -407,6 +509,8 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
       <InviteDialog
         open={inviting}
         client={client}
+        request={answering}
+        requests={requests}
         onClose={() => setInviting(false)}
         onInvited={(result) => {
           setInviting(false);
@@ -418,6 +522,16 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         }}
       />
       <InvitationReady invitation={invitation} onClose={() => setInvitation(null)} />
+      <ConfirmDialog
+        open={dismissing !== null}
+        title={`Don’t invite ${dismissing?.person_name ?? 'this person'}?`}
+        description="The request goes away here, and the client sees that you haven’t invited them. Their signed form stays on file, so you can still invite this person at the same address later."
+        confirmLabel="Don’t invite"
+        busy={busy}
+        error={dismissing ? endError : undefined}
+        onCancel={() => setDismissing(null)}
+        onConfirm={() => { void dismiss(); }}
+      />
       <ConfirmDialog
         open={ending !== null}
         title={ending?.status === 'invited' ? 'Cancel this invitation?' : 'End this person’s portal access?'}

@@ -17,7 +17,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.api.getSettings.mockResolvedValue({
     saved: true, transmittal_prefix: 'TR', firm_name: 'Example Firm', firm_address: null, firm_phone: null, firm_email: null,
-    pdf_footer_text: null, transmittal_instructions: null, default_tax_year: 2026,
+    pdf_footer_text: null, transmittal_instructions: null, payment_instructions: null, default_tax_year: 2026,
     notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
   });
   mocks.api.listNotifications.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });
@@ -29,7 +29,7 @@ describe('Tax Practice settings', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       render(<TaxPracticeSettings />);
-      expect(await screen.findByRole('heading', { name: 'Transmittals and PDFs' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Transmittals, PDFs and bills' })).toBeTruthy();
       expect(screen.getByRole('heading', { name: 'Compliance policy' })).toBeTruthy();
       expect(screen.getByRole('heading', { name: /Notifications/ })).toBeTruthy();
       expect(screen.getAllByRole('heading', { name: 'This section ran into a problem. Nothing was lost.' })).toHaveLength(1);

@@ -29,7 +29,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
       base_fee_cents fee_line_items discount_amount_cents discount_reason amount_paid_cents payment_status paid_at payment_notes
       linked_invoice_id
     ],
-    "portal_updated" => %w[portal_visible documents_enabled],
+    "portal_updated" => %w[portal_visible documents_enabled bill_shared bill_due_on],
     "notice_updated" => %w[notice_category notice_number notice_received_on payroll_notice_reference related_tax_return_id],
     "note_updated" => %w[notes],
     "details_updated" => %w[return_type form_type tax_year jurisdiction priority due_on received_at]

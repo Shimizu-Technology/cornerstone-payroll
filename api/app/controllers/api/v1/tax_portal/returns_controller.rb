@@ -8,7 +8,10 @@ module Api
       # the current stage's portal_action_kind. A return that isn't published
       # (portal_visible false), or belongs to another client, is the same
       # uniform 404 as one that doesn't exist; the tax_portal_select policy
-      # hides it in SQL too.
+      # hides it in SQL too. A person the client shared with sees only the returns
+      # their consent covers (TaxPortal::VisibleReturns).
+      #
+      # bill is the fee staff chose to show (TaxPortal::BillPresenter), or nil.
       class ReturnsController < BaseController
         # GET /api/v1/tax_portal/returns
         def index
@@ -33,13 +36,20 @@ module Api
         private
 
         def published_returns
-          TaxReturn.for_organization(current_portal_link.organization_id)
-            .where(tax_client_id: current_portal_link.tax_client_id, portal_visible: true)
+          ::TaxPortal::VisibleReturns.for(current_portal_link)
         end
 
         def presenter(returns)
           ::TaxPortal::ReturnPresenter.new(organization_id: current_portal_link.organization_id, returns: returns,
-            can_upload: !::TaxPortal::LinkPermissions.view_only?(current_portal_link))
+            can_upload: !::TaxPortal::LinkPermissions.view_only?(current_portal_link), bills: bill_presenter(returns))
+        end
+
+        # An archived client has no row here (tax_clients' portal policy), so
+        # no bill.
+        def bill_presenter(returns)
+          tax_client = TaxClient.find_by(id: current_portal_link.tax_client_id, archived_at: nil, system_kind: nil,
+            organization_id: current_portal_link.organization_id)
+          ::TaxPortal::BillPresenter.new(link: current_portal_link, tax_client: tax_client, returns: returns)
         end
       end
     end

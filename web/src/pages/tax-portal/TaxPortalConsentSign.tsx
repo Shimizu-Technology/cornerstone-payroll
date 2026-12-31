@@ -4,19 +4,26 @@ import { ArrowLeft } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { ConsentText } from '@/components/tax-portal/ConsentText';
-import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
+import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
 import { CONSENT_PURPOSE_LABELS, PORTAL_CONSENTS_PATH, portalPath } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
-import { isViewOnlyLink, taxPortalApi, type TaxPortalConsentForm, type TaxPortalConsentSignInput } from '@/services/tax-portal';
+import {
+  isViewOnlyLink, TAX_PORTAL_SHARE_RELATIONSHIPS, taxPortalApi, type TaxPortalConsentForm, type TaxPortalConsentSignInput, type TaxPortalShareRelationship,
+} from '@/services/tax-portal';
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function signProblem(error: unknown): string {
   const code = error instanceof ApiError && error.data && typeof error.data === 'object' ? (error.data as { code?: unknown }).code : undefined;
   switch (code) {
     case 'tax_consent_form_changed': return 'Your tax preparer updated this consent while you were reading it. The new text is shown below; read it, then sign again.';
     case 'tax_consent_already_active': return 'You already have an active consent with these same details, so nothing new was signed.';
+    case 'tax_consent_recipient_email_invalid': return 'Check the person’s email, for example name@example.com. Nothing was signed.';
+    case 'tax_consent_recipient_relationship_invalid': return 'Choose how the person is related to you. Nothing was signed.';
     case 'portal_view_only_link':
     case 'portal_authority_insufficient': return 'This sign-in can’t sign this consent for this profile. Nothing was signed.';
     default: return error instanceof ApiError && error.status === 422 && error.message ? `${error.message}. Nothing was signed.` : 'The consent couldn’t be signed. Nothing was signed; try again.';
@@ -30,6 +37,7 @@ function signProblem(error: unknown): string {
  */
 export function TaxPortalConsentSign(): ReactElement {
   const link = useActingLink();
+  const { branding } = useTaxPortalSession();
   const { formId = '' } = useParams();
   const navigate = useNavigate();
   const fieldId = useId();
@@ -41,6 +49,8 @@ export function TaxPortalConsentSign(): ReactElement {
   const [scope, setScope] = useState<'client' | 'year'>('client');
   const [year, setYear] = useState('');
   const [recipient, setRecipient] = useState('');
+  const [email, setEmail] = useState('');
+  const [relationship, setRelationship] = useState<TaxPortalShareRelationship | ''>('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -97,6 +107,13 @@ export function TaxPortalConsentSign(): ReactElement {
   const copy = CONSENT_PURPOSE_LABELS[form.purpose_key];
   const yearScope = form.scope === 'year' || (form.scope === 'client_or_year' && scope === 'year');
 
+  // Letting someone see the profile: the firm needs to know whom to invite.
+  const sharing = form.purpose_key === 'portal_third_party_access';
+  const firm = branding?.name ?? 'Your tax preparer';
+
+  // A corrected answer stops showing its old problem.
+  const answered = (field: string) => setErrors((current) => (current[field] ? { ...current, [field]: '' } : current));
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -104,6 +121,8 @@ export function TaxPortalConsentSign(): ReactElement {
     if (!name.trim()) nextErrors.name = 'Type your full name to sign.';
     if (!agreed) nextErrors.agreed = 'Tick the box to show you agree, or choose Don’t sign.';
     if (form.recipient_required && !recipient.trim()) nextErrors.recipient = 'Enter the name of the person who gets access.';
+    if (sharing && !EMAIL.test(email.trim())) nextErrors.email = 'Enter their email, for example name@example.com.';
+    if (sharing && !relationship) nextErrors.relationship = 'Choose how they’re related to you.';
     if (yearScope && !/^\d{4}$/.test(year.trim())) nextErrors.year = 'Enter the four-digit tax year, for example 2026.';
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -115,12 +134,13 @@ export function TaxPortalConsentSign(): ReactElement {
       template_sha256: form.template_sha256,
       ...(yearScope ? { tax_year: Number(year.trim()) } : {}),
       ...(form.recipient_required ? { recipient_name: recipient.trim() } : {}),
+      ...(sharing && relationship ? { recipient_email: email.trim(), recipient_relationship: relationship } : {}),
     };
     setBusy(true);
     setProblem(undefined);
     try {
       const consent = await taxPortalApi.signConsent(link.id, form.id, input);
-      navigate(portalPath(`${PORTAL_CONSENTS_PATH}/${consent.id}`, link.id, { signed: '1' }));
+      navigate(portalPath(`${PORTAL_CONSENTS_PATH}/${consent.id}`, link.id, { signed: sharing ? 'share' : '1' }));
     } catch (error) {
       setProblem(signProblem(error));
       if (error instanceof ApiError && error.status === 409) {
@@ -159,18 +179,33 @@ export function TaxPortalConsentSign(): ReactElement {
           </fieldset>
         )}
         {yearScope && (
-          <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => setYear(event.target.value)} className="text-base" />
+          <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => { setYear(event.target.value); answered('year'); }} className="text-base" />
         )}
         {form.recipient_required && (
-          <Input label="Name of the person who gets access" value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => setRecipient(event.target.value)} className="text-base" />
+          <Input label="Name of the person who gets access" value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => { setRecipient(event.target.value); answered('recipient'); }} className="text-base" />
         )}
-        <Input label="Type your full name to sign" autoComplete="name" value={name} maxLength={200} error={errors.name} onChange={(event) => setName(event.target.value)} className="text-base" />
+        {sharing && (
+          <>
+            <Input label="Their email" type="email" inputMode="email" autoComplete="off" value={email} maxLength={254} error={errors.email} onChange={(event) => { setEmail(event.target.value); answered('email'); }} className="text-base" />
+            <Select
+              label="How are they related to you?"
+              value={relationship}
+              error={errors.relationship}
+              placeholder="Choose one"
+              options={Object.entries(TAX_PORTAL_SHARE_RELATIONSHIPS).map(([value, label]) => ({ value, label }))}
+              onChange={(event) => { setRelationship(event.target.value as TaxPortalShareRelationship | ''); answered('relationship'); }}
+              className="text-base"
+            />
+            <p className="text-sm leading-6 text-neutral-700">{firm} will use this email to invite them. They can see your profile once they accept the invitation.</p>
+          </>
+        )}
+        <Input label="Type your full name to sign" autoComplete="name" value={name} maxLength={200} error={errors.name} onChange={(event) => { setName(event.target.value); answered('name'); }} className="text-base" />
         <div className="space-y-1">
           <label className="flex items-start gap-3 text-base leading-7 text-neutral-900">
             <input
               type="checkbox"
               checked={agreed}
-              onChange={(event) => setAgreed(event.target.checked)}
+              onChange={(event) => { setAgreed(event.target.checked); answered('agreed'); }}
               aria-invalid={errors.agreed ? 'true' : 'false'}
               aria-describedby={errors.agreed ? `${fieldId}-agreed-error` : undefined}
               className="mt-1 h-6 w-6 shrink-0"

@@ -143,11 +143,11 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
         expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
         status = RlsDatabase.isolated_table_status(connection)
         expect(status.pluck("table")).to match_array(RlsTables::RLS_TAX_PROTECTED_TABLES + RlsTables::RLS_WEBSITE_PROTECTED_TABLES)
-        expect(status.size).to eq(35)
+        expect(status.size).to eq(38)
         expect(status.pluck("table")).to include(*PracticeOperationsGuards::TABLES, *WebsiteModuleGuards::TABLES, TaxIntakeGuards::TABLE,
           LegacyTaxIdMappingGuards::TABLE)
         expect(status).to all(include("installed" => true, "forced" => true, "policy" => true))
-        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
+        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(12)
       end
     end
   end

@@ -213,6 +213,147 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnInvoiceLinks", type: :request do
     expect(response.parsed_body).to include("code" => "invoice_link_missing")
   end
 
+  describe "one rule for a linked bill" do
+    let(:return_path) { "/api/v1/tax_practice/returns/#{tax_return.id}" }
+
+    def issued_invoice!
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      Invoice.find(response.parsed_body.dig("invoice_link", "invoice_id")).tap do |invoice|
+        invoice.update_columns(status: "open", issued_at: Time.current, due_date: Date.new(2027, 2, 4))
+      end
+    end
+
+    def pay!(invoice, amount)
+      InvoicePaymentService.record!(invoice: invoice, actor: billing_admin, amount: amount, received_on: Date.new(2026, 12, 1),
+        payment_method: "check", currency: "USD")
+    end
+
+    def bills
+      [ return_path, "#{return_path}/payments" ].map do |path|
+        get path, headers: tax_sign_in(preparer)
+        expect(response).to have_http_status(:ok), response.body
+        (response.parsed_body["return"] || response.parsed_body).fetch("bill")
+      end
+    end
+
+    before { entitle_firm_ops! }
+
+    it "is the return's own amounts until the invoice is issued, then the invoice's, then none once it's voided" do
+      expect(bills).to all(include("source" => "return", "fee_cents" => 29_000, "paid_cents" => 0, "balance_cents" => 29_000))
+      invoice = issued_invoice!
+      pay!(invoice, "100.00")
+      credit = InvoiceCreditNote.create!(invoice: invoice, organization: organization, credit_number: "CN-1", total_amount: 40,
+        issue_date: Date.new(2026, 12, 2), reason: "Sample credit", status: "issued")
+      as_tax_staff(organization) { tax_return.reload.update!(base_fee_cents: 99_000) }
+      expect(bills).to all(eq("source" => "invoice", "fee_cents" => 29_000, "paid_cents" => 10_000, "credit_cents" => 4_000,
+        "overpaid_cents" => 0, "balance_cents" => 15_000, "due_on" => "2027-02-04"))
+
+      credit.update_columns(status: "voided", voided_at: Time.current, void_reason: "Sample")
+      InvoicePaymentService.reverse!(payment: invoice.payments.sole, actor: billing_admin, reason: "Sample")
+      invoice.reload.void!(actor: billing_admin, reason: "Sample void")
+      expect(bills).to all(include("source" => "voided_invoice"))
+    end
+
+    it "refuses to waive a fee while its invoice is out, and allows it once the invoice is voided" do
+      invoice = issued_invoice!
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "waived" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body.fetch("errors")).to eq([ "Void the invoice first, then waive the fee." ])
+      invoice.void!(actor: billing_admin, reason: "Sample void")
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "waived" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "refuses to waive a fee beside a draft invoice too, says what to do, and lets it through after that" do
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      waive = -> { patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "waived" } }, as: :json }
+      waive.call
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body.fetch("errors")).to eq([ "This return has a draft invoice. Unlink it under Invoice, then waive the fee." ])
+      # Other changes still save.
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_notes: "Sample note" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      delete link_path, headers: tax_sign_in(billing_admin)
+      waive.call
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "makes no invoice for a waived fee, until the waiver is off" do
+      as_tax_staff(organization) { tax_return.reload.update!(payment_status: "waived") }
+      expect { post link_path, headers: tax_sign_in(billing_admin), as: :json }.not_to change(Invoice, :count)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "invoice_fee_waived",
+        "error" => "The fee on this return is waived. Turn off “Waive the fee” and save, then make the invoice.")
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "unpaid" } }, as: :json
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "keeps an invoice linked while a credit counts on it, and lets it go by the steps it gives" do
+      invoice = issued_invoice!
+      credit = InvoiceCreditService.issue!(invoice: invoice, actor: billing_admin, amount: "290.00", issue_date: Date.new(2026, 12, 2), reason: "Sample credit")
+      expect(bills).to all(include("balance_cents" => 0))
+
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "invoice_credit_counts",
+        "error" => "This invoice has a credit of $290.00, and unlinking it would make the client owe that again. " \
+          "To unlink it, open the bill and void the credit under Payments and credits first. If they still get the money off, " \
+          "add it here as a discount on the fee.")
+      expect(linked_invoice_id).to eq(invoice.id)
+      expect(bills).to all(include("balance_cents" => 0))
+
+      # The steps it names, as the same person: void the credit, unlink, then the discount.
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token)
+        .and_return({ "sub" => billing_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+      post "/api/v1/admin/invoices/#{invoice.id}/credit_notes/#{credit.id}/void", as: :json, params: { reason: "Moving it to the return" },
+        headers: tax_sign_in(billing_admin).merge("X-Finance-Book-Id" => book.id.to_s)
+      expect(response).to have_http_status(:ok), response.body
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:ok), response.body
+      patch return_path, headers: tax_sign_in(billing_admin), as: :json,
+        params: { tax_return: { discount_amount_cents: 30_000, discount_reason: "Sample discount" } }
+      expect(response).to have_http_status(:ok), response.body
+      expect(bills).to all(include("source" => "return", "balance_cents" => 0))
+    end
+
+    it "keeps a payment the return never copied when the invoice is unlinked" do
+      invoice = issued_invoice!
+      pay!(invoice, "100.00")
+      expect(as_tax_staff(organization) { tax_return.reload.amount_paid_cents }).to eq(0)
+
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(as_tax_staff(organization) { tax_return.reload }).to have_attributes(linked_invoice_id: nil, amount_paid_cents: 10_000,
+        payment_status: "partially_paid")
+      expect(tax_audit_entries.last.metadata).to include("unlinked_invoice_id" => invoice.id,
+        "changed_fields" => %w[amount_paid_cents linked_invoice_id payment_status])
+      expect(bills).to all(include("source" => "return", "paid_cents" => 10_000))
+    end
+
+    it "locks the return, then the invoice, when unlinking, as the copy does" do
+      issued_invoice!
+      locks = lambda do |&request|
+        seen = []
+        counter = ->(*, payload) { seen << payload[:sql][/FROM "(tax_returns|invoices)"/, 1] if payload[:sql].match?(/FOR UPDATE/) }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record", &request)
+        seen.compact
+      end
+      headers = tax_sign_in(billing_admin)
+      expect(locks.call { post "#{link_path}/sync_payment", headers: headers, as: :json }).to eq(%w[tax_returns invoices])
+      expect(locks.call { delete link_path, headers: headers }).to eq(%w[tax_returns invoices])
+    end
+
+    it "leaves the return's own total alone when only a draft is unlinked" do
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      as_tax_staff(organization) { tax_return.reload.update_columns(amount_paid_cents: 5_000) }
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(as_tax_staff(organization) { tax_return.reload.amount_paid_cents }).to eq(5_000)
+    end
+  end
+
   context "with a return linked in a finance book another admin can't open" do
     let(:book_owner) { create(:user, organization: organization, company: company, role: "org_admin", clerk_id: "user_tax_book_owner") }
     let(:personal_book) do

@@ -148,9 +148,9 @@ module RlsTables
     legacy_tax_id_mappings practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
     tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
-    tax_compliance_templates tax_dependents tax_intake_submissions tax_portal_invite_batches tax_practice_notifications tax_practice_settings tax_return_bulk_runs
-    tax_return_consents
-    tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
+    tax_compliance_templates tax_dependents tax_document_requests tax_intake_submissions tax_portal_invite_batches tax_portal_share_requests
+    tax_practice_notifications tax_practice_settings tax_return_bulk_runs tax_return_consents
+    tax_return_documents tax_return_income_sources tax_return_payments tax_return_workflow_events tax_returns tax_transmittals
     tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = %w[
@@ -161,6 +161,25 @@ module RlsTables
   PORTAL_DOCUMENT_RETURN = "SELECT FROM tax_returns r WHERE r.id = tax_return_documents.tax_return_id " \
     "AND r.organization_id = tax_return_documents.organization_id " \
     "AND r.tax_client_id = tax_return_documents.tax_client_id"
+  # The return, client and acting link a tax_document_requests row is checked
+  # against, for its portal policies. The last list is
+  # TaxPortal::LinkPermissions::VIEW_ONLY_AUTHORIZATION_BASES.
+  PORTAL_REQUEST_RETURN = "SELECT FROM tax_returns r WHERE r.id = tax_document_requests.tax_return_id " \
+    "AND r.organization_id = tax_document_requests.organization_id " \
+    "AND r.tax_client_id = tax_document_requests.tax_client_id AND r.portal_visible = true"
+  PORTAL_REQUEST_CLIENT = "SELECT FROM tax_clients c WHERE c.id = tax_document_requests.tax_client_id " \
+    "AND c.organization_id = tax_document_requests.organization_id AND c.archived_at IS NULL"
+  PORTAL_REQUEST_LINK = "SELECT FROM tax_client_account_links l WHERE l.id = app_try_tax_portal_link_id() " \
+    "AND l.organization_id = tax_document_requests.organization_id " \
+    "AND l.tax_client_id = tax_document_requests.tax_client_id AND l.status = 'active' " \
+    "AND COALESCE(l.authorization_basis, 'self') NOT IN ('form_8821', 'sec_7216_disclosure_consent')"
+
+  # The acting portal link is the taxpayer's own, an entity officer's or a
+  # joint return spouse's: the links ActingLinkAuthority lets sign a consent.
+  PORTAL_SHARE_AUTHORITY = "EXISTS (SELECT FROM tax_client_account_links l WHERE l.id = app_try_tax_portal_link_id() " \
+    "AND l.organization_id = tax_portal_share_requests.organization_id " \
+    "AND l.tax_client_id = tax_portal_share_requests.tax_client_id AND l.status = 'active' " \
+    "AND (l.relationship = 'self' OR l.authorization_basis IN ('entity_officer', 'joint_return_spouse')))"
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
@@ -196,6 +215,15 @@ module RlsTables
     # terms immutable and revocation one-way (#985).
     "tax_return_consents" => {
       portal: { client_column: "tax_client_id", commands: %i[select insert update] }.freeze
+    }.freeze,
+    # A portal session records whom its own consent asked to share with, only
+    # as an open request from the acting link, and reads only what a link with
+    # the taxpayer's own authority may see (p2.57). A view-only link (Form 8821
+    # or a sec. 7216 consent) reads none, so one invited person never sees
+    # another's name or email. Closing a request is a staff action.
+    "tax_portal_share_requests" => {
+      portal: { client_column: "tax_client_id", condition: PORTAL_SHARE_AUTHORITY, commands: %i[select insert],
+                insert_condition: "status = 'open' AND requested_by_link_id = app_try_tax_portal_link_id()" }.freeze
     }.freeze,
     # A portal session reads its organization's published and superseded
     # consent templates, never drafts (#985).
@@ -240,6 +268,17 @@ module RlsTables
           "AND s.upload_token_revoked_at IS NULL AND s.upload_token_expires_at > now())",
         insert_condition: "scan_status = 'pending' AND deleted_at IS NULL"
       }.freeze
+    }.freeze,
+    # A portal session reads what its own, unarchived client was asked for on
+    # a published return (p2.56). It updates one only on a return that takes
+    # documents and with an acting link that isn't view-only;
+    # TaxDocumentRequestGuards then allows just needed to received, with the
+    # portal's own upload.
+    "tax_document_requests" => {
+      portal: { client_column: "tax_client_id", commands: %i[select update],
+                condition: "EXISTS (#{PORTAL_REQUEST_RETURN}) AND EXISTS (#{PORTAL_REQUEST_CLIENT})",
+                update_condition: "EXISTS (#{PORTAL_REQUEST_RETURN} AND r.documents_enabled = true) " \
+                  "AND EXISTS (#{PORTAL_REQUEST_LINK})" }.freeze
     }.freeze
   }.freeze
   # RlsDatabase.install_website_policy! options per Website table (#986).

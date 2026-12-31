@@ -31,6 +31,16 @@ module TaxPracticeInvoiceGuard
 
   private
 
+  # tax_audit_log_append accepts a success entry only inside a database scope.
+  # With the RLS context guard on (always, in production) this request already
+  # runs in Payroll's system scope. With it off (local and test sites) there is
+  # no scope, so the entry is written in the organization's Tax staff scope.
+  def record_tax_audit!(event_category, **attributes)
+    return super if RlsContextGuard.enabled? || @tax_audit_organization_id.blank?
+
+    TenantScope.with_tax_staff(@tax_audit_organization_id) { super }
+  end
+
   def tax_invoice_cleared?
     return @tax_invoice_cleared if defined?(@tax_invoice_cleared)
 

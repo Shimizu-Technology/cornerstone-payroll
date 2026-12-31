@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog } from '@/components/tax/TaxFormParts';
-import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
+import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
 import {
   BASIS_LABELS, CONSENT_PURPOSE_LABELS, CONSENT_STATUS, consentTitle, LINK_STATUS_LABELS, PORTAL_CONSENTS_PATH, portalPath, RELATIONSHIP_LABELS,
@@ -16,7 +16,7 @@ import {
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  isViewOnlyLink, taxPortalApi, type TaxPortalAccountLink, type TaxPortalConsent, type TaxPortalConsentForm,
+  isViewOnlyLink, TAX_PORTAL_SHARE_RELATIONSHIPS, taxPortalApi, type TaxPortalAccountLink, type TaxPortalConsent, type TaxPortalConsentForm, type TaxPortalShareRequestStatus,
 } from '@/services/tax-portal';
 
 function ConsentRow({ consent, profileId }: { consent: TaxPortalConsent; profileId: number }): ReactElement {
@@ -90,11 +90,29 @@ function AccessRow({ item, viewOnly, onRevoke }: { item: TaxPortalAccountLink; v
   );
 }
 
+/** Someone the client signed to share with, until the firm's invitation takes over as a normal access row. */
+function ShareRequestRow({ item, firm }: { item: TaxPortalShareRequestStatus; firm: string }): ReactElement {
+  return (
+    <li className="rounded-xl border border-warning-200 bg-warning-50 p-4">
+      <p className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
+        {item.status === 'waiting' ? `Waiting for ${firm} to invite ${item.person_name}` : `${firm} didn’t invite ${item.person_name}`}
+      </p>
+      <p className="mt-1 break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">
+        {item.email} · {TAX_PORTAL_SHARE_RELATIONSHIPS[item.relationship]} · You asked on {formatGuamDate(item.requested_at)}
+      </p>
+      <p className="mt-1 text-sm text-neutral-700">
+        {item.status === 'waiting' ? 'They can’t see anything yet.' : `They can’t see your profile. Ask ${firm} if you have questions.`}
+      </p>
+    </li>
+  );
+}
+
 export function TaxPortalConsents(): ReactElement {
   const link = useActingLink();
+  const { branding } = useTaxPortalSession();
   const viewOnly = isViewOnlyLink(link);
   const [consents, setConsents] = useState<{ consents: TaxPortalConsent[]; consent_forms: TaxPortalConsentForm[] }>();
-  const [access, setAccess] = useState<{ can_manage_links: boolean; links: TaxPortalAccountLink[] }>();
+  const [access, setAccess] = useState<{ can_manage_links: boolean; links: TaxPortalAccountLink[]; share_requests?: TaxPortalShareRequestStatus[] }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [revoking, setRevoking] = useState<TaxPortalAccountLink | null>(null);
@@ -176,7 +194,10 @@ export function TaxPortalConsents(): ReactElement {
             {!access.can_manage_links && !viewOnly && (
               <p className="text-sm text-neutral-600">Only the taxpayer can change who has access. Ask your tax preparer if something looks wrong.</p>
             )}
-            <ul className="space-y-2">{access.links.map((item) => <AccessRow key={item.id} item={item} viewOnly={viewOnly} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />)}</ul>
+            <ul className="space-y-2">
+              {(access.share_requests ?? []).filter((item) => item.status !== 'invited').map((item) => <ShareRequestRow key={`request-${item.id}`} item={item} firm={branding?.name ?? 'your tax preparer'} />)}
+              {access.links.map((item) => <AccessRow key={item.id} item={item} viewOnly={viewOnly} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />)}
+            </ul>
           </section>
         </>
       )}

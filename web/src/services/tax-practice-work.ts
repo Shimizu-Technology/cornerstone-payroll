@@ -369,6 +369,8 @@ export interface TaxPracticeSettings {
   firm_email: string | null;
   pdf_footer_text: string | null;
   transmittal_instructions: string | null;
+  /** How clients pay, shown with "Your bill" in the client portal. */
+  payment_instructions: string | null;
   default_tax_year: number | null;
   notify_on_transmittal_sent: boolean;
   notify_on_transmittal_acknowledged: boolean;

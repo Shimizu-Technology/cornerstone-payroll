@@ -9,7 +9,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { ConfirmDialog, DetailItem } from '@/components/tax/TaxFormParts';
 import { ConsentText } from '@/components/tax-portal/ConsentText';
-import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
+import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
 import { CONSENT_STATUS, consentTitle, parseProfileId, PORTAL_CONSENTS_PATH, portalPath } from '@/lib/tax-portal';
 import { safeExternalUrl } from '@/lib/safe-url';
@@ -20,6 +20,7 @@ import { isViewOnlyLink, taxPortalApi, type TaxPortalConsent } from '@/services/
 
 export function TaxPortalConsentDetail(): ReactElement {
   const link = useActingLink();
+  const { branding } = useTaxPortalSession();
   const viewOnly = isViewOnlyLink(link);
   const { consentId: rawId } = useParams();
   const [params] = useSearchParams();
@@ -33,7 +34,11 @@ export function TaxPortalConsentDetail(): ReactElement {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [revokeError, setRevokeError] = useState<string>();
-  const [notice, setNotice] = useState<string | undefined>(params.get('signed') === '1' ? 'Signed. A copy is saved here; download it for your records.' : undefined);
+  const [notice, setNotice] = useState<string | undefined>(() => {
+    if (params.get('signed') === '1') return 'Signed. A copy is saved here; download it for your records.';
+    if (params.get('signed') === 'share') return `Signed. ${branding?.name ?? 'Your tax preparer'} will invite the person you named. Until then they can’t see anything. A copy is saved here for your records.`;
+    return undefined;
+  });
 
   useEffect(() => {
     if (!consentId) return undefined;

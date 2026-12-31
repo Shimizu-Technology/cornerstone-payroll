@@ -2,7 +2,7 @@ import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -28,6 +28,8 @@ export function newTransmittalPath(clientId: number, returnId?: number): string 
   return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
 }
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+/** The return's Documents tab with "Ask for a document" open. */
+export const askForDocumentPath = (id: number) => `${taxReturnPath(id, 'documents')}?ask=1`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
 export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
   `${TAX_RETURNS_PATH}?client=${clientId}${create ? `&new=${create}` : ''}`;
@@ -147,6 +149,8 @@ export const PAYMENT_STATUS_LABELS: Record<TaxPaymentStatus, string> = {
   unpaid: 'Unpaid', partially_paid: 'Partly paid', paid: 'Paid', waived: 'Fee waived',
 };
 
+export const PAYMENT_METHOD_LABELS: Record<TaxPaymentMethod, string> = { cash: 'Cash', check: 'Check', card: 'Card', other: 'Other' };
+
 export const NOTICE_CATEGORY_LABELS: Record<TaxNoticeCategory, string> = {
   income_tax: 'Income tax', guam_grt: 'Guam GRT', other: 'Other tax notice',
 };
@@ -159,10 +163,43 @@ export const INCOME_SOURCE_LABELS: Record<string, string> = {
 };
 
 export const DOCUMENT_CATEGORY_LABELS: Record<TaxDocumentCategory, string> = {
-  w2: 'W-2', '1099': '1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
+  w2: 'W-2', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)', '1099': 'Other 1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
   final_return: 'Final return', tax_notice: 'Tax notice', organizer: 'Organizer', supporting_statement: 'Supporting statement',
   other: 'Other',
 };
+
+/** In the order staff pick from ('1099' would otherwise jump to the front of an object's keys). */
+export const DOCUMENT_CATEGORIES: readonly TaxDocumentCategory[] = [
+  'w2', '1099_int', '1099_div', '1099', 'id', 'prior_return', 'draft_return', 'final_return', 'tax_notice', 'organizer',
+  'supporting_statement', 'other',
+];
+
+/** What kind of document a name or file name most likely is, so most need no change. */
+export function guessDocumentCategory(name: string): TaxDocumentCategory {
+  const lower = name.toLowerCase();
+  if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
+  if (/1099[-_ ]?int(?![a-z])/.test(lower)) return '1099_int';
+  if (/1099[-_ ]?div(?![a-z])/.test(lower)) return '1099_div';
+  if (lower.includes('1099')) return '1099';
+  return 'other';
+}
+
+/** Common things to ask a client for, in the words the client reads. */
+export const DOCUMENT_ASK_SUGGESTIONS: readonly { label: string; category: TaxDocumentCategory }[] = [
+  { label: 'W-2', category: 'w2' },
+  { label: '1099-INT', category: '1099_int' },
+  { label: '1099-DIV', category: '1099_div' },
+  { label: 'Photo ID', category: 'id' },
+  { label: 'Last year’s return', category: 'prior_return' },
+  { label: 'Letter from a tax agency', category: 'tax_notice' },
+  { label: 'Tax organizer', category: 'organizer' },
+];
+
+/** The document type for something staff typed: a suggestion's own, or a guess from the name. */
+export function askCategory(label: string): TaxDocumentCategory {
+  const typed = label.trim().toLowerCase();
+  return DOCUMENT_ASK_SUGGESTIONS.find((item) => item.label.toLowerCase() === typed)?.category ?? guessDocumentCategory(typed);
+}
 
 export const SCAN_STATUS_LABELS: Record<TaxScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' | 'default' }> = {
   clean: { label: 'Safe to open', detail: 'The virus check found it clean.', variant: 'success' },
@@ -183,8 +220,8 @@ export const CONSENT_PURPOSES: Record<TaxConsentPurpose, { kind: 'use' | 'disclo
     detail: 'Lets your team see this business’s tax returns next to its payroll. Covers the whole client.',
   },
   advisory_cross_service: {
-    kind: 'use', label: 'Use tax information for other firm services', clientWide: false,
-    detail: 'For example, billing a return through Invoice Center to an existing customer, or advisory work.',
+    kind: 'use', label: 'Use tax information for other work, like bookkeeping', clientWide: false,
+    detail: 'Lets your own firm use it for other services, such as bookkeeping, payroll, advice or billing.',
   },
   third_party_disclosure: {
     kind: 'disclosure', label: 'Share tax information with a named third party', clientWide: false,
@@ -321,6 +358,33 @@ export function parseDollarsToCents(value: string): number | null {
   const [whole, fraction = ''] = text.split('.');
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
   return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/** What the client owes on a return: the server's one answer, or the return's own amounts from a server that doesn't send it yet. */
+export function billOf(source: {
+  bill?: TaxReturnBill; final_fee_cents?: number | null; amount_paid_cents?: number; balance_due_cents?: number; credit_cents?: number; bill_due_on?: string | null;
+}): TaxReturnBill {
+  return source.bill ?? {
+    source: 'return', fee_cents: source.final_fee_cents ?? 0, paid_cents: source.amount_paid_cents ?? 0, credit_cents: 0,
+    overpaid_cents: source.credit_cents ?? 0, balance_cents: source.balance_due_cents ?? 0, due_on: source.bill_due_on ?? null,
+  };
+}
+
+/**
+ * Whether the client would get a bill if staff chose to show one, the rule the
+ * portal uses (TaxPortal::BillPresenter): never from a voided invoice, and
+ * otherwise a fee or a waiver.
+ */
+export function hasBillToShow(source: Parameters<typeof billOf>[0] & { payment_status?: string }): boolean {
+  const bill = billOf(source);
+  return bill.source !== 'voided_invoice' && (bill.fee_cents > 0 || source.payment_status === 'waived');
+}
+
+export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';
+
+/** 32 hex characters naming one attempt, so a retry after a lost answer is recorded once. */
+export function requestKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function centsToDollarsInput(cents?: number | null): string {
@@ -564,3 +628,9 @@ export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
 };
 
 export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed', denied: 'Refused', error: 'Failed' };
+
+/** Said once wherever staff look for a place to type the number. */
+export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Enter the number in your tax software; the client’s own papers, like a W-2, go under Documents on their return.';
+
+/** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
+export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };

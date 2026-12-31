@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import type { TaxDocument } from '@/services/tax-practice';
+import type { TaxDocument, TaxDocumentRequest } from '@/services/tax-practice';
 import { TaxDocumentVault } from './TaxDocumentVault';
 
 const mocks = vi.hoisted(() => ({
@@ -68,6 +68,70 @@ describe('Tax Documents Vault', () => {
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
     await waitFor(() => expect(changed).toHaveBeenLastCalledWith(-1));
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  describe('when the file came in for something the client was asked for', () => {
+    const asked = (id: number, label: string, overrides: Partial<TaxDocumentRequest> = {}): TaxDocumentRequest => ({
+      id, label, category: 'w2', note: null, needed_by: null, status: 'received', ask_round: 1, asked_at: '2026-12-01T00:00:00Z', asked_by: null,
+      ask_again_reason: null, received_at: '2026-12-02T00:00:00Z', received_via: 'portal', received_by: null,
+      document: { id: 91, filename: 'sample-w2.pdf', scan_status: 'clean' }, file_problem: null, cancelled_at: null, cancelled_by: null, ...overrides,
+    });
+    const openDelete = async (requests?: TaxDocumentRequest[], onHaveAnotherFile = vi.fn()) => {
+      render(<TaxDocumentVault returnId={71} requests={requests} clientSeesRequests={requests && true} onHaveAnotherFile={onHaveAnotherFile} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+      return screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
+    };
+
+    it('says so before the delete, and afterwards offers the copy they have in another file', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+      const onHaveAnotherFile = vi.fn();
+      const dialog = await openDelete([asked(301, 'W-2'), asked(302, 'Photo ID', { document: { id: 99, filename: 'id.jpg', scan_status: 'clean' } })], onHaveAnotherFile);
+      expect(within(dialog).getByText('This is the file for “W-2”. Deleting it asks the client for it again.')).toBeTruthy();
+      expect(dialog.textContent).not.toContain('Photo ID');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+      expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on the client’s list as needed. They aren’t emailed about it; choose Ask again above to email them.')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'We have it in another file' }));
+      expect(onHaveAnotherFile).toHaveBeenCalledWith(301);
+      // The list above has it from here.
+      expect(screen.getByText('sample-w2.pdf was deleted.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /in another file/ })).toBeNull();
+    });
+
+    it('doesn’t say the client is asked when they can’t see the list yet', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+      render(<TaxDocumentVault returnId={71} requests={[asked(301, 'W-2')]} clientSeesRequests={false} onHaveAnotherFile={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+      const dialog = screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
+      expect(within(dialog).getByText('This is the file for “W-2”. Deleting it puts it back on this return’s list as needed. The client can’t see that list in their portal yet.')).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+      expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on this return’s list as needed. The client can’t see that list in their portal yet.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'We have it in another file' })).toBeTruthy();
+    });
+
+    it('doesn’t say what the client sees before the list has loaded', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+      await userEvent.click(within(await openDelete()).getByRole('button', { name: 'Delete file' }));
+      expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on this return’s list as needed.')).toBeTruthy();
+    });
+
+    it('names each one when the file came in for several', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }, { id: 303, label: '1099-INT' }] });
+      const onHaveAnotherFile = vi.fn();
+      const dialog = await openDelete([asked(301, 'W-2'), asked(303, '1099-INT')], onHaveAnotherFile);
+      expect(within(dialog).getByText('This is the file for “W-2” and “1099-INT”. Deleting it asks the client for them again.')).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'We have “1099-INT” in another file' }));
+      expect(onHaveAnotherFile).toHaveBeenCalledWith(303);
+      expect(screen.getByRole('button', { name: 'We have it in another file' })).toBeTruthy();
+      expect(screen.getByText(/“W-2” is back on the client’s list/)).toBeTruthy();
+    });
+
+    it('doesn’t say it asks again for something already being asked for again, or before the list has loaded', async () => {
+      const dialog = await openDelete([asked(301, 'W-2'), asked(304, 'w-2', { status: 'needed', document: null, received_at: null, received_via: null })]);
+      expect(dialog.textContent).not.toContain('This is the file for');
+      cleanup();
+      expect((await openDelete()).textContent).toContain('If it came in for something you asked for, that is needed again.');
+    });
   });
 
   it('explains a refused upload in plain English', async () => {

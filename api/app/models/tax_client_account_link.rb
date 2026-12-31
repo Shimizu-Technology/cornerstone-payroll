@@ -19,7 +19,9 @@ class TaxClientAccountLink < ApplicationRecord
     joint_return_spouse form_2848_poa form_8821 entity_officer sec_7216_disclosure_consent
   ].freeze
   AUTHORIZATION_BASES = ([ "self" ] + NON_SELF_AUTHORIZATION_BASES).freeze
-  NOTIFICATION_PREFERENCES = %w[email none].freeze
+  # email: every status email. action_needed: only when the client has
+  # something to do or the return is ready (TaxReturns::StageNotice decides).
+  NOTIFICATION_PREFERENCES = %w[email action_needed none].freeze
   SHA256 = /\A[0-9a-f]{64}\z/
   DEFAULT_INVITE_LIFETIME = 14.days
 

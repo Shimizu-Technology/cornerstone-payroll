@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, UserCheck, UserRound, Wallet } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -7,15 +7,16 @@ import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
+import { SignedReturnOffer } from '@/components/tax/SignedReturnOffer';
 import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
+import { TaxDocumentRequests } from '@/components/tax/TaxDocumentRequests';
 import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
-import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxPreparerPacketButton } from '@/components/tax/TaxPreparerPacketButton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnBilling } from '@/components/tax/TaxReturnBilling';
 import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
-import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
@@ -24,10 +25,10 @@ import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnS
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
-  returnListReturnPath, taxClientPath, taxReturnPath,
+  returnListReturnPath, signatureComplete, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxDocumentRequest, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
 
 const TABS = ['overview', 'income', 'fees', 'documents', 'consents', 'history'] as const;
 type Tab = typeof TABS[number];
@@ -48,6 +49,7 @@ export function TaxReturnDetail(): ReactElement {
   const [stagesFailed, setStagesFailed] = useState(false);
   const [stagesAttempt, setStagesAttempt] = useState(0);
   const [notice, setNotice] = useState<string>();
+  const [signedForm, setSignedForm] = useState<{ returnId: number; filename: string }>();
   const valid = Number.isSafeInteger(returnId) && returnId > 0;
   const staffPeople = useTaxStaffPeople(context, { extras: [taxReturn?.assigned_to, taxReturn?.reviewed_by] });
 
@@ -91,6 +93,36 @@ export function TaxReturnDetail(): ReactElement {
     });
   }, []);
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
+  // The Documents tab's two lists keep each other current: a file the client sent shows in the vault, and a file
+  // deleted there shows on the request it answered.
+  const [clientFiles, setClientFiles] = useState(0);
+  const [vaultDeletes, setVaultDeletes] = useState(0);
+  // Deleting a file says what it asks the client for again; if staff have that in another file, they choose it above.
+  const [lastAsked, setLastAsked] = useState<{ returnId: number; requests: TaxDocumentRequest[]; clientSees: boolean }>();
+  const requestsLoaded = useCallback((requests: TaxDocumentRequest[], clientSees: boolean) => setLastAsked({ returnId, requests, clientSees }), [returnId]);
+  const asked = lastAsked?.returnId === returnId ? lastAsked : undefined;
+  const [receiveId, setReceiveId] = useState<number>();
+  const receiveOpened = useCallback(() => setReceiveId(undefined), []);
+  const clientSentFile = useCallback(() => setClientFiles((value) => value + 1), []);
+
+  // A file the client sent changes only the document count here. The rest of the page stays as it is, so nothing being
+  // typed (Edit details, say) is lost; an answer older than an upload or delete made here meanwhile is asked for again.
+  const countChanges = useRef(0);
+  const [countCheck, setCountCheck] = useState(0);
+  useEffect(() => {
+    if (clientFiles === 0) return undefined;
+    const controller = new AbortController();
+    const started = countChanges.current;
+    taxPracticeApi.getReturn(returnId, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        if (countChanges.current !== started) setCountCheck((value) => value + 1);
+        else setLoaded((current) => (current?.id === next.id ? { ...current, document_count: next.document_count } : current));
+      })
+      // The file itself still shows in both lists.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [returnId, clientFiles, countCheck]);
 
   if (!valid) return <Navigate to="/tax/returns" replace />;
   const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? '') ? rawTab as Tab : 'overview';
@@ -220,19 +252,46 @@ export function TaxReturnDetail(): ReactElement {
         />
       )}
       {tab === 'fees' && (
-        <div key={taxReturn.id} className="space-y-5">
-          <TaxReturnFees taxReturn={taxReturn} onSaved={saved} />
-          <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={reload} />
-        </div>
+        <TaxReturnBilling key={taxReturn.id} taxReturn={taxReturn} onSaved={saved} onReload={reload} />
       )}
       {tab === 'documents' && (
-        <div className="space-y-4" key={taxReturn.id}>
+        <div className="space-y-8" key={taxReturn.id}>
+          <TaxPanelErrorBoundary resetKey={`${taxReturn.id}:requests`} title="What you asked the client for couldn’t be shown. Nothing was lost.">
+            <TaxDocumentRequests
+              returnId={taxReturn.id}
+              asking={params.get('ask') === '1'}
+              onAskingChange={(asking) => setParams(asking ? { ask: '1' } : {}, { replace: true })}
+              onClientFile={clientSentFile}
+              onRequests={requestsLoaded}
+              receiveId={receiveId}
+              onReceiveOpened={receiveOpened}
+              onReturnSaved={saved}
+              refreshKey={vaultDeletes}
+            />
+          </TaxPanelErrorBoundary>
           <TaxDocumentVault
             returnId={taxReturn.id}
-            onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
-              ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
-              : current))}
-          />
+            refreshKey={clientFiles}
+            requests={asked?.requests}
+            clientSeesRequests={asked?.clientSees}
+            onHaveAnotherFile={setReceiveId}
+            onDocumentsChanged={(delta) => {
+              countChanges.current += 1;
+              if (delta < 0) setVaultDeletes((value) => value + 1);
+              setLoaded((current) => (current?.id === taxReturn.id
+                ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+                : current));
+            }}
+            onSignedForm={(document) => {
+              if (signatureComplete(taxReturn.signature_status)) return false;
+              setSignedForm({ returnId: taxReturn.id, filename: document.filename });
+              return true;
+            }}
+          >
+            {signedForm?.returnId === taxReturn.id && (
+              <SignedReturnOffer filename={signedForm.filename} returnId={taxReturn.id} onSaved={saved} onClose={() => setSignedForm(undefined)} />
+            )}
+          </TaxDocumentVault>
           {isNotice && (
             <div className="flex flex-col gap-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-neutral-700">After reading the letter, enter its response due date.</p>

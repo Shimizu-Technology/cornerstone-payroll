@@ -135,7 +135,7 @@ describe('Payroll commit confirmation', () => {
     await loaded();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
     const alert = await screen.findByRole('alert');
-    expect(document.activeElement).toBe(alert);
+    await waitFor(() => expect(document.activeElement).toBe(alert));
     expect(alert.textContent).toBe(nextNumber === 1200 ? message : `The next check number changed to 1300 (it was 1200). ${message}`);
     expect(screen.queryByText(/#01001|changed to 1200/)).toBeNull();
     expect(state.onConfirm).toHaveBeenCalledOnce();
@@ -240,7 +240,7 @@ describe('Payroll commit confirmation', () => {
     await screen.findByText(/Signed W-4/); await loaded();
     const alert = screen.getByRole('alert');
     expect(alert.className).toContain('bg-warning-50');
-    expect(document.activeElement).toBe(alert);
+    await waitFor(() => expect(document.activeElement).toBe(alert));
     expect(alert.textContent).toBe(code === 'check_number_changed'
       ? 'The next check number changed to 1300 (it was 1200). Check your stock, then confirm again.'
       : 'A file request was added, changed or resolved. Review the list and tick the box again.');
@@ -400,7 +400,7 @@ describe('Payroll commit confirmation', () => {
     await loaded();
 
     const alert = screen.getByRole('alert');
-    expect(document.activeElement).toBe(alert);
+    await waitFor(() => expect(document.activeElement).toBe(alert));
     expect(alert.textContent).toContain('Unverified employee changes were added, edited, or resolved');
 
     const reloadedBoxes = screen.getAllByRole('checkbox');

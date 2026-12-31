@@ -6,7 +6,8 @@ module Api
       # The acting contact's own email notification preference (#984), kept on
       # their tax_client_account_links row, so a spouse or representative never
       # changes the taxpayer's master record. { notification_preference:
-      # "email" | "none" }.
+      # "email" | "action_needed" | "none" }; action_needed is only emails
+      # about something to do or a return that is ready.
       #
       # View-only links (Form 8821, §7216 disclosure consent) can read it but
       # never change it (403 portal_view_only_link). In SQL the portal may
@@ -34,7 +35,7 @@ module Api
             record_tax_audit!("mutation", outcome: "denied", http_status: 422, reason: "Unknown notification preference",
               resource_type: "TaxClientAccountLink", resource_id: current_portal_link.id.to_s,
               metadata: { code: "invalid_notification_preference", invalid_fields: %w[notification_preference] })
-            return render json: { error: "notification_preference must be email or none",
+            return render json: { error: "notification_preference must be email, action_needed or none",
               code: "invalid_notification_preference" }, status: :unprocessable_content
           end
 

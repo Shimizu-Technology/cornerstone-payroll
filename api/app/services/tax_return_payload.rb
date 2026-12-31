@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 # Staff API payloads for Tax workflow stages, Tax returns and Notice
-# Responses (#972). Amounts are whole cents; the fee totals and balance due
-# are computed here from the stored fee fields.
+# Responses (#972). Amounts are whole cents. The balance due and
+# payment status are the bill's (TaxReturns::Bill): what the client owes,
+# linked invoice included. Lists read them with TaxReturns::BillSql.with_bill.
 module TaxReturnPayload
   STAGE_FIELDS = %i[
     id name slug description color position notify_client is_active requires_signature_before_entry
@@ -15,7 +16,8 @@ module TaxReturnPayload
     stage.slice(*STAGE_FIELDS).symbolize_keys
   end
 
-  def summary(tax_return)
+  def summary(tax_return, bill: nil)
+    bill ||= TaxReturns::Bill.for(tax_return) unless tax_return.has_attribute?(:bill_balance_cents)
     {
       id: tax_return.id, tax_client_id: tax_return.tax_client_id, client_display_name: tax_return.tax_client.display_name,
       tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.form_type,
@@ -25,8 +27,10 @@ module TaxReturnPayload
       reviewed_by: user_reference(tax_return.reviewed_by, tax_return.legacy_reviewed_actor_name),
       filing_status: tax_return.filing_status, filed_at: tax_return.filed_at&.iso8601,
       signature_status: tax_return.signature_status, tax_outcome_status: tax_return.tax_outcome_status,
-      tax_outcome_amount_cents: tax_return.tax_outcome_amount_cents, payment_status: tax_return.payment_status,
-      final_fee_cents: tax_return.final_fee_cents, balance_due_cents: tax_return.balance_due_cents,
+      tax_outcome_amount_cents: tax_return.tax_outcome_amount_cents,
+      payment_status: bill ? bill.payment_status(tax_return) : tax_return.bill_payment_status,
+      final_fee_cents: tax_return.final_fee_cents,
+      balance_due_cents: bill ? bill.balance_cents : tax_return.bill_balance_cents,
       portal_visible: tax_return.portal_visible, documents_enabled: tax_return.documents_enabled,
       notice_category: tax_return.notice_category, received_at: tax_return.received_at&.iso8601,
       completed_at: tax_return.completed_at&.iso8601, created_at: tax_return.created_at.iso8601,
@@ -35,7 +39,8 @@ module TaxReturnPayload
   end
 
   def detail(tax_return, income_sources:, events:, document_count: nil)
-    summary(tax_return).merge(
+    bill = TaxReturns::Bill.for(tax_return)
+    summary(tax_return, bill: bill).merge(
       document_count: document_count,
       drt_confirmation: tax_return.drt_confirmation, irs_confirmation: tax_return.irs_confirmation,
       signature_requested_at: tax_return.signature_requested_at&.iso8601, signed_at: tax_return.signed_at&.iso8601,
@@ -44,7 +49,8 @@ module TaxReturnPayload
       gross_fee_cents: tax_return.gross_fee_cents, discount_amount_cents: tax_return.discount_amount_cents,
       discount_reason: tax_return.discount_reason, amount_paid_cents: tax_return.amount_paid_cents,
       credit_cents: tax_return.credit_cents, paid_at: tax_return.paid_at&.iso8601, payment_notes: tax_return.payment_notes,
-      linked_invoice_id: tax_return.linked_invoice_id,
+      linked_invoice_id: tax_return.linked_invoice_id, bill: bill.payload, bill_shared: tax_return.bill_shared,
+      bill_due_on: tax_return.bill_due_on&.iso8601,
       notes: tax_return.notes, notice_number: tax_return.notice_number,
       notice_received_on: tax_return.notice_received_on&.iso8601,
       payroll_notice_reference: tax_return.payroll_notice_reference, related_tax_return_id: tax_return.related_tax_return_id,

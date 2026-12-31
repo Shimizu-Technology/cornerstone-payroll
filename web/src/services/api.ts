@@ -7470,8 +7470,8 @@ export const invoicesApi = {
   /** Saves the invoice's email (also after issue; the issued PDF is unchanged). Blank returns to the default. */
   updateEmail: (id: number, data: { email_subject?: string | null; email_body?: string | null }) =>
     api.patch<{ invoice: Invoice }>(`/admin/invoices/${id}/email`, data),
-  recordPayment: (id: number, data: { amount: number; received_on: string; payment_method: string; reference_number?: string; notes?: string }) =>
-    api.post<{ payment_id: number; invoice: Invoice }>(`/admin/invoices/${id}/payments`, data),
+  recordPayment: (id: number, data: { amount: number; received_on: string; payment_method: string; reference_number?: string; notes?: string; request_key?: string }) =>
+    api.post<{ payment_id: number; repeated?: boolean; invoice: Invoice }>(`/admin/invoices/${id}/payments`, data),
   reversePayment: (invoiceId: number, paymentId: number, reason: string) =>
     api.post<{ invoice: Invoice }>(`/admin/invoices/${invoiceId}/payments/${paymentId}/reverse`, { reason }),
   issueCredit: (id: number, data: { amount: number; issue_date: string; reason: string }) =>

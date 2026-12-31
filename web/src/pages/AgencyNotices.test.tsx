@@ -324,7 +324,7 @@ describe('AgencyNotices page', () => {
     );
 
     expect(await screen.findByText(/Log employer payroll notices here: IRS 941\/940\/FTD/)).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Tax notices' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Tax Practice' })).toBeNull();
     expect(screen.getByTestId('summary-overdue-count').textContent).toBe('0');
     expect(screen.getByTestId('summary-open-count').textContent).toBe('1');
     expect(screen.getByText(/\+1 demo active \(excluded from live overdue counts\)/)).toBeTruthy();
@@ -339,7 +339,7 @@ describe('AgencyNotices page', () => {
   it('links to income-tax and Guam GRT notices when the Tax workspace is available', async () => {
     accessState.taxWorkspaceActive = true;
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
-    expect((await screen.findByRole('link', { name: 'Tax notices' })).getAttribute('href')).toBe('/tax/returns?type=notice');
+    expect((await screen.findByRole('link', { name: 'Tax Practice' })).getAttribute('href')).toBe('/tax/returns?type=notice');
   });
 
   it.each([
@@ -351,7 +351,7 @@ describe('AgencyNotices page', () => {
     accessState.supportToken = supportToken;
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
     await screen.findByRole('heading', { name: 'Tax agency letters' });
-    expect(screen.queryByRole('link', { name: 'Tax notices' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Tax Practice' })).toBeNull();
   });
 
   it('shows non-blocking routing warning for 1120-S and allows saving, while not warning for Guam W-1', async () => {

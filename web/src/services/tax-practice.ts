@@ -230,6 +230,8 @@ export interface TaxConsent {
   signature_method: 'staff_offline' | 'portal_esign';
   signer_name: string;
   signature_evidence_document_id?: number | null;
+  /** The signed paper stays in the firm's own file, with no scan here. */
+  paper_on_file?: boolean;
   esign_metadata_recorded?: boolean;
   granted_at: string;
   expires_at: string;
@@ -244,17 +246,39 @@ export interface TaxConsent {
   created_at?: string;
 }
 
-/** A staff-entered (offline) consent: one kind per record, backed by a clean signed copy in the vault. */
+/** A form the firm published, so a signed paper copy needs only its date and signer. The first per purpose is the one in use. */
+export interface TaxConsentFirmForm {
+  /** The firm's template, or 'builtin'. Two forms can carry the same version. */
+  id: string;
+  purpose_key: TaxConsentPurpose;
+  version: string;
+  title: string | null;
+  expiry_days: number | null;
+  in_use_from: string | null;
+  in_use_until: string | null;
+  builtin: boolean;
+  /** Its wording, for comparing with the paper. Blanks are named in brackets. */
+  body_text: string;
+}
+
+/**
+ * A staff-entered (offline) consent: one kind per record. The wording comes from the firm's own form
+ * (firm_form_id) or is given for any other form; the signed copy is a clean document or the firm's paper file.
+ */
 export interface TaxConsentInput {
   consent_kind: TaxConsentKind;
   purpose_key: TaxConsentPurpose;
   tax_year?: number | null;
   tax_return_id?: number | null;
   recipient_name?: string | null;
-  disclosure_version: string;
-  disclosure_text_sha256: string;
+  firm_form_id?: string;
+  /** Staff said which form was signed; needed when more than one was in use that day. */
+  firm_form_chosen?: boolean;
+  disclosure_version?: string;
+  disclosure_text_sha256?: string;
   signer_name: string;
-  signature_evidence_document_id: number;
+  signature_evidence_document_id?: number;
+  paper_on_file?: boolean;
   granted_at: string;
   expires_at?: string | null;
   copy_delivered_at: string;
@@ -371,6 +395,8 @@ export interface TaxClientEmailState {
   client_emails: TaxClientEmail[];
   client_emails_off: boolean;
   client_wants_email: boolean;
+  /** The client chose, in the portal, to hear only when there's something to do or the return is ready. */
+  client_wants_action_emails_only?: boolean;
   client_has_email: boolean;
 }
 
@@ -414,6 +440,11 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   payment_notes: string | null;
   /** Present once the Invoice Center link (#976) is deployed. */
   linked_invoice_id?: number | null;
+  /** What the client owes, the linked invoice included. Read it with billOf. */
+  bill?: TaxReturnBill;
+  /** Whether the client sees "Your bill" on this return in the client portal. */
+  bill_shared?: boolean;
+  bill_due_on?: string | null;
   notes: string | null;
   notice_number: string | null;
   notice_received_on: string | null;
@@ -423,6 +454,22 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   events: TaxWorkflowEvent[];
   /** Live (not deleted) documents on the return, in any scan state. */
   document_count?: number | null;
+}
+
+/**
+ * What the client owes. An issued linked invoice is the bill, with its own amounts; a draft isn't yet, so the
+ * return's own amounts are; a voided one bills nothing, and the amounts are the return's own to bill again.
+ */
+export interface TaxReturnBill {
+  source: 'return' | 'invoice' | 'voided_invoice';
+  fee_cents: number;
+  paid_cents: number;
+  /** What credit notes on the invoice took off. */
+  credit_cents: number;
+  /** Money the client paid beyond the bill. */
+  overpaid_cents: number;
+  balance_cents: number;
+  due_on: string | null;
 }
 
 /** Editable return fields. The stage changes only through transitionReturn. */
@@ -439,6 +486,8 @@ export interface TaxReturnInput {
   drt_confirmation?: string | null;
   irs_confirmation?: string | null;
   signature_status?: TaxSignatureStatus;
+  /** The day the taxpayer signed, never after today. Without it the server uses now. */
+  signed_at?: string;
   tax_outcome_status?: TaxOutcomeStatus;
   tax_outcome_amount_cents?: number;
   tax_outcome_notes?: string | null;
@@ -449,6 +498,8 @@ export interface TaxReturnInput {
   amount_paid_cents?: number;
   payment_status?: TaxPaymentStatus;
   payment_notes?: string | null;
+  bill_shared?: boolean;
+  bill_due_on?: string | null;
   portal_visible?: boolean;
   documents_enabled?: boolean;
   notes?: string | null;
@@ -571,7 +622,7 @@ export interface TaxWorkflowStageInput {
 }
 
 export type TaxDocumentCategory =
-  | 'w2' | '1099' | 'id' | 'prior_return' | 'draft_return' | 'final_return' | 'tax_notice' | 'organizer' | 'supporting_statement' | 'other';
+  | 'w2' | '1099_int' | '1099_div' | '1099' | 'id' | 'prior_return' | 'draft_return' | 'final_return' | 'tax_notice' | 'organizer' | 'supporting_statement' | 'other';
 export type TaxScanStatus = 'not_scanned' | 'pending' | 'clean' | 'infected' | 'error';
 
 export interface TaxDocument {
@@ -594,6 +645,53 @@ export interface TaxDocument {
   updated_at: string;
 }
 
+export type TaxDocumentRequestStatus = 'needed' | 'received' | 'cancelled';
+
+/** A named document asked of the client on a return. */
+export interface TaxDocumentRequest {
+  id: number;
+  label: string;
+  category: TaxDocumentCategory;
+  note: string | null;
+  needed_by: string | null;
+  status: TaxDocumentRequestStatus;
+  /** Goes up each time something already in (or cancelled) is asked for again. */
+  ask_round: number;
+  asked_at: string;
+  asked_by: TaxPersonReference | null;
+  ask_again_reason: string | null;
+  received_at: string | null;
+  received_via: 'portal' | 'staff_file' | 'paper' | null;
+  received_by: TaxPersonReference | null;
+  document: { id: number; filename: string; scan_status: TaxScanStatus } | null;
+  /** Why a file the client sent put this back to needed; on a cancelled one, why it was closed (the same name was already asked for again). */
+  file_problem: 'infected' | 'error' | null;
+  cancelled_at: string | null;
+  cancelled_by: TaxPersonReference | null;
+}
+
+export interface TaxDocumentRequestState {
+  document_requests: TaxDocumentRequest[];
+  /** Whether asking now emails the client, or why not. */
+  email: TaxClientEmailPreview;
+  /** Whether the client can see and answer these in the portal. */
+  portal: {
+    portal_on: boolean; return_shown: boolean; uploads_on: boolean; client_has_login: boolean;
+    /** Whether the return, once shown, brings a bill with it. */
+    shows_bill?: boolean;
+  };
+}
+
+export interface TaxDocumentAsk {
+  label: string;
+  category: TaxDocumentCategory;
+  note?: string;
+  needed_by?: string;
+}
+
+/** What staff were looking at; the server refuses a change to a request that has moved on since (409). */
+type SeenRequest = Pick<TaxDocumentRequest, 'id' | 'status' | 'ask_round'>;
+
 export interface TaxDocumentPage { documents: TaxDocument[]; nextAfterId: number | null }
 
 export interface TaxInvoiceLink {
@@ -610,6 +708,76 @@ export interface TaxInvoiceLink {
   invoice_recipient_id?: number;
   recipient_tax_practice_origin?: boolean;
   finance_book_id?: number;
+  sent?: boolean;
+  due_date?: string | null;
+}
+
+export type TaxPaymentMethod = 'cash' | 'check' | 'card' | 'other';
+
+export interface TaxReturnPayment {
+  id: number;
+  amount_cents: number;
+  received_on: string;
+  payment_method: TaxPaymentMethod;
+  reference: string | null;
+  note: string | null;
+  recorded_by: string | null;
+  recorded_at: string;
+  removed_at: string | null;
+  removed_by: string | null;
+  removal_reason: string | null;
+}
+
+/** What's been paid on a return. With a linked invoice, payments are recorded on the invoice instead. */
+export interface TaxReturnPayments {
+  payments: TaxReturnPayment[];
+  /** Paid before payments were listed one by one, including amounts from the old Tax app. */
+  paid_before_cents: number;
+  recorded_cents: number;
+  amount_paid_cents: number;
+  final_fee_cents: number | null;
+  balance_due_cents: number;
+  credit_cents: number;
+  payment_status: TaxPaymentStatus;
+  payment_notes: string | null;
+  recorded_on: 'return' | 'invoice';
+  bill?: TaxReturnBill;
+  /** Whether Tax settings say how clients pay. */
+  payment_instructions_set: boolean;
+}
+
+/** The payment as it was saved, which on a resend may not be what the form says. */
+export type TaxReturnPaymentRecorded = TaxReturnPayments & { payment: TaxReturnPayment };
+
+export interface TaxReturnPaymentInput {
+  amount_cents: number;
+  received_on: string;
+  payment_method: TaxPaymentMethod;
+  reference?: string | null;
+  note?: string | null;
+  /** The same key on a retry records the payment once. */
+  request_key: string;
+}
+
+/** A tax bill in Invoice Center: only for people with firm billing and Tax access. */
+export interface TaxBill {
+  invoice_id: number;
+  invoice_number: string | null;
+  finance_book_id: number;
+  finance_book_name: string | null;
+  recipient_name: string | null;
+  status: string;
+  sent: boolean;
+  invoice_date: string | null;
+  due_date: string | null;
+  /** Decimal strings in dollars, as Invoice Center stores them. */
+  total: string;
+  amount_paid: string;
+  balance_due: string;
+  tax_return: {
+    id: number; tax_client_id: number; client_name: string; tax_year: number; return_type: TaxReturnType; form_type: string | null;
+    bill_shared: boolean; portal_visible: boolean;
+  } | null;
 }
 
 export interface TaxInvoiceLinkInput {
@@ -694,6 +862,10 @@ export const taxPracticeApi = {
   listConsents: (clientId: number, signal?: AbortSignal) =>
     api.get<{ consents: TaxConsent[] }>(`${clientPath(clientId)}/consents`, { per_page: 100 }, { signal })
       .then((response) => response.consents),
+  /** The client's consents with the firm's own published forms, for recording a signed paper one. */
+  listConsentsWithForms: (clientId: number, signal?: AbortSignal) =>
+    api.get<{ consents: TaxConsent[]; firm_forms?: TaxConsentFirmForm[] }>(`${clientPath(clientId)}/consents`, { per_page: 100 }, { signal })
+      .then((response) => ({ consents: response.consents, firmForms: response.firm_forms ?? [] })),
   getPayrollLink: (clientId: number, signal?: AbortSignal) =>
     api.get<{ payroll_link: TaxPayrollLink }>(`${clientPath(clientId)}/payroll_link`, undefined, { signal })
       .then((response) => response.payroll_link),
@@ -789,6 +961,16 @@ export const taxPracticeApi = {
     api.post<{ workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages/reorder`, { stage_ids: stageIds })
       .then((response) => response.workflow_stages),
 
+  listDocumentRequests: (returnId: number, signal?: AbortSignal) =>
+    api.get<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, undefined, { signal }),
+  askForDocuments: (returnId: number, requests: TaxDocumentAsk[]) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, { requests }),
+  receiveDocumentRequest: (returnId: number, seen: SeenRequest, how: { document_id: number } | { on_paper: true }) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/receive`, { status: seen.status, ask_round: seen.ask_round, ...how }),
+  cancelDocumentRequest: (returnId: number, seen: SeenRequest) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/cancel`, { status: seen.status, ask_round: seen.ask_round }),
+  askAgainForDocument: (returnId: number, seen: SeenRequest, input: { reason?: string; needed_by: string | null }) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/ask_again`, { status: seen.status, ask_round: seen.ask_round, ...input }),
   listDocuments: async (returnId: number, params: { after_id?: number; category?: TaxDocumentCategory; per_page?: number } = {}, signal?: AbortSignal): Promise<TaxDocumentPage> => {
     const response = await api.get<{ documents: TaxDocument[]; meta: { per_page: number; next_after_id: number | null } }>(
       `${returnPath(returnId)}/documents`, params, { signal });
@@ -818,7 +1000,22 @@ export const taxPracticeApi = {
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
-    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
+    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: { id: number; label: string }[] }>(`${returnPath(returnId)}/documents/${id}`),
+
+  /** Payments received for a return, newest first, with what was paid before they were listed. */
+  listPayments: (returnId: number, signal?: AbortSignal) =>
+    api.get<TaxReturnPayments>(`${returnPath(returnId)}/payments`, undefined, { signal }),
+  recordPayment: (returnId: number, payment: TaxReturnPaymentInput) =>
+    api.post<TaxReturnPaymentRecorded>(`${returnPath(returnId)}/payments`, { payment }),
+  /** Takes a payment entered by mistake out of the total. It stays in the list with the reason. */
+  removePayment: (returnId: number, id: number, reason: string) =>
+    api.post<TaxReturnPayments>(`${returnPath(returnId)}/payments/${id}/remove`, { reason }),
+  /** Corrects "Paid before". Refused if the amount changed since it was loaded. */
+  correctPaidBefore: (returnId: number, paidBeforeCents: number, expectedCents: number) =>
+    api.patch<TaxReturnPayments>(`${returnPath(returnId)}/payments/paid_before`, { paid_before_cents: paidBeforeCents, expected_cents: expectedCents }),
+
+  /** Every tax bill in Invoice Center: only with org.firm_ops, firm billing authorization and Tax access. */
+  listBills: (signal?: AbortSignal) => api.get<{ bills: TaxBill[]; truncated: boolean }>(`${base}/bills`, undefined, { signal }),
 
   /** The return's Invoice Center invoice (#976): only with org.firm_ops and firm billing authorization. */
   getInvoiceLink: (returnId: number, financeBookId?: number, signal?: AbortSignal) =>

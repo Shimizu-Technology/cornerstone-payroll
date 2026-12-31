@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Download, Eye, EyeOff, FileSearch, FileUp, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -7,16 +7,16 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import {
-  DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
+  DOCUMENT_CATEGORIES, DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, guessDocumentCategory, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
 import { trackedFetch } from '@/lib/tracked-fetch';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory, type TaxDocumentRequest } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
-const CATEGORIES = Object.keys(DOCUMENT_CATEGORY_LABELS) as TaxDocumentCategory[];
+const CATEGORIES = DOCUMENT_CATEGORIES;
 
 /** Adds documents not already listed, so an upload followed by "Show more documents" never lists a file twice. */
 function mergeDocuments(current: TaxDocument[] | undefined, added: TaxDocument[]): TaxDocument[] {
@@ -38,24 +38,25 @@ function uploadProblem(error: unknown): string {
 const MAX_BATCH = 20;
 
 type QueueStatus = 'queued' | 'uploading' | 'done' | 'failed';
-interface QueuedFile { key: string; file: File; category: TaxDocumentCategory; status: QueueStatus; problem?: string }
+/** The taxpayer's signed signature form is stored as Other; naming it here lets the page offer to mark the return signed. */
+const SIGNED_FORM = 'signed_form';
+const SIGNED_FORM_LABEL = 'Signed signature form (Form 8879)';
+type UploadKind = TaxDocumentCategory | typeof SIGNED_FORM;
+interface QueuedFile { key: string; file: File; category: UploadKind; status: QueueStatus; problem?: string }
 
 const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
   queued: 'Ready to upload', uploading: 'Uploading…', done: 'Uploaded', failed: 'Not uploaded',
 };
 
-/** A best guess at the category from the file name, so most files need no change. */
-function guessCategory(name: string): TaxDocumentCategory {
-  const lower = name.toLowerCase();
-  if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
-  if (lower.includes('1099')) return '1099';
-  return 'other';
+/** A best guess at the kind of file from its name, so most files need no change. */
+function guessKind(name: string): UploadKind {
+  return /8879|8453|signature/.test(name.toLowerCase()) ? SIGNED_FORM : guessDocumentCategory(name);
 }
 
 interface UploadFormProps {
   returnId: number;
-  /** Called once a batch finishes, with every file that went up. */
-  onUploaded: (documents: TaxDocument[]) => void;
+  /** Called once a batch finishes, with every file that went up, and the one added as the signed signature form. */
+  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => void;
 }
 
 function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
@@ -79,7 +80,7 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         refused.push(`${file.name} is empty. Choose the file again.`);
       } else {
         keySeed.current += 1;
-        accepted.push({ key: `f${keySeed.current}`, file, category: guessCategory(file.name), status: 'queued' });
+        accepted.push({ key: `f${keySeed.current}`, file, category: guessKind(file.name), status: 'queued' });
       }
     }
     const waitingNow = queue.filter((item) => item.status !== 'done');
@@ -109,21 +110,24 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
     void run(async () => {
       setProblem(undefined);
       const uploaded: TaxDocument[] = [];
+      let signedForm: TaxDocument | undefined;
       // One at a time, so each file shows where it stands and one failure never stops the rest.
       for (const item of pending) {
         patch(item.key, { status: 'uploading', problem: undefined });
         try {
           const document = await taxPracticeApi.uploadDocument(returnId, item.file, {
-            category: item.category, description: description.trim() || undefined, client_visible: clientVisible,
+            category: item.category === SIGNED_FORM ? 'other' : item.category,
+            description: description.trim() || (item.category === SIGNED_FORM ? SIGNED_FORM_LABEL : undefined), client_visible: clientVisible,
           });
           uploaded.push(document);
+          if (item.category === SIGNED_FORM) signedForm = document;
           patch(item.key, { status: 'done' });
         } catch (error) {
           patch(item.key, { status: 'failed', problem: uploadProblem(error) });
         }
       }
       if (uploaded.length > 0) {
-        onUploaded(uploaded);
+        onUploaded(uploaded, signedForm);
         setQueue((current) => current.filter((item) => item.status !== 'done'));
         if (uploaded.length === pending.length) {
           setDescription('');
@@ -201,8 +205,9 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
                   label={`What is ${item.file.name}?`}
                   value={item.category}
                   disabled={busy}
-                  onChange={(event) => patch(item.key, { category: event.target.value as TaxDocumentCategory })}
+                  onChange={(event) => patch(item.key, { category: event.target.value as UploadKind })}
                 >
+                  <option value={SIGNED_FORM}>{SIGNED_FORM_LABEL}</option>
                   {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
                 </Select>
               </div>
@@ -467,6 +472,37 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
   );
 }
 
+interface AskedAgain { id: number; label: string }
+
+function quoted(labels: string[]): string {
+  const names = labels.map((label) => `“${label}”`);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? '';
+}
+
+/** What a deleted file had answered is needed again, and nobody has told the client. */
+function askedAgainSentence(items: AskedAgain[], clientSees?: boolean): string {
+  if (items.length === 0) return '';
+  const back = ` ${quoted(items.map((item) => item.label))} ${items.length === 1 ? 'is' : 'are'} back on ${clientSees ? 'the client’s' : 'this return’s'} list as needed.`;
+  if (clientSees) return `${back} They aren’t emailed about it; choose Ask again above to email them.`;
+  return `${back}${cantSeeYet(clientSees)}`;
+}
+
+/** Said only once it's known: the list may still be loading. */
+function cantSeeYet(clientSees?: boolean): string {
+  return clientSees === false ? ' The client can’t see that list in their portal yet.' : '';
+}
+
+/** What deleting this file asks the client for again: what it came in for, unless that has been asked for again since. */
+function answeredBy(document: TaxDocument | null, requests: TaxDocumentRequest[] = []): string[] {
+  const key = (label: string) => label.trim().toLowerCase();
+  const listed = new Set(requests.filter((item) => item.status === 'needed').map((item) => key(item.label)));
+  return requests.filter((item) => {
+    if (item.status !== 'received' || item.document?.id !== document?.id || listed.has(key(item.label))) return false;
+    listed.add(key(item.label));
+    return true;
+  }).map((item) => item.label);
+}
+
 /**
  * A return's private Tax Documents Vault. Files land in quarantine and can be
  * opened only after the virus scan finds them clean; staff uploads stay
@@ -476,7 +512,22 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
  * return header (the Preparer packet button) can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: number; onDocumentsChanged?: (delta: number) => void }): ReactElement {
+export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, onSignedForm, refreshKey = 0, children }: {
+  returnId: number;
+  /** What the client was asked for, once loaded, so a delete can say what it asks for again. */
+  requests?: TaxDocumentRequest[];
+  /** Whether the client can open that list in their portal, once loaded. */
+  clientSeesRequests?: boolean;
+  /** Staff deleted a duplicate: choose the file they kept for this request. */
+  onHaveAnotherFile?: (requestId: number) => void;
+  onDocumentsChanged?: (delta: number) => void;
+  /** A file went up as the client's signed signature form. True when the page now shows what to do with it. */
+  onSignedForm?: (document: TaxDocument) => boolean;
+  /** A new value loads the list again (the client just sent a file). */
+  refreshKey?: number;
+  /** Shown right under the upload form. */
+  children?: ReactNode;
+}): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -484,7 +535,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
   const [loadingMore, setLoadingMore] = useState(false);
   const [deleting, setDeleting] = useState<TaxDocument | null>(null);
   const [deleteProblem, setDeleteProblem] = useState<string>();
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string }>();
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string; askedAgain?: AskedAgain[] }>();
   const [busy, run] = useSingleFlight();
   const generation = useRef(0);
   const [previewing, setPreviewing] = useState<TaxDocument | null>(null);
@@ -525,7 +576,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
       })
       .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
-  }, [returnId, attempt]);
+  }, [returnId, attempt, refreshKey]);
 
   const replace = useCallback((document: TaxDocument) => {
     setDocuments((current) => current?.map((item) => (item.id === document.id ? document : item)));
@@ -552,9 +603,9 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
     void run(async () => {
       setDeleteProblem(undefined);
       try {
-        await taxPracticeApi.deleteDocument(returnId, deleting.id);
+        const result = await taxPracticeApi.deleteDocument(returnId, deleting.id);
         removeDocument(deleting.id);
-        setNotice({ tone: 'success', text: `${deleting.filename} was deleted.` });
+        setNotice({ tone: 'success', text: `${deleting.filename} was deleted.`, askedAgain: result?.asked_for_again });
         setDeleting(null);
       } catch (error) {
         // Already gone (someone else deleted it): drop the row, close the dialog so it can't be confirmed again,
@@ -573,6 +624,13 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
     });
   }
 
+  function chooseAnother(item: AskedAgain): void {
+    setNotice((current) => current && { ...current, askedAgain: current.askedAgain?.filter((other) => other.id !== item.id) });
+    onHaveAnotherFile?.(item.id);
+  }
+
+  const answered = answeredBy(deleting, requests);
+  const askedAgain = notice?.askedAgain ?? [];
   const checking = documents?.some((document) => document.scan_status === 'pending' || document.scan_status === 'not_scanned');
 
   return (
@@ -583,7 +641,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
           This return’s private document vault. Files open only after the virus scan finds them clean, and stay staff-only unless you show them to the client.
         </p>
       </div>
-      <UploadForm returnId={returnId} onUploaded={(uploaded) => {
+      <UploadForm returnId={returnId} onUploaded={(uploaded, signedForm) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
         if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
@@ -592,9 +650,26 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
             ? `${uploaded[0].filename} was uploaded. It can be opened once the virus check finds it clean.`
             : `${uploaded.length} files were uploaded. Each can be opened once the virus check finds it clean.`,
         });
-        setScrollToId(uploaded[uploaded.length - 1]?.id);
+        const offered = signedForm ? onSignedForm?.(signedForm) === true : false;
+        if (!offered) setScrollToId(uploaded[uploaded.length - 1]?.id);
       }} />
-      <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
+      <div aria-live="polite">
+        {notice && (
+          <Alert tone={notice.tone} className="space-y-3">
+            <p className="break-words [overflow-wrap:anywhere]">{notice.text}{askedAgainSentence(askedAgain, clientSeesRequests)}</p>
+            {onHaveAnotherFile && askedAgain.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {askedAgain.map((item) => (
+                  <Button key={item.id} type="button" variant="outline" className="h-auto min-h-11 whitespace-normal py-2 text-left" onClick={() => chooseAnother(item)}>
+                    {askedAgain.length === 1 ? 'We have it in another file' : `We have “${item.label}” in another file`}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </Alert>
+        )}
+      </div>
+      {children}
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>The documents couldn’t be loaded.</span>
@@ -637,7 +712,16 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
       <ConfirmDialog
         open={deleting !== null}
         title={`Delete ${deleting?.filename ?? 'this file'}?`}
-        description="The file is removed from the vault for everyone, including the client. A record that it was deleted stays in the audit log."
+        description={answered.length > 0 ? (
+          <div className="space-y-3">
+            <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">
+              This is the file for {quoted(answered)}. {clientSeesRequests
+                ? `Deleting it asks the client for ${answered.length === 1 ? 'it' : 'them'} again.`
+                : `Deleting it puts ${answered.length === 1 ? 'it' : 'them'} back on this return’s list as needed.${cantSeeYet(clientSeesRequests)}`}
+            </p>
+            <p>If you have {answered.length === 1 ? 'it' : 'them'} in another file, you can choose that one right after. The file is removed from the vault for everyone, including the client. A record that it was deleted stays in the audit log.</p>
+          </div>
+        ) : 'The file is removed from the vault for everyone, including the client. If it came in for something you asked for, that is needed again. A record that it was deleted stays in the audit log.'}
         confirmLabel="Delete file"
         danger
         busy={busy}

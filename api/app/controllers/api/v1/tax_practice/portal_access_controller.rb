@@ -27,6 +27,10 @@ module Api
       #   client emails are on hold. It names no address and not the raw
       #   configuration.
       #
+      # - An invitation citing the consent a client signed when they asked to
+      #   share (TaxPortalShareRequest) goes to the address they gave and
+      #   closes that request; another address is refused.
+      #
       # Every response is Cache-Control: private, no-store.
       class PortalAccessController < BaseController
         before_action { response.headers["Cache-Control"] = "private, no-store" }
@@ -69,7 +73,9 @@ module Api
             end
 
             invitation = result
-            record_tax_audit!("mutation", resource: invitation.link, metadata: audit_terms(invitation.link).merge(invited: true))
+            answered = close_share_request!(invitation.link)
+            record_tax_audit!("mutation", resource: invitation.link, metadata: audit_terms(invitation.link)
+              .merge(invited: true, share_request_id: answered&.id).compact)
           end
           # Logged after the rollback, so the refusal's entry stays.
           return refuse_invite(refusal) if refusal
@@ -132,6 +138,19 @@ module Api
           { status: "not_sent", code: "queue_failed" }
         end
 
+        # The client's own request to share with someone, answered by an
+        # invitation that cites the consent they signed for it.
+        def close_share_request!(link)
+          return unless link.tax_return_consent_id
+
+          request = TaxPortalShareRequest.for_organization(tax_organization)
+            .where(tax_client_id: @client.id, tax_return_consent_id: link.tax_return_consent_id, status: "open").lock.first
+          return unless request && request.email == link.invited_email
+
+          request.close!("invited", actor: current_user, link: link)
+          request
+        end
+
         def email_hold_status
           ::TaxPortal::EmailHold.status_for(tax_organization).slice(:held, :released, :reason)
         end
@@ -188,7 +207,7 @@ module Api
 
         def refuse_invite(refusal)
           http_status = Rack::Utils.status_code(refusal.status)
-          record_tax_audit!("mutation", outcome: "denied", http_status: http_status, reason: refusal.error,
+          record_tax_audit!("mutation", outcome: "denied", http_status: http_status, reason: refusal.log_reason || refusal.error,
             resource_type: "TaxClientAccountLink", metadata: { code: refusal.code, invalid_fields: refusal.fields }.compact)
           render json: { error: refusal.error, code: refusal.code }, status: refusal.status
         end

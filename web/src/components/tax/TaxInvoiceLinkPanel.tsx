@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  errorCode, formatCents, guamToday, invoiceBookKey, readTaxSession, taxReturnPath, validationMessage, writeTaxSession,
+  errorCode, formatCents, guamToday, INVOICE_VOIDED, invoiceBookKey, readTaxSession, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { formatCurrency } from '@/lib/utils';
 import { ApiError, financeBooksApi, invoiceRecipientsApi, type FinanceBook, type InvoiceRecipient } from '@/services/api';
@@ -29,7 +29,8 @@ type PanelState =
 const NO_BILLING_ACCESS = 'Billing tax returns through Invoice Center needs firm billing access as well as Tax access. An organization admin who can open the financial book can create the invoice.';
 
 const INVOICE_STATUS: Record<string, string> = {
-  draft: 'Draft', sent: 'Sent', partially_paid: 'Partly paid', paid: 'Paid', void: 'Void', overdue: 'Overdue',
+  draft: 'Draft, not sent', open: 'Issued', sent: 'Sent', partially_paid: 'Partly paid', paid: 'Paid', overdue: 'Overdue',
+  void: 'Cancelled', voided: 'Cancelled', uncollectible: 'Written off',
 };
 
 /** A refused invoice action, in plain English. */
@@ -39,6 +40,11 @@ function invoiceProblem(error: unknown): string {
       return 'Billing an existing Invoice Center customer shares this taxpayer’s information outside Tax Practice, so it needs their signed Use consent for other firm services covering this return. Record it on the Consents tab, or bill the tax client instead. Nothing was created.';
     case 'invoice_fee_missing':
       return 'Add the return’s fee on this tab before invoicing it. Nothing was created.';
+    case 'invoice_payments_on_return':
+      return 'Payments are already recorded on this return, and an invoice would count them again. Record the rest of the payments here, or remove those payments first and record them on the invoice. Nothing was created.';
+    case 'invoice_credit_counts':
+    case 'invoice_fee_waived':
+      return validationMessage(error, 'The invoice couldn’t be changed. Nothing was changed.');
     case 'invoice_already_linked':
       return 'This return already has an invoice. Unlink it first if you need a new one.';
     case 'invoice_recipient_invalid':
@@ -119,7 +125,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         setState({
           kind: 'refused',
           message: error instanceof ApiError && error.status === 404 && !errorCode(error)
-            ? 'Invoice Center linking isn’t available yet. Track this return’s fees and payments above.'
+            ? 'Invoices aren’t available yet. Track this return’s fee and payments above.'
             : error instanceof ApiError && error.status >= 500
               ? 'Invoice Center couldn’t be reached. Try again in a few minutes.'
               : invoiceProblem(error),
@@ -130,6 +136,9 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   const linkedBookId = state?.kind === 'ready' ? state.link.finance_book_id : undefined;
   const linkedDraft = state?.kind === 'ready' && state.link.status === 'draft';
+  const linkedVoided = state?.kind === 'ready' && ['void', 'voided'].includes(state.link.status ?? '');
+  const behind = state?.kind === 'ready' && state.link.linked && !linkedVoided && state.link.amount_paid !== undefined
+    && Math.round(Number(state.link.amount_paid) * 100) !== (taxReturn.amount_paid_cents ?? 0);
   const customerBookId = bookId ?? linkedBookId ?? soleBookId;
 
   // Customers come from the book the invoice will bill from, never whichever book Payroll last had open.
@@ -160,9 +169,9 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   const heading = (
     <div>
-      <h2 id="tax-invoice-title" className="text-base font-bold text-neutral-950">Invoice Center</h2>
+      <h2 id="tax-invoice-title" tabIndex={-1} className="scroll-mt-24 text-base font-bold text-neutral-950">Invoice</h2>
       <p className="mt-1 max-w-3xl text-sm text-neutral-600">
-        Optionally bill this return through Invoice Center. The invoice is marked as tax work, so it stays out of Payroll reports, AI features and outside finance tools.
+        Make an invoice when you want to send the client a bill. Tax bills are kept apart: they never show in Payroll reports, AI features or outside finance tools.
       </p>
     </div>
   );
@@ -225,7 +234,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         });
         setState({ kind: 'ready', link });
         const numbered = link.invoice_number && link.invoice_number !== 'Draft';
-        setNotice(`${numbered ? `Draft invoice ${link.invoice_number}` : 'A draft invoice'} was created and linked.`);
+        setNotice(`${numbered ? `Draft invoice ${link.invoice_number}` : 'The draft invoice'} is made. Nothing has been sent yet: open it to send it.`);
         onReturnChanged();
       } catch (error) {
         if (refused(error)) return;
@@ -242,7 +251,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
       try {
         const result = await taxPracticeApi.syncInvoicePayment(returnId, bookId);
         setState({ kind: 'ready', link: result.invoice_link });
-        setNotice(`Payments synced: ${formatCents(result.return.amount_paid_cents)} paid on this return.`);
+        setNotice(`This return now shows ${formatCents(result.return.amount_paid_cents)} paid, the same as the invoice.`);
         onReturnChanged();
       } catch (error) {
         if (refused(error)) return;
@@ -270,7 +279,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           setAttempt((value) => value + 1);
         }
         setUnlinking(false);
-        setNotice('The invoice is unlinked. It stays in Invoice Center, still marked as tax work.');
+        setNotice('The invoice is unlinked. It stays in Invoices with the other tax bills.');
         onReturnChanged();
       } catch (error) {
         if (refused(error)) {
@@ -318,29 +327,33 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <div><dt className="text-xs font-semibold text-neutral-600">Paid</dt><dd className="font-semibold tabular-nums text-neutral-950">{dollars(state.link.amount_paid)}</dd></div>
             <div><dt className="text-xs font-semibold text-neutral-600">Balance due</dt><dd className="font-semibold tabular-nums text-neutral-950">{dollars(state.link.balance_due)}</dd></div>
           </dl>
-          <p className="text-sm text-neutral-600">
+          {linkedVoided ? <Alert tone="warning">{INVOICE_VOIDED} Once it’s unlinked, you can make a new one here.</Alert> : <p className="text-sm text-neutral-600">
             {state.link.recipient_tax_practice_origin === false ? 'Billed to an existing Invoice Center customer under the taxpayer’s consent. ' : 'Billed to the tax client. '}
-            Payments recorded in Invoice Center reach this return when you sync them.
-          </p>
-          {linkedDraft && (
-            <p className="text-sm text-neutral-600">Open the invoice to issue it, then download the PDF to send or print.</p>
+            {linkedDraft
+              ? 'It hasn’t been sent. Open it to check it and send it.'
+              : 'Record payments on the invoice. They’re copied to this return.'}
+          </p>}
+          {behind && (
+            <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but this return’s own record says {formatCents(taxReturn.amount_paid_cents)}. Update the paid amount to match.</Alert>
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {state.link.invoice_id && state.link.finance_book_id && (
               <ButtonLink
                 to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}&organization_id=${context.organization_id}`}
                 state={{ taxInvoice: { invoiceId: state.link.invoice_id, returnId } }}
-                variant={linkedDraft ? 'default' : 'outline'}
+                variant={behind ? 'outline' : 'default'}
               >
-                Open invoice
+                {linkedDraft ? 'Open the bill to send it' : 'Open the bill'}
               </ButtonLink>
             )}
-            <Button type="button" variant={linkedDraft ? 'outline' : 'default'} loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Sync payments now</Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => { setProblem(undefined); setUnlinking(true); }}>
+            {!linkedVoided && <Button type="button" variant={behind ? 'default' : 'outline'} loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Update paid amount</Button>}
+            <Button type="button" variant={linkedVoided ? 'outline' : 'ghost'} disabled={busy} onClick={() => { setProblem(undefined); setUnlinking(true); }}>
               <Link2Off aria-hidden="true" className="mr-2 h-4 w-4" />Unlink invoice
             </Button>
           </div>
         </div>
+      ) : taxReturn.payment_status === 'waived' ? (
+        <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” above and save.</p>
       ) : taxReturn.final_fee_cents && taxReturn.final_fee_cents > 0 ? (
         <form noValidate onSubmit={create} className="space-y-3">
           <Segmented<'client' | 'customer'>
@@ -365,9 +378,9 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <Input label="Invoice date" type="date" value={invoiceDate} onChange={(event) => setInvoiceDate(event.target.value)} />
             <Input label="Due date (optional)" type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
           </div>
-          <p className="text-sm text-neutral-600">The draft invoice lists the base fee and each fee line, less any discount: {formatCents(taxReturn.final_fee_cents)} in all.</p>
+          <p className="text-sm text-neutral-600">Nothing is sent yet. The draft lists the base fee and each fee line, less any discount: {formatCents(taxReturn.final_fee_cents)} in all.</p>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="submit" loading={busy}><ReceiptText aria-hidden="true" className="mr-2 h-4 w-4" />Create invoice</Button>
+            <Button type="submit" loading={busy}><ReceiptText aria-hidden="true" className="mr-2 h-4 w-4" />Make the draft invoice</Button>
             {bookId && (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => forgetBook(false)}>Choose another financial book</Button>
             )}
@@ -384,7 +397,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
       <ConfirmDialog
         open={unlinking}
         title="Unlink the invoice?"
-        description="The return stops showing this invoice. The invoice stays in Invoice Center, still marked as tax work, and payments already copied to the return stay."
+        description="The return stops showing this invoice. The invoice stays in Invoices with the other tax bills, and what was already paid stays on the return as “Paid before”."
         confirmLabel="Unlink invoice"
         busy={busy}
         error={unlinking ? problem : undefined}

@@ -5,7 +5,7 @@ module TaxReturns
   # design review (bin/rails tax_emails:preview). Nothing here reads the
   # database or a real client.
   module StageNoticeEmailPreview
-    SampleReturn = Data.define(:tax_year, :return_type, :balance_due_cents)
+    SampleReturn = Data.define(:tax_year, :return_type, :balance_due_cents, :documents_enabled)
 
     module_function
 
@@ -19,11 +19,12 @@ module TaxReturns
     end
 
     def messages
-      tax_return = SampleReturn.new(tax_year: 2026, return_type: "individual", balance_due_cents: 0)
+      tax_return = SampleReturn.new(tax_year: 2026, return_type: "individual", balance_due_cents: 0, documents_enabled: true)
       owing = tax_return.with(balance_due_cents: 15_000)
       samples = {
         "intake_received" => [ tax_return, :portal ], "documents_pending" => [ tax_return, :portal ],
-        "documents_pending_no_portal" => [ tax_return, :phone ], "ready_to_sign" => [ tax_return, :portal ],
+        "documents_pending_no_portal" => [ tax_return, :phone ], "documents_requested" => [ tax_return, :portal ],
+        "documents_requested_no_portal" => [ tax_return, :phone ], "ready_to_sign" => [ tax_return, :portal ],
         "ready_to_sign_no_portal" => [ tax_return, :phone ], "filing" => [ tax_return, :portal ],
         "ready_for_pickup" => [ tax_return, :phone ], "ready_for_pickup_balance_due" => [ owing, :phone ],
         "update" => [ tax_return, :portal ]

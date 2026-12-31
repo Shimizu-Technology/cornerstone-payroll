@@ -22,7 +22,7 @@ class TaxPracticeSetting < ApplicationRecord
   ].freeze
   EDITABLE = %i[
     transmittal_prefix firm_name firm_address firm_phone firm_hours firm_email pdf_footer_text transmittal_instructions
-    default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged
+    payment_instructions default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged
     hosting_region_policy expected_storage_region expected_backup_region expected_scan_region expected_database_region
     default_consent_expiry_days return_retention_years archive_retention_years consent_retention_years
     audit_log_retention_years intake_unconverted_retention_days intake_rejected_retention_days
@@ -31,6 +31,7 @@ class TaxPracticeSetting < ApplicationRecord
   ].freeze
   MAX_SEQUENCE = 999_999
   MAX_FOOTER_LENGTH = 300
+  MAX_PAYMENT_INSTRUCTIONS = 1_000
 
   before_validation :normalize_fields
 
@@ -43,6 +44,7 @@ class TaxPracticeSetting < ApplicationRecord
   validates :firm_email, length: { maximum: 320 }, format: { with: EMAIL_FORMAT }, allow_nil: true
   validates :pdf_footer_text, length: { maximum: MAX_FOOTER_LENGTH }
   validates :transmittal_instructions, length: { maximum: 2_000 }
+  validates :payment_instructions, length: { maximum: MAX_PAYMENT_INSTRUCTIONS }
   validates :default_tax_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
   validates :transmittal_sequence_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
   validates :transmittal_sequence_last, numericality: { only_integer: true, in: 0..MAX_SEQUENCE }
@@ -82,6 +84,13 @@ class TaxPracticeSetting < ApplicationRecord
     ])
     row = uncached { connection.select_one(sql) }
     row ? new(row.symbolize_keys.merge(organization_id: organization_id)) : new(organization_id: organization_id)
+  end
+
+  # The "how to pay" text for a portal session's own organization, through the
+  # narrow tax_portal_payment_instructions function: the portal has no policy
+  # on this table, so it never reads the rest of the row. nil anywhere else.
+  def self.portal_payment_instructions
+    uncached { connection.select_value("SELECT tax_portal_payment_instructions()") }.presence
   end
 
   # The organization's settings row, created with the defaults if missing and
@@ -128,7 +137,7 @@ class TaxPracticeSetting < ApplicationRecord
   def normalize_fields
     self.transmittal_prefix = transmittal_prefix.to_s.strip.upcase.presence || DEFAULT_PREFIX
     %i[firm_name firm_phone firm_hours pdf_footer_text].each { |field| self[field] = self[field].to_s.squish.presence }
-    %i[firm_address transmittal_instructions].each { |field| self[field] = self[field].to_s.strip.presence }
+    %i[firm_address transmittal_instructions payment_instructions].each { |field| self[field] = self[field].to_s.strip.presence }
     self.firm_email = firm_email.to_s.strip.downcase.presence
     self.hosting_region_policy = hosting_region_policy.to_s.strip.downcase.presence || "us_only"
     self.infected_file_policy = infected_file_policy.to_s.strip.downcase.presence || "delete_immediately"

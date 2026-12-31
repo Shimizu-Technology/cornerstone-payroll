@@ -37,6 +37,7 @@ function normalizeClientEmailState(raw: unknown): TaxClientEmailState {
     client_emails: list.filter((item): item is TaxClientEmail => Boolean(item) && typeof item === 'object' && typeof (item as TaxClientEmail).id === 'number'),
     client_emails_off: value.client_emails_off === true,
     client_wants_email: value.client_wants_email !== false,
+    client_wants_action_emails_only: value.client_wants_action_emails_only === true,
     client_has_email: value.client_has_email !== false,
   };
 }
@@ -98,7 +99,7 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
         <Mail aria-hidden="true" className="h-4 w-4 text-neutral-500" />
         <h2 id="tax-client-emails-title" className="text-base font-bold text-neutral-950">Client emails</h2>
       </div>
-      <p className="mt-1 text-sm text-neutral-600">Some stages email the client when the return moves. They never include tax details.</p>
+      <p className="mt-1 text-sm text-neutral-600">Some stages email the client when the return moves, and so does asking for a document. The emails never include tax details.</p>
       {failed ? (
         <Alert tone="error" className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>Client emails couldn’t load.</span>
@@ -121,6 +122,9 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
             <Alert tone="info" className="mt-2">
               This client is set to no email, so no status emails go out.{clientHref && <> Change it on <Link className="font-semibold underline" to={clientHref}>the client’s page</Link>.</>}
             </Alert>
+          )}
+          {state.client_wants_email && state.client_wants_action_emails_only && (
+            <Alert tone="info" className="mt-2">This client only wants emails when they need to do something or their return is ready. Other status emails don’t go out.</Alert>
           )}
           {state.client_wants_email && !state.client_has_email && (
             <Alert tone="info" className="mt-2">This client has no email address on file, so no status emails go out.</Alert>

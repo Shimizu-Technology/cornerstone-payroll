@@ -6,8 +6,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { JURISDICTION_LABELS, PORTAL_RETURNS_PATH, portalPath, returnTitle } from '@/lib/tax-portal';
-import { taxPortalApi, type TaxPortalReturn } from '@/services/tax-portal';
+import { billLine, isDoneItem, JURISDICTION_LABELS, PORTAL_RETURNS_PATH, portalPath, returnTitle } from '@/lib/tax-portal';
+import { isViewOnlyLink, taxPortalApi, type TaxPortalReturn } from '@/services/tax-portal';
 
 export function TaxPortalReturns(): ReactElement {
   const link = useActingLink();
@@ -25,6 +25,9 @@ export function TaxPortalReturns(): ReactElement {
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [link.id, attempt]);
+
+  const returnsWaiting = (returns ?? []).filter((item) => (item.documents_waiting_count ?? 0) > 0);
+  const waiting = returnsWaiting.reduce((total, item) => total + (item.documents_waiting_count ?? 0), 0);
 
   return (
     <div className="space-y-5">
@@ -52,9 +55,15 @@ export function TaxPortalReturns(): ReactElement {
           </p>
         </section>
       ) : (
+        <>
+        {returnsWaiting.length > 1 && !isViewOnlyLink(link) && (
+          <Alert tone="warning">{waiting} things are waiting for you to send, on {returnsWaiting.length} returns.</Alert>
+        )}
         <ul className="space-y-3">
           {returns.map((item) => {
-            const action = item.action_items[0];
+            const bill = billLine(item.bill);
+            // What they owe has its own line, so it isn't said twice.
+            const actions = item.action_items.filter((action) => action.kind !== 'bill_due');
             return (
               <li key={item.id}>
                 <Link
@@ -67,7 +76,12 @@ export function TaxPortalReturns(): ReactElement {
                     <span className="mt-0.5 block text-sm text-neutral-600">
                       {JURISDICTION_LABELS[item.jurisdiction] ?? item.jurisdiction} · {item.current_stage?.name ?? 'Not started'}
                     </span>
-                    {action && <span className="mt-2 flex"><Badge variant={action.kind === 'documents_received' ? 'outline' : 'warning'} wrap>{action.message}</Badge></span>}
+                    {bill && <span className="mt-0.5 block text-sm font-semibold text-neutral-900">{bill}</span>}
+                    {actions.length > 0 && (
+                      <span className="mt-2 flex flex-wrap gap-1.5">
+                        {actions.map((action) => <Badge key={action.kind} variant={isDoneItem(action) ? 'outline' : 'warning'} wrap>{action.message}</Badge>)}
+                      </span>
+                    )}
                   </span>
                   <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-neutral-500" />
                 </Link>
@@ -75,6 +89,7 @@ export function TaxPortalReturns(): ReactElement {
             );
           })}
         </ul>
+        </>
       )}
     </div>
   );

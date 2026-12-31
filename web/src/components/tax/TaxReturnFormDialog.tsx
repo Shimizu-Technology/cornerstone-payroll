@@ -42,7 +42,9 @@ interface ReturnDraft {
 
 function emptyDraft(returnType: TaxReturnType = 'individual'): ReturnDraft {
   return {
-    tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '', jurisdiction: 'guam',
+    tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '',
+    // A notice comes from one agency. A return starts as both, like every other return in the practice, so nobody files short by missing it.
+    jurisdiction: returnType === 'notice' ? 'guam' : 'both',
     priority: 'normal', due_on: '', stage_id: '', assigned_to_id: '', reviewed_by_id: '', notice_category: 'income_tax',
     notice_number: '', notice_received_on: '', payroll_notice_reference: '', notes: '',
   };
@@ -138,8 +140,15 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusDueDate, notice]);
 
+  // The return whose details fill the form, so fresher data for the same return never wipes what's being typed.
+  const filledFrom = useRef<number | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      filledFrom.current = null;
+      return;
+    }
+    if (taxReturn && filledFrom.current === taxReturn.id) return;
+    filledFrom.current = taxReturn?.id ?? null;
     setErrors({});
     setFailure(undefined);
     if (taxReturn) {

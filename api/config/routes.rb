@@ -155,6 +155,12 @@ Rails.application.routes.draw do
           post "portal_access/invitations", to: "portal_access#invitations"
           post "portal_access/:id/revoke", to: "portal_access#revoke", as: :revoke_portal_access
         end
+        # People clients asked to share their portal with, waiting for an invitation (p2.57).
+        resources :portal_share_requests, only: :index do
+          member { post :dismiss }
+        end
+        # Bills made from Tax returns, for the person who can bill (p2.57).
+        resources :bills, only: :index
         # Portal invites at scale: bulk invites, their progress and results.
         resources :portal_invite_batches, only: %i[create show] do
           collection do
@@ -190,6 +196,11 @@ Rails.application.routes.draw do
             post :transition
             get :events
           end
+          # Payments on the return, and what was paid before they were listed (p2.57).
+          resources :payments, controller: "tax_return_payments", only: %i[index create] do
+            collection { patch :paid_before }
+            member { post :remove }
+          end
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
           # Private Tax Documents Vault (#973).
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
@@ -198,6 +209,14 @@ Rails.application.routes.draw do
             member do
               post :download_url
               post :rescan
+            end
+          end
+          # Documents staff ask the client for (p2.56).
+          resources :document_requests, controller: "tax_document_requests", only: %i[index create] do
+            member do
+              post :receive
+              post :cancel
+              post :ask_again
             end
           end
           # §7216-safe Invoice Center link and one-click payment sync (#976).

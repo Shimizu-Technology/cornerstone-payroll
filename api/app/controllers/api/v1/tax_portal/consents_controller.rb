@@ -5,8 +5,10 @@ module Api
     module TaxPortal
       # IRS §7216 consents on the acting link's taxpayer profile (#985, p3.04).
       #
-      # - Every active link views and downloads the profile's consents; the
-      #   response says per consent and per form what this link may do.
+      # - Every active link views and downloads the profile's consents, except
+      #   that somebody whose access rests on a consent sees only what it
+      #   covers (TaxPortal::ConsentService.consents_for). The response says
+      #   per consent and per form what this link may do.
       # - Signing and revoking follow TaxPortal::ActingLinkAuthority; a refusal
       #   is a logged 403 (portal_view_only_link or portal_authority_insufficient).
       # - Signing records a new portal_esign consent from a consent form (see
@@ -21,6 +23,11 @@ module Api
       #   scope can update only the acting link's notification_preference
       #   (trigger-guarded, #984), never a link's status.
       #
+      # - Signing portal_third_party_access also records whom the taxpayer asked
+      #   to share with (TaxPortalShareRequest: name, email, relationship), for
+      #   staff to invite. It invites nobody, and the email never enters the
+      #   signed text or its hash.
+      #
       # Everything else runs in TenantScope.with_tax_portal under row level
       # security, where TaxReturnConsentGuards' portal e-sign rule applies.
       # Audit entries hold IDs, kinds and purposes, never signer or recipient
@@ -29,6 +36,8 @@ module Api
         include TaxPortalLinkSystemStep
 
         MAX_CONSENTS = 200
+        # The form that names someone to invite.
+        SHARE_PURPOSE = "portal_third_party_access"
         DEPENDENT_LINK_REASON = "The §7216 consent that authorized this link was revoked"
 
         before_action :load_acting_profile
@@ -88,7 +97,8 @@ module Api
         # POST /api/v1/tax_portal/consents/:id/sign
         # { typed_signature_name, affirmative_consent: true, disclosure_version,
         #   template_sha256, tax_year (not for a whole-client form; required for
-        #   a joint return spouse), recipient_name (Disclosure forms only) }
+        #   a joint return spouse), recipient_name (Disclosure forms only),
+        #   recipient_email and recipient_relationship (portal_third_party_access only) }
         def sign
           purpose = params[:id].to_s
           return refuse_unknown_form(purpose) unless ::TaxPortal::ConsentService::PORTAL_SIGNABLE_PURPOSES.include?(purpose)
@@ -139,6 +149,9 @@ module Api
               fields: %w[recipient_name], purpose_key: purpose)
           end
 
+          person = purpose == SHARE_PURPOSE ? share_person(purpose, recipient_name) : nil
+          return if performed?
+
           consent = nil
           text = nil
           TaxReturnConsent.transaction do
@@ -176,7 +189,10 @@ module Api
                 fields: consent.errors.attribute_names.map(&:to_s).uniq.sort, purpose_key: purpose)
               next
             end
-            record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent).merge(signed: true))
+            request = person && TaxPortalShareRequest.create!(**person, organization_id: consent.organization_id,
+              tax_client: @tax_client, tax_return_consent: consent, requested_by_link_id: current_portal_link.id)
+            record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent)
+              .merge(signed: true, share_request_id: request&.id).compact)
           end
           return if performed?
 
@@ -210,7 +226,7 @@ module Api
           return if performed?
 
           revoked = summary(@consent)
-          return render json: { consent: revoked, revoked_link_ids: [] } unless @consent.purpose_key == "portal_third_party_access"
+          return render json: { consent: revoked, revoked_link_ids: [] } unless @consent.purpose_key == SHARE_PURPOSE
 
           after_portal_scope do
             render json: { consent: revoked, revoked_link_ids: revoke_dependent_links!(@consent) }
@@ -293,12 +309,36 @@ module Api
         end
 
         # A staff consent's signed copy when it's clean and visible in the
-        # portal (row level security adds the same rule).
+        # portal (row level security adds the same rule). A person whose own
+        # access rests on a consent gets only files of the returns it covers.
         def signed_document
           return nil unless @consent.signature_evidence_document_id
 
-          TaxReturnDocument.where(organization_id: @consent.organization_id, tax_client_id: @consent.tax_client_id,
-            id: @consent.signature_evidence_document_id).portal_visible.first
+          documents = TaxReturnDocument.where(organization_id: @consent.organization_id, tax_client_id: @consent.tax_client_id,
+            id: @consent.signature_evidence_document_id).portal_visible
+          if ::TaxPortal::VisibleReturns.consent_limited?(current_portal_link)
+            documents = documents.where(tax_return_id: ::TaxPortal::VisibleReturns.for(current_portal_link).select(:id))
+          end
+          documents.first
+        end
+
+        # { person_name, email, relationship } for the request, or a logged
+        # refusal naming the first field that's wrong.
+        def share_person(purpose, name)
+          email = TaxPortalShareRequest.normalized_email(params[:recipient_email])
+          unless email
+            refuse(:unprocessable_content, code: "tax_consent_recipient_email_invalid",
+              error: "Enter the person's email, like name@example.com", fields: %w[recipient_email], purpose_key: purpose)
+            return
+          end
+          relationship = params[:recipient_relationship].to_s
+          unless TaxPortalShareRequest::RELATIONSHIPS.include?(relationship)
+            refuse(:unprocessable_content, code: "tax_consent_recipient_relationship_invalid",
+              error: "Choose how you're related", fields: %w[recipient_relationship], purpose_key: purpose)
+            return
+          end
+
+          { person_name: name, email: email, relationship: relationship }
         end
 
         def bounded_text(value)

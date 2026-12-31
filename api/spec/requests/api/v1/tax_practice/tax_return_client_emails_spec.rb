@@ -395,12 +395,46 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
       TaxClientAccountLink.create!(organization: organization, tax_client: business, user: owner, relationship: "business_owner",
         authorization_basis: "entity_officer", invited_email: "Owner@Example.test", status: "active",
         notification_preference: "none", accepted_at: Time.current)
-      expect(TaxReturns::StageNotice.portal_emails_off?(business)).to be(true)
-      expect(TaxReturns::StageNotice.recipient_skip_reason(TaxReturn.new(client_emails_off: false), business))
+      expect(TaxReturns::StageNotice.portal_email_choice(business)).to eq("none")
+      expect(TaxReturns::StageNotice.recipient_skip_reason(TaxReturn.new(client_emails_off: false), business, client_must_act: true))
         .to eq("client_portal_emails_off")
       # An officer invited at another address doesn't speak for this one.
       business.update!(email: "office@example.test")
-      expect(TaxReturns::StageNotice.portal_emails_off?(business)).to be(false)
+      expect(TaxReturns::StageNotice.portal_email_choice(business)).to eq("email")
+    end
+  end
+
+  describe "a client who only wants emails when there is something to do" do
+    let(:portal_user) { create(:user, organization: organization, company: nil, role: :tax_client, clerk_id: "user_tce_portal") }
+
+    before do
+      as_tax_staff(organization) do
+        TaxClientAccountLink.create!(organization: organization, tax_client: client, user: portal_user, relationship: "self",
+          status: "active", notification_preference: "action_needed", accepted_at: Time.current)
+      end
+    end
+
+    it "emails for a stage with something to do or a ready return, by its portal action and never its name" do
+      as_tax_staff(organization) do
+        # A firm's own names: the quiet one has no portal action, the other one does.
+        stages.fetch("intake_received").update!(name: "Ready to sign (not yet)")
+        stages.fetch("ready_to_sign").update!(name: "Step five")
+      end
+      move(stages.fetch("intake_received"))
+      expect(notices.last).to have_attributes(status: "skipped", skip_reason: "client_portal_action_only")
+      %w[documents_pending ready_to_sign].each do |key|
+        move(stages.fetch(key))
+        expect(notices.last).to have_attributes(status: "pending", skip_reason: nil)
+      end
+    end
+
+    it "tells staff before the move, and on the return" do
+      get "#{returns_path}/#{tax_return.id}/client_emails/preview", headers: headers,
+        params: { tax_workflow_stage_id: stages.fetch("intake_received").id }
+      expect(response.parsed_body.fetch("preview")).to include("will_email" => false, "skip_reason" => "client_portal_action_only",
+        "skip_label" => "The client only wants emails when they need to do something or their return is ready")
+      get "#{returns_path}/#{tax_return.id}/client_emails", headers: headers
+      expect(response.parsed_body).to include("client_wants_email" => true, "client_wants_action_emails_only" => true)
     end
   end
 

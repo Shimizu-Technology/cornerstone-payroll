@@ -28,7 +28,10 @@ module TaxReturns
     ].index_by(&:key).freeze
 
     # Categories that place a document by themselves.
-    CATEGORY_GROUPS = { "id" => "id", "w2" => "wages", "1099" => "1099", "prior_return" => "prior_return" }.freeze
+    CATEGORY_GROUPS = { "id" => "id", "w2" => "wages", "1099" => "1099", "1099_int" => "1099", "1099_div" => "1099",
+                        "prior_return" => "prior_return" }.freeze
+    # Categories that name the 1099 type by themselves.
+    CATEGORY_1099_TYPES = { "1099_int" => "INT", "1099_div" => "DIV" }.freeze
     # Categories whose file name or description may move a document into a
     # form group.
     LOOSE_CATEGORIES = %w[1099 other supporting_statement organizer].freeze
@@ -66,9 +69,12 @@ module TaxReturns
     end
 
     # "INT", "SSA", ... for a 1099 document when its name or description says,
-    # otherwise nil. Every mention counts, so a file named "1099.pdf"
+    # otherwise nil. A 1099-INT or 1099-DIV category settles it. Every mention counts, so a file named "1099.pdf"
     # described as "1099-INT Sample Bank" is an INT.
     def form_1099_type(document)
+      named = CATEGORY_1099_TYPES[document.category.to_s]
+      return named if named
+
       text = search_text(document)
       return "SSA" if text.match?(/\bSSA[\s_-]*1099\b/i)
 

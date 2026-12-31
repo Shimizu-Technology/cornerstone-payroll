@@ -442,6 +442,22 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: CalendarCheck,
     keywords: ['year-end', 'year end', 'w-2', 'w2', 'w-2gu', 'w-3', '1099', 'filing'],
   },
+  // Its own /tax workspace, only for someone with Tax access while the workspace is on.
+  {
+    id: 'tax-practice',
+    label: 'Tax Practice',
+    description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
+    group: 'all_clients',
+    scope: 'tax',
+    href: () => '/tax',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
+      ctx.user?.tax_staff === true &&
+      ctx.user.tax_workspace_active === true,
+    icon: Landmark,
+    keywords: ['tax practice', 'tax clients', 'tax returns', 'tax workspace', 'preparer'],
+  },
   {
     // When the selected client has no queue, the link opens another client's, so it
     // sits with the firm-wide work instead of inside the selected client's frame.
@@ -1669,24 +1685,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
 
   // ── Tax Practice ─────────────────────────────────────────────────────
-  // Tax Practice opens its own /tax workspace only for someone with Tax access
-  // while the workspace is on; setup shows only to an organization or platform
-  // admin whose plan includes it. A live firm with the workspace off sees nothing new.
-  {
-    id: 'tax-practice',
-    label: 'Tax Practice',
-    description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
-    group: 'tax_practice',
-    scope: 'tax',
-    href: () => '/tax',
-    visible: (ctx) =>
-      !ctx.isClient &&
-      !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
-      ctx.user?.tax_staff === true &&
-      ctx.user.tax_workspace_active === true,
-    icon: Landmark,
-    keywords: ['tax practice', 'tax clients', 'tax returns', 'tax workspace', 'preparer'],
-  },
+  // The workspace link itself sits with the all-clients links at the top. Setup
+  // shows only to an organization or platform admin whose plan includes it. A
+  // live firm with the workspace off sees nothing new.
   {
     id: 'tax-practice-setup',
     label: 'Tax Practice setup',

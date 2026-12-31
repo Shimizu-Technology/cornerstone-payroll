@@ -18,7 +18,12 @@ module Api
       #   without consent learns nothing about the organization's customers.
       # - show reads the link; sync_payment copies the invoice's payments onto
       #   the return (amount_paid_cents, and so payment_status and paid_at);
-      #   destroy unlinks, and the invoice stays tagged and hidden.
+      #   destroy unlinks, first copying the payments of an invoice that went
+      #   out, so none is lost; the invoice stays tagged and hidden. A credit
+      #   on the invoice has no place on the return, so while one counts the
+      #   invoice stays linked and the refusal says what to do.
+      # - A waived fee and an invoice never go together: create refuses one for
+      #   a waived return, and TaxReturnsController refuses a waiver beside one.
       #
       # Invoices are RLS-exempt Payroll tables, so the work runs in this
       # controller's Tax staff scope without entering a Payroll scope. Every
@@ -83,18 +88,28 @@ module Api
             next unless previous
 
             # The link may have changed since the before_action read it.
-            invoice = linked_invoice(reload: true)
+            invoice = linked_invoice(reload: true)&.lock!
             next if invoice && deny_linked_book?(invoice, event_category: "mutation")
 
-            @tax_return.update!(linked_invoice_id: nil)
+            credit = invoice && !invoice.voided? ? invoice.credit_total : 0
+            if credit.positive?
+              refuse_dropping_credit(credit)
+              next
+            end
+
+            copy_payments(invoice) if invoice&.issued?
+            @tax_return.linked_invoice_id = nil
+            @tax_return.save!
             TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
             record_tax_audit!("mutation", resource: @tax_return, metadata: { target: TARGET, unlinked_invoice_id: previous,
-              changed_fields: %w[linked_invoice_id] })
+              changed_fields: changed_fields })
           end
           return if performed?
 
           tax_audit("read", resource: @tax_return, metadata: { unchanged: true }) unless @tax_return.saved_change_to_linked_invoice_id?
           render json: { invoice_link: link_payload(nil) }
+        rescue ActiveRecord::RecordInvalid
+          render_tax_refused(code: "tax_return_invalid", record: @tax_return)
         end
 
         # POST /api/v1/tax_practice/returns/:return_id/invoice_link/sync_payment
@@ -113,11 +128,9 @@ module Api
             end
             next if deny_linked_book?(invoice, event_category: "mutation")
 
-            payments = invoice.active_payments
-            @tax_return.amount_paid_cents = (invoice.amount_paid * 100).round.to_i
-            @tax_return.paid_at = invoice.paid_at || payments.map(&:received_on).max&.in_time_zone
+            copy_payments(invoice)
             @tax_return.save!
-            changed = (@tax_return.saved_changes.keys - %w[updated_at]).sort
+            changed = changed_fields
             TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user) if changed.any?
             record_tax_audit!("mutation", resource: @tax_return, metadata: { target: TARGET, linked_invoice_id: invoice.id,
               synced: true, changed_fields: changed })
@@ -129,6 +142,24 @@ module Api
         end
 
         private
+
+        # The return and then the invoice are locked, always in that order.
+        def copy_payments(invoice)
+          @tax_return.amount_paid_cents = TaxReturns::Bill.cents(invoice.amount_paid)
+          @tax_return.paid_at = invoice.paid_at || invoice.active_payments.map(&:received_on).max&.in_time_zone
+        end
+
+        def refuse_dropping_credit(credit)
+          amount = ActiveSupport::NumberHelper.number_to_currency(credit)
+          render_tax_refused(code: "invoice_credit_counts", resource_type: "TaxReturn", metadata: { tax_return_id: @tax_return.id },
+            error: "This invoice has a credit of #{amount}, and unlinking it would make the client owe that again. " \
+              "To unlink it, open the bill and void the credit under Payments and credits first. If they still get the money off, " \
+              "add it here as a discount on the fee.")
+        end
+
+        def changed_fields
+          (@tax_return.saved_changes.keys - %w[updated_at]).sort
+        end
 
         def set_tax_return
           @tax_return = find_tax_record!(TaxReturn, params[:return_id])
@@ -199,9 +230,21 @@ module Api
             return -> { render_tax_refused(code: "invoice_already_linked", resource_type: "TaxReturn",
               error: "This return already has an invoice; unlink it first") }
           end
+          if @tax_return.payment_status == "waived"
+            return -> { render_tax_refused(code: "invoice_fee_waived", resource_type: "TaxReturn",
+              error: "The fee on this return is waived. Turn off “Waive the fee” and save, then make the invoice.") }
+          end
           unless @tax_return.final_fee_cents.positive?
             return -> { render_tax_refused(code: "invoice_fee_missing", resource_type: "TaxReturn",
               error: "Add the return's fee before invoicing it", metadata: { invalid_fields: %w[base_fee_cents] }) }
+          end
+
+          # Payments live in one place. What is already on the return would be
+          # missing from a new invoice, then overwritten by its first sync.
+          if @tax_return.amount_paid_cents.to_i.positive?
+            return -> { render_tax_refused(code: "invoice_payments_on_return", resource_type: "TaxReturn",
+              error: "This return already has payments recorded on it. Keep recording them here, or remove them first and " \
+                "record them on the invoice") }
           end
 
           profile_id = tax_record_id(params[:invoice_billing_profile_id])
@@ -272,7 +315,7 @@ module Api
 
           {
             tax_return_id: @tax_return.id, linked: true, invoice_id: invoice.id, invoice_number: invoice.display_number,
-            status: invoice.status, total: amount(invoice.total_amount), amount_paid: amount(invoice.amount_paid),
+            status: invoice.status, sent: invoice.sent?, due_date: invoice.due_date&.iso8601, total: amount(invoice.total_amount), amount_paid: amount(invoice.amount_paid),
             balance_due: amount(invoice.balance_due), paid: invoice.paid?, invoice_recipient_id: invoice.invoice_recipient_id,
             recipient_tax_practice_origin: invoice.invoice_recipient.tax_practice_origin, finance_book_id: invoice.finance_book_id
           }

@@ -5,11 +5,11 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Invoice, InvoiceBillingProfile } from '@/services/api';
+import { ApiError, type Invoice, type InvoiceBillingProfile } from '@/services/api';
 import { InvoiceCenter } from './InvoiceCenter';
 
 const api = vi.hoisted(() => ({
-  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn(), update: vi.fn() },
+  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn(), update: vi.fn(), recordPayment: vi.fn(), voidCredit: vi.fn() },
   recipients: { list: vi.fn() },
   profiles: { list: vi.fn() },
   receivables: { summary: vi.fn() },
@@ -17,7 +17,8 @@ const api = vi.hoisted(() => ({
   sendSchedules: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
 }));
 
-vi.mock('@/services/api', () => ({
+vi.mock('@/services/api', async (original) => ({
+  ApiError: (await original<typeof import('@/services/api')>()).ApiError,
   invoicesApi: api.invoices,
   invoiceRecipientsApi: api.recipients,
   invoiceBillingProfilesApi: api.profiles,
@@ -29,7 +30,10 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, actions }: { title: string; actions?: ReactNode }) => <div><h1>{title}</h1>{actions}</div>,
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1, role: 'admin', organization_name: 'Cornerstone' } }) }));
+const auth = vi.hoisted(() => ({ user: { id: 1, organization_id: 1, role: 'admin', organization_name: 'Cornerstone' } as Record<string, unknown> }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
+const tax = vi.hoisted(() => ({ listBills: vi.fn(), syncInvoicePayment: vi.fn(), updateReturn: vi.fn() }));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: tax }));
 const companyContext = vi.hoisted(() => ({
   activeCompany: { id: 1, name: 'Cornerstone', organization_id: 1 },
   activeOrganizationId: 1,
@@ -150,7 +154,7 @@ describe('InvoiceCenter', () => {
     api.invoices.get.mockResolvedValue({ invoice: { ...draftInvoice(), manual_delivery_only: true } });
     render(<MemoryRouter initialEntries={[{ pathname: '/tools/invoices', search: '?invoice=9&finance_book_id=1', state: { taxInvoice: { invoiceId: 9, returnId: 71 } } }]}><InvoiceCenter /></MemoryRouter>);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Draft · Cornerstone/)).toBeTruthy();
+    expect(within(dialog).getByText('Invoice · Draft · Cornerstone')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'Edit draft' })).toBeNull();
     expect(within(dialog).getByRole('link', { name: 'Change the fee on the return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
   });
@@ -161,10 +165,112 @@ describe('InvoiceCenter', () => {
     render(<MemoryRouter initialEntries={['/tools/invoices?invoice=7&finance_book_id=1']}><InvoiceCenter /></MemoryRouter>);
     const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
     expect(within(dialog).getByRole('button', { name: 'Download original' })).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: 'Mark as sent (by my own email)' })).toBeTruthy();
+    // It already has a delivery, so it isn't offered as if it were still waiting to go out.
+    expect(within(dialog).getByText('This bill is sent')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Record another send' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Mark as sent (by my own email)' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Send now' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Schedule email' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Make recurring' })).toBeNull();
+  });
+
+  describe('tax bills', () => {
+    const PLAIN = auth.user;
+    const bill = {
+      invoice_id: 7, invoice_number: '07052', status: 'open', total: '300.0', amount_paid: '0.0', balance_due: '300.0', due_date: null, invoice_date: '2026-11-30',
+      sent: true, recipient_name: 'Sample Tax Client', finance_book_id: 1,
+      tax_return: { id: 71, tax_client_id: 5, client_name: 'Sample Tax Client', tax_year: 2026, return_type: 'individual', bill_shared: false, portal_visible: true },
+    };
+    beforeEach(() => {
+      Object.values(tax).forEach((mock) => mock.mockReset());
+      auth.user = { ...PLAIN, tax_staff: true, tax_workspace_active: true, organization_modules: ['org.tax_practice', 'org.firm_ops'], capabilities: ['manage_organization'] };
+      tax.listBills.mockResolvedValue({ bills: [bill], truncated: false });
+      api.invoices.list.mockResolvedValue({ invoices: [] });
+      api.invoices.get.mockResolvedValue({ invoice: { ...issuedInvoice(), recipient_name: 'Sample Tax Client', manual_delivery_only: true } });
+    });
+    afterEach(() => { auth.user = PLAIN; });
+
+    it('asks for no tax bills without Tax access', async () => {
+      auth.user = PLAIN;
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      await screen.findByText('No invoices in this view');
+      expect(screen.queryByRole('heading', { name: 'Tax bills' })).toBeNull();
+      expect(tax.listBills).not.toHaveBeenCalled();
+    });
+
+    it('lists tax bills apart from the other invoices, says so, and copies a payment to the return', async () => {
+      const user = userEvent.setup();
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      expect(await screen.findByRole('link', { name: 'Tax bills are in their own list above.' })).toBeTruthy();
+      const list = await screen.findByRole('list', { name: 'Tax bills' });
+      await user.click(within(list).getByRole('button', { name: /Sample Tax Client/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
+      expect(within(dialog).getByRole('link', { name: 'Back to Sample Tax Client’s 2026 return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
+      expect(within(dialog).getByRole('button', { name: 'Show this bill to the client' })).toBeTruthy();
+
+      // The first answer is lost, so the form is sent again: the message says what was saved.
+      const saved = { id: 5, amount: 100, received_on: '2026-11-21', payment_method: 'check', created_at: '2026-11-21T00:00:00Z' };
+      api.invoices.recordPayment.mockRejectedValueOnce(new Error('Network lost'));
+      api.invoices.recordPayment.mockResolvedValue({ payment_id: 5, repeated: true, invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 100, balance_due: 200, payments: [saved] } });
+      tax.syncInvoicePayment.mockResolvedValue({});
+      await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      const save = await within(dialog).findByRole('button', { name: 'Save payment' });
+      await user.click(save);
+      expect(await screen.findByText('Network lost')).toBeTruthy();
+      await user.click(save);
+      await waitFor(() => expect(tax.syncInvoicePayment).toHaveBeenCalledWith(71, 1));
+      expect(await screen.findByText('$100.00 was already recorded. The tax return is updated too.')).toBeTruthy();
+      const keys = api.invoices.recordPayment.mock.calls.map((call) => call[1].request_key);
+      expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+      expect(keys).toEqual([keys[0], keys[0]]);
+
+      // Another payment is another form, so it gets its own key.
+      api.invoices.recordPayment.mockResolvedValue({ payment_id: 6, repeated: false, invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 150, balance_due: 150, payments: [saved, { ...saved, id: 6, amount: 50 }] } });
+      await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await user.click(await within(dialog).findByRole('button', { name: 'Save payment' }));
+      expect(await screen.findByText('$50.00 recorded. The tax return is updated too.')).toBeTruthy();
+      expect(api.invoices.recordPayment.mock.calls[2][1].request_key).not.toBe(keys[0]);
+    });
+
+    it('says what was saved when a payment is changed and sent again, and shows it', async () => {
+      const user = userEvent.setup();
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      const list = await screen.findByRole('list', { name: 'Tax bills' });
+      await user.click(within(list).getByRole('button', { name: /Sample Tax Client/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
+      const saved = { id: 5, amount: 100, received_on: '2026-11-21', payment_method: 'check', created_at: '2026-11-21T00:00:00Z' };
+      const refusal = '$100.00 was already recorded from this form. If that’s wrong, reverse it under Payments and credits, then record it again.';
+      api.invoices.recordPayment.mockRejectedValue(new ApiError(refusal, 409, undefined, {
+        code: 'payment_already_recorded', error: refusal, payment_id: 5,
+        invoice: { ...issuedInvoice(), recipient_name: 'Sample Tax Client', manual_delivery_only: true, amount_paid: 100, balance_due: 200, payments: [saved] },
+      }));
+      tax.syncInvoicePayment.mockResolvedValue({});
+      await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await user.click(await within(dialog).findByRole('button', { name: 'Save payment' }));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      expect(within(dialog).queryByRole('button', { name: 'Save payment' })).toBeNull();
+      expect(within(dialog).getByRole('button', { name: 'Reverse' })).toBeTruthy();
+      await waitFor(() => expect(tax.syncInvoicePayment).toHaveBeenCalledWith(71, 1));
+    });
+
+    it('voids a credit on a tax bill from Payments and credits', async () => {
+      const user = userEvent.setup();
+      const credit = { id: 9, credit_number: 'CN-1', total_amount: 300, issue_date: '2026-11-22', reason: 'Sample credit', status: 'issued', created_at: '2026-11-22T00:00:00Z' };
+      const credited = { ...issuedInvoice(), recipient_name: 'Sample Tax Client', manual_delivery_only: true, balance_due: 0, credit_notes: [credit] };
+      api.invoices.get.mockResolvedValue({ invoice: credited });
+      api.invoices.voidCredit.mockResolvedValue({ invoice: { ...credited, balance_due: 300, credit_notes: [{ ...credit, status: 'voided', void_reason: 'Moving it to the return', voided_at: '2026-11-23T00:00:00Z' }] } });
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      const list = await screen.findByRole('list', { name: 'Tax bills' });
+      await user.click(within(list).getByRole('button', { name: /Sample Tax Client/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
+      expect(await within(dialog).findByText('Payments and credits')).toBeTruthy();
+      await user.click(within(dialog).getByRole('button', { name: 'Void' }));
+      const confirm = await screen.findByRole('dialog', { name: 'Void credit note?' });
+      await user.type(within(confirm).getByRole('textbox'), 'Moving it to the return');
+      await user.click(within(confirm).getByRole('button', { name: 'Void credit note' }));
+      await waitFor(() => expect(api.invoices.voidCredit).toHaveBeenCalledWith(7, 9, 'Moving it to the return'));
+      expect(await screen.findByText(/Voided .*: Moving it to the return/)).toBeTruthy();
+    });
   });
 
   it('never copies a customer\'s non-billable payroll client into the draft', async () => {
