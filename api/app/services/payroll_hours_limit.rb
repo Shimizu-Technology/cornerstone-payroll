@@ -42,7 +42,8 @@ module PayrollHoursLimit
   module_function
 
   # Single-paycheck writes use the same confirmation shape as Recalculate.
-  # also: another reason to ask about exactly these hours, shown with the first.
+  # also: another reason to ask, that these hours are paid beside the client's
+  # paid time off, shown with the first and confirmed with that time off.
   def require_confirmation!(hours, already, period:, employee:, confirmation:, wage_rates: nil, also: nil)
     prompt = [ question(hours, already, period.start_date, period.end_date), also ].compact.join(" ").presence
     return unless prompt
@@ -57,8 +58,10 @@ module PayrollHoursLimit
         )
       end
     end
-    return if confirmed?(confirmation, paid)
+    time_off = number(hours["pto_hours"]) if also
+    return if confirmed?(confirmation, paid, time_off: time_off)
 
+    paid[:time_off] = time_off.to_s("F") if time_off
     raise ConfirmationRequired.new(employee, prompt, paid)
   end
 
@@ -144,8 +147,11 @@ module PayrollHoursLimit
     [ *CONFIRMED_FIELDS.map { |field| number(data[field]).round(2) }, jobs.sort ]
   end
 
-  def confirmed?(confirmation, hours_data)
-    confirmation.present? && confirmation_key(confirmation) == confirmation_key(hours_data)
+  # time_off: the paid time off these hours sit beside, when that was asked
+  # about. Confirming the worked hours alone never answers it.
+  def confirmed?(confirmation, hours_data, time_off: nil)
+    confirmation.present? && confirmation_key(confirmation) == confirmation_key(hours_data) &&
+      (time_off.nil? || number(plain(confirmation)["time_off"]).round(2) == time_off.round(2))
   end
 
   # A paycheck's hours added up across its rate entries.

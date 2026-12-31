@@ -118,6 +118,8 @@ class PayItemWorkflowQaFixture
     job = not_in_report.employee_wage_rates.create!(label: "Upkeep", rate: 20, is_primary: true)
     PayrollStandingChange.create!(company: company, employee: not_in_report, employee_wage_rate: job, kind: "extra_hours")
     run = PayPeriod.create!(company: company, start_date: Date.new(2026, 10, 1), end_date: Date.new(2026, 10, 15), pay_date: Date.new(2026, 10, 22), status: "draft")
+    # A saved period stays open to the client; an offered one drops off the list after 120 days.
+    PayrollSubmissionPeriod.create!(company: company, pay_period: run, source: "pay_period", start_date: run.start_date, end_date: run.end_date, pay_date: run.pay_date)
     { company_id: company.id, client_email: client.email, period_ref: "#{run.start_date.iso8601}_#{run.end_date.iso8601}", pay_period_id: run.id,
       in_report: { id: in_report.id, name: in_report.full_name }, not_in_report: { id: not_in_report.id, name: not_in_report.full_name },
       revel_pdf: Base64.strict_encode64(revel_report(run, "Counter, Jamie", hours: 64, pay: 960)) }

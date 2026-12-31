@@ -110,6 +110,10 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   const api = await request.newContext({ baseURL: apiBase, extraHTTPHeaders: { 'X-E2E-User-Email': fixture.accountant_email, 'X-Company-Id': String(cafe.company_id) } });
   const calculated = await api.post(`admin/pay_periods/${cafe.pay_period_id}/run_payroll`);
   expect(calculated.ok(), await calculated.text()).toBeTruthy();
+  // The server answers 200 even when somebody couldn't be calculated.
+  const { results } = await calculated.json() as { results: { success: { employee_id: number }[]; errors: unknown[] } };
+  expect(results.errors).toEqual([]);
+  expect(results.success.map(row => row.employee_id).sort()).toEqual([cafe.in_report.id, cafe.not_in_report.id].sort());
   const items = (await (await api.get(`admin/pay_periods/${cafe.pay_period_id}`)).json()).pay_period.payroll_items as Item[];
   const check = (person: Person) => items.find(item => item.employee_id === person.id)!;
   expect(items).toHaveLength(2);

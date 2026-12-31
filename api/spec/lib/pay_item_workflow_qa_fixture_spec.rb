@@ -7,6 +7,8 @@ require Rails.root.join("lib/pay_item_workflow_qa_fixture")
 # transaction, so every commit's company lock is held to the end. Its commits
 # must take the check write lock in ascending company id.
 RSpec.describe PayItemWorkflowQaFixture do
+  include ActiveSupport::Testing::TimeHelpers
+
   around do |example|
     original_mode = ENV["E2E_TEST_MODE"]
     ENV["E2E_TEST_MODE"] = "true"
@@ -25,6 +27,16 @@ RSpec.describe PayItemWorkflowQaFixture do
     # The restaurant client starts with one draft payroll and no history.
     expect(committed.uniq).to eq(Company.where.not(id: fixture.dig(:client_hours, :company_id)).order(:id).pluck(:id))
     expect(committed.uniq.size).to eq(2)
+
+    # client-hours-release.spec.ts opens this period on any later date.
+    cafe = Company.find(fixture.dig(:client_hours, :company_id))
+    travel_to(Time.zone.local(2028, 3, 1, 9)) do
+      catalog = PayrollSubmissions::Catalog.new(company: cafe)
+      entry = catalog.resolve(fixture.dig(:client_hours, :period_ref))
+      expect(entry).to be_present
+      expect(catalog.live_pay_period(entry)&.id).to eq(fixture.dig(:client_hours, :pay_period_id))
+      expect(catalog.open_for_files?(entry)).to be(true)
+    end
   ensure
     FileUtils.rm_f(output) if output
   end

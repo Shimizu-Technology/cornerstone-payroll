@@ -58,7 +58,6 @@ module PayrollSubmissions
     # one job that both their setup and their last worked payroll point to.
     def regular_job(employee, pay_period, rates)
       work = rates.reject { |rate| PayrollImport::WageRateChoice.leave_job?(rate.label) }
-      work = rates if work.empty?
       return work.first if work.one?
 
       choice = PayrollImport::WageRateChoice.new(employee: employee, pay_period: pay_period).preview

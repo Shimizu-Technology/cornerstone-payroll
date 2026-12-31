@@ -11,7 +11,7 @@ module PayrollSubmissions
       @period = pay_period
       @session = session
       @review_decisions = []
-      @paid_leave = PaidLeaveReview.new(submission: submission, pay_period: pay_period)
+      @paid_leave = PaidLeaveReview.new(submission: submission, pay_period: pay_period, source_type: session&.source_type)
     end
 
     def proposals(source_rows: [], extra_hours_source_rows: source_rows, lock_paychecks: false)
@@ -240,6 +240,7 @@ module PayrollSubmissions
     # exclusion semantics: remove the paycheck item, keep a reasoned roster exclusion.
     def apply_period_decisions!(actor:)
       apply_entry_resolutions!
+      @paid_leave.record_confirmed_changes!
       @review_decisions.each do |decision|
         if decision[:decision] == "no_pay"
           # Keep an exclusion staff already recorded; only one this decision

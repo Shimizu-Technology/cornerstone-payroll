@@ -14,25 +14,22 @@ export interface PaidLeaveState {
   error?: string;
   /** Staff's hours differ from what the client sent. */
   adjusted: boolean;
-  /** This row's pay, and the person's total when they have more than one row. */
+  /** What the check pays: this row's, or the person's total when they have more than one row. */
   pay: number | null;
   combined: { hours: string; pay: number } | null;
 }
 
-const lineCents = (hundredths: number, rate: string): Decimal =>
-  new Decimal(hundredths).times(rate).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+const pays = (hundredths: number, rate: string): number =>
+  new Decimal(hundredths).times(rate).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).dividedBy(100).toNumber();
 
-// The client's vacation or other paid time off as staff review it. Pay follows
-// the server: one amount per job, rounded once, so two rows on one job add up
-// to what the paycheck shows.
+// The client's vacation or other paid time off as staff review it. All of one
+// person's goes on one job as one total, rounded once, as the server saves it.
 export function paidLeaveStates(
   rows: ClientChangePrefillRow[],
   drafts: { hours: Record<number, string>; jobs: Record<number, number> },
   counts: (row: ClientChangePrefillRow) => boolean,
 ): Map<number, PaidLeaveState> {
-  const states = new Map<number, PaidLeaveState>();
-  const lines = new Map<string, number>();
-  const totals = new Map<number, { rows: number; hours: number; cents: Decimal; complete: boolean }>();
+  const states = new Map<number, PaidLeaveState & { hundredths: number }>();
   const leave = rows.filter(row => row.kind === 'paid_leave');
 
   for (const row of leave) {
@@ -45,35 +42,25 @@ export function paidLeaveStates(
     const hundredths = parseDecimalHundredths(hoursDraft);
     const hoursOk = hundredths !== null && hundredths > 0 && hundredths <= MAX_HOURS_HUNDREDTHS;
     const valid = hoursOk && !!job;
-    let pay: Decimal | null = null;
-    if (counts(row) && row.employee_id) {
-      const total = totals.get(row.employee_id) ?? { rows: 0, hours: 0, cents: new Decimal(0), complete: true };
-      total.rows += 1;
-      if (valid) {
-        const line = `${row.employee_id}:${job.id ?? ''}`;
-        const before = lines.get(line) ?? 0;
-        pay = lineCents(before + hundredths, job.rate).minus(lineCents(before, job.rate));
-        lines.set(line, before + hundredths);
-        total.hours += hundredths;
-        total.cents = total.cents.plus(pay);
-      } else {
-        total.complete = false;
-      }
-      totals.set(row.employee_id, total);
-    }
     states.set(row.change_index, {
-      hoursDraft, job, needsJob: !job && options.length > 0, valid,
+      hoursDraft, job, needsJob: !job && options.length > 0, valid, hundredths: hundredths ?? 0,
       error: hoursOk ? undefined : 'Enter hours greater than zero (up to 1000).',
       adjusted: hundredths !== parseDecimalHundredths(row.hours),
-      pay: pay ? pay.dividedBy(100).toNumber() : null,
+      pay: valid && counts(row) ? pays(hundredths, job.rate) : null,
       combined: null,
     });
   }
 
-  for (const row of leave) {
-    const total = row.employee_id ? totals.get(row.employee_id) : undefined;
-    if (counts(row) && total && total.complete && total.rows > 1) {
-      states.get(row.change_index)!.combined = { hours: formatCompactHours(total.hours), pay: total.cents.dividedBy(100).toNumber() };
+  for (const row of leave.filter(counts)) {
+    const own = leave.filter(other => counts(other) && other.employee_id === row.employee_id).map(other => states.get(other.change_index)!);
+    const state = states.get(row.change_index)!;
+    if (own.length < 2 || !own.every(other => other.job)) continue;
+    if (own.some(other => other.job!.id !== state.job!.id)) {
+      Object.assign(state, { valid: false, pay: null, error: `Choose the same job for all of ${row.employee_name || 'this person'}’s paid time off.` });
+    } else if (own.every(other => other.valid)) {
+      const total = own.reduce((sum, other) => sum + other.hundredths, 0);
+      state.pay = pays(total, state.job!.rate);
+      state.combined = { hours: formatCompactHours(total), pay: state.pay };
     }
   }
   return states;

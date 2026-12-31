@@ -39,6 +39,18 @@ module PayrollIntake
       evidence if evidence.is_a?(Hash) && Array(evidence["entries"]).any?
     end
 
+    # The hours in the client's last answer staff dealt with on this paycheck.
+    def last_answer(item)
+      evidence = record(item)
+      (evidence["answered_hours"] || evidence["hours"]).to_d
+    end
+
+    # Staff confirmed the client's newer answer and that this paycheck, which
+    # somebody changed, keeps its pay.
+    def record_answer!(item, hours)
+      item.update_columns(custom_columns_data: item.custom_columns_data.merge(KEY => record(item).merge("answered_hours" => hours)))
+    end
+
     # PTO hours on the paycheck, on the total or under a job.
     def total(item)
       return 0.to_d unless item
@@ -80,7 +92,7 @@ module PayrollIntake
       evidence.merge("beside" => TimeOffJobs.on_paycheck(item))
     end
 
-    # entries: [{ change_index:, hours:, employee_wage_rate_id:, label:, rate: }]
+    # entries: none, or one total: { hours:, employee_wage_rate_id:, label:, rate:, amount: }
     # beside: hours on time-off jobs staff already confirmed next to these.
     def put_on!(item, entries:, submission_id:, revision:, beside: {})
       entries = Array(entries).map { |entry| entry.to_h.deep_stringify_keys }
@@ -121,15 +133,16 @@ module PayrollIntake
       nil
     end
 
-    # The saved paycheck has exactly these hours, each at its job and rate.
-    def paid?(item, entries)
+    # The saved paycheck has exactly these hours, at this job and rate, and
+    # pays the cents staff approved.
+    def paid?(item, entry)
       return false unless on(item)
 
-      jobs = item.wage_rate_hours
-      saved = jobs.any? ? jobs.map { |job| [ [ job_key(job), job["rate"].to_d ], job["pto_hours"].to_d ] } : [ [ item.pay_rate.to_d, item.pto_hours.to_d ] ]
-      approved = entries.map(&:stringify_keys).map { |entry| [ jobs.any? ? [ job_key(entry), entry["rate"].to_d ] : entry["rate"].to_d, entry["hours"].to_d ] }
-      totals = ->(rows) { rows.group_by(&:first).transform_values { |list| list.sum(0.to_d, &:last) }.reject { |_key, hours| hours.zero? } }
-      totals.call(saved) == totals.call(approved)
+      jobs = item.wage_rate_hours.select { |job| job["pto_hours"].to_d.nonzero? }
+      saved = jobs.map { |job| [ job_key(job), job["rate"].to_d ] }
+      saved = [ [ job_key(entry.stringify_keys), item.pay_rate.to_d ] ] if item.wage_rate_hours.empty?
+      saved == [ [ job_key(entry.stringify_keys), entry[:rate].to_d ] ] && item.pto_hours.to_d == entry[:hours].to_d &&
+        item.payroll_item_earnings.select { |line| line.category == "pto" }.sum(0.to_d, &:amount) == entry[:amount].to_d
     end
 
     # Hours staff typed themselves, put back after a payroll file rewrote the
@@ -285,7 +298,7 @@ module PayrollIntake
           option = choices.find(entry["employee_wage_rate_id"])
           next if option && option[:rate].to_d == entry["rate"].to_d
 
-          raise ArgumentError, "#{item.employee.full_name}’s pay rate changed since their paid time off was approved. Open the client’s changes and review it again."
+          raise ArgumentError, "#{item.employee.full_name}’s pay rate changed since their paid time off was approved. #{CLEAR}"
         end
       end
 

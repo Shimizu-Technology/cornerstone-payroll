@@ -10,16 +10,18 @@ module PayrollSubmissions
   class PaidLeaveReview
     KIND = "paid_leave"
 
-    def initialize(submission:, pay_period:)
+    # source_type: the kind of file being imported.
+    def initialize(submission:, pay_period:, source_type: nil)
       @submission = submission
       @period = pay_period
+      @source_type = source_type
       @approved = {}
     end
 
     # source: this person's row in the files, if any.
     def proposal(row, employee:, item:, source:, availability_error:)
       rate = employee && !availability_error ? PaidLeaveRate.for(employee, @period) : nil
-      error = availability_error || rate.error || paycheck_error(employee, item, source, rate)
+      error = availability_error || rate.error || only_time_off_jobs_error(employee) || paycheck_error(employee, item, source, rate)
       earlier = PayrollIntake::ClientPaidLeave.on(item)
       proposal = {
         hours: PayrollIntake::ExtraHoursPolicy.format_hours(row["hours"]), note: row["note"], error: error,
@@ -28,10 +30,9 @@ module PayrollSubmissions
         # Someone without saved jobs has one rate and no job id to choose.
         wage_rate_chosen: rate&.selected.present?,
         wage_rate_source: rate&.source,
-        previous_value: earlier && PayrollIntake::ExtraHoursPolicy.format_hours(earlier["hours"]),
-        notice: rate && !rate.error ? only_time_off_jobs_notice(employee, item, source) : nil
+        previous_value: earlier && PayrollIntake::ExtraHoursPolicy.format_hours(earlier["hours"])
       }
-      proposal.merge(paid_leave_basis: basis(proposal, item))
+      proposal.merge(paid_leave_basis: basis(proposal))
     end
 
     # Staff's decision on one change, checked and kept until apply_to!.
@@ -57,12 +58,14 @@ module PayrollSubmissions
       end
       raise ArgumentError, "Choose which job’s rate pays #{name}’s paid time off." unless job
 
-      entries = (@approved[change[:employee_id].to_i] ||= [])
-      before = entries.select { |entry| entry[:employee_wage_rate_id] == job[:id] }.sum(0.to_d) { |entry| entry[:hours].to_d }
-      rate = job[:rate].to_d
-      pay = PayrollEarningsRounding.line_amount((before + hours) * rate) - PayrollEarningsRounding.line_amount(before * rate)
-      entries << { change_index: change[:change_index], hours: hours.to_s("F"), submitted_hours: change[:hours],
-        employee_wage_rate_id: job[:id], label: job[:label], rate: job[:rate] }
+      # One total on one job, so the check pays exactly what the review showed.
+      total = @approved[change[:employee_id].to_i]&.sole || { hours: "0", employee_wage_rate_id: job[:id], label: job[:label], rate: job[:rate], amount: "0.00" }
+      raise ArgumentError, "Choose the same job for all of #{name}’s paid time off." unless total[:employee_wage_rate_id] == job[:id]
+
+      together = total[:hours].to_d + hours
+      amount = PayrollEarningsRounding.line_amount(together * job[:rate].to_d)
+      pay = amount - total[:amount].to_d
+      @approved[change[:employee_id].to_i] = [ total.merge(hours: together.to_s("F"), amount: format("%.2f", amount)) ]
       value = PayrollIntake::ExtraHoursPolicy.format_hours(hours)
       { reviewed_value: value, applied_value: value, reason: input[:reason], employee_wage_rate_id: job[:id], wage_rate_label: job[:label],
         wage_rate: job[:rate], gross_pay_delta: format("%.2f", pay) }
@@ -89,7 +92,7 @@ module PayrollSubmissions
       paychecks.filter_map do |item|
         next unless changed?(item, source_rows)
 
-        had_sent = PayrollIntake::ClientPaidLeave.record(item)["hours"].to_d
+        had_sent = PayrollIntake::ClientPaidLeave.last_answer(item)
         now = sent_now.fetch(item.employee_id, 0.to_d)
         on_paycheck = PayrollIntake::ClientPaidLeave.total(item) + typed_job_hours(item).values.sum(0.to_d)
         next if had_sent == now || on_paycheck.zero?
@@ -109,6 +112,7 @@ module PayrollSubmissions
       confirm_removals!(removals, confirmed_removal_ids)
       changed = changed_by_staff(source_rows: source_rows).reject { |entry| no_pay.include?(entry[:employee_id]) }
       confirm_changed!(changed, confirmed_changed_ids)
+      @confirmed_changed = changed
       @decided = @approved.merge(removals.to_h { |entry| [ entry[:employee_id], [] ] })
 
       @approved.each { |employee_id, entries| add_row!(rows, employee_id, entries, source_employee_ids) }
@@ -118,6 +122,13 @@ module PayrollSubmissions
         rows << { employee_id: entry[:employee_id], client_paid_leave_only: true, client_paid_leave: [] } if found.empty?
       end
       keep_typed_hours!(rows, decisions, changed)
+    end
+
+    # Staff know about these answers now, so the next import doesn't ask about
+    # them again. Called inside the import's transaction.
+    def record_confirmed_changes!
+      items = @period.payroll_items.where(employee_id: Array(@confirmed_changed).pluck(:employee_id)).index_by(&:employee_id)
+      Array(@confirmed_changed).each { |entry| PayrollIntake::ClientPaidLeave.record_answer!(items.fetch(entry[:employee_id]), entry[:sends_now]) }
     end
 
     # Each person this review decided for: their approved entries, or none for
@@ -134,13 +145,13 @@ module PayrollSubmissions
     end
 
     # The client's paid time off was changed on this paycheck, or the jobs and
-    # rates beside it were and no file is replacing those.
+    # rates beside it were and this import may leave those.
     def changed?(item, source_rows)
       return false unless PayrollIntake::ClientPaidLeave.record(item)
       return true if PayrollIntake::ClientPaidLeave.on(item).nil?
 
       source = source_rows.find { |row| row[:employee_id].to_i == item.employee_id }
-      !file_hours?(source) && PayrollIntake::ClientPaidLeave.moved_error(item).present?
+      !replaces_hours?(item, source) && PayrollIntake::ClientPaidLeave.moved_error(item).present?
     end
 
     # Why these hours can't go on this paycheck, before anyone applies them.
@@ -161,12 +172,19 @@ module PayrollSubmissions
       jobs = file_hours?(source) ? file_job_hours(employee, source) : typed_job_hours(item)
       return PayrollIntake::ClientPaidLeave.already_there(name, typed, jobs: jobs) if typed.positive? || jobs.any?
 
-      (saved_job_error(item, rate) unless file_hours?(source)) || unpriced_job_error(employee, item, source, rate)
+      (PayrollIntake::ClientPaidLeave.moved_error(item) unless replaces_hours?(item, source)) ||
+        (saved_job_error(item, rate) unless file_hours?(source)) || unpriced_job_error(employee, item, source, rate)
     end
 
     # The files bring this person's worked hours, replacing the saved ones.
     def file_hours?(source)
       ExtraHoursPaycheck.file_row?(source) && !source[:workbook_only]
+    end
+
+    # The files' worked hours surely replace the saved ones. When those came
+    # from somewhere else, staff are asked and may keep them (HoursSources::Write).
+    def replaces_hours?(item, source)
+      file_hours?(source) && (item.nil? || HoursSources::Write.source_for(item).in?([ nil, @source_type, "schedule_allocation" ]))
     end
 
     # Staff can put the file's worked hours on a time-off job.
@@ -186,22 +204,22 @@ module PayrollSubmissions
       jobs.to_h { |label, hours| [ label, hours - [ with.fetch(label, 0) - before.fetch(label, 0), 0 ].max ] }.select { |_label, hours| hours.positive? }
     end
 
-    # The saved paycheck keeps its own jobs and rates here.
+    # The saved paycheck keeps its own jobs and rates here. A job staff choose
+    # instead is checked when its hours go on.
     def saved_job_error(item, rate)
-      PayrollIntake::ClientPaidLeave.moved_error(item) ||
-        PayrollIntake::ClientPaidLeave.saved_rate_error(PayrollIntake::ClientPaidLeave.without(item), rate.options.map { |option| { employee_wage_rate_id: option[:id], **option.slice(:label, :rate) } })
+      return unless rate.selected
+
+      PayrollIntake::ClientPaidLeave.saved_rate_error(PayrollIntake::ClientPaidLeave.without(item), [ { employee_wage_rate_id: rate.selected[:id], **rate.selected.slice(:label, :rate) } ])
     end
 
-    # Somebody with no job for regular work: their worked hours can't be told
-    # apart from time off, so staff are asked to check and nothing is refused.
-    def only_time_off_jobs_notice(employee, item, source)
+    # With no job for regular work, worked hours and paid time off can't be told
+    # apart, so the client could have sent the same time as both.
+    def only_time_off_jobs_error(employee)
       return unless PayrollIntake::TimeOffJobs.only_kind?(employee, @period.end_date)
 
-      worked = file_hours?(source) ? source[:regular_hours].to_d + source[:overtime_hours].to_d : worked_hours(item)
-      return unless worked.positive?
-
-      "#{employee.full_name}’s only job is for time off (#{employee.wage_rates_on(@period.end_date).map(&:label).to_sentence}), and this payroll has " \
-        "#{PayrollIntake::ExtraHoursPolicy.format_hours(worked)} worked hours for them. Make sure those aren’t this same time off."
+      jobs = employee.wage_rates_on(@period.end_date).map(&:label).to_sentence
+      "#{employee.full_name} only has jobs for time off (#{jobs}), so this could be the same time as their other hours. " \
+        "Choose “Don’t apply this change”. If it’s still owed, enter it in the payroll worksheet after the import."
     end
 
     def worked_hours(item)
@@ -311,11 +329,8 @@ module PayrollSubmissions
       raise ArgumentError, "Something about #{change[:employee_name]}’s paid time off changed since this preview was opened. Preview again before applying."
     end
 
-    # item: somebody with only time-off jobs isn't refused for worked hours,
-    # but a change to them needs a new look.
-    def basis(proposal, item)
-      Digest::SHA256.hexdigest([ proposal.slice(:hours, :error, :notice, :in_files, :wage_rate_options, :selected_wage_rate_id, :previous_value),
-        (worked_hours(item) if proposal[:notice]) ].to_json)
+    def basis(proposal)
+      Digest::SHA256.hexdigest(proposal.slice(:hours, :error, :in_files, :wage_rate_options, :selected_wage_rate_id, :previous_value).to_json)
     end
 
     def money(value)

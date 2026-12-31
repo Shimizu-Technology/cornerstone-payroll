@@ -746,7 +746,7 @@ module PayrollIntake
       Employee.where(id: decided.keys, company_id: company.id).find_each do |employee|
         item = items[employee.id]
         entries = decided[employee.id]
-        next if entries.any? ? PayrollIntake::ClientPaidLeave.paid?(item, entries) : PayrollIntake::ClientPaidLeave.record(item).nil? && PayrollIntake::ClientPaidLeave.typed(item).zero?
+        next if entries.any? ? PayrollIntake::ClientPaidLeave.paid?(item, entries.sole) : PayrollIntake::ClientPaidLeave.record(item).nil? && PayrollIntake::ClientPaidLeave.typed(item).zero?
 
         if entries.empty?
           results[:errors] << { employee_id: employee.id, name: employee.full_name, code: "paid_leave_not_removed",
@@ -836,7 +836,7 @@ module PayrollIntake
 
       payroll_item.hours_worked = values[:regular_hours]
       payroll_item.overtime_hours = values[:overtime_hours]
-      payroll_item.pto_hours = values[:pto_hours]
+      payroll_item.pto_hours = typed_leave ? 0 : values[:pto_hours]
       payroll_item.holiday_hours = values[:holiday_hours]
       payroll_item.reported_tips = values[:reported_tips]
       payroll_item.tips_paid_out = values[:tips_paid_out]
@@ -878,8 +878,8 @@ module PayrollIntake
       return unless matched_row&.dig(:keep_typed_paid_leave) && payroll_item.persisted?
 
       typed = PayrollIntake::ClientPaidLeave.total(payroll_item)
-      return if typed == values[:pto_hours]
-      if values[:pto_hours].positive?
+      return if typed.zero?
+      if values[:pto_hours].positive? && values[:pto_hours] != typed
         raise ArgumentError, "Staff typed #{ExtraHoursPolicy.format_hours(typed)} hours of paid time off for #{payroll_item.employee.full_name} and the file has " \
           "#{ExtraHoursPolicy.format_hours(values[:pto_hours])}. Make them match in the payroll worksheet or the file, then import again."
       end

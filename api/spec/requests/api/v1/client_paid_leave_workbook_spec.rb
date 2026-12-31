@@ -187,6 +187,17 @@ RSpec.describe "A client's paid time off with the Cornerstone hours workbook", t
     expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
   end
 
+  it "keeps typed hours staff's own when the workbook has the same total and the client's are declined" do
+    import!(client_sends(pto: 8))
+    [ 0, 8 ].each { |hours| type_pto!(alex, hours) }
+    decline = { 0 => { decision: "decline", reason: "Typed by hand" } }
+    import!(client_sends(leave(alex, 16), pto: 8), overrides: decline)
+    expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
+    # A workbook without PTO must not erase them.
+    import!(client_sends(leave(alex, 16)), overrides: decline)
+    expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
+  end
+
   it "keeps hours staff changed when the client takes theirs back, and says so" do
     import!(client_sends(leave(alex, 8)))
     type_pto!(alex, 10)

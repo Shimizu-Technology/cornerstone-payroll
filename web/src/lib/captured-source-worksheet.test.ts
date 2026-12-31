@@ -88,7 +88,11 @@ describe('worksheet hours check (the rule the server refuses with)', () => {
     const client = { ...saved, hours_worked: 40, overtime_hours: 0, pto_hours: 8, wage_rate_hours: rates(0),
       client_paid_time_off: { hours: '8', jobs: [{ employee_wage_rate_id: 'Vacation'.length, label: 'Vacation' }] } };
     const check = (vacation: number, item: PayrollItem = client) => worksheetHoursCheck({ regular: 40 + vacation, overtime: 0, wage_rates: rates(vacation) }, item, start, end);
-    expect(check(30)).toEqual({ problem: null, warning: 'This paycheck already has 8 hours of paid time off from the client. 30 hours on the Vacation job would be paid too. Only continue if both are owed.' });
+    expect(check(30)).toEqual({ problem: null, warning: 'This paycheck already has 8 hours of paid time off from the client. 30 hours on the Vacation job would be paid too. Only continue if both are owed.', timeOff: 8 });
+    const named = (label: string, hours: number) => [...rates(0), { ...job(label, hours), employee_wage_rate_id: null }] as typeof client.wage_rate_hours;
+    const old = { ...client, wage_rate_hours: named('Holiday', 0), client_paid_time_off: { hours: '8', jobs: [{ employee_wage_rate_id: null, label: 'Holiday' }] } } as PayrollItem;
+    expect(worksheetHoursCheck({ regular: 44, overtime: 0, wage_rates: named('Holiday', 4) }, old, start, end).warning).toContain('4 hours on the Holiday job would be paid too.');
+    expect(worksheetHoursCheck({ regular: 44, overtime: 0, wage_rates: named('Catering', 4) }, old, start, end).warning).toBeNull();
     expect(check(0).warning).toBeNull();
     expect(check(30, { ...client, wage_rate_hours: rates(30) }).warning).toBeNull();
     expect(check(30, { ...client, client_paid_time_off: null }).warning).toBeNull();
@@ -113,6 +117,7 @@ describe('worksheet hours check (the rule the server refuses with)', () => {
     expect(worksheetHoursKey({ regular: 200, overtime: 6 })).not.toBe(worksheetHoursKey({ regular: 199, overtime: 7 }));
     const split = (kitchen: number, bar: number) => ({ regular: 200, overtime: 0, wage_rates: [job('Kitchen', kitchen), job('Bar', bar)] });
     expect(worksheetHoursKey(split(150, 50))).not.toBe(worksheetHoursKey(split(50, 150)));
+    expect(worksheetHoursKey(split(150, 50), 8)).not.toBe(worksheetHoursKey(split(150, 50)));
   });
 
   it('leaves correction paychecks and unchanged captured corrections alone', () => {

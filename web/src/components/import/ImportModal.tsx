@@ -1585,7 +1585,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {leaveState && !change.error && (
                     <div className="space-y-2">
                       {change.note && <p className="break-words text-sm text-neutral-700">Client’s note: {change.note}</p>}
-                      {change.notice && !clientDeclines[change.change_index] && <p className="break-words text-sm font-medium text-warning-900">{change.notice}</p>}
                       <div className="grid gap-2 sm:grid-cols-2">
                         <Input label={`Paid time off hours for ${change.employee_name || 'employee'}`} inputMode="decimal" value={leaveState.hoursDraft} disabled={rowDisabled}
                           onChange={event => { setClientChangeDrafts(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />
@@ -1600,8 +1599,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                           : `Only the ${change.wage_rate_options![0].label} job’s rate can be used here. Choose it if that rate is right, or choose “Don’t apply this change” and enter these hours in the payroll worksheet.`}</p>
                           : leaveState.error ? <p className="text-sm text-warning-900">{leaveState.error}</p>
                             : leaveState.job && leaveState.pay !== null && <div role="region" aria-label={`Paid time off for ${change.employee_name || 'employee'}`} className="space-y-0.5 rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
-                              <p>{leaveState.hoursDraft} hours × {formatCurrency(leaveState.job.rate)} ({leaveState.job.label}) = <span className="font-semibold">{formatCurrency(leaveState.pay)}</span></p>
-                              {leaveState.combined && <p>All of {change.employee_name}’s paid time off: {leaveState.combined.hours} hours, {formatCurrency(leaveState.combined.pay)}</p>}
+                              <p>{leaveState.combined ? `All of ${change.employee_name}’s paid time off: ${leaveState.combined.hours}` : leaveState.hoursDraft} hours × {formatCurrency(leaveState.job.rate)} ({leaveState.job.label}) = <span className="font-semibold">{formatCurrency(leaveState.pay)}</span></p>
                               <p className="text-xs text-neutral-600">Goes on the check as paid time off. It never counts toward overtime.</p>
                             </div>
                       )}

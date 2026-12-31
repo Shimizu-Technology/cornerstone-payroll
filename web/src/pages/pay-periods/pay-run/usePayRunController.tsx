@@ -852,9 +852,10 @@ export function usePayRunController({
       const employee = employees.find(candidate => candidate.id === Number(employeeId));
       const name = employee ? `${employee.first_name} ${employee.last_name}` : item?.employee_name || 'This employee';
       const sent = sentWorksheetHours(hoursEntry, employee, item, Number(employeeId) === entryFieldEmployeeId);
+      const check = worksheetHoursCheck(sent, item, payPeriod.start_date, payPeriod.end_date);
       return { employeeId: Number(employeeId), name,
         // The saved holiday hours are paid too, so new ones ask again.
-        key: worksheetHoursKey({ ...sent, holiday: Number(item?.holiday_hours) || 0 }), ...worksheetHoursCheck(sent, item, payPeriod.start_date, payPeriod.end_date) };
+        key: worksheetHoursKey({ ...sent, holiday: Number(item?.holiday_hours) || 0 }, check.timeOff), ...check };
     });
     const refusedHours = hoursChecks.filter(check => check.problem);
     if (refusedHours.length) {
@@ -868,7 +869,7 @@ export function usePayRunController({
       return;
     }
     // The server pays high hours only with a confirmation of exactly the hours it is sent.
-    const confirmedHighHours = new Set(hoursChecks.filter(check => check.warning).map(check => String(check.employeeId)));
+    const confirmedHighHours = new Map(hoursChecks.filter(check => check.warning).map(check => [String(check.employeeId), check.timeOff]));
     if (needsSourceCoverageAcknowledgement(payPeriod) && !coverage) {
       requestSourceCoverage('calculate');
       return;
@@ -950,7 +951,7 @@ export function usePayRunController({
       });
       // Without job hours, the paycheck's saved holiday hours are paid beside the typed ones, so the confirmation names them.
       const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)).map(([empId, sent]) => (
-        [empId, sent.wage_rates ? sent : { ...sent, holiday: Number(payrollItemByEmployeeId.get(Number(empId))?.holiday_hours) || 0 }]
+        [empId, { ...sent, ...(sent.wage_rates ? {} : { holiday: Number(payrollItemByEmployeeId.get(Number(empId))?.holiday_hours) || 0 }), time_off: confirmedHighHours.get(empId) }]
       )));
 
       // Build salary overrides payload for variable salary employees.

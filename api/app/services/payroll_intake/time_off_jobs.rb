@@ -5,10 +5,6 @@ module PayrollIntake
   # vacation this way, as worked hours on that job instead of PTO hours, so
   # they are paid time off already on the paycheck: adding the client's on top
   # would pay it twice.
-  #
-  # Someone whose only jobs are for time off works under them, so their hours
-  # there can't be told apart from work. Those never refuse anything; staff
-  # are told to check (PaidLeaveReview).
   module TimeOffJobs
     WORKED = %w[regular_hours overtime_hours holiday_hours].freeze
 
@@ -17,7 +13,6 @@ module PayrollIntake
     # Worked hours on time-off jobs, by job label.
     def hours(employee, date, entries)
       labels = employee.wage_rates_on(date).to_h { |rate| [ rate.id.to_s, rate.label ] }
-      return {} if only_kind?(employee, date)
 
       Array(entries).each_with_object(Hash.new(0.to_d)) do |entry, found|
         row = PayrollHoursLimit.plain(entry)
@@ -63,9 +58,12 @@ module PayrollIntake
       return unless client
 
       date = item.pay_period.end_date
-      rates = only_kind?(item.employee, date) ? [] : item.employee.wage_rates_on(date)
+      current = item.employee.wage_rates_on(date).map { |rate| { employee_wage_rate_id: rate.id, label: rate.label } }
+      # Hours saved under a job the person no longer has, or under a name only.
+      older = item.wage_rate_hours.map { |job| { employee_wage_rate_id: job["employee_wage_rate_id"].presence, label: job["label"] } }
+        .reject { |job| current.any? { |rate| rate[:employee_wage_rate_id].to_s == job[:employee_wage_rate_id].to_s } }
       { hours: ExtraHoursPolicy.format_hours(client["hours"]),
-        jobs: rates.select { |rate| PayrollImport::WageRateChoice.leave_job?(rate.label) }.map { |rate| { employee_wage_rate_id: rate.id, label: rate.label } } }
+        jobs: (current + older).uniq.select { |job| PayrollImport::WageRateChoice.leave_job?(job[:label]) } }
     end
 
     # "30 hours on the Vacation job"

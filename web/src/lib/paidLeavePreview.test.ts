@@ -30,9 +30,17 @@ it('adds several rows for one person up to what the check shows', () => {
   const rows = [row({ hours: '0.25', wage_rate_options: [odd] }), row({ change_index: 1, hours: '0.25', wage_rate_options: [odd] })];
   const states = paidLeaveStates(rows, none, all);
   // 0.5 hours at $10.33 is $5.17 on the check, not $2.58 twice.
-  expect([states.get(0)!.pay, states.get(1)!.pay]).toEqual([2.58, 2.59]);
+  expect([states.get(0)!.pay, states.get(1)!.pay]).toEqual([5.17, 5.17]);
   expect(states.get(1)!.combined).toEqual({ hours: '0.5', pay: 5.17 });
   expect(paidLeaveStates(rows, none, change => change.change_index === 0).get(0)!.combined).toBeNull();
+});
+
+it('keeps all of one person’s time off on one job', () => {
+  const rows = [row({ wage_rate_options: [cook, cashier] }), row({ change_index: 1, wage_rate_options: [cook, cashier] })];
+  const states = paidLeaveStates(rows, { hours: {}, jobs: { 1: 8 } }, all);
+  [0, 1].forEach(index => expect(states.get(index)).toMatchObject({ valid: false, pay: null, combined: null, error: expect.stringMatching(/^Choose the same job for all of/) }));
+  // Turning one down leaves one job.
+  expect(paidLeaveStates(rows, { hours: {}, jobs: { 1: 8 } }, change => change.change_index === 0).get(0)).toMatchObject({ valid: true, pay: 160 });
 });
 
 it.each(['0', '', '-4', '1001', '8.125'])('refuses %s hours', hours => {

@@ -85,12 +85,14 @@ class PayrollExpectedEntries
     employee_items = items.select { |item| item.employee_id == field.employee_id }
     return employee_items.sum(0.to_d) { |item| item.salary_override.to_d }.to_s("F") if field.kind == "owner_pay"
 
+    # Worked hours only: time off or holiday pay on the same job doesn't mean
+    # the hours this entry asks for are in.
     employee_items.sum(0.to_d) do |item|
       if item.wage_rate_hours.present?
         Array(item.wage_rate_hours).select { |row| row["employee_wage_rate_id"].to_s == field.employee_wage_rate_id.to_s }
-          .sum { |row| %w[regular_hours overtime_hours holiday_hours pto_hours].sum { |key| row[key].to_d } }
+          .sum { |row| row["regular_hours"].to_d + row["overtime_hours"].to_d }
       elsif period_rates(field.employee).one? && period_rates(field.employee).first.id == field.employee_wage_rate_id
-        item.hours_worked.to_d + item.overtime_hours.to_d + item.holiday_hours.to_d + item.pto_hours.to_d
+        item.hours_worked.to_d + item.overtime_hours.to_d
       else
         0.to_d
       end

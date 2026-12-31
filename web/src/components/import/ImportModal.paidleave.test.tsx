@@ -95,7 +95,7 @@ it('says why paid time off can’t be added, and lets staff turn it down', () =>
 it('totals several rows for one person', () => {
   open([leave(), leave({ change_index: 1, hours: '8' })]);
   const regions = screen.getAllByRole('region', { name: 'Paid time off for Avery Server' });
-  regions.forEach(region => expect(within(region).getByText('All of Avery Server’s paid time off: 24 hours, $240.00')).toBeTruthy());
+  regions.forEach(region => expect(within(region).getByText(/^All of Avery Server’s paid time off: 24 hours × \$10\.00 \(Server\) =/).textContent).toContain('$240.00'));
 });
 
 it('names earlier paid time off that comes off, whether the client dropped it or staff turned it down', async () => {
@@ -122,10 +122,16 @@ it('shows the selector when only one job’s rate can be used and staff still ha
   expect((await applied()).reviewed_changes[0].employee_wage_rate_id).toBe(8);
 });
 
-it('asks staff to check somebody whose only job is for time off, without stopping them', async () => {
-  open([leave({ notice: 'Avery Server’s only job is for time off (Vacation), and this payroll has 30 worked hours for them.' })]);
-  expect(screen.getByText(/only job is for time off/)).toBeTruthy();
-  await applied();
+it('holds Apply until all of one person’s time off is on one job', () => {
+  const jobs = [{ id: 7, label: 'Server', rate: '20.01' }, { id: 8, label: 'Cook', rate: '20.01' }];
+  open([leave({ hours: '0.5', wage_rate_options: jobs }), leave({ change_index: 1, hours: '0.5', wage_rate_options: jobs })]);
+  fireEvent.change(screen.getAllByLabelText('Job that pays it for Avery Server')[1], { target: { value: '8' } });
+  expect(screen.getAllByText('Choose the same job for all of Avery Server’s paid time off.')).toHaveLength(2);
+  expect(confirmation().disabled).toBe(true);
+  fireEvent.change(screen.getAllByLabelText('Job that pays it for Avery Server')[1], { target: { value: '7' } });
+  // One hour at $20.01, not $10.01 twice.
+  expect(screen.getAllByRole('region', { name: 'Paid time off for Avery Server' })[0].textContent).toContain('1 hours × $20.01 (Server) = $20.01');
+  expect(confirmation().disabled).toBe(false);
 });
 
 it('names paychecks changed since the client’s hours were added, and holds Apply until staff confirm', async () => {
