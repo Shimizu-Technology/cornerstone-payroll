@@ -61,7 +61,7 @@ export function TaxPortalReturns(): ReactElement {
         )}
         <ul className="space-y-3">
           {returns.map((item) => {
-            const bill = billLine(item.bill);
+            const bill = billLine(item.bill, branding?.name ?? 'your tax preparer');
             // What they owe has its own line, so it isn't said twice.
             const actions = item.action_items.filter((action) => action.kind !== 'bill_due');
             return (

@@ -64,7 +64,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await client.getByRole('link', { name: /2026 Individual return/ }).click();
       await expect(client.getByText('1 thing is waiting for you to send.')).toBeVisible();
       await expect(client.getByText('We still need your signature. Contact your tax preparer to sign.')).toBeVisible();
-      await expect(client.getByText(/You still owe \$150\.00 for this return\./)).toBeVisible();
+      await expect(client.getByText(/You still owe your tax preparer \$150\.00 for this return\./)).toBeVisible();
       await expect(client.getByRole('heading', { name: 'Your bill' })).toBeVisible();
       await expect(client.getByText(FINISHED)).toHaveCount(0);
       await checkPage(client, 'all-left-client-return');
@@ -75,7 +75,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
       await form.getByRole('button', { name: 'Send document' }).click();
       await expect(client.getByText('You’ve sent everything we asked for.', { exact: true })).toBeVisible();
-      await expect(client.getByText(/You still owe \$150\.00/)).toBeVisible();
+      await expect(client.getByText(/You still owe your tax preparer \$150\.00/)).toBeVisible();
       await expect(client.getByText(FINISHED)).toHaveCount(0);
       await checkPage(client, 'all-left-client-document-sent');
 
